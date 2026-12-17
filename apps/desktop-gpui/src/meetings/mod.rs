@@ -462,12 +462,12 @@ pub struct MergeTarget {
     pub label: String,
 }
 
-/// What undoes a merge: the lines as they were, and leaving the joined
-/// voice out if the merge did.
+/// What undoes a merge: the lines as they were, and the choices on voices
+/// it made.
 #[derive(Clone, Debug)]
 pub struct MergeUndo {
     lines: Vec<LogLine>,
-    choice: Option<ChoiceUndo>,
+    choices: Vec<ChoiceUndo>,
 }
 
 impl MergeTarget {
@@ -5982,35 +5982,7 @@ impl Meetings {
         let from = self.speaker_label(doc_id, &speaker);
         let to = to.trim().to_string();
         if let SpeakerRef::Id(id) = speaker {
-            // Renamed on the latest names, like a voice choice, so it never
-            // undoes another edit or the after-Stop labels still queued.
-            let attendee = self
-                .library()
-                .and_then(|l| l.load(doc_id).ok())
-                .and_then(|meta| speakers::other_attendee(&meta));
-            let undo = ChoiceUndo::default();
-            let taken = undo.clone();
-            let name = to.clone();
-            self.rewrite_transcript(
-                doc_id,
-                move |transcript| {
-                    let before = transcript
-                        .names()
-                        .cloned()
-                        .unwrap_or_else(|| cap_diarize::SpeakerNames::new(attendee));
-                    let mut after = before.clone();
-                    after.rename(cap_diarize::SpeakerId(id), &name);
-                    if after == before {
-                        return None;
-                    }
-                    *taken.lock() = Some(ChoiceMade::Names {
-                        before,
-                        after: after.clone(),
-                    });
-                    Some(LogLine::SpeakerNames { names: after })
-                },
-                cx,
-            );
+            let undo = self.name_voice(doc_id, id, to.clone(), cx);
             return self.renamed(doc_id, from, to, RenameBack::Names(undo), cx);
         }
         let (line, undo_line) = match speaker {
@@ -6043,6 +6015,45 @@ impl Meetings {
         };
         self.edit_transcript(doc_id, line, cx);
         self.renamed(doc_id, from, to, RenameBack::Line(undo_line), cx)
+    }
+
+    /// Names a told-apart voice on the latest names, like a voice choice,
+    /// so it never undoes another edit or the after-Stop labels still
+    /// queued. Returns its undo.
+    fn name_voice(
+        &mut self,
+        doc_id: &str,
+        id: u32,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> ChoiceUndo {
+        let attendee = self
+            .library()
+            .and_then(|l| l.load(doc_id).ok())
+            .and_then(|meta| speakers::other_attendee(&meta));
+        let undo = ChoiceUndo::default();
+        let taken = undo.clone();
+        self.rewrite_transcript(
+            doc_id,
+            move |transcript| {
+                let before = transcript
+                    .names()
+                    .cloned()
+                    .unwrap_or_else(|| cap_diarize::SpeakerNames::new(attendee));
+                let mut after = before.clone();
+                after.rename(cap_diarize::SpeakerId(id), &name);
+                if after == before {
+                    return None;
+                }
+                *taken.lock() = Some(ChoiceMade::Names {
+                    before,
+                    after: after.clone(),
+                });
+                Some(LogLine::SpeakerNames { names: after })
+            },
+            cx,
+        );
+        undo
     }
 
     fn renamed(
@@ -6113,8 +6124,10 @@ impl Meetings {
 
     /// "Same person as" on a finished meeting: the lines in `ids` become
     /// `into`'s, voice and all, so a later rename, colour or choice on that
-    /// voice covers them too. Lines left out of the notes stay out: the
-    /// joined voice is left out with them. Returns its undo.
+    /// voice covers them too. Lines left out of the notes stay out: whoever
+    /// they now read as is left out with them. A voice they leave behind
+    /// takes `into`'s name, so lines the after-Stop correction may still
+    /// move onto it read as the same person. Returns its undo.
     pub fn merge_lines(
         &mut self,
         doc_id: &str,
@@ -6134,25 +6147,47 @@ impl Meetings {
                 .map(|u| (u.clone(), into.take(u)))
                 .filter(|(was, now)| was != now)
                 .unzip();
-            let keep_out = before.iter().any(left_out) && !moved.iter().all(left_out);
+            let mut keep_out: Vec<SpeakerRef> = Vec::new();
+            if before.iter().any(left_out) {
+                for line in moved.iter().filter(|u| !left_out(u)) {
+                    let who = SpeakerRef::of(line.source, line.speaker.as_deref(), line.speaker_id);
+                    if !keep_out.contains(&who) {
+                        keep_out.push(who);
+                    }
+                }
+            }
             (before, moved, keep_out)
         };
         if moved.is_empty() {
             return None;
         }
+        let mut left: Vec<u32> = Vec::new();
+        for line in &before {
+            if line.speaker.is_none()
+                && let Some(id) = line.speaker_id
+                && Some(id) != into.speaker_id
+                && !left.contains(&id)
+            {
+                left.push(id);
+            }
+        }
         for utterance in moved {
             self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
         }
-        let choice = keep_out
-            .then(|| self.leave_out_speaker(doc_id, into.speaker_ref(), true, cx))
-            .flatten();
+        let mut choices: Vec<ChoiceUndo> = left
+            .into_iter()
+            .map(|id| self.name_voice(doc_id, id, into.label.clone(), cx))
+            .collect();
+        for who in keep_out {
+            choices.extend(self.leave_out_speaker(doc_id, who, true, cx));
+        }
         self.notes_follow_left_out(doc_id, cx);
         Some(MergeUndo {
             lines: before
                 .into_iter()
                 .map(|utterance| LogLine::Upsert { utterance })
                 .collect(),
-            choice,
+            choices,
         })
     }
 
@@ -6161,7 +6196,7 @@ impl Meetings {
         for line in undo.lines {
             self.edit_transcript(doc_id, line, cx);
         }
-        if let Some(choice) = undo.choice {
+        for choice in undo.choices.into_iter().rev() {
             self.undo_speaker_choice(doc_id, choice, cx);
         }
         self.notes_follow_left_out(doc_id, cx);

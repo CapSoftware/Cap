@@ -942,8 +942,7 @@ impl TranscriptView {
         self.apply(rows, cx);
     }
 
-    /// Tests: the first line of each turn left out of the notes, and of
-    /// each turn the user said was not them.
+    /// Tests: every line shown, with the label it is shown under.
     #[cfg(test)]
     pub(super) fn labels_shown(&self) -> Vec<(String, String)> {
         self.rows
@@ -978,6 +977,8 @@ impl TranscriptView {
         offered
     }
 
+    /// Tests: the first line of each turn left out of the notes, and of
+    /// each turn the user said was not them.
     #[cfg(test)]
     pub(super) fn voice_choices_shown(&self) -> (Vec<String>, Vec<String>) {
         let first = |pick: fn(&TurnRow) -> bool| {

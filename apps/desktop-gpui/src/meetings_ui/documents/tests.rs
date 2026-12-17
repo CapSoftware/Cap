@@ -2297,6 +2297,17 @@ fn undoing_same_person_as_splits_the_voices_again(cx: &mut TestAppContext) {
         .expect("the line moved");
     cx.run_until_parked();
     assert_eq!(voice(cx), Some((None, Some(1))));
+    let left_behind = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .map(|t| t.speaker(Source::Mic, None, Some(2)))
+        })
+    };
+    assert_eq!(
+        left_behind(cx),
+        Some(cap_meetings::transcript::SpeakerLabel::Named("You".into())),
+        "lines a late correction moves onto the old voice read as the same person"
+    );
     assert!(
         meetings
             .update(cx, |m, cx| {
@@ -2309,6 +2320,50 @@ fn undoing_same_person_as_splits_the_voices_again(cx: &mut TestAppContext) {
     meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
     cx.run_until_parked();
     assert_eq!(voice(cx), Some((None, Some(2))));
+    assert_ne!(
+        left_behind(cx),
+        Some(cap_meetings::transcript::SpeakerLabel::Named("You".into()))
+    );
+}
+
+/// A line joining a speaker on the other track with no voice id carries the
+/// name: when it was left out, that name is left out, never the speaker's
+/// whole track.
+#[gpui::test]
+fn joining_by_name_leaves_out_only_the_name(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let out = |id: &'static str, cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc).map(|t| {
+                let u = t.get(id).unwrap();
+                t.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+            })
+        })
+    };
+    meetings
+        .update(cx, |m, cx| {
+            m.leave_out_speaker(&doc, SpeakerRef::Source(Source::System), true, cx)
+        })
+        .expect("the call track was in the notes");
+    cx.run_until_parked();
+    assert_eq!((out("m1", cx), out("s1", cx)), (Some(false), Some(true)));
+
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: None,
+        label: "You".into(),
+    };
+    meetings
+        .update(cx, |m, cx| m.merge_lines(&doc, &["s1".to_string()], &into, cx))
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(
+        (out("m1", cx), out("s1", cx)),
+        (Some(false), Some(true)),
+        "the joined line stays out and the microphone stays in"
+    );
 }
 
 /// Lines left out of the notes stay out when their voice joins another:
