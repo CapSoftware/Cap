@@ -1,0 +1,172 @@
+import { getCurrentUser } from "@cap/database/auth/session";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mockDb = {
+	select: vi.fn(),
+	from: vi.fn(),
+	where: vi.fn(),
+	limit: vi.fn(),
+};
+
+const mockStripe = {
+	subscriptions: { retrieve: vi.fn(), update: vi.fn(), cancel: vi.fn() },
+	invoices: { list: vi.fn(), voidInvoice: vi.fn() },
+};
+
+vi.mock("@cap/database", () => ({ db: () => mockDb }));
+vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: vi.fn() }));
+vi.mock("@cap/database/emails/config", () => ({ sendEmail: vi.fn() }));
+vi.mock("@cap/database/emails/feedback", () => ({ Feedback: vi.fn() }));
+vi.mock("@cap/database/schema", () => ({
+	organizationMembers: {},
+	organizations: {},
+	subscriptionRetention: {},
+	users: {
+		id: "userId",
+		stripeCustomerId: "stripeCustomerId",
+		stripeSubscriptionId: "stripeSubscriptionId",
+	},
+}));
+vi.mock("@cap/env", () => ({
+	buildEnv: { NEXT_PUBLIC_IS_CAP: true },
+	serverEnv: () => ({ VERCEL_ENV: "production", CAP_CANCEL_FLOW: true }),
+}));
+vi.mock("@cap/utils", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@cap/utils")>();
+	return { ...actual, stripe: () => mockStripe };
+});
+const revalidatePathMock = vi.fn();
+vi.mock("next/cache", () => ({ revalidatePath: revalidatePathMock }));
+vi.mock("next/headers", () => ({ headers: vi.fn() }));
+vi.mock("@/lib/free-plan-impact", () => ({
+	countVideosLockedOnFreePlan: vi.fn(),
+}));
+vi.mock("@/lib/paused-plan", () => ({
+	recordPauseFromStripe: vi.fn(),
+	savePause: vi.fn(),
+}));
+const isRateLimitedMock = vi.fn();
+vi.mock("@/lib/rate-limit", () => ({
+	isRateLimited: isRateLimitedMock,
+	RATE_LIMIT_IDS: { CHECKOUT: "rl_checkout", DESKTOP_FEEDBACK: "rl_feedback" },
+}));
+
+const mockGetCurrentUser = getCurrentUser as ReturnType<typeof vi.fn>;
+
+function subscription(overrides: Record<string, unknown> = {}) {
+	return {
+		id: "sub_1",
+		customer: "cus_1",
+		status: "active",
+		cancel_at_period_end: false,
+		metadata: {},
+		items: {
+			data: [
+				{
+					id: "si_1",
+					quantity: 1,
+					price: { id: "price_monthly", recurring: { interval: "month" } },
+				},
+			],
+		},
+		...overrides,
+	};
+}
+
+function setup(sub = subscription()) {
+	mockGetCurrentUser.mockResolvedValue({ id: "user_1" });
+	mockDb.select.mockReturnValue(mockDb);
+	mockDb.from.mockReturnValue(mockDb);
+	mockDb.where.mockReturnValue(mockDb);
+	mockDb.limit.mockResolvedValue([
+		{ stripeSubscriptionId: "sub_1", stripeCustomerId: "cus_1" },
+	]);
+	mockStripe.subscriptions.retrieve.mockResolvedValue(sub);
+	mockStripe.subscriptions.cancel.mockResolvedValue({
+		...sub,
+		status: "canceled",
+	});
+	mockStripe.invoices.list.mockResolvedValue({
+		data: [{ id: "in_open_renewal" }],
+	});
+	isRateLimitedMock.mockResolvedValue(false);
+}
+
+describe("cancelSubscription", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("ends a past-due plan now and voids its open renewal, with no card", async () => {
+		setup(subscription({ status: "past_due" }));
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({
+			reason: "unused",
+			comment: "  done  ",
+		});
+
+		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith("sub_1", {
+			cancellation_details: { feedback: "unused", comment: "done" },
+			invoice_now: false,
+			prorate: false,
+		});
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.list).toHaveBeenCalledWith({
+			subscription: "sub_1",
+			status: "open",
+			limit: 100,
+		});
+		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledWith(
+			"in_open_renewal",
+		);
+	});
+
+	it("ends a past-due plan that was already set to end at period end", async () => {
+		setup(subscription({ status: "past_due", cancel_at_period_end: true }));
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "other" });
+
+		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
+	});
+
+	it("finishes voiding on a retry after the plan already ended", async () => {
+		setup(subscription({ status: "canceled" }));
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledWith(
+			"in_open_renewal",
+		);
+	});
+
+	it("keeps paid plans canceling at period end without touching invoices", async () => {
+		setup();
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "too_expensive" });
+
+		expect(result).toEqual({ ok: true, endedNow: false });
+		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
+			cancel_at_period_end: true,
+			cancellation_details: { feedback: "too_expensive" },
+		});
+		expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.list).not.toHaveBeenCalled();
+	});
+});

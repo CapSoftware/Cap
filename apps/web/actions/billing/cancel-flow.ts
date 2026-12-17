@@ -28,6 +28,7 @@ import {
 	type CancelOffer,
 	type CancelReason,
 	cancelFlowOpen,
+	cancelsImmediately,
 	cleanText,
 	DISCOUNT_CLAIM_STALE_MS,
 	discountOfferOpen,
@@ -76,6 +77,10 @@ export type CancelFlowOffer =
 	| { ok: false; message: string };
 
 export type CancelFlowResult = { ok: true } | { ok: false; message: string };
+
+export type CancelResult =
+	| { ok: true; endedNow: boolean }
+	| { ok: false; message: string };
 
 export type PauseResult =
 	| { ok: true; startsAt: number; resumesAt: number }
@@ -607,10 +612,21 @@ export async function getLossSummary(): Promise<LossSummary> {
 	}
 }
 
+async function voidOpenInvoices(subscriptionId: string) {
+	const open = await stripe().invoices.list({
+		subscription: subscriptionId,
+		status: "open",
+		limit: 100,
+	});
+	for (const invoice of open.data) {
+		await stripe().invoices.voidInvoice(invoice.id);
+	}
+}
+
 export async function cancelSubscription(input: {
 	reason: CancelReason;
 	comment?: string;
-}): Promise<CancelFlowResult> {
+}): Promise<CancelResult> {
 	if (!enabled() || !isCancelReason(input?.reason)) {
 		return { ok: false, message: UNAVAILABLE };
 	}
@@ -621,7 +637,29 @@ export async function cancelSubscription(input: {
 	try {
 		const owned = await ownSubscription();
 		const { subscription } = owned;
-		if (subscription.cancel_at_period_end) return { ok: true };
+		const comment = cleanText(input.comment, CANCEL_COMMENT_MAX_LENGTH);
+		const cancellationDetails = {
+			feedback: CANCELLATION_FEEDBACK[input.reason],
+			...(comment ? { comment } : {}),
+		};
+
+		if (
+			cancelsImmediately(subscription) ||
+			subscription.status === "canceled"
+		) {
+			if (subscription.status !== "canceled") {
+				await stripe().subscriptions.cancel(subscription.id, {
+					cancellation_details: cancellationDetails,
+					invoice_now: false,
+					prorate: false,
+				});
+			}
+			await voidOpenInvoices(subscription.id);
+			revalidatePath("/dashboard", "layout");
+			return { ok: true, endedNow: true };
+		}
+
+		if (subscription.cancel_at_period_end) return { ok: true, endedNow: false };
 		if (
 			subscription.status !== "active" &&
 			subscription.status !== "trialing"
@@ -631,17 +669,13 @@ export async function cancelSubscription(input: {
 			);
 		}
 
-		const comment = cleanText(input.comment, CANCEL_COMMENT_MAX_LENGTH);
 		await stripe().subscriptions.update(subscription.id, {
 			cancel_at_period_end: true,
-			cancellation_details: {
-				feedback: CANCELLATION_FEEDBACK[input.reason],
-				...(comment ? { comment } : {}),
-			},
+			cancellation_details: cancellationDetails,
 		});
 
 		revalidatePath("/dashboard/settings/organization/billing");
-		return { ok: true };
+		return { ok: true, endedNow: false };
 	} catch (error) {
 		console.error("[cancel-flow] Cancel failed", {
 			userId: user?.id,
