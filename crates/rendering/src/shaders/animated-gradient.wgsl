@@ -34,7 +34,7 @@ struct HarmonicField {
 @group(0) @binding(2) var surface_sampler: sampler;
 
 const TAU: f32 = 6.283185307179586;
-const LIGHT_DIRECTION: vec3<f32> = vec3<f32>(-0.41362706, -0.5342683, 0.7410818);
+const LIGHT_DIRECTION: vec3<f32> = vec3<f32>(-0.41244664, -0.53274357, 0.73896689);
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {

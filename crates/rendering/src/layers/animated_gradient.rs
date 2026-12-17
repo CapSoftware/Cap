@@ -39,11 +39,13 @@ fn dither_cell(size: f32, output: (u32, u32)) -> f32 {
         .max(1.0)
 }
 
-fn precompute_harmonic_fields(
-    motion_z: f32,
-    motion_w: f32,
-    detail: u32,
-) -> ([[f32; 4]; 12], [[f32; 2]; 12], [[f32; 2]; 12]) {
+struct PrecomputedHarmonics {
+    wave_ab: [[f32; 4]; 12],
+    base_phases: [[f32; 2]; 12],
+    norm_amps: [[f32; 2]; 12],
+}
+
+fn precompute_harmonic_fields(motion_z: f32, motion_w: f32, detail: u32) -> PrecomputedHarmonics {
     let mut wave_ab = [[0.0; 4]; 12];
     let mut base_phases = [[0.0; 2]; 12];
     let mut norm_amps = [[0.0; 2]; 12];
@@ -62,7 +64,7 @@ fn precompute_harmonic_fields(
         let mut frequency = 0.36f32;
         for level in 0..detail as usize {
             let index = level as f32;
-            let angle = TAU * wgsl_fract(seed * 0.1732051 + index * 0.3819660);
+            let angle = TAU * wgsl_fract(seed * 0.1732051 + index * 0.381966);
             let (sin_a, cos_a) = angle.sin_cos();
             let wave_a_x = cos_a * frequency;
             let wave_a_y = sin_a * frequency;
@@ -74,7 +76,7 @@ fn precompute_harmonic_fields(
                 TAU * wave_b_x,
                 TAU * wave_b_y,
             ];
-            let phase_a = TAU * wgsl_fract(seed * 0.6180340 + index * 0.4142136);
+            let phase_a = TAU * wgsl_fract(seed * 0.618034 + index * 0.4142136);
             let phase_b = TAU * wgsl_fract(seed * 0.2718282 + index * 0.7320508 + 0.37);
             base_phases[base + level] = [phase_a, phase_b];
             norm_amps[base + level] = [amplitude * 0.62 / weight, amplitude * 0.38 / weight];
@@ -83,7 +85,11 @@ fn precompute_harmonic_fields(
         }
     }
 
-    (wave_ab, base_phases, norm_amps)
+    PrecomputedHarmonics {
+        wave_ab,
+        base_phases,
+        norm_amps,
+    }
 }
 
 fn fill_phase_amp(
@@ -143,8 +149,11 @@ impl AnimatedGradientUniforms {
         let motion_w = (config.seed >> 16) as f32 / 1024.0;
         let detail = config.detail.round().clamp(1.0, 6.0) as u32;
         let stop_count = (config.color_stops.len() as f32).round().clamp(2.0, 5.0) as u32;
-        let (wave_ab, base_phases, norm_amps) =
-            precompute_harmonic_fields(motion_z, motion_w, detail);
+        let PrecomputedHarmonics {
+            wave_ab,
+            base_phases,
+            norm_amps,
+        } = precompute_harmonic_fields(motion_z, motion_w, detail);
         let mut phase_amp = [[0.0; 4]; 12];
         fill_phase_amp(&mut phase_amp, &base_phases, &norm_amps, time, detail);
         let exposure = config.exposure / 100.0;
@@ -814,13 +823,13 @@ mod tests {
                     let seed_val = u.motion[2] * 0.7548777 + u.motion[3] * 0.5698403 + seed_offset;
                     for level in 0..detail_u {
                         let idx = level as f32;
-                        let angle = TAU * wgsl_fract(seed_val * 0.1732051 + idx * 0.3819660);
+                        let angle = TAU * wgsl_fract(seed_val * 0.1732051 + idx * 0.381966);
                         let (dy, dx) = angle.sin_cos();
                         let wax = dx * freq;
                         let way = dy * freq;
                         let wbx = -dy * freq * 1.17;
                         let wby = dx * freq * 1.17;
-                        let pa = TAU * wgsl_fract(seed_val * 0.6180340 + idx * 0.4142136);
+                        let pa = TAU * wgsl_fract(seed_val * 0.618034 + idx * 0.4142136);
                         let pb = TAU * wgsl_fract(seed_val * 0.2718282 + idx * 0.7320508 + 0.37);
                         let ta = TAU * (coord[0] * wax + coord[1] * way)
                             + pa
