@@ -2581,6 +2581,9 @@ impl MainWindow {
                             && this.target_prewarm_allowed(window, cx)
                             && snapshot.install(&mut this.devices)
                         {
+                            if menu == DeviceMenu::Camera {
+                                this.load_listed_camera_formats(cx);
+                            }
                             cx.notify();
                         }
                         true
@@ -8167,7 +8170,8 @@ impl MainWindow {
             return;
         }
         let cameras = &self.devices.cameras;
-        // A camera unplugged since its read is asked again when it returns.
+        // Runs on menu open and on each camera list change while it is open, so
+        // a camera unplugged since its read is asked again when it returns.
         self.camera_format_loads
             .retain(|id| cameras.iter().any(|camera| &camera.device_id == id));
         let selected = self.camera.as_ref().map(|camera| camera.device_id.clone());
