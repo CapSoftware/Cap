@@ -635,6 +635,36 @@ fn supervise(
                     Some(HelperMessage::Ready) => {
                         if let Some(link) = links.iter().find(|l| l.id == id) {
                             link.ready.store(true, Ordering::SeqCst);
+                            // A cold restart is waiting on a new active: a
+                            // standby that comes up first takes over at once.
+                            if link.role.load(Ordering::SeqCst) == STANDBY
+                                && !terminal
+                                && !gave_up
+                                && shared.started.load(Ordering::SeqCst)
+                                && !links
+                                    .iter()
+                                    .any(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
+                            {
+                                link.role.store(ACTIVE, Ordering::SeqCst);
+                                let after = shared
+                                    .gate
+                                    .last()
+                                    .unwrap_or(shared.start_ns.load(Ordering::SeqCst));
+                                link.send(PipelineMessage::Activate {
+                                    after_ns: Some(after),
+                                });
+                                queue.retain(|role| *role != ACTIVE);
+                                queue.push_back(STANDBY);
+                                shared
+                                    .stats
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .promotions += 1;
+                                info!(
+                                    pid = link.pid,
+                                    "Standby capture helper ready during a cold restart; it takes over"
+                                );
+                            }
                         }
                         if starting.is_some_and(|(starting, _)| starting == id) {
                             starting = None;
