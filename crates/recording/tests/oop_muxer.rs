@@ -702,7 +702,8 @@ fn killed_writers_preserve_every_decoded_frame_and_timestamp() {
         let mut config = config.clone();
         config.output_directory = directory.clone();
         let mut writer =
-            RespawningMuxerSubprocess::new(setup_muxer_binary(), config, None, 3).unwrap();
+            RespawningMuxerSubprocess::protected_for_testing(setup_muxer_binary(), config, 3)
+                .unwrap();
         for (index, packet) in packets.iter().enumerate() {
             writer
                 .write_video_packet(
@@ -758,6 +759,55 @@ fn killed_writers_preserve_every_decoded_frame_and_timestamp() {
     }
 }
 
+/// Without protection a killed writer is replaced as it always was: lazily,
+/// in a fresh directory, with nothing replayed, and the report counts the
+/// last writer's packets.
+#[test]
+fn the_unprotected_writer_restarts_without_replay() {
+    use std::time::Duration;
+
+    let temp = TempDir::new().unwrap();
+    let (mut encoder, config) = synthetic_encoder(temp.path());
+    let mut packets = Vec::new();
+    let mut collect = |packet| {
+        packets.push(packet);
+        Ok(())
+    };
+    for index in 0..40 {
+        encoder
+            .encode_frame(
+                synthetic_frame(index),
+                Duration::from_millis(index * 33),
+                &mut collect,
+            )
+            .unwrap();
+    }
+    encoder.flush(collect).unwrap();
+    let directory = temp.path().join("unprotected");
+    let mut config = config.clone();
+    config.output_directory = directory.clone();
+    let mut writer = RespawningMuxerSubprocess::new(setup_muxer_binary(), config, None, 3).unwrap();
+    for (index, packet) in packets.iter().enumerate() {
+        writer
+            .write_video_packet(
+                packet.pts,
+                packet.dts,
+                packet.duration.max(0) as u64,
+                packet.is_keyframe,
+                &packet.data,
+            )
+            .unwrap();
+        if index + 1 == 20 {
+            writer.kill_for_testing().unwrap();
+        }
+    }
+    assert_eq!(writer.respawn_attempts(), 1);
+    let report = writer.finish().unwrap();
+    assert_eq!(report.packets_written, packets.len() as u64 - 20);
+    assert!(directory.join("respawn-1").is_dir());
+    assert!(!directory.join("respawn-2").exists());
+}
+
 #[test]
 fn replay_refuses_to_count_media_from_an_existing_recording() {
     let directory = TempDir::new().unwrap();
@@ -765,7 +815,7 @@ fn replay_refuses_to_count_media_from_an_existing_recording() {
     std::fs::write(&original, b"previous recording").unwrap();
     let config = minimal_video_config(directory.path(), Vec::new());
     assert!(matches!(
-        RespawningMuxerSubprocess::new(setup_muxer_binary(), config, None, 2),
+        RespawningMuxerSubprocess::protected_for_testing(setup_muxer_binary(), config, 2),
         Err(cap_recording::oop_muxer::MuxerSubprocessError::Replay(_))
     ));
     assert_eq!(std::fs::read(original).unwrap(), b"previous recording");
@@ -778,10 +828,17 @@ fn a_successful_exit_cannot_hide_a_missing_tail() {
     use std::os::unix::fs::PermissionsExt;
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("silent-writer");
-    std::fs::write(&binary, "#!/bin/sh\nexec cat >/dev/null\n").unwrap();
+    std::fs::write(
+        &binary,
+        format!(
+            "#!/bin/sh\necho '{}' >&2\nexec cat >/dev/null\n",
+            cap_muxer_protocol::OUTPUT_READY
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = minimal_video_config(directory.path(), Vec::new());
-    let mut writer = RespawningMuxerSubprocess::new(binary, config, None, 2).unwrap();
+    let mut writer = RespawningMuxerSubprocess::protected_for_testing(binary, config, 2).unwrap();
     writer
         .write_video_packet(0, 0, 3000, true, &[1, 2, 3])
         .unwrap();
