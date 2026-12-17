@@ -10,7 +10,7 @@ const mockDb = {
 
 const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), update: vi.fn(), cancel: vi.fn() },
-	invoices: { list: vi.fn(), voidInvoice: vi.fn() },
+	invoices: { list: vi.fn(), voidInvoice: vi.fn(), retrieve: vi.fn() },
 };
 
 vi.mock("@cap/database", () => ({ db: () => mockDb }));
@@ -89,6 +89,10 @@ function setup(sub = subscription()) {
 	mockStripe.invoices.list.mockResolvedValue({
 		data: [{ id: "in_open_renewal" }],
 	});
+	mockStripe.invoices.retrieve.mockResolvedValue({
+		id: "in_open_renewal",
+		status: "open",
+	});
 	isRateLimitedMock.mockResolvedValue(false);
 }
 
@@ -108,13 +112,20 @@ describe("cancelSubscription", () => {
 			comment: "  done  ",
 		});
 
-		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
+			metadata: { cap_void_open_invoices: "true" },
+		});
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith("sub_1", {
 			cancellation_details: { feedback: "unused", comment: "done" },
 			invoice_now: false,
 			prorate: false,
 		});
-		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		const [flaggedAt] =
+			mockStripe.subscriptions.update.mock.invocationCallOrder;
+		const [canceledAt] =
+			mockStripe.subscriptions.cancel.mock.invocationCallOrder;
+		expect(flaggedAt).toBeLessThan(canceledAt ?? 0);
 		expect(mockStripe.invoices.list).toHaveBeenCalledWith({
 			subscription: "sub_1",
 			status: "open",
@@ -133,12 +144,12 @@ describe("cancelSubscription", () => {
 
 		const result = await cancelSubscription({ reason: "other" });
 
-		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
 		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledTimes(1);
 	});
 
-	it("still reports the cancel when voiding the invoice fails", async () => {
+	it("does not claim the invoice was voided when the void fails", async () => {
 		setup(subscription({ status: "past_due" }));
 		mockStripe.invoices.voidInvoice.mockRejectedValueOnce(new Error("down"));
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -148,24 +159,110 @@ describe("cancelSubscription", () => {
 
 		const result = await cancelSubscription({ reason: "unused" });
 
-		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(result).toEqual({
+			ok: true,
+			endedNow: true,
+			invoiceVoided: false,
+		});
+		expect(mockStripe.subscriptions.update).toHaveBeenCalledWith("sub_1", {
+			metadata: { cap_void_open_invoices: "true" },
+		});
 		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
 		errorSpy.mockRestore();
 	});
 
-	it("finishes voiding on a retry after the plan already ended", async () => {
-		setup(subscription({ status: "canceled" }));
+	it("counts an invoice another caller already voided as voided", async () => {
+		setup(subscription({ status: "past_due" }));
+		mockStripe.invoices.voidInvoice.mockRejectedValueOnce(
+			new Error("not open"),
+		);
+		mockStripe.invoices.retrieve.mockResolvedValueOnce({
+			id: "in_open_renewal",
+			status: "void",
+		});
 		const { cancelSubscription } = await import(
 			"@/actions/billing/cancel-flow"
 		);
 
 		const result = await cancelSubscription({ reason: "unused" });
 
-		expect(result).toEqual({ ok: true, endedNow: true });
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+	});
+
+	it("does not cancel when the void flag cannot be saved", async () => {
+		setup(subscription({ status: "past_due" }));
+		mockStripe.subscriptions.update.mockRejectedValueOnce(new Error("down"));
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result.ok).toBe(false);
+		expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+		errorSpy.mockRestore();
+	});
+
+	it("finishes voiding on a retry after the plan already ended", async () => {
+		setup(
+			subscription({
+				status: "canceled",
+				metadata: { cap_void_open_invoices: "true" },
+				cancellation_details: { reason: "cancellation_requested" },
+			}),
+		);
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 		expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
 		expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledWith(
 			"in_open_renewal",
 		);
+	});
+
+	it("does not flag a plan again on a retry", async () => {
+		setup(
+			subscription({
+				status: "past_due",
+				metadata: { cap_void_open_invoices: "true" },
+			}),
+		);
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result).toEqual({ ok: true, endedNow: true, invoiceVoided: true });
+		expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+		expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves invoices alone on a plan that ended outside the cancel flow", async () => {
+		setup(
+			subscription({
+				status: "canceled",
+				cancellation_details: { reason: "payment_failed" },
+			}),
+		);
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { cancelSubscription } = await import(
+			"@/actions/billing/cancel-flow"
+		);
+
+		const result = await cancelSubscription({ reason: "unused" });
+
+		expect(result.ok).toBe(false);
+		expect(mockStripe.invoices.list).not.toHaveBeenCalled();
+		expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+		errorSpy.mockRestore();
 	});
 
 	it("keeps paid plans canceling at period end without touching invoices", async () => {

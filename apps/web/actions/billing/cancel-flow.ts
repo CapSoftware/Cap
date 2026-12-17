@@ -23,6 +23,11 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import type Stripe from "stripe";
 import {
+	VOID_OPEN_INVOICES_METADATA,
+	voidOpenInvoices,
+	voidsOpenInvoicesOnEnd,
+} from "@/lib/billing/void-open-invoices";
+import {
 	CANCEL_COMMENT_MAX_LENGTH,
 	CANCELLATION_FEEDBACK,
 	type CancelOffer,
@@ -79,7 +84,8 @@ export type CancelFlowOffer =
 export type CancelFlowResult = { ok: true } | { ok: false; message: string };
 
 export type CancelResult =
-	| { ok: true; endedNow: boolean }
+	| { ok: true; endedNow: false }
+	| { ok: true; endedNow: true; invoiceVoided: boolean }
 	| { ok: false; message: string };
 
 export type PauseResult =
@@ -612,17 +618,6 @@ export async function getLossSummary(): Promise<LossSummary> {
 	}
 }
 
-async function voidOpenInvoices(subscriptionId: string) {
-	const open = await stripe().invoices.list({
-		subscription: subscriptionId,
-		status: "open",
-		limit: 100,
-	});
-	for (const invoice of open.data) {
-		await stripe().invoices.voidInvoice(invoice.id);
-	}
-}
-
 export async function cancelSubscription(input: {
 	reason: CancelReason;
 	comment?: string;
@@ -645,24 +640,34 @@ export async function cancelSubscription(input: {
 
 		if (
 			cancelsImmediately(subscription) ||
-			subscription.status === "canceled"
+			(subscription.status === "canceled" &&
+				voidsOpenInvoicesOnEnd(subscription))
 		) {
 			if (subscription.status !== "canceled") {
+				if (subscription.metadata?.[VOID_OPEN_INVOICES_METADATA] !== "true") {
+					await stripe().subscriptions.update(subscription.id, {
+						metadata: { [VOID_OPEN_INVOICES_METADATA]: "true" },
+					});
+				}
 				await stripe().subscriptions.cancel(subscription.id, {
 					cancellation_details: cancellationDetails,
 					invoice_now: false,
 					prorate: false,
 				});
 			}
-			await voidOpenInvoices(subscription.id).catch((error) => {
-				console.error("[cancel-flow] Could not void open invoices", {
-					userId: owned.user.id,
-					subscriptionId: subscription.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			});
+			const invoiceVoided = await voidOpenInvoices(subscription.id).then(
+				() => true,
+				(error) => {
+					console.error("[cancel-flow] Could not void open invoices", {
+						userId: owned.user.id,
+						subscriptionId: subscription.id,
+						error: error instanceof Error ? error.message : String(error),
+					});
+					return false;
+				},
+			);
 			revalidatePath("/dashboard", "layout");
-			return { ok: true, endedNow: true };
+			return { ok: true, endedNow: true, invoiceVoided };
 		}
 
 		if (subscription.cancel_at_period_end) return { ok: true, endedNow: false };

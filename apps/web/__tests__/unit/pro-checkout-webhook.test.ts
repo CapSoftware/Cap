@@ -110,6 +110,7 @@ const mockStripe = {
 	webhooks: { constructEvent: vi.fn() },
 	customers: { retrieve: vi.fn(), update: vi.fn() },
 	subscriptions: { retrieve: vi.fn(), list: vi.fn() },
+	invoices: { list: vi.fn(), voidInvoice: vi.fn(), retrieve: vi.fn() },
 };
 
 vi.mock("@cap/utils", async (importOriginal) => {
@@ -643,6 +644,122 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 				});
 			},
 		);
+	});
+
+	describe("a subscription the cancel flow ended", () => {
+		const ended = (
+			metadata: Record<string, string>,
+			reason = "cancellation_requested",
+		) => ({
+			...fakeSubscription("sub_own", "cus_own", 1, "canceled"),
+			metadata,
+			cancellation_details: { reason },
+		});
+
+		beforeEach(() => {
+			state.users = [
+				{
+					id: "user-own",
+					email: "owner@example.com",
+					stripeSubscriptionId: "sub_own",
+					stripeSubscriptionStatus: "past_due",
+					stripeCustomerId: "cus_own",
+					inviteQuota: 1,
+				},
+			];
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.invoices.list.mockResolvedValue({
+				data: [{ id: "in_renewal" }],
+			});
+			mockStripe.invoices.retrieve.mockResolvedValue({
+				id: "in_renewal",
+				status: "open",
+			});
+		});
+
+		it("voids its open renewal and ends Pro", async () => {
+			const canceled = ended({ cap_void_open_invoices: "true" });
+			stripeSubscriptions([canceled]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", canceled),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(mockStripe.invoices.list).toHaveBeenCalledWith({
+				subscription: "sub_own",
+				status: "open",
+				limit: 100,
+			});
+			expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledWith(
+				"in_renewal",
+			);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+		});
+
+		it("asks Stripe to redeliver when the void fails", async () => {
+			const canceled = ended({ cap_void_open_invoices: "true" });
+			stripeSubscriptions([canceled]);
+			mockStripe.invoices.voidInvoice.mockRejectedValueOnce(new Error("down"));
+			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", canceled),
+			);
+
+			expect((await POST(request())).status).not.toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "past_due",
+			});
+
+			expect((await POST(request())).status).toBe(200);
+			expect(mockStripe.invoices.voidInvoice).toHaveBeenCalledTimes(2);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+			errorSpy.mockRestore();
+		});
+
+		it("accepts a renewal the cancel flow already voided", async () => {
+			const canceled = ended({ cap_void_open_invoices: "true" });
+			stripeSubscriptions([canceled]);
+			mockStripe.invoices.voidInvoice.mockRejectedValueOnce(
+				new Error("not open"),
+			);
+			mockStripe.invoices.retrieve.mockResolvedValueOnce({
+				id: "in_renewal",
+				status: "void",
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", canceled),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+		});
+
+		it.each([
+			["has no flag", ended({})],
+			[
+				"was ended by failed payments",
+				ended({ cap_void_open_invoices: "true" }, "payment_failed"),
+			],
+		])("leaves invoices alone when the subscription %s", async (_, sub) => {
+			stripeSubscriptions([sub]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.deleted", sub),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(mockStripe.invoices.list).not.toHaveBeenCalled();
+			expect(mockStripe.invoices.voidInvoice).not.toHaveBeenCalled();
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionStatus: "canceled",
+			});
+		});
 	});
 
 	it("records onboarding completion for a signed-in onboarding checkout", async () => {

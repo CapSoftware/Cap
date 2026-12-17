@@ -285,7 +285,9 @@ export function CancelPlanDialog({
 		finish(
 			"Your plan is canceled",
 			result.endedNow
-				? "Cap Pro has ended and you won't be charged for the payment that failed. Your account is now on the free plan."
+				? result.invoiceVoided
+					? "Cap Pro has ended and you won't be charged for the payment that failed. Your account is now on the free plan."
+					: "Cap Pro has ended and your account is now on the free plan."
 				: `You keep Cap Pro until ${formatDate(details.currentPeriodEnd)}. If you change your mind before then, use Manage billing to resume.`,
 		);
 	};
