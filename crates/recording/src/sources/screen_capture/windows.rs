@@ -1385,7 +1385,7 @@ impl output_pipeline::VideoSource for VideoSource {
                     match ctrl_rx.recv() {
                         Ok(VideoControl::Stop(reply)) => {
                             if let Some(helpers) = helpers.take() {
-                                helpers.stop();
+                                helpers.finish();
                             }
                             let at_stop = capture_at_stop.clone();
                             ask_device_state_at_stop(&d3d_device, move |delivering| {

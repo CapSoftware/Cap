@@ -933,7 +933,9 @@ enum Event {
     /// The in-app capture stopped after the frame stamped `after_ns`: start
     /// forwarding helper frames newer than that.
     TakeOver(Option<u64>, std_mpsc::SyncSender<anyhow::Result<()>>),
-    Stop(std_mpsc::SyncSender<()>),
+    /// Stops the helpers. `true` when the take itself stops, so the device
+    /// state at stop is reported; not when the in-app capture takes over.
+    Stop(std_mpsc::SyncSender<()>, bool),
 }
 
 /// How long the helpers get to deliver a frame after the recording started
@@ -1625,8 +1627,8 @@ impl Helpers {
                 Ok(Event::TakeOver(after_ns, reply)) => {
                     let _ = reply.send(self.take_over(after_ns));
                 }
-                Ok(Event::Stop(reply)) => {
-                    if self.started {
+                Ok(Event::Stop(reply, take_stops)) => {
+                    if self.started && take_stops {
                         let at_stop = capture_at_stop.clone();
                         ask_device_state_at_stop(&device, move |delivering| {
                             at_stop.report(delivering)
@@ -1693,9 +1695,19 @@ impl HelperHandle {
             .map_err(|_| anyhow!("capture helpers did not answer"))?
     }
 
+    /// Stops the helpers while the take goes on in the app.
     pub(crate) fn stop(&self) {
+        self.stop_with(false);
+    }
+
+    /// Stops the helpers as the take stops.
+    pub(crate) fn finish(&self) {
+        self.stop_with(true);
+    }
+
+    fn stop_with(&self, take_stops: bool) {
         let (tx, rx) = std_mpsc::sync_channel(1);
-        if self.events.send(Event::Stop(tx)).is_ok() {
+        if self.events.send(Event::Stop(tx, take_stops)).is_ok() {
             let _ = rx.recv_timeout(STOP_GRACE * 4);
         }
     }
@@ -1704,7 +1716,7 @@ impl HelperHandle {
 impl Drop for HelperHandle {
     fn drop(&mut self) {
         let (tx, _rx) = std_mpsc::sync_channel(1);
-        let _ = self.events.send(Event::Stop(tx));
+        let _ = self.events.send(Event::Stop(tx, true));
     }
 }
 
