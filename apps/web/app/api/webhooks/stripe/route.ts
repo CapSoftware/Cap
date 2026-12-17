@@ -154,6 +154,9 @@ async function grantDeveloperCredits(
 	return NextResponse.json({ received: true });
 }
 
+// Stripe never moves a subscription out of these statuses.
+const ENDED_SUBSCRIPTION_STATUSES = new Set(["canceled", "incomplete_expired"]);
+
 const ENTITLED_SUBSCRIPTION_STATUSES = new Set([
 	"active",
 	"trialing",
@@ -967,6 +970,25 @@ export const POST = async (req: Request) => {
 					await cancelEntitledBaaSubscriptions(subscriptions.data, customer.id);
 				}
 
+				// Stripe can deliver an older update after the deleted event, so a
+				// live status is only written while Stripe still has the plan live.
+				let currentSubscription = subscriptions.data.find(
+					(sub) => sub.id === subscription.id,
+				);
+				if (!ENDED_SUBSCRIPTION_STATUSES.has(subscription.status)) {
+					currentSubscription ??= await stripe().subscriptions.retrieve(
+						subscription.id,
+					);
+					if (ENDED_SUBSCRIPTION_STATUSES.has(currentSubscription.status)) {
+						console.log("Ignoring stale subscription update", {
+							subscriptionId: subscription.id,
+							eventStatus: subscription.status,
+							currentStatus: currentSubscription.status,
+						});
+						return NextResponse.json({ received: true });
+					}
+				}
+
 				if (!dbUser) {
 					console.log(
 						"No user found after all retries. Returning 202 to allow retry.",
@@ -1012,7 +1034,7 @@ export const POST = async (req: Request) => {
 					Boolean(subscription.pause_collection) ||
 					dbUser.stripeSubscriptionStatus === "paused";
 				const entitlementSource = pauseInvolved
-					? (subscriptions.data.find((sub) => sub.id === subscription.id) ??
+					? (currentSubscription ??
 						(await stripe().subscriptions.retrieve(subscription.id)))
 					: subscription;
 
