@@ -57,15 +57,15 @@ const SLOTS: usize = RING_MAX + 6;
 /// its slot at once, so the helper never runs out of slots.
 const MAX_HELD: usize = SLOTS - RING_MAX - 1;
 /// Frames the recording may hold copied out of the rings while the encoder is
-/// behind. In all a protected recording holds no more frames than one without
-/// protection (the pipeline's video source channel): the copies also wait in
-/// the separate writer's own queue, and both helpers' rings hold frames, so
-/// those come off. Past it a frame is dropped.
+/// behind. In all a protected recording holds as many frames as one without
+/// protection: the pipeline's video source channel plus the writer's own
+/// queue, which the in-app writer has too. Both helpers' rings hold frames,
+/// so those come off. Past it a frame is dropped.
 fn copy_budget_frames(ring_depth: usize) -> usize {
-    crate::output_pipeline::get_video_source_channel_capacity()
-        .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
-        .saturating_sub(2 * slots_in_use(ring_depth))
-        .max(2 * standby::RING_MIN)
+    (crate::output_pipeline::get_video_source_channel_capacity()
+        + crate::output_pipeline::get_muxer_buffer_size())
+    .saturating_sub(2 * slots_in_use(ring_depth))
+    .max(2 * standby::RING_MIN)
 }
 
 /// Ring slots one helper can have in use at once: the standby's kept frames
@@ -3297,13 +3297,14 @@ mod tests {
             per_copy * copy_budget_frames(depth)
         );
         for depth in standby::RING_MIN..=RING_MAX {
-            assert!(
-                copy_budget_frames(depth) + muxer + 2 * slots_in_use(depth)
-                    <= capacity.max(copy_budget_frames(depth))
+            assert_eq!(
+                copy_budget_frames(depth) + 2 * slots_in_use(depth),
+                capacity + muxer,
+                "as many frames as the in-app source channel and writer queue"
             );
         }
         assert!(
-            copy_budget_frames(depth) > capacity.saturating_sub(muxer + 2 * SLOTS),
+            copy_budget_frames(depth) > (capacity + muxer).saturating_sub(2 * SLOTS),
             "only the slots a take can use come off"
         );
         drop(copies);
