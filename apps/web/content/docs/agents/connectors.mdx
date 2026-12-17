@@ -38,10 +38,10 @@ Add that URL as a custom remote MCP connector in ChatGPT, Claude, Grok, Cursor, 
 | `caps_settings_update` | Turns viewer features such as comments, reactions, or the transcript on or off for one recording |
 | `organizations_list`, `spaces_list`, `folders_list` | Lists your organizations, spaces, and folders |
 | `caps_move` | Moves a recording you own into a folder or space |
-| `caps_process` | Starts transcript or AI processing after you confirm |
+| `caps_process` | Starts transcript or AI processing |
 | `analytics_get` | Reads view analytics for an organization, a space, or one recording |
 
-The connector cannot delete recordings, manage members, change billing, or read developer keys. Hosts that support MCP Apps can display a Cap recording card for `caps_context`. `search` and `fetch` follow the format ChatGPT uses for deep research and company knowledge.
+Each change waits for you to approve it in the chat first. The connector cannot delete recordings, manage members, change billing, or read developer keys. Hosts that support MCP Apps can display a Cap recording card for `caps_context`. `search` and `fetch` follow the format ChatGPT uses for deep research and company knowledge.
 
 For uploads, deletes, organization administration, local files, and the full tool set, continue using the [Cap CLI and local MCP setup](/docs/agents/setup). Its authentication and `cap mcp serve` behavior are separate from the hosted connector.
 
