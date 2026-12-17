@@ -539,6 +539,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_under_a_tracked_folder_are_counted() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = wave_parts(directory.path());
+        let total: u64 = paths
+            .iter()
+            .map(|path| path.metadata().unwrap().len())
+            .sum();
+        let counter = Arc::new(AtomicU64::new(0));
+        let _tracking = crate::read_progress::track(directory.path(), counter.clone());
+        let mut input = SegmentedInput::open(paths.iter().map(PathBuf::as_path)).unwrap();
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match input.read_packet(&mut packet) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => panic!("Unexpected packet read failure: {error}"),
+            }
+        }
+        assert!(counter.load(Ordering::Relaxed) >= total);
+    }
+
+    #[test]
     fn owned_input_can_move_seek_and_read_until_eof() {
         let directory = tempfile::tempdir().unwrap();
         let paths = wave_parts(directory.path());

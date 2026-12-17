@@ -5321,10 +5321,9 @@ fn sync_recovery_input(path: &Path) -> Result<(), RecoveryError> {
         file.sync_all()?;
         // The staged folder holds the copy and the joined output, about twice
         // the recording, so its sync pass counts half of each file.
-        cap_enc_ffmpeg::read_progress::add(
-            cap_enc_ffmpeg::read_progress::counter_for(path).as_ref(),
-            file.metadata()?.len() / 2,
-        );
+        if let Some(counter) = cap_enc_ffmpeg::read_progress::counter_for(path) {
+            cap_enc_ffmpeg::read_progress::add(Some(&counter), file.metadata()?.len() / 2);
+        }
     }
     Ok(())
 }
@@ -8957,8 +8956,9 @@ mod clean_studio_snapshot_tests {
         let after_copy = after_copy.get().unwrap();
         assert!((0.25..=2.0 / 6.0).contains(&after_copy), "{after_copy}");
         let before_recheck = before_recheck.get().unwrap();
+        // Past the start of the sync pass, so the sync counted bytes.
         assert!(
-            (4.0 / 6.0..=5.0 / 6.0).contains(&before_recheck),
+            before_recheck > 4.0 / 6.0 && before_recheck <= 5.0 / 6.0,
             "{before_recheck}"
         );
         assert_eq!(studio_finalization_progress(project), None);
