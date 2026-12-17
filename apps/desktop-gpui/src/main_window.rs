@@ -1641,6 +1641,10 @@ pub struct MainWindow {
     device_formats: Option<Result<Vec<DeviceFormat>, String>>,
     device_format_value: Option<DeviceFormat>,
     device_format_generation: u64,
+    /// Cameras whose formats were asked for in the background. Windows lists
+    /// cameras without opening them, so their formats load when the camera
+    /// menu opens.
+    camera_format_loads: std::collections::HashSet<String>,
     device_format_pending: Option<PendingDeviceFormat>,
     device_format_notice: Option<String>,
     system_audio: bool,
@@ -2078,6 +2082,7 @@ impl MainWindow {
             device_formats: None,
             device_format_value: None,
             device_format_generation: 0,
+            camera_format_loads: Default::default(),
             device_format_pending: None,
             device_format_notice: None,
             system_audio: crate::store::recording_system_audio(),
@@ -2593,6 +2598,9 @@ impl MainWindow {
                             && this.target_prewarm_allowed(window, cx)
                             && snapshot.install(&mut this.devices)
                         {
+                            if menu == DeviceMenu::Camera {
+                                this.load_listed_camera_formats(cx);
+                            }
                             cx.notify();
                         }
                         true
@@ -6821,6 +6829,9 @@ impl MainWindow {
         if let Panel::Device(menu) = panel {
             self.start_input_poll(menu, window, cx);
         }
+        if panel == Panel::Device(DeviceMenu::Camera) {
+            self.load_listed_camera_formats(cx);
+        }
         if panel == Panel::ModeInfo {
             self.mode_info_opened_at = std::time::Instant::now();
             self.mode_info_preview = None;
@@ -8166,6 +8177,56 @@ impl MainWindow {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Fills in the formats of listed cameras off the main thread, so each row
+    /// can show what it offers. Discovery on Windows leaves them empty because
+    /// opening an unused camera can block (#5369). The selected camera is left
+    /// alone while its preview may hold the device. A camera that answered, or
+    /// never answers, is not asked again while it stays connected.
+    fn load_listed_camera_formats(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) {
+            return;
+        }
+        let cameras = &self.devices.cameras;
+        // Runs on menu open and on each camera list change while it is open, so
+        // a camera unplugged since its read is asked again when it returns.
+        self.camera_format_loads
+            .retain(|id| cameras.iter().any(|camera| &camera.device_id == id));
+        let selected = self.camera.as_ref().map(|camera| camera.device_id.clone());
+        let pending: Vec<CameraOption> = self
+            .devices
+            .cameras
+            .iter()
+            .filter(|camera| {
+                camera.formats.is_empty()
+                    && selected.as_ref() != Some(&camera.device_id)
+                    && !self.camera_format_loads.contains(&camera.device_id)
+            })
+            .cloned()
+            .collect();
+        for camera in pending {
+            self.camera_format_loads.insert(camera.device_id.clone());
+            cx.spawn(async move |this, cx| {
+                let device_id = camera.device_id.clone();
+                let formats = cx
+                    .background_executor()
+                    .spawn(async move { devices::camera_formats(&device_id) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let filled = formats
+                        .is_ok_and(|formats| this.devices.update_camera_formats(&camera, formats));
+                    if filled {
+                        cx.notify();
+                    } else {
+                        // Gone or unreadable for now: the next menu open asks again.
+                        this.camera_format_loads.remove(&camera.device_id);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn device_format_target_selected(&self, target: &DeviceFormatTarget) -> bool {
