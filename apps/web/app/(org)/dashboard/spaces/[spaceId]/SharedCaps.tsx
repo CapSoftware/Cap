@@ -100,6 +100,9 @@ type SharedVideoData = {
 	}[];
 	hasActiveUpload: boolean | undefined;
 	settings?: Partial<Record<ViewerSettingKey, boolean>> | null;
+	linkExpiresAt?: Date | null;
+	linkExpiryAction?: Video.LinkExpiryAction | null;
+	linkExpiredAt?: Date | null;
 }[];
 
 type SpaceData = {

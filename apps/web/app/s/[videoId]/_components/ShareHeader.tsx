@@ -15,8 +15,10 @@ import { Video } from "@cap/web-domain";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
+	Archive,
 	ChartColumn,
 	Check,
+	Clock,
 	Copy,
 	Download,
 	Ellipsis,
@@ -55,6 +57,14 @@ import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
 import { getClientErrorMessage } from "@/lib/client-error-message";
+import {
+	formatExpiryBadge,
+	formatExpiryCountdown,
+	formatExpiryTooltip,
+	isExpiryUrgent,
+	type LinkExpiryAction,
+	normalizeExpiryDate,
+} from "@/lib/link-expiry";
 import { formatClock } from "@/lib/player-time";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import {
@@ -279,6 +289,16 @@ export const ShareHeader = ({
 	const [passwordProtected, setPasswordProtected] = useState(
 		Boolean(data.hasPassword),
 	);
+	const [linkExpiresAt, setLinkExpiresAt] = useState<Date | null>(() =>
+		normalizeExpiryDate(data.linkExpiresAt),
+	);
+	const [linkExpiryAction, setLinkExpiryAction] =
+		useState<LinkExpiryAction | null>(data.linkExpiryAction ?? null);
+	const [focusSharingExpiry, setFocusSharingExpiry] = useState(false);
+	const openSharingDialog = (focusExpiry = false) => {
+		setFocusSharingExpiry(focusExpiry);
+		setIsSharingDialogOpen(true);
+	};
 	const [linkCopied, setLinkCopied] = useState(false);
 	// A copy that also raises a toast is announced by the toast region, so the
 	// button's own status line stays quiet to avoid saying it twice.
@@ -334,6 +354,11 @@ export const ShareHeader = ({
 	useEffect(() => {
 		setPasswordProtected(Boolean(data.hasPassword));
 	}, [data.hasPassword]);
+
+	useEffect(() => {
+		setLinkExpiresAt(normalizeExpiryDate(data.linkExpiresAt));
+		setLinkExpiryAction(data.linkExpiryAction ?? null);
+	}, [data.linkExpiresAt, data.linkExpiryAction]);
 
 	useEffect(() => {
 		if (isEditing) return;
@@ -540,6 +565,31 @@ export const ShareHeader = ({
 		refresh();
 	};
 
+	const handleLinkExpiryUpdated = (next: {
+		linkExpiresAt: Date | null;
+		linkExpiryAction: LinkExpiryAction | null;
+	}) => {
+		setLinkExpiresAt(next.linkExpiresAt);
+		setLinkExpiryAction(next.linkExpiryAction);
+		refresh();
+	};
+
+	const expiryBadge = formatExpiryBadge(linkExpiresAt, linkExpiryAction);
+	const expiryTooltip = formatExpiryTooltip(linkExpiresAt, linkExpiryAction);
+	const expiryCountdown =
+		linkExpiresAt && linkExpiryAction
+			? formatExpiryCountdown(linkExpiresAt)
+			: null;
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt);
+	const ExpiryIcon =
+		linkExpiryAction === "delete"
+			? Trash2
+			: linkExpiryAction === "archive"
+				? Archive
+				: linkExpiryAction === "private"
+					? Lock
+					: Clock;
+
 	/**
 	 * Who can actually watch this, in words. "Shared" on its own told the owner
 	 * nothing: not whether the link is public, not who it reaches. The label
@@ -576,7 +626,7 @@ export const ShareHeader = ({
 					className="px-2.5 min-w-0 max-w-full max-sm:h-10"
 					aria-label={`Sharing: ${audience.label}`}
 					aria-haspopup="dialog"
-					onClick={() => setIsSharingDialogOpen(true)}
+					onClick={() => openSharingDialog(false)}
 				>
 					<Icon icon={AudienceIcon} size={16} className="shrink-0 text-fg-3" />
 					<span className="truncate">{audience.label}</span>
@@ -991,6 +1041,23 @@ export const ShareHeader = ({
 							<span className="sr-only">Password protected</span>
 						</span>
 					)}
+					{isOwner && expiryBadge && expiryTooltip && (
+						<Tooltip content={expiryTooltip} position="bottom">
+							<span
+								className={clsx(
+									"inline-flex gap-1 items-center px-2 h-6 rounded-full font-medium tabular-nums text-caption md:hidden",
+									linkExpiryAction === "delete"
+										? "bg-app-danger-soft text-app-danger-text ring-1 ring-inset ring-app-danger-line"
+										: expiryUrgent
+											? "bg-amber-3 text-amber-11 ring-1 ring-inset ring-amber-6"
+											: "bg-app-sunken text-fg-2 ring-1 ring-inset ring-app-line",
+								)}
+							>
+								<Icon icon={ExpiryIcon} size={12} />
+								{expiryBadge}
+							</span>
+						</Tooltip>
+					)}
 				</div>
 			</div>
 		);
@@ -1025,7 +1092,10 @@ export const ShareHeader = ({
 			{sharingDialogMounted && (
 				<SharingDialog
 					isOpen={isSharingDialogOpen}
-					onClose={() => setIsSharingDialogOpen(false)}
+					onClose={() => {
+						setIsSharingDialogOpen(false);
+						setFocusSharingExpiry(false);
+					}}
 					capId={data.id}
 					capName={data.name}
 					sharedSpaces={effectiveSharedSpaces || []}
@@ -1038,6 +1108,11 @@ export const ShareHeader = ({
 					hasPassword={passwordProtected}
 					inheritedPasswordSources={data.inheritedPasswordSources}
 					onPasswordUpdated={handlePasswordUpdated}
+					linkExpiresAt={linkExpiresAt}
+					linkExpiryAction={linkExpiryAction}
+					linkExpiredAt={data.linkExpiredAt}
+					onLinkExpiryUpdated={handleLinkExpiryUpdated}
+					focusExpiry={focusSharingExpiry}
 					user={user}
 					onUpgradeRequest={setUpgradeModalOpen}
 					shareUrl={getVideoLink()}
@@ -1055,7 +1130,13 @@ export const ShareHeader = ({
 					canManageAccess={Boolean(isOwner)}
 					onManageAccess={() => {
 						setIsShareLinkDialogOpen(false);
-						setIsSharingDialogOpen(true);
+						openSharingDialog(false);
+					}}
+					linkExpiresAt={linkExpiresAt}
+					linkExpiryAction={linkExpiryAction}
+					onManageExpiry={() => {
+						setIsShareLinkDialogOpen(false);
+						openSharingDialog(true);
 					}}
 					ownerIsPro={data.owner.isPro}
 					isScreenshot={data.isScreenshot === true}
@@ -1170,8 +1251,29 @@ export const ShareHeader = ({
 				{user !== null ? (
 					<div className="contents sm:flex sm:flex-row sm:items-center sm:gap-2 lg:shrink-0">
 						{isOwner && (
-							<div className="flex min-w-0 max-sm:ml-auto max-sm:max-w-[55%] sm:max-w-[14rem] xl:max-w-xs">
+							<div className="flex gap-1.5 items-center min-w-0 max-sm:ml-auto max-sm:max-w-[55%] sm:max-w-[20rem] xl:max-w-md">
 								{renderSharedStatus()}
+								{expiryBadge && expiryTooltip && (
+									<Tooltip content={expiryTooltip} position="bottom">
+										<button
+											type="button"
+											aria-haspopup="dialog"
+											aria-label={`Auto-expire: ${expiryBadge}`}
+											onClick={() => openSharingDialog(true)}
+											className={clsx(
+												"hidden md:inline-flex gap-1.5 items-center px-2.5 h-7 rounded-full shrink-0 font-medium tabular-nums text-caption transition-colors duration-150 ease-snap focus-ring",
+												linkExpiryAction === "delete"
+													? "bg-app-danger-soft text-app-danger-text ring-1 ring-inset ring-app-danger-line hover:bg-app-danger-soft/80"
+													: expiryUrgent
+														? "bg-amber-3 text-amber-11 ring-1 ring-inset ring-amber-6 hover:bg-amber-4"
+														: "bg-app-sunken text-fg-2 ring-1 ring-inset ring-app-line hover:bg-app-hover hover:text-fg-1",
+											)}
+										>
+											<Icon icon={ExpiryIcon} size={12} />
+											<span>{expiryBadge}</span>
+										</button>
+									</Tooltip>
+								)}
 							</div>
 						)}
 						<div className="flex flex-1 gap-2 items-center max-sm:basis-full lg:flex-none">
@@ -1223,11 +1325,30 @@ export const ShareHeader = ({
 											</DropdownMenuItem>
 											<DropdownMenuSeparator />
 											<DropdownMenuItem
-												onClick={() => setIsSharingDialogOpen(true)}
+												onClick={() => openSharingDialog(false)}
 												className="flex items-center gap-2 rounded-lg"
 											>
 												<Icon icon={Users} size={14} />
 												<span>Access</span>
+											</DropdownMenuItem>
+											<DropdownMenuItem
+												onClick={() => openSharingDialog(true)}
+												className="flex items-center gap-2 rounded-lg"
+											>
+												<Icon icon={Clock} size={14} />
+												<span>Auto-expire link</span>
+												{expiryCountdown && (
+													<span
+														className={clsx(
+															"ml-auto pl-3 tabular-nums text-caption",
+															linkExpiryAction === "delete"
+																? "text-app-danger-text"
+																: "text-fg-3",
+														)}
+													>
+														{expiryCountdown}
+													</span>
+												)}
 											</DropdownMenuItem>
 											{canMoveToFolder && (
 												<DropdownMenuItem

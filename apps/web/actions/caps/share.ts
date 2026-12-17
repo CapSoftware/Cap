@@ -181,11 +181,17 @@ export async function shareCap({
 			nextLinkAccess === undefined
 				? {}
 				: { settings: linkAccessSettingsPatch(nextLinkAccess) };
+		const expiryPatch =
+			isPublic === true
+				? { linkExpiredAt: null }
+				: isPublic === false && cap.linkExpiryAction === "private"
+					? { linkExpiresAt: null, linkExpiryAction: null }
+					: {};
 
 		if (typeof isPublic === "boolean") {
 			await db()
 				.update(videos)
-				.set({ public: isPublic, ...linkAccessPatch })
+				.set({ public: isPublic, ...linkAccessPatch, ...expiryPatch })
 				.where(eq(videos.id, capId));
 		} else if (nextLinkAccess !== undefined) {
 			await db()
@@ -196,6 +202,7 @@ export async function shareCap({
 
 		revalidatePath("/dashboard/caps");
 		revalidatePath(`/dashboard/caps/${capId}`);
+		revalidatePath(`/s/${capId}`);
 		return { success: true };
 	} catch (error) {
 		console.error("Error sharing cap:", error);

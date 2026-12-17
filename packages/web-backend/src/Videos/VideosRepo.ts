@@ -9,7 +9,12 @@ import { Database } from "../Database.ts";
 
 export type CreateVideoInput = Omit<
 	Schema.Type<typeof Video.Video>,
-	"id" | "createdAt" | "updatedAt"
+	| "id"
+	| "createdAt"
+	| "updatedAt"
+	| "linkExpiresAt"
+	| "linkExpiryAction"
+	| "linkExpiredAt"
 > &
 	Pick<typeof Db.videos.$inferInsert, "isScreenshot" | "settings"> & {
 		password?: string;
@@ -31,6 +36,9 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 					...v,
 					bucketId: v.bucket,
 					storageIntegrationId: v.storageIntegrationId,
+					linkExpiresAt: v.linkExpiresAt ? v.linkExpiresAt.toISOString() : null,
+					linkExpiryAction: v.linkExpiryAction ?? null,
+					linkExpiredAt: v.linkExpiredAt ? v.linkExpiredAt.toISOString() : null,
 					createdAt: v.createdAt.toISOString(),
 					updatedAt: v.updatedAt.toISOString(),
 					metadata: v.metadata as any,
@@ -128,6 +136,51 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 				}),
 			);
 
+		const prepareDeleteExpired = (
+			id: Video.VideoId,
+			ownerId: User.UserId,
+			now: Date,
+		) =>
+			db.use((database) =>
+				database.transaction(async (tx) => {
+					const [video] = await tx
+						.select({
+							ownerId: Db.videos.ownerId,
+							linkExpiresAt: Db.videos.linkExpiresAt,
+							linkExpiryAction: Db.videos.linkExpiryAction,
+						})
+						.from(Db.videos)
+						.where(Dz.eq(Db.videos.id, id))
+						.for("update");
+					if (
+						!video ||
+						video.ownerId !== ownerId ||
+						video.linkExpiryAction !== "delete" ||
+						!video.linkExpiresAt ||
+						video.linkExpiresAt.getTime() > now.getTime()
+					) {
+						return false;
+					}
+					const retired = {
+						generation: randomUUID(),
+						state: "source-blocked" as const,
+						attemptId: null,
+						leaseExpiresAt: null,
+						nextRetryAt: now,
+						workflowRunId: null,
+						remoteJobId: null,
+						errorCode: "video-deleting",
+						errorMessage: "Recording deletion is in progress.",
+						updatedAt: now,
+					};
+					await tx
+						.insert(Db.videoProcessingJobs)
+						.values({ videoId: id, ownerId, createdAt: now, ...retired })
+						.onDuplicateKeyUpdate({ set: retired });
+					return true;
+				}),
+			);
+
 		const delete_ = (id: Video.VideoId, ownerId?: User.UserId) =>
 			db.use(async (db) => {
 				await db.transaction(async (db) => {
@@ -177,11 +230,17 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 							createdAt: _createdAt,
 							updatedAt: _updatedAt,
 							id: _id,
+							linkExpiresAt: _linkExpiresAt,
+							linkExpiryAction: _linkExpiryAction,
+							linkExpiredAt: _linkExpiredAt,
 							...insertData
 						} = data as CreateVideoInput & {
 							createdAt?: unknown;
 							updatedAt?: unknown;
 							id?: unknown;
+							linkExpiresAt?: unknown;
+							linkExpiryAction?: unknown;
+							linkExpiredAt?: unknown;
 						};
 						await db.insert(Db.videos).values([
 							{
@@ -230,6 +289,7 @@ export class VideosRepo extends Effect.Service<VideosRepo>()("VideosRepo", {
 			hasViewerGrant,
 			isLinkOpenToAnyone,
 			prepareDelete,
+			prepareDeleteExpired,
 			delete: delete_,
 			create,
 		};

@@ -1,6 +1,6 @@
 import type { videos } from "@cap/database/schema";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
-import type { ImageUpload, Organisation, User } from "@cap/web-domain";
+import type { ImageUpload, Organisation, User, Video } from "@cap/web-domain";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import type {
 	CallToActionSource,
@@ -9,9 +9,16 @@ import type {
 
 export type VideoData = Omit<
 	typeof videos.$inferSelect,
-	"ownerId" | "archivedAt"
+	| "ownerId"
+	| "archivedAt"
+	| "linkExpiresAt"
+	| "linkExpiryAction"
+	| "linkExpiredAt"
 > & {
 	owner: VideoOwner;
+	linkExpiresAt?: Date | null;
+	linkExpiryAction?: Video.LinkExpiryAction | null;
+	linkExpiredAt?: Date | null;
 	organizationId?: Organisation.OrganisationId;
 	sharedOrganizations?: { id: string; name: string }[];
 	hasPassword?: boolean;

@@ -84,6 +84,9 @@ export type VideoData = {
 	hasActiveUpload: boolean;
 	settings?: Partial<Record<ViewerSettingKey, boolean>> | null;
 	archivedAt?: Date | null;
+	linkExpiresAt?: Date | null;
+	linkExpiryAction?: Video.LinkExpiryAction | null;
+	linkExpiredAt?: Date | null;
 }[];
 
 const capCount = (n: number) => `${n} Cap${n === 1 ? "" : "s"}`;

@@ -57,7 +57,14 @@ type CommentWithAuthor = typeof commentsSchema.$inferSelect & {
 export const EmbedVideo = forwardRef<
 	HTMLVideoElement,
 	{
-		data: Omit<typeof videos.$inferSelect, "password" | "archivedAt"> & {
+		data: Omit<
+			typeof videos.$inferSelect,
+			| "password"
+			| "archivedAt"
+			| "linkExpiresAt"
+			| "linkExpiryAction"
+			| "linkExpiredAt"
+		> & {
 			hasActiveUpload: boolean | undefined;
 		};
 		branding: SharePageBranding | null;

@@ -108,6 +108,7 @@ import { optionFromTOrFirst } from "@/utils/effect";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	AccessRestrictedState,
+	LinkExpiredState,
 	PrivateVideoState,
 	SignInRequiredState,
 } from "./_components/AccessStates";
@@ -250,6 +251,9 @@ function PolicyDeniedView({
 	reason?: string;
 	videoId: Video.VideoId;
 }) {
+	if (reason === Video.LINK_EXPIRED_POLICY_REASON) {
+		return <LinkExpiredState videoId={videoId} />;
+	}
 	if (reason === "email_restriction_login_required") {
 		return <SignInRequiredState videoId={videoId} />;
 	}
@@ -381,15 +385,26 @@ export async function generateMetadata(
 			}),
 		),
 		Effect.catchTags({
-			PolicyDenied: () =>
-				Effect.succeed({
-					title: "Cap: This video is restricted",
-					description: "This video has restricted access.",
-					openGraph: {
-						images: [{ url: ogImageUrl, width: 1200, height: 630 }],
-					},
-					robots: "noindex, nofollow",
-				}),
+			PolicyDenied: (error) =>
+				Effect.succeed(
+					error.reason === Video.LINK_EXPIRED_POLICY_REASON
+						? {
+								title: "Cap: This link has expired",
+								description: "This shareable link has expired.",
+								openGraph: {
+									images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+								},
+								robots: "noindex, nofollow",
+							}
+						: {
+								title: "Cap: This video is restricted",
+								description: "This video has restricted access.",
+								openGraph: {
+									images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+								},
+								robots: "noindex, nofollow",
+							},
+				),
 			VerifyVideoPasswordError: () =>
 				Effect.succeed({
 					title: "Cap: Password protected",
@@ -452,6 +467,9 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 					storageIntegrationId: videos.storageIntegrationId,
 					metadata: videos.metadata,
 					public: videos.public,
+					linkExpiresAt: videos.linkExpiresAt,
+					linkExpiryAction: videos.linkExpiryAction,
+					linkExpiredAt: videos.linkExpiredAt,
 					videoStartTime: videos.videoStartTime,
 					audioStartTime: videos.audioStartTime,
 					awsRegion: videos.awsRegion,

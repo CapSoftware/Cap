@@ -30,6 +30,9 @@ export async function getVideoAnalytics(
 					orgId: videos.orgId,
 					public: videos.public,
 					password: videos.password,
+					linkExpiresAt: videos.linkExpiresAt,
+					linkExpiryAction: videos.linkExpiryAction,
+					linkExpiredAt: videos.linkExpiredAt,
 				})
 				.from(videos)
 				.where(eq(videos.id, id))

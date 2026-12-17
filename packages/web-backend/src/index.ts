@@ -48,6 +48,7 @@ export { VideoDownloadGate } from "./Videos/VideoDownloadGate.ts";
 export {
 	buildCanView,
 	buildCanViewLoaded,
+	LINK_EXPIRED_POLICY_REASON,
 	VideosPolicy,
 	type VideosPolicyDeps,
 	type ViewableVideo,

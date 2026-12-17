@@ -78,6 +78,13 @@ export async function resolveVideoDownloadAccess({
 	video: VideoRow;
 	variant: VideoDownloadVariant;
 }): Promise<VideoDownloadAccess> {
+	const isPendingDeleteForNonOwner =
+		video.linkExpiresAt !== null &&
+		video.linkExpiryAction === "delete" &&
+		video.linkExpiresAt.getTime() <= Date.now() &&
+		!Option.exists(viewer, (user) => user.id === video.ownerId);
+	if (isPendingDeleteForNonOwner) return "denied";
+
 	if (
 		Option.isSome(viewer) &&
 		(await canUserDownloadVideo({

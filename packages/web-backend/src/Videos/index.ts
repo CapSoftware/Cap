@@ -153,6 +153,37 @@ const nextObjectPage = (
 	return Effect.succeed(next);
 };
 
+const purgeStoragePrefix = Effect.fn("Videos.purgeStoragePrefix")(function* (
+	bucket: StorageBucket,
+	prefix: string,
+) {
+	let continuationToken: string | undefined;
+	const seenTokens = new Set<string>();
+	do {
+		const listedObjects = yield* bucket.listObjects({
+			prefix,
+			continuationToken,
+		});
+		continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
+		if (listedObjects.Contents?.length) {
+			if (
+				listedObjects.Contents.some(
+					(content) => !content.Key?.startsWith(prefix),
+				)
+			) {
+				return yield* Effect.fail(
+					new StorageDomain.StorageError({
+						cause: new Error("Storage returned an unexpected recording key"),
+					}),
+				);
+			}
+			yield* bucket.deleteObjects(
+				listedObjects.Contents.map((content) => ({ Key: content.Key })),
+			);
+		}
+	} while (continuationToken);
+});
+
 export class Videos extends Effect.Service<Videos>()("Videos", {
 	effect: Effect.gen(function* () {
 		const db = yield* Database;
@@ -336,6 +367,9 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							ownerId: Db.videos.ownerId,
 							public: Db.videos.public,
 							password: Db.videos.password,
+							linkExpiresAt: Db.videos.linkExpiresAt,
+							linkExpiryAction: Db.videos.linkExpiryAction,
+							linkExpiredAt: Db.videos.linkExpiredAt,
 						})
 						.from(Db.videos)
 						.where(Dz.inArray(Db.videos.id, [...new Set(videoIds)])),
@@ -420,38 +454,31 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				const [bucket] = yield* storage.getAccessForVideo(video);
 
 				yield* repo.prepareDelete(video.id, video.ownerId);
-
-				const prefix = `${video.ownerId}/${video.id}/`;
-
-				let continuationToken: string | undefined;
-				const seenTokens = new Set<string>();
-				do {
-					const listedObjects = yield* bucket.listObjects({
-						prefix,
-						continuationToken,
-					});
-					continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
-					if (listedObjects.Contents?.length) {
-						if (
-							listedObjects.Contents.some(
-								(content) => !content.Key?.startsWith(prefix),
-							)
-						) {
-							return yield* Effect.fail(
-								new StorageDomain.StorageError({
-									cause: new Error(
-										"Storage returned an unexpected recording key",
-									),
-								}),
-							);
-						}
-						yield* bucket.deleteObjects(
-							listedObjects.Contents.map((content) => ({ Key: content.Key })),
-						);
-					}
-				} while (continuationToken);
+				yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
 				yield* repo.delete(video.id, video.ownerId);
 				yield* Effect.log(`Deleted video ${video.id}`);
+			}),
+
+			deleteExpiredById: Effect.fn("Videos.deleteExpiredById")(function* (
+				videoId: Video.VideoId,
+				now: Date,
+			) {
+				const maybeVideo = yield* repo.getById(videoId);
+				if (Option.isNone(maybeVideo)) return false;
+				const [video] = maybeVideo.value;
+
+				const [bucket] = yield* storage.getAccessForVideo(video);
+				const claimed = yield* repo.prepareDeleteExpired(
+					video.id,
+					video.ownerId,
+					now,
+				);
+				if (!claimed) return false;
+
+				yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
+				yield* repo.delete(video.id, video.ownerId);
+				yield* Effect.log(`Expired and deleted video ${video.id}`);
+				return true;
 			}),
 
 			/*
