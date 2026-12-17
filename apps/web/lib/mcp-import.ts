@@ -5,17 +5,19 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { AGENT_UPLOAD_PLAN_LIMIT_MESSAGE } from "./agent-upload-entitlement";
 import {
 	callAgentApi,
+	isIdempotencyKey,
 	McpAgentApiError,
 	type McpAgentCaller,
 } from "./mcp-agent-api";
+import { accountIsPro, findCompletedUpload } from "./mcp-upload-guard";
 import {
 	isMediaServerConfigured,
 	probeVideoViaMediaServer,
 } from "./media-client";
-import { openPublicHttps } from "./public-https";
+import { isPublicHttpsUrl, openPublicHttps } from "./public-https";
+import { isRateLimited, RATE_LIMIT_IDS } from "./rate-limit";
 
 export const maxImportBytes = 500 * 1024 * 1024;
 const importTimeoutMs = 240_000;
@@ -28,6 +30,54 @@ type UploadTarget = {
 
 const invalid = (message: string) =>
 	new McpAgentApiError(400, "INVALID_REQUEST", message);
+
+const cannotDownload = () =>
+	invalid(
+		"Cap could not download that link. Use a public HTTPS link to an MP4 file.",
+	);
+
+const tooMany = () =>
+	new McpAgentApiError(
+		429,
+		"RATE_LIMITED",
+		"Too many uploads and imports right now. Try again later.",
+	);
+
+const cannotCheckLength = () =>
+	new McpAgentApiError(
+		503,
+		"TRY_AGAIN",
+		"Cap could not check this video's length just now. Try the import again in a minute.",
+	);
+
+export const limitVideoUploads = async (caller: McpAgentCaller) => {
+	if (
+		await isRateLimited(RATE_LIMIT_IDS.MCP_VIDEO_UPLOAD, {
+			key: `mcp-video-upload:${caller.userId}`,
+			headers: caller.headers,
+		})
+	)
+		throw tooMany();
+};
+
+const maxImportsPerUser = 2;
+const maxImportsInFlight = 8;
+const importsInFlight = new Map<string, number>();
+let totalImportsInFlight = 0;
+
+const holdImportSlot = (userId: string) => {
+	const mine = importsInFlight.get(userId) ?? 0;
+	if (mine >= maxImportsPerUser || totalImportsInFlight >= maxImportsInFlight)
+		throw tooMany();
+	importsInFlight.set(userId, mine + 1);
+	totalImportsInFlight += 1;
+	return () => {
+		totalImportsInFlight -= 1;
+		const left = (importsInFlight.get(userId) ?? 1) - 1;
+		if (left > 0) importsInFlight.set(userId, left);
+		else importsInFlight.delete(userId);
+	};
+};
 
 export const probeRetryDelayMs = { value: 1_500 };
 
@@ -113,84 +163,85 @@ export const importVideoFromUrl = async (
 		idempotencyKey?: unknown;
 	},
 ) => {
-	const opened = await openPublicHttps(input.url, {
-		timeoutMs: importTimeoutMs,
-		accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.1",
-	});
-	if (!opened)
-		throw invalid(
-			"Cap could not download that link. Use a public HTTPS link to an MP4 file.",
+	if (!isPublicHttpsUrl(input.url)) throw cannotDownload();
+	if (isIdempotencyKey(input.idempotencyKey)) {
+		const replayed = await findCompletedUpload(
+			caller.userId,
+			input.idempotencyKey,
 		);
-	const { response, close } = opened;
+		if (replayed) return { ...replayed, replayed: true };
+	}
+	await limitVideoUploads(caller);
+	const release = holdImportSlot(caller.userId);
 	try {
-		const length = Number(response.headers["content-length"]);
-		if (!Number.isSafeInteger(length) || length <= 0)
-			throw invalid("The link must report its file size.");
-		if (length > maxImportBytes)
-			throw invalid("Imports can be up to 500 MB. Use caps_upload_start.");
-		if (!isVideoType(response.headers["content-type"]))
-			throw invalid("The link must point to an MP4 video.");
-		const probe = await probeSource(input.url);
-		const created = await callAgentApi<{
-			id: string;
-			shareUrl: string;
-			rawFileKey: string;
-			upload: UploadTarget;
-		}>(caller, ["caps:read", "caps:upload"], "POST", "/uploads", {
-			body: {
-				fileName: fileNameFor(input.url, input.fileName),
-				contentType: "video/mp4",
-				contentLength: length,
-				...(probe
-					? {
-							durationSeconds: probe.duration,
-							...(probe.width > 0 ? { width: probe.width } : {}),
-							...(probe.height > 0 ? { height: probe.height } : {}),
-							...(probe.fps > 0 ? { fps: probe.fps } : {}),
-						}
-					: {}),
-				...(input.title ? { title: input.title } : {}),
-				...(input.organizationId
-					? { organizationId: input.organizationId }
-					: {}),
-				...(input.folderId ? { folderId: input.folderId } : {}),
-			},
-			confirmed: true,
-			idempotencyKey: input.idempotencyKey,
-		}).catch((error: unknown) => {
-			if (
-				!probe &&
-				error instanceof McpAgentApiError &&
-				error.code === "FORBIDDEN" &&
-				error.message === AGENT_UPLOAD_PLAN_LIMIT_MESSAGE
-			)
-				throw new McpAgentApiError(
-					503,
-					"TRY_AGAIN",
-					"Cap could not check this video's length just now. Try the import again in a minute.",
-				);
-			throw error;
+		const pro = await accountIsPro(caller.userId);
+		if (!pro && !isMediaServerConfigured()) throw cannotCheckLength();
+		const opened = await openPublicHttps(input.url, {
+			timeoutMs: importTimeoutMs,
+			accept: "video/mp4,application/octet-stream;q=0.9,*/*;q=0.1",
 		});
-		if (created.upload.type !== "put")
-			throw invalid("This organization's storage does not accept imports.");
-		await putStream(created.upload, response, length);
-		const completed = await callAgentApi<{ processing: string }>(
-			caller,
-			["caps:read", "caps:upload"],
-			"POST",
-			`/uploads/${encodeURIComponent(created.id)}/complete`,
-			{
-				body: { rawFileKey: created.rawFileKey, contentLength: length },
+		if (!opened) throw cannotDownload();
+		const { response, close } = opened;
+		try {
+			const length = Number(response.headers["content-length"]);
+			if (!Number.isSafeInteger(length) || length <= 0)
+				throw invalid("The link must report its file size.");
+			if (length > maxImportBytes)
+				throw invalid("Imports can be up to 500 MB. Use caps_upload_start.");
+			if (!isVideoType(response.headers["content-type"]))
+				throw invalid("The link must point to an MP4 video.");
+			const probe = pro ? null : await probeSource(input.url);
+			if (!pro && !probe) throw cannotCheckLength();
+			const created = await callAgentApi<{
+				id: string;
+				shareUrl: string;
+				rawFileKey: string;
+				upload: UploadTarget;
+			}>(caller, ["caps:read", "caps:upload"], "POST", "/uploads", {
+				body: {
+					fileName: fileNameFor(input.url, input.fileName),
+					contentType: "video/mp4",
+					contentLength: length,
+					...(probe
+						? {
+								durationSeconds: probe.duration,
+								...(probe.width > 0 ? { width: probe.width } : {}),
+								...(probe.height > 0 ? { height: probe.height } : {}),
+								...(probe.fps > 0 ? { fps: probe.fps } : {}),
+							}
+						: {}),
+					...(input.title ? { title: input.title } : {}),
+					...(input.organizationId
+						? { organizationId: input.organizationId }
+						: {}),
+					...(input.folderId ? { folderId: input.folderId } : {}),
+				},
 				confirmed: true,
-			},
-		);
-		return {
-			id: created.id,
-			shareUrl: created.shareUrl,
-			bytes: length,
-			processing: completed.processing,
-		};
+				idempotencyKey: input.idempotencyKey,
+			});
+			if (created.upload.type !== "put")
+				throw invalid("This organization's storage does not accept imports.");
+			await putStream(created.upload, response, length);
+			const completed = await callAgentApi<{ processing: string }>(
+				caller,
+				["caps:read", "caps:upload"],
+				"POST",
+				`/uploads/${encodeURIComponent(created.id)}/complete`,
+				{
+					body: { rawFileKey: created.rawFileKey, contentLength: length },
+					confirmed: true,
+				},
+			);
+			return {
+				id: created.id,
+				shareUrl: created.shareUrl,
+				bytes: length,
+				processing: completed.processing,
+			};
+		} finally {
+			close();
+		}
 	} finally {
-		close();
+		release();
 	}
 };

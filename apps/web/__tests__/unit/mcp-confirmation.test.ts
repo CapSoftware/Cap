@@ -6,11 +6,14 @@ vi.mock("@cap/web-backend", () => ({
 }));
 vi.mock("@/lib/rate-limit", () => ({
 	firewallRequestHeaders: () => new Headers(),
+	isRateLimited: async () => false,
+	RATE_LIMIT_IDS: { MCP_VIDEO_UPLOAD: "rl_mcp_video_upload" },
 }));
 vi.mock("@/lib/mcp-auth", () => ({
 	mcpIssuer: () => "https://cap.so",
 }));
 vi.mock("@/lib/mcp-import", () => ({
+	limitVideoUploads: async () => undefined,
 	importVideoFromUrl: async () => {
 		calls.push(
 			new Request("https://cap.so/api/v1/uploads", { method: "POST" }),

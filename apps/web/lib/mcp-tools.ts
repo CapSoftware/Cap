@@ -8,7 +8,7 @@ import {
 	type McpAgentCaller,
 } from "./mcp-agent-api";
 import { mcpIssuer } from "./mcp-auth";
-import { importVideoFromUrl } from "./mcp-import";
+import { importVideoFromUrl, limitVideoUploads } from "./mcp-import";
 import { MCP_PERMISSIONS, type McpScope } from "./mcp-scopes";
 
 type Json = Record<string, unknown>;
@@ -898,6 +898,7 @@ export const mcpTools: McpToolDefinition[] = [
 		},
 		required: ["fileName"],
 		run: async (caller, input) => {
+			await limitVideoUploads(caller);
 			const created = await write<{
 				id: string;
 				shareUrl: string;

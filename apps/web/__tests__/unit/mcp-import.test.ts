@@ -16,6 +16,13 @@ vi.mock("@cap/web-backend", () => ({
 }));
 vi.mock("@/lib/rate-limit", () => ({
 	firewallRequestHeaders: () => new Headers(),
+	isRateLimited: async () => state.limited,
+	RATE_LIMIT_IDS: { MCP_VIDEO_UPLOAD: "rl_mcp_video_upload" },
+}));
+vi.mock("@/lib/mcp-upload-guard", () => ({
+	accountIsPro: async () => state.pro,
+	findCompletedUpload: async (_userId: string, key: string) =>
+		state.saved.get(key) ?? null,
 }));
 vi.mock("@/lib/mcp-auth", () => ({ mcpIssuer: () => "https://cap.so" }));
 
@@ -28,12 +35,18 @@ const state = vi.hoisted(() => ({
 	forbiddenMessage:
 		"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.",
 	uploadUrl: "",
+	opens: 0,
+	pro: false,
+	limited: false,
+	saved: new Map<string, { id: string; shareUrl: string }>(),
 	created: [] as Record<string, unknown>[],
 	received: 0,
 }));
 
 vi.mock("@/lib/public-https", () => ({
+	isPublicHttpsUrl: (url: string) => url.startsWith("https://"),
 	openPublicHttps: async () => {
+		state.opens += 1;
 		const response = Readable.from([video]) as Readable & {
 			headers: Record<string, string>;
 		};
@@ -60,6 +73,7 @@ const handler = async (request: Request) => {
 	if (path === "/api/v1/uploads") {
 		const body = (await request.json()) as Record<string, unknown>;
 		state.created.push(body);
+		const key = request.headers.get("idempotency-key");
 		if (state.freeAccount && body.durationSeconds === undefined)
 			return Response.json(
 				{
@@ -68,6 +82,11 @@ const handler = async (request: Request) => {
 				},
 				{ status: 403 },
 			);
+		if (key)
+			state.saved.set(key, {
+				id: "video-2",
+				shareUrl: "https://cap.so/s/video-2",
+			});
 		return Response.json({
 			id: "video-2",
 			shareUrl: "https://cap.so/s/video-2",
@@ -126,11 +145,18 @@ describe("hosted MCP URL import", () => {
 			"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 		state.created = [];
 		state.received = 0;
+		state.opens = 0;
+		state.pro = false;
+		state.limited = false;
+		state.saved.clear();
 	});
 
-	const run = async () => {
+	const run = async (idempotencyKey?: string) => {
 		const { importVideoFromUrl } = await import("@/lib/mcp-import");
-		return importVideoFromUrl(caller, { url: "https://example.com/clip.mp4" });
+		return importVideoFromUrl(caller, {
+			url: "https://example.com/clip.mp4",
+			idempotencyKey,
+		});
 	};
 
 	it("sends the probed duration and streams the file", async () => {
@@ -152,17 +178,21 @@ describe("hosted MCP URL import", () => {
 		expect(state.created[0]).toMatchObject({ durationSeconds: 8 });
 	});
 
-	it("imports without a duration when the probe cannot run", async () => {
-		state.probes = [null, null];
-		await run();
-		expect(state.created[0]?.durationSeconds).toBeUndefined();
-		expect(state.received).toBe(video.length);
+	it("never fails a paid import because the probe cannot run", async () => {
+		state.pro = true;
 		state.configured = false;
-		state.probeCalls = 0;
-		state.created = [];
 		await run();
 		expect(state.probeCalls).toBe(0);
 		expect(state.created[0]?.durationSeconds).toBeUndefined();
+		expect(state.received).toBe(video.length);
+	});
+
+	it("asks a Free account to try again when the probe keeps failing", async () => {
+		state.probes = [null, null];
+		await expect(run()).rejects.toMatchObject({ code: "TRY_AGAIN" });
+		expect(state.probeCalls).toBe(2);
+		expect(state.created).toHaveLength(0);
+		expect(state.received).toBe(0);
 	});
 
 	it("asks a Free account to try again when the length could not be checked", async () => {
@@ -176,12 +206,45 @@ describe("hosted MCP URL import", () => {
 	});
 
 	it("keeps other refusals as they are", async () => {
-		state.configured = false;
+		state.pro = true;
 		state.freeAccount = true;
 		state.forbiddenMessage = "Access is not allowed";
 		await expect(run()).rejects.toMatchObject({
 			code: "FORBIDDEN",
 			message: "Access is not allowed",
 		});
+	});
+
+	it("replays a reused key without downloading or probing again", async () => {
+		state.probes = [12];
+		const first = await run("replay-key-1");
+		const second = await run("replay-key-1");
+		expect(second).toMatchObject({ id: first.id, shareUrl: first.shareUrl });
+		expect(state.opens).toBe(1);
+		expect(state.probeCalls).toBe(1);
+		expect(state.received).toBe(video.length);
+	});
+
+	it("stops imports past the limit before any download", async () => {
+		state.limited = true;
+		await expect(run()).rejects.toMatchObject({ code: "RATE_LIMITED" });
+		expect(state.opens).toBe(0);
+		expect(state.probeCalls).toBe(0);
+	});
+
+	it("probes only when the plan needs the length", async () => {
+		state.pro = true;
+		await run();
+		expect(state.probeCalls).toBe(0);
+		expect(state.created[0]?.durationSeconds).toBeUndefined();
+		expect(state.received).toBe(video.length);
+	});
+
+	it("refuses a Free import that cannot be checked before downloading", async () => {
+		state.configured = false;
+		await expect(run()).rejects.toMatchObject({ code: "TRY_AGAIN" });
+		expect(state.opens).toBe(0);
+		expect(state.probeCalls).toBe(0);
+		expect(state.created).toHaveLength(0);
 	});
 });
