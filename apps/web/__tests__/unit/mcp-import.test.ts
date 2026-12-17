@@ -53,6 +53,7 @@ vi.mock("@/lib/mcp-upload-guard", () => ({
 				});
 				return true;
 			}
+		state.leaseLost?.();
 		return false;
 	},
 	finishImportRecord: async (owner: string, response: unknown) => {
@@ -85,7 +86,12 @@ const state = vi.hoisted(() => ({
 	uploadUrl: "",
 	opens: 0,
 	owners: 0,
-	holdPutMs: 0,
+	holdPut: null as null | {
+		reached: () => void;
+		released: Promise<void>;
+	},
+	leaseLost: null as null | (() => void),
+	completes: 0,
 	failPut: false,
 	pro: false,
 	limited: false,
@@ -152,6 +158,7 @@ const handler = async (request: Request) => {
 			upload: { type: "put", url: state.uploadUrl, headers: {} },
 		});
 	}
+	state.completes += 1;
 	return Response.json({ id: "video-2", processing: "started" });
 };
 vi.mock("@/app/api/v1/[...route]/route", () => ({
@@ -181,8 +188,11 @@ describe("hosted MCP URL import", () => {
 				state.received += chunk.length;
 			});
 			request.on("end", async () => {
-				if (state.holdPutMs)
-					await new Promise((resolve) => setTimeout(resolve, state.holdPutMs));
+				const hold = state.holdPut;
+				if (hold) {
+					hold.reached();
+					await hold.released;
+				}
 				if (state.failPut) {
 					state.failPut = false;
 					response.statusCode = 500;
@@ -213,7 +223,9 @@ describe("hosted MCP URL import", () => {
 		state.received = 0;
 		state.opens = 0;
 		state.failPut = false;
-		state.holdPutMs = 0;
+		state.holdPut = null;
+		state.leaseLost = null;
+		state.completes = 0;
 		state.pro = false;
 		state.limited = false;
 		state.records.clear();
@@ -353,11 +365,22 @@ describe("hosted MCP URL import", () => {
 
 	it("stops an import whose lease a newer attempt took over", async () => {
 		state.probes = [12];
-		state.holdPutMs = 200;
+		let reached = () => {};
+		let release = () => {};
+		const putReached = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		state.holdPut = {
+			reached,
+			released: new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		};
+		const lost = new Promise<void>((resolve) => {
+			state.leaseLost = resolve;
+		});
 		const first = run("lease-key-3");
-		while (!state.records.get("lease-key-3"))
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		await new Promise((resolve) => setTimeout(resolve, 40));
+		await putReached;
 		const original = state.records.get("lease-key-3");
 		if (!original) throw new Error("no record");
 		const takeover = {
@@ -367,11 +390,14 @@ describe("hosted MCP URL import", () => {
 			expiresAt: Date.now() + 180_000,
 		};
 		state.records.set("lease-key-3", takeover);
+		await lost;
+		release();
 		await expect(first).rejects.toMatchObject({
 			code: "CONFLICT",
 			message: expect.stringContaining("superseded"),
 		});
 		expect(state.records.get("lease-key-3")).toEqual(takeover);
+		expect(state.completes).toBe(0);
 	});
 
 	it("refuses a reused key with a different request before any download", async () => {
