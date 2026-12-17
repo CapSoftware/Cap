@@ -249,7 +249,7 @@ pub(crate) fn work_in_flight(cx: &mut App) -> bool {
         || crate::screenshot::CaptureActivity::in_flight(cx)
         || crate::deeplink::action_queued()
         || crate::recording::studio_thumbnails_pending()
-        || crate::upload::queue::pause_if_idle().is_none()
+        || crate::upload::queue::uploads_active()
         || crate::automation::work_in_flight()
         || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
