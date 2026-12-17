@@ -942,7 +942,6 @@ impl TranscriptView {
         self.apply(rows, cx);
     }
 
-    /// Tests: every line shown, with the label it is shown under.
     #[cfg(test)]
     pub(super) fn labels_shown(&self) -> Vec<(String, String)> {
         self.rows

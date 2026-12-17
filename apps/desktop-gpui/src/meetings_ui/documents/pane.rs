@@ -1240,7 +1240,8 @@ impl Pane {
             return;
         }
         self.rename_echo += 1;
-        self.enhanced.update(cx, |e, cx| e.set_document(before, cx));
+        self.enhanced
+            .update(cx, |e, cx| e.apply(|ed| ed.restore_blocks(&before), cx));
     }
 
     /// After the last word: read the saved notes and only swap them in if
