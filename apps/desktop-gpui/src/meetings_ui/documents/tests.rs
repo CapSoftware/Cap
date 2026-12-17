@@ -2326,6 +2326,42 @@ fn undoing_same_person_as_splits_the_voices_again(cx: &mut TestAppContext) {
     );
 }
 
+/// Joining a voice left out of the notes: the voice left behind is left out
+/// too, so a line the after-Stop correction moves onto it, which reads as
+/// the joined voice, stays out like the rest. Undo takes that back.
+#[gpui::test]
+fn the_voice_left_behind_follows_a_left_out_target(cx: &mut TestAppContext) {
+    use crate::meetings::{MergeTarget, SpeakerRef};
+    let (meetings, doc, _dir) = crate::meetings::tests::voice_choice_meeting(cx);
+    let old_voice_out = |cx: &mut TestAppContext| {
+        meetings.update(cx, |m, _| {
+            m.transcript(&doc)
+                .map(|t| t.is_left_out(Source::Mic, None, Some(2)))
+        })
+    };
+    meetings
+        .update(cx, |m, cx| m.leave_out_speaker(&doc, SpeakerRef::Id(1), true, cx))
+        .expect("voice 1 was in the notes");
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(false));
+
+    let into = MergeTarget {
+        source: Source::Mic,
+        speaker: None,
+        speaker_id: Some(1),
+        label: "You".into(),
+    };
+    let undo = meetings
+        .update(cx, |m, cx| m.merge_lines(&doc, &["m2".to_string()], &into, cx))
+        .expect("the line moved");
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(true));
+
+    meetings.update(cx, |m, cx| m.undo_merge(&doc, undo, cx));
+    cx.run_until_parked();
+    assert_eq!(old_voice_out(cx), Some(false));
+}
+
 /// A line joining a speaker on the other track with no voice id carries the
 /// name: when it was left out, that name is left out, never the speaker's
 /// whole track.

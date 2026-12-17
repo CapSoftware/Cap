@@ -6126,8 +6126,9 @@ impl Meetings {
     /// `into`'s, voice and all, so a later rename, colour or choice on that
     /// voice covers them too. Lines left out of the notes stay out: whoever
     /// they now read as is left out with them. A voice they leave behind
-    /// takes `into`'s name, so lines the after-Stop correction may still
-    /// move onto it read as the same person. Returns its undo.
+    /// takes `into`'s name and, when `into` is left out, that choice too, so
+    /// lines the after-Stop correction may still move onto it read as the
+    /// same person. Returns its undo.
     pub fn merge_lines(
         &mut self,
         doc_id: &str,
@@ -6135,8 +6136,10 @@ impl Meetings {
         into: &MergeTarget,
         cx: &mut Context<Self>,
     ) -> Option<MergeUndo> {
-        let (before, moved, keep_out) = {
+        let (before, moved, keep_out, into_out) = {
             let transcript = self.transcript(doc_id)?;
+            let into_out =
+                transcript.is_left_out(into.source, into.speaker.as_deref(), into.speaker_id);
             let left_out = |u: &Utterance| {
                 transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
             };
@@ -6156,7 +6159,7 @@ impl Meetings {
                     }
                 }
             }
-            (before, moved, keep_out)
+            (before, moved, keep_out, into_out)
         };
         if moved.is_empty() {
             return None;
@@ -6174,10 +6177,13 @@ impl Meetings {
         for utterance in moved {
             self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
         }
-        let mut choices: Vec<ChoiceUndo> = left
-            .into_iter()
-            .map(|id| self.name_voice(doc_id, id, into.label.clone(), cx))
-            .collect();
+        let mut choices: Vec<ChoiceUndo> = Vec::new();
+        for id in left {
+            choices.push(self.name_voice(doc_id, id, into.label.clone(), cx));
+            if into_out {
+                choices.extend(self.leave_out_speaker(doc_id, SpeakerRef::Id(id), true, cx));
+            }
+        }
         for who in keep_out {
             choices.extend(self.leave_out_speaker(doc_id, who, true, cx));
         }
