@@ -16,7 +16,9 @@ import {
 	accountIsPro,
 	dropImportRecord,
 	finishImportRecord,
+	importLeaseMs,
 	readImportRecord,
+	renewImportRecord,
 	startImportRecord,
 } from "./mcp-upload-guard";
 import {
@@ -176,7 +178,7 @@ type ImportInput = {
 	idempotencyKey?: unknown;
 };
 
-const importRequestHash = (userId: string, input: ImportInput) =>
+export const importRequestHash = (userId: string, input: ImportInput) =>
 	createHash("sha256")
 		.update(
 			JSON.stringify([
@@ -212,30 +214,46 @@ export const importVideoFromUrl = async (
 			);
 		if (existing.state === "complete")
 			return { ...(existing.response as ImportResult), replayed: true };
-		throw stillRunning();
+		throw stillRunning(existing.response);
 	}
 	if (!(await startImportRecord(caller.userId, key, requestHash)))
-		throw stillRunning();
+		throw stillRunning(null);
+	const renew = setInterval(
+		() => renewImportRecord(caller.userId, key).catch(() => undefined),
+		importLeaseMs / 3,
+	);
 	try {
-		const result = await runImport(caller, input);
+		const result = await runImport(caller, input, (created) =>
+			renewImportRecord(caller.userId, key, created).catch(() => undefined),
+		);
 		await finishImportRecord(caller.userId, key, result);
 		return result;
 	} catch (error) {
 		await dropImportRecord(caller.userId, key).catch(() => undefined);
 		throw error;
+	} finally {
+		clearInterval(renew);
 	}
 };
 
-const stillRunning = () =>
-	new McpAgentApiError(
+const stillRunning = (started: unknown) => {
+	const id =
+		started && typeof (started as { id?: unknown }).id === "string"
+			? (started as { id: string }).id
+			: null;
+	return new McpAgentApiError(
 		409,
 		"CONFLICT",
-		"An import with this idempotencyKey is still running. Check it with caps_status later.",
+		id
+			? `An import with this idempotencyKey is still running as recording ${id}. Check it with caps_get or caps_status.`
+			: "An import with this idempotencyKey is still starting. Try again in a minute.",
 	);
+};
 
 const runImport = async (
 	caller: McpAgentCaller,
 	input: ImportInput,
+	onCreated?: (created: { id: string; shareUrl: string }) => Promise<unknown>,
 ): Promise<ImportResult> => {
 	await limitVideoUploads(caller);
 	const release = holdImportSlot(caller.userId);
@@ -285,6 +303,7 @@ const runImport = async (
 				confirmed: true,
 				idempotencyKey: input.idempotencyKey,
 			});
+			await onCreated?.({ id: created.id, shareUrl: created.shareUrl });
 			if (created.upload.type !== "put")
 				throw invalid("This organization's storage does not accept imports.");
 			await putStream(created.upload, response, length);

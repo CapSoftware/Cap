@@ -10,6 +10,7 @@ import { and, eq, lte } from "drizzle-orm";
 
 const operation = "mcp_import_url";
 const keepForMs = 24 * 60 * 60 * 1_000;
+export const importLeaseMs = 3 * 60 * 1_000;
 
 const hash = (value: string) =>
 	createHash("sha256").update(value).digest("hex");
@@ -71,13 +72,28 @@ export const startImportRecord = async (
 				operation,
 				keyHash: hash(key),
 				requestHash,
-				expiresAt: new Date(Date.now() + keepForMs),
+				expiresAt: new Date(Date.now() + importLeaseMs),
 			});
 		return true;
 	} catch {
 		return false;
 	}
 };
+
+export const renewImportRecord = (
+	userId: string,
+	key: string,
+	response?: unknown,
+) =>
+	db()
+		.update(Db.agentApiIdempotency)
+		.set({
+			expiresAt: new Date(Date.now() + importLeaseMs),
+			...(response === undefined ? {} : { response }),
+		})
+		.where(
+			and(recordFor(userId, key), eq(Db.agentApiIdempotency.state, "pending")),
+		);
 
 export const finishImportRecord = (
 	userId: string,
@@ -86,7 +102,12 @@ export const finishImportRecord = (
 ) =>
 	db()
 		.update(Db.agentApiIdempotency)
-		.set({ state: "complete", statusCode: 200, response })
+		.set({
+			state: "complete",
+			statusCode: 200,
+			response,
+			expiresAt: new Date(Date.now() + keepForMs),
+		})
 		.where(
 			and(recordFor(userId, key), eq(Db.agentApiIdempotency.state, "pending")),
 		);
