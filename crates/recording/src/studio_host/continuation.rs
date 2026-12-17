@@ -359,6 +359,31 @@ mod tests {
     }
 
     #[test]
+    fn a_held_save_of_an_already_saved_take_succeeds_and_one_with_nothing_fails() {
+        let root = project();
+        let path = root.path();
+        let mut meta = RecordingMeta::load_for_project(path).unwrap();
+        if let RecordingMetaInner::Studio(studio) = &mut meta.inner
+            && let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut()
+        {
+            inner.status = Some(StudioRecordingStatus::Complete);
+        }
+        meta.save_for_project().unwrap();
+        assert!(recover_held(path).unwrap().is_none());
+
+        let empty = project();
+        let path = empty.path();
+        std::fs::remove_file(path.join("content/segments/segment-0/display/segment_0.m4s"))
+            .unwrap();
+        let error = recover_held(path).unwrap_err().to_string();
+        assert!(error.contains("Nothing was recorded"), "{error}");
+        assert!(
+            path.join("content/empty-segments/segment-0-unfinished-0")
+                .is_dir()
+        );
+    }
+
+    #[test]
     fn a_marker_on_a_held_take_goes_to_the_end_of_the_last_segment() {
         let root = project();
         let path = root.path();
