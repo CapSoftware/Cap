@@ -1324,6 +1324,7 @@ personal = "Privat"
 cancel = "Aufnahme abbrechen"
 paused_notice = "Aufnahme pausiert. Cap wird vor dem Fortsetzen ausgeblendet."
 resume = "Fortsetzen"
+saving = "Wird gespeichert... {percent} %"
 starting = "Wird gestartet..."
 starts_in = "Aufnahme beginnt in {remaining}"
 stop = "Aufnahme beenden"
@@ -1455,6 +1456,7 @@ paused = "Pausiert"
 pausing = "Pause…"
 resuming = "Weiter…"
 saving = "Sichert…"
+saving_percent = "{percent} %"
 starting = "Startet"
 
 [controls.disconnected]
@@ -3377,6 +3379,7 @@ draw = "Zeichnen"
 add_shot = "Einstellung hinzufügen"
 add_shot_with_look = "Einstellung hinzufügen · {look} · {seconds} s"
 paused = "Pausiert"
+saving = "Sichert… {percent} %"
 title = "Zeitleiste"
 
 [editor.timeline.empty]

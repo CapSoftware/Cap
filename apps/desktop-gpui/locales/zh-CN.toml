@@ -1324,6 +1324,7 @@ personal = "个人版"
 cancel = "取消录制"
 paused_notice = "录制已暂停。继续录制前 Cap 会先隐藏。"
 resume = "继续"
+saving = "正在保存... {percent}%"
 starting = "正在开始..."
 starts_in = "{remaining} 秒后开始录制"
 stop = "停止录制"
@@ -1455,6 +1456,7 @@ paused = "已暂停"
 pausing = "暂停中…"
 resuming = "恢复中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "正在开始"
 
 [controls.disconnected]
@@ -3377,6 +3379,7 @@ draw = "描绘"
 add_shot = "添加镜头"
 add_shot_with_look = "添加镜头 · {look} · {seconds} 秒"
 paused = "已暂停"
+saving = "保存中… {percent}%"
 title = "时间线"
 
 [editor.timeline.empty]
