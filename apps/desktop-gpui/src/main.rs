@@ -651,6 +651,14 @@ fn main() {
             .any(|arg| arg == updates::BACKGROUND_ARG);
         let start_hidden = cfg!(not(target_os = "linux"))
             && (login_item::launched_at_login() || updated_in_background);
+        // X11 maps a window as it opens, so hiding the main window afterwards
+        // would flash it. A background restart creates it unmapped instead;
+        // the tray check below keeps it hidden or shows it the usual way.
+        #[cfg(target_os = "linux")]
+        let start_unmapped = updated_in_background
+            && !app_windows::uses_wayland()
+            && crate::store::has_completed_onboarding()
+            && !crate::store::GeneralSettings::load().hide_menu_bar_icon;
         let window_handle = cx
             .open_window(
                 WindowOptions {
@@ -701,6 +709,8 @@ fn main() {
                     is_minimizable: cfg!(target_os = "windows"),
                     focus: !first_run && !start_hidden,
                     show: !first_run && !start_hidden,
+                    #[cfg(target_os = "linux")]
+                    start_unmapped,
                     ..Default::default()
                 },
                 {
@@ -732,6 +742,8 @@ fn main() {
             && tray::start_hidden_at_login(updated_in_background, cx)
         {
             app_windows::hide_main_window(cx);
+        } else if start_unmapped {
+            app_windows::show_main_window(cx);
         }
         power::install(cx);
         #[cfg(target_os = "linux")]
