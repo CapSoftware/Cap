@@ -59,6 +59,11 @@ const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
 /// a frame when its queue is full, so a slow encoder cannot fill the
 /// pipeline's queue with copies.
 const COPY_BUDGET_BYTES: usize = 128 << 20;
+/// The copy budget while the recording starts: frames wait for the writer to
+/// open its encoder, about a second of 1080p frames.
+const COPY_STARTUP_BUDGET_BYTES: usize = 512 << 20;
+/// How long the startup budget lasts.
+const COPY_STARTUP: Duration = Duration::from_secs(3);
 const _: () = assert!(
     SLOTS > RING_DEPTH + 2,
     "the ring needs slots beyond the standby's kept frames"
@@ -648,9 +653,14 @@ impl RingView {
 impl RingView {
     /// Copies slot `index` into memory of its own, counted against the copy
     /// budget until the frame is freed. `None` when the budget is spent.
-    fn copy_counted(&self, index: usize, budget: &Arc<CopyBudget>) -> Option<ffmpeg::frame::Video> {
+    fn copy_counted(
+        &self,
+        index: usize,
+        budget: &Arc<CopyBudget>,
+        limit: usize,
+    ) -> Option<ffmpeg::frame::Video> {
         let len = self.header.slot_size as usize;
-        let ticket = budget.take(len)?;
+        let ticket = budget.take(len, limit)?;
         let layout = std::alloc::Layout::from_size_align(len, 64).ok()?;
         // SAFETY: `len` is the non-zero slot size.
         let ptr = unsafe { std::alloc::alloc(layout) };
@@ -695,11 +705,10 @@ impl RingView {
 struct CopyBudget(AtomicUsize);
 
 impl CopyBudget {
-    fn take(self: &Arc<Self>, bytes: usize) -> Option<CopyTicket> {
+    fn take(self: &Arc<Self>, bytes: usize, limit: usize) -> Option<CopyTicket> {
         self.0
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                held.checked_add(bytes)
-                    .filter(|total| *total <= COPY_BUDGET_BYTES)
+                held.checked_add(bytes).filter(|total| *total <= limit)
             })
             .ok()?;
         Some(CopyTicket {
@@ -1812,6 +1821,8 @@ pub(crate) struct Protected {
     gate: Gate,
     stats: Stats,
     copies: Arc<CopyBudget>,
+    /// When the recording started, for the startup copy budget.
+    started_at: Instant,
     dead: Vec<Child>,
     /// A PipeWire remote opened ahead of need, so starting a standby never
     /// waits on the portal.
@@ -2085,6 +2096,7 @@ pub(crate) fn run(
         gate: Gate::default(),
         stats: Stats::default(),
         copies: Arc::new(CopyBudget::default()),
+        started_at: Instant::now(),
         dead: Vec::new(),
         spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
@@ -2204,7 +2216,12 @@ pub(crate) fn run(
                             continue;
                         };
                         let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
-                            let copy = view.copy_counted(index, &protected.copies);
+                            let limit = if protected.started_at.elapsed() < COPY_STARTUP {
+                                COPY_STARTUP_BUDGET_BYTES
+                            } else {
+                                COPY_BUDGET_BYTES
+                            };
+                            let copy = view.copy_counted(index, &protected.copies, limit);
                             link.release(slot);
                             let Some(frame) = copy else {
                                 protected.stats.dropped += 1;
@@ -2705,14 +2722,19 @@ mod tests {
         let budget = Arc::new(CopyBudget::default());
         let per_copy = header.slot_size as usize;
         let mut copies = Vec::new();
-        while let Some(copy) = view.copy_counted(0, &budget) {
+        while let Some(copy) = view.copy_counted(0, &budget, COPY_BUDGET_BYTES) {
             copies.push(copy);
         }
         assert_eq!(copies.len(), COPY_BUDGET_BYTES / per_copy);
         rows_match(&source, &copies[0]);
+        assert!(
+            view.copy_counted(0, &budget, COPY_STARTUP_BUDGET_BYTES)
+                .is_some(),
+            "the startup budget allows more"
+        );
         drop(copies.pop());
         assert!(
-            view.copy_counted(0, &budget).is_some(),
+            view.copy_counted(0, &budget, COPY_BUDGET_BYTES).is_some(),
             "a freed copy gives its bytes back"
         );
         drop(copies);
