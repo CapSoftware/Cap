@@ -237,18 +237,39 @@ impl Managers {
     }
 }
 
-pub(super) fn capture_sessions() -> Vec<Session> {
-    let _com = ComGuard::init();
-    let Ok(enumerator) = (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) })
-    else {
-        return Vec::new();
-    };
-    let mut managers = Managers::default();
-    let mut sessions = Vec::new();
-    for (id, device) in active_endpoints(&enumerator, eCapture) {
-        managers.sessions(&id, &device, false, &mut sessions);
+/// The recording sessions on every microphone. A watcher keeps one of these
+/// for its whole life, so each look reuses COM, the device enumerator and the
+/// session managers instead of setting them up again.
+pub(super) struct CaptureSessions {
+    enumerator: Option<IMMDeviceEnumerator>,
+    managers: Managers,
+    // Last, so COM is released after the objects above.
+    _com: ComGuard,
+}
+
+impl CaptureSessions {
+    pub(super) fn new() -> Self {
+        let com = ComGuard::init();
+        Self {
+            enumerator: unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok(),
+            managers: Managers::default(),
+            _com: com,
+        }
     }
-    sessions
+
+    pub(super) fn list(&mut self) -> Vec<Session> {
+        let Some(enumerator) = &self.enumerator else {
+            return Vec::new();
+        };
+        let endpoints = active_endpoints(enumerator, eCapture);
+        let ids: Vec<&str> = endpoints.iter().map(|(id, _)| id.as_str()).collect();
+        self.managers.keep_only(&ids);
+        let mut sessions = Vec::new();
+        for (id, device) in &endpoints {
+            self.managers.sessions(id, device, false, &mut sessions);
+        }
+        sessions
+    }
 }
 
 /// One look: the output a call plays to, or `None` for the default output,

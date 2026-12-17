@@ -170,10 +170,14 @@ fn registry_snapshot() -> MicSnapshot {
 }
 
 pub fn snapshot_now() -> MicSnapshot {
+    snapshot_with(&mut super::follow::CaptureSessions::new())
+}
+
+fn snapshot_with(capture: &mut super::follow::CaptureSessions) -> MicSnapshot {
     let mut snapshot = registry_snapshot();
     crate::call_output::add_discord_capture_clients(
         &mut snapshot,
-        &super::follow::capture_sessions(),
+        &capture.list(),
         super::procs::executable,
     );
 
@@ -253,6 +257,7 @@ fn run(updates: &flume::Sender<MicSnapshot>, stop: &AtomicBool, wake: &Event) {
     let store = Key::open(HKEY_CURRENT_USER, CONSENT_STORE, KEY_READ | KEY_NOTIFY);
     let mut last = None;
     let mut armed = false;
+    let mut capture = super::follow::CaptureSessions::new();
 
     while !stop.load(Ordering::Acquire) {
         armed = armed
@@ -268,7 +273,7 @@ fn run(updates: &flume::Sender<MicSnapshot>, stop: &AtomicBool, wake: &Event) {
                 }) == ERROR_SUCCESS
             });
 
-        let snapshot = snapshot_now();
+        let snapshot = snapshot_with(&mut capture);
         if last.as_ref() != Some(&snapshot) {
             last = Some(snapshot.clone());
             if updates.send(snapshot).is_err() {
