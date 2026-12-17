@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
 
 use gpui::App;
 use semver::Version;
@@ -65,12 +68,12 @@ pub(super) fn schedule(cx: &mut App) {
             if !cx.update(|cx| eligible(cx.global::<UpdateScheduler>(), &version, epoch)) {
                 return;
             }
-            if !cx.update(idle) {
-                cx.background_executor().timer(IDLE_RETRY_DELAY).await;
-                continue;
-            }
-            #[cfg(windows)]
-            if cx.background_executor().spawn(async { command_line_tools_running() }).await {
+            if !cx.update(idle)
+                || cx
+                    .background_executor()
+                    .spawn(async { command_line_tools_running() })
+                    .await
+            {
                 cx.background_executor().timer(IDLE_RETRY_DELAY).await;
                 continue;
             }
@@ -89,7 +92,10 @@ pub(super) fn schedule(cx: &mut App) {
                 if !eligible(cx.global::<UpdateScheduler>(), &version, epoch) {
                     return true;
                 }
-                if !idle(cx) {
+                // A command line tool can start between the check above and
+                // now; checking again here keeps the installer from stopping
+                // on it after Cap has quit.
+                if !idle(cx) || command_line_tools_running() {
                     return false;
                 }
                 let Some(pause) = crate::upload::queue::pause_if_idle() else {
@@ -169,16 +175,54 @@ fn install(
     }
 }
 
-#[cfg(windows)]
+/// Whether one of this install's command line tools is running (a recording
+/// started with `cap record`, an export or the muxer). Replacing the app under
+/// it would fail on Windows and mix versions elsewhere. Tools from another
+/// install don't count, and neither does `cap mcp serve`: it keeps no state,
+/// and the Windows installer ends it itself.
 fn command_line_tools_running() -> bool {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+    let Some(folder) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return false;
+    };
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    system.processes().values().any(|process| {
-        let name = process.name();
-        name.eq_ignore_ascii_case("cap-cli.exe") || name.eq_ignore_ascii_case("cap-muxer.exe")
-    })
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+    system
+        .processes()
+        .values()
+        .any(|process| blocks_install(process.name(), process.exe(), process.cmd(), &folder))
+}
+
+fn blocks_install(name: &OsStr, exe: Option<&Path>, cmd: &[OsString], folder: &Path) -> bool {
+    let name = name.to_string_lossy();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let cli = name.eq_ignore_ascii_case("cap-cli");
+    if !cli && !name.eq_ignore_ascii_case("cap-muxer") {
+        return false;
+    }
+    let Some(parent) = exe.and_then(Path::parent) else {
+        return false;
+    };
+    let same_folder = if cfg!(windows) {
+        parent.as_os_str().eq_ignore_ascii_case(folder.as_os_str())
+    } else {
+        parent == folder
+    };
+    let mcp_server = cli
+        && cmd
+            .windows(2)
+            .any(|pair| pair[0] == "mcp" && pair[1] == "serve");
+    same_folder && !mcp_server
 }
 
 fn prepare(staged: StagedUpdate) -> Result<PreparedUpdate, String> {
@@ -497,5 +541,76 @@ mod tests {
         assert_eq!(ready.install().unwrap().as_ref(), Some(&executable));
         assert!(stale.install().is_err());
         assert_eq!(std::fs::read_to_string(executable).unwrap(), "new");
+    }
+
+    #[test]
+    fn only_this_installs_command_line_tools_hold_an_automatic_install() {
+        let folder = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\me\AppData\Local\Cap"
+        } else {
+            "/Applications/Cap.app/Contents/MacOS"
+        });
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let cli = folder.join(format!("cap-cli{suffix}"));
+        let muxer = folder.join(format!("cap-muxer{suffix}"));
+        let record = [OsString::from("cap-cli"), OsString::from("record")];
+        let mcp = [
+            OsString::from("cap-cli"),
+            OsString::from("mcp"),
+            OsString::from("serve"),
+        ];
+        assert!(blocks_install(
+            cli.file_name().unwrap(),
+            Some(&cli),
+            &record,
+            &folder
+        ));
+        assert!(!blocks_install(
+            cli.file_name().unwrap(),
+            Some(&cli),
+            &mcp,
+            &folder
+        ));
+        assert!(blocks_install(
+            muxer.file_name().unwrap(),
+            Some(&muxer),
+            &[],
+            &folder
+        ));
+        let elsewhere = PathBuf::from(if cfg!(windows) {
+            r"C:\Tools\Cap"
+        } else {
+            "/Users/me/Applications/Cap.app/Contents/MacOS"
+        })
+        .join(cli.file_name().unwrap());
+        assert!(!blocks_install(
+            cli.file_name().unwrap(),
+            Some(&elsewhere),
+            &record,
+            &folder
+        ));
+        assert!(!blocks_install(
+            cli.file_name().unwrap(),
+            None,
+            &record,
+            &folder
+        ));
+        let app = folder.join(format!("Cap{suffix}"));
+        assert!(!blocks_install(
+            app.file_name().unwrap(),
+            Some(&app),
+            &[],
+            &folder
+        ));
+        #[cfg(windows)]
+        {
+            let upper = PathBuf::from(r"C:\USERS\ME\APPDATA\LOCAL\CAP\CAP-CLI.EXE");
+            assert!(blocks_install(
+                upper.file_name().unwrap(),
+                Some(&upper),
+                &record,
+                &folder
+            ));
+        }
     }
 }
