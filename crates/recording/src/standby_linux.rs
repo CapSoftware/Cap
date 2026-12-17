@@ -36,7 +36,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -174,7 +174,7 @@ pub(crate) fn mono_now_ns() -> u64 {
 
 /// `Instant` on Linux reads CLOCK_MONOTONIC, which every process shares, so
 /// a helper's frame times mean the same thing in the recording.
-fn instant_to_ns(at: Instant) -> u64 {
+pub(crate) fn instant_to_ns(at: Instant) -> u64 {
     let now = Instant::now();
     let mono = mono_now_ns();
     if at <= now {
@@ -333,17 +333,21 @@ fn split_slot(slot: u32) -> (u32, usize) {
     (slot >> 8, (slot & 0xff) as usize)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SlotState {
-    Free,
-    Sent,
-}
+/// A slot's state sits in the low bits of its word and the count of times it
+/// was taken above them, so a late give-back from an older use of a slot
+/// never frees a newer one.
+const SLOT_STATE: u32 = 3;
+const SLOT_FREE: u32 = 0;
+/// Taken by the helper and being filled, or kept by a standby.
+const SLOT_FILLING: u32 = 1;
+/// Sent to the recording, which gives it back with `Release`.
+const SLOT_SENT: u32 = 2;
 
 struct RingWriter {
     header: RingHeader,
     map: Mapping,
     fd: OwnedFd,
-    states: [SlotState; SLOTS],
+    states: [AtomicU32; SLOTS],
 }
 
 impl RingWriter {
@@ -368,17 +372,137 @@ impl RingWriter {
             header,
             map,
             fd,
-            states: [SlotState::Free; SLOTS],
+            states: std::array::from_fn(|_| AtomicU32::new(SLOT_FREE)),
         })
     }
 
-    fn acquire(&self) -> Option<usize> {
-        self.states
-            .iter()
-            .position(|state| *state == SlotState::Free)
+    /// Takes a free slot for filling: its index and the word that marks this
+    /// use of it.
+    fn acquire(&self) -> Option<(usize, u32)> {
+        for (index, state) in self.states.iter().enumerate() {
+            let word = state.load(Ordering::Acquire);
+            if word & SLOT_STATE != SLOT_FREE {
+                continue;
+            }
+            let filling = ((word & !SLOT_STATE).wrapping_add(SLOT_STATE + 1)) | SLOT_FILLING;
+            if state
+                .compare_exchange(word, filling, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some((index, filling));
+            }
+        }
+        None
     }
 
-    fn write(&mut self, index: usize, frame: &ffmpeg::frame::Video) {
+    /// Hands a filled slot to the recording.
+    fn mark_sent(&self, index: usize) -> bool {
+        let word = self.states[index].load(Ordering::Acquire);
+        word & SLOT_STATE == SLOT_FILLING
+            && self.states[index]
+                .compare_exchange(
+                    word,
+                    (word & !SLOT_STATE) | SLOT_SENT,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    }
+
+    /// The recording gave a slot back.
+    fn release(&self, index: usize) {
+        let word = self.states[index].load(Ordering::Acquire);
+        if word & SLOT_STATE == SLOT_SENT {
+            let _ = self.states[index].compare_exchange(
+                word,
+                word & !SLOT_STATE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// A slot taken with `filling` was dropped without being sent.
+    fn abandon(&self, index: usize, filling: u32) {
+        let _ = self.states[index].compare_exchange(
+            filling,
+            filling & !SLOT_STATE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn all_free(&self) -> bool {
+        self.states
+            .iter()
+            .all(|state| state.load(Ordering::Acquire) & SLOT_STATE == SLOT_FREE)
+    }
+
+    /// The slot a frame from [`SlotFrames`] lives in, if it lives in this ring.
+    fn slot_of(&self, frame: &ffmpeg::frame::Video) -> Option<usize> {
+        if !self.header.fits(frame) || frame.stride(0) != self.header.linesize[0] as usize {
+            return None;
+        }
+        let data = frame.data(0).as_ptr() as usize;
+        let first = self.map.ptr as usize + HEADER_LEN + self.header.offset[0] as usize;
+        let from_first = data.checked_sub(first)?;
+        let slot_size = self.header.slot_size as usize;
+        let index = from_first / slot_size;
+        (from_first % slot_size == 0 && index < SLOTS).then_some(index)
+    }
+
+    /// Wraps a slot taken with `acquire` as a frame to fill. Dropping the
+    /// frame unsent frees the slot.
+    fn wrap_for_filling(
+        self: &Arc<Self>,
+        index: usize,
+        filling: u32,
+    ) -> Option<ffmpeg::frame::Video> {
+        let pixel = self.header.pixel().ok()?;
+        let mut frame = ffmpeg::frame::Video::empty();
+        frame.set_format(pixel);
+        frame.set_width(self.header.width);
+        frame.set_height(self.header.height);
+        let start = self.header.slot_start(index);
+        // SAFETY: slot `index` lies inside the mapping.
+        let base = unsafe { self.map.ptr.add(start) };
+        let lease = FillLease {
+            ring: self.clone(),
+            index,
+            filling,
+        };
+        let opaque = Box::into_raw(Box::new(lease)).cast::<libc::c_void>();
+        // SAFETY: the buffer covers the slot; `end_fill` frees `opaque`.
+        let buffer = unsafe {
+            ffmpeg::ffi::av_buffer_create(
+                base,
+                self.header.slot_size as usize,
+                Some(end_fill),
+                opaque,
+                0,
+            )
+        };
+        if buffer.is_null() {
+            // SAFETY: av_buffer_create failed and did not take `opaque`;
+            // dropping the lease frees the slot.
+            drop(unsafe { Box::from_raw(opaque.cast::<FillLease>()) });
+            return None;
+        }
+        // SAFETY: `frame` came from av_frame_alloc; its planes point into
+        // `buffer`, which keeps the ring mapped while the frame lives.
+        unsafe {
+            let raw = frame.as_mut_ptr();
+            for plane in 0..self.header.planes as usize {
+                (*raw).data[plane] = base.add(self.header.offset[plane] as usize);
+                (*raw).linesize[plane] = self.header.linesize[plane];
+            }
+            (*raw).buf[0] = buffer;
+            (*raw).extended_data = std::ptr::addr_of_mut!((*raw).data).cast();
+        }
+        Some(frame)
+    }
+
+    fn write(&self, index: usize, frame: &ffmpeg::frame::Video) {
         let start = self.header.slot_start(index);
         for plane in 0..self.header.planes as usize {
             let src = frame.data(plane);
@@ -532,6 +656,104 @@ unsafe extern "C" fn release_lease(opaque: *mut libc::c_void, _data: *mut u8) {
     if !opaque.is_null() {
         // SAFETY: `opaque` is the Box<Lease> from `RingView::wrap`, freed once.
         drop(unsafe { Box::from_raw(opaque.cast::<Lease>()) });
+    }
+}
+
+/// A helper's hold on a slot it is filling; frees the slot unless it was
+/// sent first.
+struct FillLease {
+    ring: Arc<RingWriter>,
+    index: usize,
+    filling: u32,
+}
+
+impl Drop for FillLease {
+    fn drop(&mut self) {
+        self.ring.abandon(self.index, self.filling);
+    }
+}
+
+unsafe extern "C" fn end_fill(opaque: *mut libc::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        // SAFETY: `opaque` is the Box<FillLease> from `wrap_for_filling`, freed once.
+        drop(unsafe { Box::from_raw(opaque.cast::<FillLease>()) });
+    }
+}
+
+/// Frames that live in a capture helper's shared ring, so capture code can
+/// write a frame where the recording reads it instead of copying it there.
+#[derive(Default)]
+pub(crate) struct SlotFrames {
+    current: Mutex<Option<Arc<RingWriter>>>,
+}
+
+/// A free slot of a helper's ring, taken for someone else (the X server) to
+/// write a frame into.
+pub(crate) struct RingTarget {
+    /// The slot as a frame; dropping it unsent frees the slot.
+    pub(crate) frame: ffmpeg::frame::Video,
+    pub(crate) generation: u32,
+    /// Where the first plane starts in the ring's memfd.
+    pub(crate) offset: u32,
+    pub(crate) linesize: usize,
+    ring: Arc<RingWriter>,
+}
+
+impl RingTarget {
+    /// The ring's memfd, to share.
+    pub(crate) fn fd(&self) -> io::Result<OwnedFd> {
+        self.ring.fd.try_clone()
+    }
+}
+
+impl SlotFrames {
+    /// An empty frame in a free slot of the current ring, if the ring holds
+    /// frames of this shape and has a free slot.
+    pub(crate) fn frame(
+        &self,
+        pixel: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> Option<ffmpeg::frame::Video> {
+        self.frame_in_ring(pixel, width, height)
+            .map(|target| target.frame)
+    }
+
+    /// Like [`Self::frame`], with where the slot lies in the ring.
+    pub(crate) fn frame_in_ring(
+        &self,
+        pixel: ffmpeg::format::Pixel,
+        width: u32,
+        height: u32,
+    ) -> Option<RingTarget> {
+        let ring = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let header = &ring.header;
+        if header.width != width
+            || header.height != height
+            || pixel_name(pixel).ok()?.as_bytes() != header.name_bytes()
+        {
+            return None;
+        }
+        let offset = u32::try_from(header.offset[0] as usize).ok()?;
+        let (index, filling) = ring.acquire()?;
+        let frame = ring.wrap_for_filling(index, filling)?;
+        Some(RingTarget {
+            frame,
+            generation: header.generation,
+            offset: u32::try_from(header.slot_start(index))
+                .ok()?
+                .checked_add(offset)?,
+            linesize: header.linesize[0] as usize,
+            ring: ring.clone(),
+        })
+    }
+
+    fn set_current(&self, ring: Arc<RingWriter>) {
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(ring);
     }
 }
 
@@ -753,6 +975,8 @@ pub fn run_helper_if_requested() {
 
 enum HelperEvent {
     Frame(FFmpegVideoFrame),
+    /// The standby's capture holds a frame (monotonic ns) without copying it.
+    Held(u64),
     Control(PipelineMessage),
     ControlClosed,
     CaptureDone(anyhow::Result<()>),
@@ -803,6 +1027,18 @@ fn helper_main() -> anyhow::Result<()> {
     }
 
     let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
+    let slot_frames = Arc::new(SlotFrames::default());
+    let hold = matches!(spec.source, SourceSpec::Wayland { .. }).then(|| {
+        let events_tx = std::sync::Mutex::new(events_tx.clone());
+        Arc::new(screen_capture::HeldPipewireFrames::new(Box::new(
+            move |timestamp_ns| {
+                let _ = events_tx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(HelperEvent::Held(timestamp_ns));
+            },
+        )))
+    });
     let (health_tx, health_rx) = tokio::sync::mpsc::channel(64);
     std::thread::Builder::new()
         .name("helper-health".into())
@@ -834,6 +1070,7 @@ fn helper_main() -> anyhow::Result<()> {
             };
             let stop = stop.clone();
             let liveness = liveness.clone();
+            let slots = slot_frames.clone();
             Box::new(move || {
                 screen_capture::capture_x11_for_helper(
                     video,
@@ -841,8 +1078,11 @@ fn helper_main() -> anyhow::Result<()> {
                     video_tx,
                     stop,
                     health_tx,
-                    liveness,
-                    RING_DEPTH + 4,
+                    screen_capture::X11HelperCapture {
+                        liveness,
+                        publish_slots: RING_DEPTH + 4,
+                        ring: slots,
+                    },
                 )
             })
         }
@@ -871,6 +1111,8 @@ fn helper_main() -> anyhow::Result<()> {
             });
             let stop = stop.clone();
             let liveness = liveness.clone();
+            let slots = slot_frames.clone();
+            let hold = hold.clone();
             Box::new(move || {
                 screen_capture::capture_pipewire_for_helper(
                     video,
@@ -883,6 +1125,8 @@ fn helper_main() -> anyhow::Result<()> {
                         memfd_only,
                         cursor,
                         liveness: Some(liveness),
+                        slots: Some(slots),
+                        hold,
                     },
                     video_tx,
                     stop,
@@ -929,6 +1173,8 @@ fn helper_main() -> anyhow::Result<()> {
     let mut helper = HelperLoop {
         socket: &control,
         rings: HashMap::new(),
+        slot_frames: slot_frames.clone(),
+        hold,
         current: None,
         kept: Ring::default(),
         active: false,
@@ -938,17 +1184,32 @@ fn helper_main() -> anyhow::Result<()> {
         write_lock,
         generation: 0,
         no_slot: 0,
+        in_place: 0,
         kept_frames: 0,
+        activated_at: None,
+        kept_newest: None,
     };
     helper.send(&HelperMessage::Heartbeat)?;
     let result = helper.run(&events, &stop);
     stop.cancel();
+    if trace_promotions() {
+        eprintln!(
+            "Cap capture helper {}: {} frames sent in place, {} dropped for want of a slot",
+            std::process::id(),
+            helper.in_place,
+            helper.no_slot
+        );
+    }
     result
 }
 
 struct HelperLoop<'a> {
     socket: &'a UnixStream,
-    rings: HashMap<u32, RingWriter>,
+    rings: HashMap<u32, Arc<RingWriter>>,
+    /// The current ring, offered to the capture code to write frames into.
+    slot_frames: Arc<SlotFrames>,
+    /// A Wayland standby's frames, held in their PipeWire buffers.
+    hold: Option<Arc<screen_capture::HeldPipewireFrames>>,
     current: Option<u32>,
     kept: Ring<ffmpeg::frame::Video>,
     active: bool,
@@ -961,7 +1222,16 @@ struct HelperLoop<'a> {
     write_lock: Arc<Mutex<()>>,
     generation: u32,
     no_slot: u64,
+    /// Frames sent from the slot the capture code wrote them into.
+    in_place: u64,
     kept_frames: u64,
+    activated_at: Option<u64>,
+    kept_newest: Option<u64>,
+}
+
+fn trace_promotions() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("CAP_TRACE_PROMOTIONS").is_some())
 }
 
 impl HelperLoop<'_> {
@@ -988,6 +1258,7 @@ impl HelperLoop<'_> {
         loop {
             match events.recv_timeout(Duration::from_millis(10)) {
                 Ok(HelperEvent::Frame(frame)) => self.frame(frame)?,
+                Ok(HelperEvent::Held(timestamp_ns)) => self.held(timestamp_ns)?,
                 Ok(HelperEvent::Control(PipelineMessage::Activate { after_ns })) => {
                     self.activate(after_ns)?
                 }
@@ -1020,8 +1291,9 @@ impl HelperLoop<'_> {
         }
         self.generation += 1;
         let generation = self.generation;
-        let ring = RingWriter::new(RingHeader::for_frame(frame, generation)?)?;
+        let ring = Arc::new(RingWriter::new(RingHeader::for_frame(frame, generation)?)?);
         let fd = ring.fd.as_raw_fd();
+        self.slot_frames.set_current(ring.clone());
         self.rings.insert(generation, ring);
         let first = self.current.is_none();
         self.current = Some(generation);
@@ -1050,15 +1322,41 @@ impl HelperLoop<'_> {
         // The first frame sets up the ring and says Ready.
         self.ring_for(&frame.inner)?;
         if self.active {
+            if let Some(activated) = self.activated_at.take()
+                && trace_promotions()
+            {
+                let now = mono_now_ns();
+                eprintln!(
+                    "Cap capture helper {}: first live frame {:.1} ms after activation, captured {:.1} ms before it",
+                    std::process::id(),
+                    now.saturating_sub(activated) as f64 / 1e6,
+                    now.saturating_sub(timestamp_ns) as f64 / 1e6
+                );
+            }
             return self.send_frame(timestamp_ns, &frame.inner);
         }
         // The standby keeps its newest frames as captured and copies them
         // into shared memory only if it is promoted.
         drop(self.kept.push(timestamp_ns, frame.inner));
+        self.kept_newest = Some(timestamp_ns);
         // Lets the recording see a frozen active helper. A new stream's first
         // frame is the picture the compositor sends on connect, not a screen
         // change, so on a still screen it would look like the active froze:
         // it is not reported.
+        self.kept_frames += 1;
+        if self.kept_frames > 1 {
+            self.send(&HelperMessage::Latest { timestamp_ns })?;
+        }
+        Ok(())
+    }
+
+    /// The standby's capture holds a frame uncopied: report it like a kept
+    /// frame.
+    fn held(&mut self, timestamp_ns: u64) -> anyhow::Result<()> {
+        if self.active {
+            return Ok(());
+        }
+        self.kept_newest = Some(self.kept_newest.unwrap_or(0).max(timestamp_ns));
         self.kept_frames += 1;
         if self.kept_frames > 1 {
             self.send(&HelperMessage::Latest { timestamp_ns })?;
@@ -1072,13 +1370,23 @@ impl HelperLoop<'_> {
         frame: &ffmpeg::frame::Video,
     ) -> anyhow::Result<()> {
         let generation = self.ring_for(frame)?;
-        let ring = self.rings.get_mut(&generation).expect("current ring");
-        let Some(index) = ring.acquire() else {
-            self.no_slot += 1;
-            return Ok(());
+        let ring = &self.rings[&generation];
+        // A frame the capture code wrote into a slot goes as it is.
+        let index = match ring.slot_of(frame) {
+            Some(index) if ring.mark_sent(index) => {
+                self.in_place += 1;
+                index
+            }
+            _ => {
+                let Some((index, _)) = ring.acquire() else {
+                    self.no_slot += 1;
+                    return Ok(());
+                };
+                ring.write(index, frame);
+                ring.mark_sent(index);
+                index
+            }
         };
-        ring.write(index, frame);
-        ring.states[index] = SlotState::Sent;
         let seq = self.seq;
         self.seq += 1;
         self.send(&HelperMessage::Frame {
@@ -1089,24 +1397,52 @@ impl HelperLoop<'_> {
     }
 
     fn activate(&mut self, after_ns: Option<u64>) -> anyhow::Result<()> {
+        let received = mono_now_ns();
         self.active = true;
         self.active_flag.store(true, Ordering::Release);
-        let (send, _older) = self.kept.drain_after(after_ns);
+        self.activated_at = Some(received);
+        let mut kept = self.kept.len();
+        let (mut send, _older) = self.kept.drain_after(after_ns);
+        if let Some(hold) = &self.hold {
+            let held = hold.activate(after_ns);
+            kept += held.len();
+            send.extend(held);
+            send.sort_by_key(|(timestamp_ns, _)| *timestamp_ns);
+        }
+        let newest = self.kept_newest.filter(|_| kept > 0);
+        let sent = send.len();
         for (timestamp_ns, frame) in send {
             self.send_frame(timestamp_ns, &frame)?;
+        }
+        if trace_promotions() {
+            let ms = |ns: u64| ns as f64 / 1e6;
+            eprintln!(
+                "Cap capture helper {}: activated at {received}, kept {kept} sent {sent}, newest kept {} ms before, after {} ms before, flush {:.1} ms, PipeWire buffers {}",
+                std::process::id(),
+                newest.map_or("none".into(), |n| format!(
+                    "{:.1}",
+                    ms(received.saturating_sub(n))
+                )),
+                after_ns.map_or("none".into(), |n| format!(
+                    "{:.1}",
+                    ms(received.saturating_sub(n))
+                )),
+                ms(mono_now_ns().saturating_sub(received)),
+                self.hold
+                    .as_ref()
+                    .map_or("none".into(), |hold| hold.buffer_count().to_string())
+            );
         }
         Ok(())
     }
 
     fn free(&mut self, slot: u32) {
         let (generation, index) = split_slot(slot);
-        if let Some(ring) = self.rings.get_mut(&generation)
+        if let Some(ring) = self.rings.get(&generation)
             && index < SLOTS
         {
-            ring.states[index] = SlotState::Free;
-            if Some(generation) != self.current
-                && ring.states.iter().all(|state| *state == SlotState::Free)
-            {
+            ring.release(index);
+            if Some(generation) != self.current && ring.all_free() {
                 self.rings.remove(&generation);
             }
         }
@@ -1201,13 +1537,28 @@ struct Link {
     arrived_ns: AtomicU64,
     /// The newest frame (active) or kept frame (standby) that arrived.
     newest_ns: AtomicU64,
+    /// When the recording last activated this helper, and when its first
+    /// frame after that arrived (monotonic ns, 0 = not yet).
+    activated_ns: AtomicU64,
+    first_frame_ns: AtomicU64,
 }
 
 impl Link {
     fn arrived(&self, message: &HelperMessage) {
         self.arrived_ns.store(mono_now_ns(), Ordering::Release);
         match message {
-            HelperMessage::Frame { timestamp_ns, .. } | HelperMessage::Latest { timestamp_ns } => {
+            HelperMessage::Frame { timestamp_ns, .. } => {
+                self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
+                if self.activated_ns.load(Ordering::Acquire) > 0 {
+                    let _ = self.first_frame_ns.compare_exchange(
+                        0,
+                        mono_now_ns(),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
+            }
+            HelperMessage::Latest { timestamp_ns } => {
                 self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
             }
             _ => {}
@@ -1370,6 +1721,8 @@ const SPARE_WAIT: Duration = Duration::from_secs(10);
 /// How long after a helper process exits its closed socket may still be on
 /// the way.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
+/// A draining helper that sends nothing for this long is stopped.
+const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
 const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
 /// How long a recording may go without any capture helper before it fails.
@@ -1506,6 +1859,8 @@ impl Protected {
             writer: Mutex::new(Some(ours.try_clone()?)),
             held: AtomicUsize::new(0),
             arrived_ns: AtomicU64::new(0),
+            activated_ns: AtomicU64::new(0),
+            first_frame_ns: AtomicU64::new(0),
             newest_ns: AtomicU64::new(0),
         });
         {
@@ -1572,10 +1927,13 @@ impl Protected {
     }
 
     fn activate(&self, helper: &Helper, after_ns: Option<u64>) {
+        helper.link.first_frame_ns.store(0, Ordering::Release);
+        let at = mono_now_ns();
+        helper.link.activated_ns.store(at, Ordering::Release);
         self.active_id.store(helper.link.id, Ordering::Release);
         helper.link.send(&PipelineMessage::Activate { after_ns });
         tracing::info!(
-            "Capture helper {} active, pid {}",
+            "Capture helper {} active, pid {}, at {at}",
             helper.link.id,
             helper.pid()
         );
@@ -1654,6 +2012,10 @@ pub(crate) fn run(
         }
     };
     let mut pending: Option<PendingSwitch> = None;
+    // Make-before-break: after a stall switch the old active keeps feeding
+    // the Gate until the new active's first frame arrives, so a switch away
+    // from a helper that was only slow loses nothing.
+    let mut draining: Option<Helper> = None;
     // Stall switches happen while the old active still runs (a busy machine
     // can delay a live helper past the rule): they are rate-limited instead
     // of spending the replacement budget.
@@ -1670,10 +2032,13 @@ pub(crate) fn run(
         let now = Instant::now();
         let mut lost_active: Option<&'static str> = None;
         let mut lost_standby = false;
+        // The new active delivered (handover) or the old one gave out.
+        let mut handover = false;
+        let mut drain_over = false;
         match event {
             Ok(Event::Ring(id, fd)) => {
                 let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
-                let helper = [active.as_mut(), standby.as_mut()]
+                let helper = [active.as_mut(), standby.as_mut(), draining.as_mut()]
                     .into_iter()
                     .flatten()
                     .find(|helper| helper.link.id == id);
@@ -1695,7 +2060,8 @@ pub(crate) fn run(
             }
             Ok(Event::Message(id, message)) => {
                 let is_active = active.as_ref().is_some_and(|helper| helper.link.id == id);
-                let helper = [active.as_mut(), standby.as_mut()]
+                let is_draining = draining.as_ref().is_some_and(|helper| helper.link.id == id);
+                let helper = [active.as_mut(), standby.as_mut(), draining.as_mut()]
                     .into_iter()
                     .flatten()
                     .find(|helper| helper.link.id == id);
@@ -1719,9 +2085,12 @@ pub(crate) fn run(
                     } => {
                         helper.link.held.fetch_add(1, Ordering::AcqRel);
                         let link = helper.link.clone();
-                        if !is_active || !protected.gate.accept(timestamp_ns) {
+                        if !(is_active || is_draining) || !protected.gate.accept(timestamp_ns) {
                             link.release(slot);
                             continue;
+                        }
+                        if is_active {
+                            handover = true;
                         }
                         let (generation, index) = split_slot(slot);
                         let Some(view) = helper.rings.get(&generation) else {
@@ -1747,18 +2116,23 @@ pub(crate) fn run(
                                 }
                             }
                         };
-                        if let Some(switch) = pending.take() {
+                        if is_active && let Some(switch) = pending.take() {
                             let gap_ms = switch
                                 .last_ns
                                 .map(|last| timestamp_ns.saturating_sub(last) as f64 / 1e6);
                             if let Some(gap_ms) = gap_ms {
                                 protected.stats.gaps_ms.push(gap_ms);
                             }
+                            let activated = helper.link.activated_ns.load(Ordering::Acquire);
+                            let arrived = helper.link.first_frame_ns.load(Ordering::Acquire);
+                            let arrived_ms = (activated > 0 && arrived >= activated)
+                                .then(|| (arrived - activated) as f64 / 1e6);
                             tracing::info!(
-                                "Capture helper switch ({}): frame gap {} ms, first frame {:.1} ms after the loss",
+                                "Capture helper switch ({}): frame gap {} ms, first frame {:.1} ms after the loss, arrived {} ms after activation",
                                 switch.kind,
                                 gap_ms.map_or("unknown".to_string(), |gap| format!("{gap:.1}")),
-                                switch.lost_at.elapsed().as_secs_f64() * 1e3
+                                switch.lost_at.elapsed().as_secs_f64() * 1e3,
+                                arrived_ms.map_or("unknown".to_string(), |ms| format!("{ms:.1}"))
                             );
                         }
                         protected.stats.forwarded += 1;
@@ -1775,6 +2149,9 @@ pub(crate) fn run(
                             }
                             StallSendOutcome::Disconnected => break Ok(()),
                         }
+                    }
+                    HelperMessage::Failed(_) | HelperMessage::Ended if is_draining => {
+                        drain_over = true;
                     }
                     HelperMessage::Failed(error) => {
                         if is_active {
@@ -1796,7 +2173,11 @@ pub(crate) fn run(
                 }
             }
             Ok(Event::Closed(id)) => {
-                if active.as_ref().is_some_and(|helper| helper.link.id == id) {
+                if draining.as_ref().is_some_and(|helper| helper.link.id == id) {
+                    if let Some(old) = draining.take() {
+                        protected.retire(old);
+                    }
+                } else if active.as_ref().is_some_and(|helper| helper.link.id == id) {
                     lost_active = Some("exited");
                 } else if standby.as_ref().is_some_and(|helper| helper.link.id == id) {
                     lost_standby = true;
@@ -1808,12 +2189,27 @@ pub(crate) fn run(
 
         // Silence counts from when messages arrived, not from when this
         // loop got to them.
-        for helper in [active.as_mut(), standby.as_mut()].into_iter().flatten() {
+        for helper in [active.as_mut(), standby.as_mut(), draining.as_mut()]
+            .into_iter()
+            .flatten()
+        {
             let arrived = helper.link.arrived_ns.load(Ordering::Acquire);
             if arrived > 0 {
                 helper.dog.seen(ns_to_instant(arrived));
                 helper.spoke = true;
             }
+        }
+        if (handover
+            || drain_over
+            || draining
+                .as_ref()
+                .is_some_and(|old| old.dog.silent_for(now) >= DRAIN_LIMIT))
+            && let Some(old) = draining.take()
+        {
+            if handover {
+                tracing::info!("Capture helper {} handed over", old.link.id);
+            }
+            protected.retire(old);
         }
         let unhealthy = |helper: &mut Helper| -> Option<&'static str> {
             // A helper that exits says why first; its socket closing (Closed)
@@ -1898,8 +2294,14 @@ pub(crate) fn run(
                 lost.link.id,
                 lost.pid()
             );
-            protected.retire(lost);
             let standby_ready = standby.as_ref().is_some_and(|helper| helper.ready);
+            if kind == "stalled" && standby_ready {
+                if let Some(old) = draining.replace(lost) {
+                    protected.retire(old);
+                }
+            } else {
+                protected.retire(lost);
+            }
             let decision = if kind == "stalled" && standby_ready {
                 last_stall_switch = Some(now);
                 protected.stats.stall_switches += 1;
@@ -2024,7 +2426,10 @@ pub(crate) fn run(
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    for helper in [active.take(), standby.take()].into_iter().flatten() {
+    for helper in [active.take(), standby.take(), draining.take()]
+        .into_iter()
+        .flatten()
+    {
         protected.retire(helper);
     }
     for mut child in protected.dead.drain(..) {
@@ -2090,7 +2495,7 @@ mod tests {
         for format in [ffmpeg::format::Pixel::BGRZ, ffmpeg::format::Pixel::NV12] {
             let frame = test_frame(format, 98, 54);
             let header = RingHeader::for_frame(&frame, 1).unwrap();
-            let mut writer = RingWriter::new(header).unwrap();
+            let writer = RingWriter::new(header).unwrap();
             writer.write(2, &frame);
             let fd = writer.fd.try_clone().unwrap();
             let view = RingView::open(fd).unwrap();
@@ -2101,6 +2506,8 @@ mod tests {
                 writer: Mutex::new(None),
                 held: AtomicUsize::new(1),
                 arrived_ns: AtomicU64::new(0),
+                activated_ns: AtomicU64::new(0),
+                first_frame_ns: AtomicU64::new(0),
                 newest_ns: AtomicU64::new(0),
             });
             let wrapped = view
@@ -2117,6 +2524,63 @@ mod tests {
             drop(wrapped);
             assert_eq!(link.held.load(Ordering::Acquire), 0);
         }
+    }
+
+    #[test]
+    fn capture_code_fills_slots_in_place() {
+        ffmpeg::init().ok();
+        let format = ffmpeg::format::Pixel::BGRZ;
+        let source = test_frame(format, 98, 54);
+        let ring = Arc::new(RingWriter::new(RingHeader::for_frame(&source, 1).unwrap()).unwrap());
+        let slots = SlotFrames::default();
+        assert!(slots.frame(format, 98, 54).is_none(), "no ring yet");
+        slots.set_current(ring.clone());
+        assert!(slots.frame(format, 96, 54).is_none(), "other shape");
+        assert!(slots.frame(ffmpeg::format::Pixel::NV12, 98, 54).is_none());
+
+        // Filled in place, sent, then given back by the recording.
+        let mut frame = slots.frame(format, 98, 54).unwrap();
+        for y in 0..54 {
+            let row = 98 * 4;
+            let stride = frame.stride(0);
+            frame.data_mut(0)[y * stride..y * stride + row]
+                .copy_from_slice(&source.data(0)[y * source.stride(0)..][..row]);
+        }
+        let index = ring.slot_of(&frame).unwrap();
+        assert!(ring.mark_sent(index));
+        drop(frame);
+        assert!(
+            !ring.all_free(),
+            "a sent slot stays taken after the frame drops"
+        );
+        let view = RingView::open(ring.fd.try_clone().unwrap()).unwrap();
+        rows_match(&source, &view.copy(index));
+        ring.release(index);
+        assert!(ring.all_free());
+
+        // Dropped unsent: the slot is free again.
+        let kept: Vec<_> = (0..SLOTS)
+            .map(|_| slots.frame(format, 98, 54).unwrap())
+            .collect();
+        assert!(slots.frame(format, 98, 54).is_none(), "ring full");
+        assert!(
+            ring.slot_of(&source).is_none(),
+            "a heap frame is not in the ring"
+        );
+        drop(kept);
+        assert!(ring.all_free());
+
+        // A late give-back of an older use never frees a newer one.
+        let first = slots.frame(format, 98, 54).unwrap();
+        let index = ring.slot_of(&first).unwrap();
+        let filling = ring.states[index].load(Ordering::Acquire);
+        drop(first);
+        let second = slots.frame(format, 98, 54).unwrap();
+        assert_eq!(ring.slot_of(&second), Some(index));
+        ring.abandon(index, filling);
+        assert!(!ring.all_free());
+        drop(second);
+        assert!(ring.all_free());
     }
 
     #[test]

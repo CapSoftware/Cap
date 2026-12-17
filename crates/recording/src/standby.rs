@@ -368,7 +368,7 @@ mod tests {
     fn watchdog_expires_after_silence() {
         let start = Instant::now();
         let mut dog = Watchdog::new(start);
-        assert!(!dog.expired(start + HEARTBEAT_TIMEOUT - Duration::from_millis(1)));
+        assert!(!dog.expired(start + (HEARTBEAT_TIMEOUT - Duration::from_millis(1))));
         assert!(dog.expired(start + HEARTBEAT_TIMEOUT));
         assert_eq!(dog.silent_for(start + SILENT_AFTER), SILENT_AFTER);
         dog.seen(start + HEARTBEAT_TIMEOUT);

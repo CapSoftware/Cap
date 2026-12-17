@@ -758,6 +758,10 @@ struct PipewireCaptureState {
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
     importer: Option<linux_dmabuf_import::DmaBufImporter>,
     imported: Vec<u8>,
+    /// A capture helper's shared ring: frames are read straight into it.
+    slots: Option<Arc<crate::standby_linux::SlotFrames>>,
+    /// A capture helper's held frames, while it is the standby.
+    hold: Option<Arc<HeldPipewireFrames>>,
 }
 
 impl PipewireCaptureState {
@@ -1213,6 +1217,8 @@ fn capture_wayland(
             keep_shape: window,
             cursor,
             liveness: None,
+            slots: None,
+            hold: None,
         },
         video_tx,
         stop_token,
@@ -1260,8 +1266,7 @@ pub(crate) fn capture_x11_for_helper(
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
-    liveness: Arc<AtomicU64>,
-    publish_slots: usize,
+    helper: X11HelperCapture,
 ) -> anyhow::Result<()> {
     capture_x11_ticking(
         video_info,
@@ -1269,8 +1274,194 @@ pub(crate) fn capture_x11_for_helper(
         video_tx,
         stop_token,
         health_tx,
-        Some((liveness, publish_slots)),
+        Some(helper),
     )
+}
+
+/// What a capture helper adds to X11 capture.
+pub(crate) struct X11HelperCapture {
+    /// Stamped each capture tick, so the helper can show capture runs.
+    pub(crate) liveness: Arc<AtomicU64>,
+    /// Shared-memory frames the standby may keep at once.
+    pub(crate) publish_slots: usize,
+    /// The helper's ring, for frames the X server writes straight into it.
+    pub(crate) ring: Arc<crate::standby_linux::SlotFrames>,
+}
+
+/// A standby capture helper's newest frames, kept in their PipeWire buffers
+/// instead of copied, and read into the helper's ring when it is promoted.
+pub(crate) struct HeldPipewireFrames {
+    on_held: Box<dyn Fn(u64) + Send + Sync>,
+    /// Set while capture runs. Promotion holds it, so capture cannot stop
+    /// while held buffers are read.
+    capture: std::sync::Mutex<Option<HeldCapture>>,
+    held: std::sync::Mutex<HeldList>,
+    holding: AtomicBool,
+    first_read: AtomicBool,
+}
+
+struct HeldCapture {
+    thread_loop: *mut pw::sys::pw_thread_loop,
+    stream: *mut pw::sys::pw_stream,
+    video_info: VideoInfo,
+    keep_shape: bool,
+    slots: Option<Arc<crate::standby_linux::SlotFrames>>,
+}
+
+// SAFETY: the loop and stream are only used under the PipeWire thread loop's
+// lock, and only while capture runs (`HeldPipewireFrames::capture`).
+unsafe impl Send for HeldCapture {}
+
+#[derive(Default)]
+struct HeldList {
+    frames: std::collections::VecDeque<HeldBuffer>,
+    /// Buffers the stream has: a held buffer is one the producer cannot fill.
+    buffers: usize,
+}
+
+struct HeldBuffer {
+    raw: std::ptr::NonNull<pw::sys::pw_buffer>,
+    captured_at: Instant,
+    crop_bounds: Option<CropBounds>,
+    format: spa::param::video::VideoInfoRaw,
+}
+
+// SAFETY: a held buffer is only touched under the thread loop's lock.
+unsafe impl Send for HeldBuffer {}
+
+impl HeldPipewireFrames {
+    /// `on_held` hears the capture time of each frame held.
+    pub(crate) fn new(on_held: Box<dyn Fn(u64) + Send + Sync>) -> Self {
+        Self {
+            on_held,
+            capture: std::sync::Mutex::new(None),
+            held: std::sync::Mutex::new(HeldList::default()),
+            holding: AtomicBool::new(true),
+            first_read: AtomicBool::new(false),
+        }
+    }
+
+    fn holding(&self) -> bool {
+        self.holding.load(Ordering::Acquire)
+    }
+
+    /// Whether the first frame was read already; marks it read.
+    fn first_read(&self) -> bool {
+        self.first_read.swap(true, Ordering::AcqRel)
+    }
+
+    fn list(&self) -> std::sync::MutexGuard<'_, HeldList> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Frames to hold: the standby's ring depth, leaving the producer two
+    /// buffers to fill. A stream with fewer buffers holds none: the standby
+    /// copies its frames instead, so a promotion still has the whole ring.
+    fn depth(&self) -> usize {
+        if self.list().buffers >= crate::standby::RING_DEPTH + 2 {
+            crate::standby::RING_DEPTH
+        } else {
+            0
+        }
+    }
+
+    /// Holds a frame; returns the buffers it replaced, to give back.
+    fn push(&self, frame: HeldBuffer) -> Vec<std::ptr::NonNull<pw::sys::pw_buffer>> {
+        let at = crate::standby_linux::instant_to_ns(frame.captured_at);
+        let depth = self.depth();
+        let mut list = self.list();
+        list.frames.push_back(frame);
+        let mut replaced = Vec::new();
+        while list.frames.len() > depth {
+            if let Some(old) = list.frames.pop_front() {
+                replaced.push(old.raw);
+            }
+        }
+        drop(list);
+        (self.on_held)(at);
+        replaced
+    }
+
+    /// Buffers the stream has now.
+    pub(crate) fn buffer_count(&self) -> usize {
+        self.list().buffers
+    }
+
+    fn added_buffer(&self) {
+        self.list().buffers += 1;
+    }
+
+    /// The stream dropped a buffer (renegotiation or stop): never touch it.
+    fn removed_buffer(&self, raw: *mut pw::sys::pw_buffer) {
+        let mut list = self.list();
+        list.buffers = list.buffers.saturating_sub(1);
+        list.frames.retain(|frame| frame.raw.as_ptr() != raw);
+    }
+
+    fn open(&self, capture: HeldCapture) {
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(capture);
+    }
+
+    /// Capture is stopping: held buffers die with the stream.
+    fn close(&self) {
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.list().frames.clear();
+    }
+
+    /// The helper was promoted: stop holding, and read the held frames
+    /// captured after `after_ns` (monotonic ns), oldest first, giving every
+    /// held buffer back.
+    pub(crate) fn activate(&self, after_ns: Option<u64>) -> Vec<(u64, ffmpeg::frame::Video)> {
+        let capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(capture) = capture.as_ref() else {
+            self.holding.store(false, Ordering::Release);
+            return Vec::new();
+        };
+        // SAFETY: the loop runs while `capture` is set, and `capture` stays
+        // set while this guard lives. The lock keeps the stream's callbacks
+        // out while its buffers are read and given back.
+        unsafe { pw::sys::pw_thread_loop_lock(capture.thread_loop) };
+        let held = std::mem::take(&mut self.list().frames);
+        self.holding.store(false, Ordering::Release);
+        let mut scaler = None;
+        let mut frames = Vec::new();
+        for frame in held {
+            let at = crate::standby_linux::instant_to_ns(frame.captured_at);
+            let mut buffer = RawPipewireBuffer(frame.raw);
+            if after_ns.is_none_or(|after| at > after)
+                && let Some(data) = buffer.datas_mut().first_mut()
+            {
+                let read = frame_from_pipewire_data(
+                    data,
+                    frame.format,
+                    frame.crop_bounds,
+                    capture.slots.as_deref(),
+                )
+                .and_then(|raw_frame| {
+                    raw_frame
+                        .map(|raw_frame| {
+                            if capture.keep_shape {
+                                fit_pipewire_frame(raw_frame, &mut scaler, capture.video_info)
+                            } else {
+                                prepare_pipewire_frame(raw_frame, &mut scaler, capture.video_info)
+                            }
+                        })
+                        .transpose()
+                });
+                match read {
+                    Ok(Some(video)) => frames.push((at, video)),
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "Could not read a held frame"),
+                }
+            }
+            // SAFETY: the buffer came from this stream and is still its own
+            // (`removed_buffer` drops the ones it takes back).
+            unsafe { pw::sys::pw_stream_queue_buffer(capture.stream, frame.raw.as_ptr()) };
+        }
+        // SAFETY: locked above on this thread.
+        unsafe { pw::sys::pw_thread_loop_unlock(capture.thread_loop) };
+        frames
+    }
 }
 
 /// What a capture helper needs to read a portal stream.
@@ -1283,6 +1474,10 @@ pub(crate) struct HelperPipewireInput {
     pub(crate) memfd_only: bool,
     pub(crate) cursor: Option<WaylandCursorSender>,
     pub(crate) liveness: Option<Arc<AtomicU64>>,
+    /// The helper's shared ring, for frames written where the recording reads them.
+    pub(crate) slots: Option<Arc<crate::standby_linux::SlotFrames>>,
+    /// Where a standby keeps its frames uncopied.
+    pub(crate) hold: Option<Arc<HeldPipewireFrames>>,
 }
 
 /// A capture helper's PipeWire capture: the same stream the app reads in
@@ -1306,6 +1501,8 @@ pub(crate) fn capture_pipewire_for_helper(
             keep_shape: input.window,
             cursor: input.cursor,
             liveness: input.liveness,
+            slots: input.slots,
+            hold: input.hold,
         },
         video_tx,
         stop_token,
@@ -1421,6 +1618,8 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     keep_shape: false,
                     cursor: None,
                     liveness: None,
+                    slots: None,
+                    hold: None,
                 },
                 video_tx,
                 stop,
@@ -1503,6 +1702,10 @@ struct PipewireNodeInput {
     /// Stamped every 10 ms by the PipeWire loop, so a capture helper can
     /// show its capture is still running.
     liveness: Option<Arc<AtomicU64>>,
+    /// A capture helper's shared ring: frames are read straight into it.
+    slots: Option<Arc<crate::standby_linux::SlotFrames>>,
+    /// A capture helper's held frames, while it is the standby.
+    hold: Option<Arc<HeldPipewireFrames>>,
 }
 
 fn capture_pipewire_node(
@@ -1566,6 +1769,8 @@ fn capture_pipewire_node(
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
         imported: Vec::new(),
+        slots: input.slots.clone(),
+        hold: input.hold.clone(),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -1592,13 +1797,14 @@ fn capture_pipewire_node(
                     state.set_fatal_error("Display capture switched to a shared GPU buffer");
                 }
                 Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
-                    if state.video_crop_meta || state.cursor.is_some() =>
+                    if state.video_crop_meta || state.cursor.is_some() || state.hold.is_some() =>
                 {
                     if let Err(error) = request_buffer_meta(
                         stream,
                         state.video_crop_meta,
                         state.cursor.is_some(),
                         change == PipewireFormatChange::DmaBuf,
+                        state.hold.is_some(),
                     ) {
                         state.set_fatal_error(error.to_string());
                     }
@@ -1612,6 +1818,16 @@ fn capture_pipewire_node(
                 }
                 Ok(PipewireFormatChange::None | PipewireFormatChange::Memory) => {}
                 Err(error) => state.set_fatal_error(error.to_string()),
+            }
+        })
+        .add_buffer(|_, state, _| {
+            if let Some(hold) = &state.hold {
+                hold.added_buffer();
+            }
+        })
+        .remove_buffer(|_, state, buffer| {
+            if let Some(hold) = &state.hold {
+                hold.removed_buffer(buffer);
             }
         })
         .process(|stream, state| {
@@ -1674,6 +1890,16 @@ fn capture_pipewire_node(
         timer
     });
 
+    if let Some(hold) = &input.hold {
+        hold.open(HeldCapture {
+            thread_loop: thread_loop.as_raw_ptr(),
+            stream: stream.as_raw_ptr(),
+            video_info,
+            keep_shape: input.keep_shape,
+            slots: input.slots.clone(),
+        });
+    }
+
     thread_loop.start();
 
     while !stop_token.is_cancelled() && !stop_requested.load(Ordering::Relaxed) {
@@ -1684,6 +1910,9 @@ fn capture_pipewire_node(
     }
 
     stop_requested.store(true, Ordering::Relaxed);
+    if let Some(hold) = &input.hold {
+        hold.close();
+    }
     thread_loop.stop();
     drop(liveness_timer);
 
@@ -1775,6 +2004,7 @@ fn request_buffer_meta(
     crop: bool,
     cursor: bool,
     dmabuf: bool,
+    hold: bool,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
     if crop {
@@ -1795,8 +2025,8 @@ fn request_buffer_meta(
     if cursor {
         params.push(cursor_meta_param()?);
     }
-    if dmabuf {
-        params.push(dmabuf_buffers_param()?);
+    if dmabuf || hold {
+        params.push(buffers_param(dmabuf, hold)?);
     }
     let mut pods = params
         .iter()
@@ -1943,7 +2173,7 @@ fn cursor_bitmap_rgba(bitmap: &spa::buffer::meta::MetaBitmap) -> Option<(u32, u3
 /// In metadata mode: sends the buffer's cursor to the cursor track, and says
 /// whether the buffer carries only that cursor update, so it is no frame.
 fn take_cursor_metadata(
-    buffer: &mut pw::buffer::Buffer<'_>,
+    buffer: &mut impl PipewireFrameBuffer,
     state: &PipewireCaptureState,
     crop_bounds: Option<CropBounds>,
 ) -> bool {
@@ -2038,21 +2268,53 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
 }
 
 fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
-    let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
-    let object = spa::pod::object!(
-        spa::utils::SpaTypes::ObjectParamBuffers,
-        spa::param::ParamType::Buffers,
-        spa::pod::Property::new(
-            spa::sys::SPA_PARAM_BUFFERS_dataType,
+    buffers_param(true, false)
+}
+
+/// Buffers a capture helper asks for, so a standby can hold its newest
+/// frames and leave the producer two to fill. The range starts at 2 so the
+/// request never fails a negotiation that works without it.
+const HELPER_PIPEWIRE_BUFFERS: i32 = crate::standby::RING_DEPTH as i32 + 2;
+
+/// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
+/// (`hold`), more buffers.
+fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
+    // The data types always come with the request: a Buffers parameter
+    // without them would let a shared-memory stream switch to DMA-BUFs,
+    // which are far slower to read on the CPU.
+    let types = if dmabuf {
+        1 << spa::buffer::DataType::DmaBuf.as_raw()
+    } else {
+        (1 << spa::buffer::DataType::MemFd.as_raw()) | (1 << spa::buffer::DataType::MemPtr.as_raw())
+    };
+    let mut properties = vec![spa::pod::Property::new(
+        spa::sys::SPA_PARAM_BUFFERS_dataType,
+        spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+            spa::utils::ChoiceFlags::empty(),
+            spa::utils::ChoiceEnum::Flags {
+                default: types,
+                flags: vec![types],
+            },
+        ))),
+    )];
+    if hold {
+        properties.push(spa::pod::Property::new(
+            spa::sys::SPA_PARAM_BUFFERS_buffers,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
                 spa::utils::ChoiceFlags::empty(),
-                spa::utils::ChoiceEnum::Flags {
-                    default: dmabuf,
-                    flags: vec![dmabuf],
+                spa::utils::ChoiceEnum::Range {
+                    default: HELPER_PIPEWIRE_BUFFERS,
+                    min: 2,
+                    max: 16,
                 },
             ))),
-        )
-    );
+        ));
+    }
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+        id: spa::param::ParamType::Buffers.as_raw(),
+        properties,
+    };
     serialize_pod(object, "PipeWire buffers parameter")
 }
 
@@ -2152,9 +2414,89 @@ fn process_pipewire_frame(
     stream: &pw::stream::Stream,
     state: &mut PipewireCaptureState,
 ) -> anyhow::Result<Option<StallSendOutcome>> {
+    if let Some(hold) = state.hold.clone()
+        && hold.holding()
+    {
+        return hold_pipewire_frame(stream, state, &hold);
+    }
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    let Some((crop_bounds, captured_at)) = admit_pipewire_buffer(&mut buffer, state)? else {
+        return Ok(None);
+    };
+    send_pipewire_frame(&mut buffer.datas_mut()[0], state, crop_bounds, captured_at)
+}
+
+/// What capture reads from a PipeWire buffer, whether the stream gives it
+/// back on drop ([`pw::buffer::Buffer`]) or a capture helper holds it.
+trait PipewireFrameBuffer {
+    fn datas_mut(&mut self) -> &mut [spa::buffer::Data];
+    fn find_meta<T: spa::buffer::meta::Metadata>(&self) -> Option<&T>;
+}
+
+impl PipewireFrameBuffer for pw::buffer::Buffer<'_> {
+    fn datas_mut(&mut self) -> &mut [spa::buffer::Data] {
+        pw::buffer::Buffer::datas_mut(self)
+    }
+
+    fn find_meta<T: spa::buffer::meta::Metadata>(&self) -> Option<&T> {
+        pw::buffer::Buffer::find_meta(self)
+    }
+}
+
+/// A buffer taken from a stream with `dequeue_raw_buffer`; whoever holds it
+/// gives it back with `queue_raw_buffer`.
+struct RawPipewireBuffer(std::ptr::NonNull<pw::sys::pw_buffer>);
+
+impl RawPipewireBuffer {
+    fn spa(&self) -> *mut spa::sys::spa_buffer {
+        // SAFETY: the stream keeps the pw_buffer alive until it is removed.
+        unsafe { self.0.as_ref().buffer }
+    }
+}
+
+impl PipewireFrameBuffer for RawPipewireBuffer {
+    fn datas_mut(&mut self) -> &mut [spa::buffer::Data] {
+        let buffer = self.spa();
+        // SAFETY: as pipewire-rs reads `Buffer::datas_mut`; `Data` is a
+        // transparent `spa_data`.
+        unsafe {
+            if buffer.is_null() || (*buffer).n_datas == 0 || (*buffer).datas.is_null() {
+                return &mut [];
+            }
+            std::slice::from_raw_parts_mut(
+                (*buffer).datas.cast::<spa::buffer::Data>(),
+                (*buffer).n_datas as usize,
+            )
+        }
+    }
+
+    fn find_meta<T: spa::buffer::meta::Metadata>(&self) -> Option<&T> {
+        let buffer = self.spa();
+        // SAFETY: as pipewire-rs reads `Buffer::find_meta`.
+        unsafe {
+            if buffer.is_null() || (*buffer).n_metas == 0 {
+                return None;
+            }
+            let meta = if T::META_TYPE == spa::sys::SPA_META_VideoDamage {
+                spa::sys::spa_buffer_find_meta(buffer, T::META_TYPE).cast::<T>()
+            } else {
+                spa::sys::spa_buffer_find_meta_data(buffer, T::META_TYPE, std::mem::size_of::<T>())
+                    .cast::<T>()
+            };
+            meta.as_ref()
+        }
+    }
+}
+
+/// The checks every frame passes before it is read: its region, cursor
+/// metadata, the buffer kind and the frame rate. Returns the region and the
+/// capture time of a frame to read.
+fn admit_pipewire_buffer(
+    buffer: &mut impl PipewireFrameBuffer,
+    state: &mut PipewireCaptureState,
+) -> anyhow::Result<Option<(Option<CropBounds>, Instant)>> {
     let crop_bounds = if state.video_crop_meta {
         buffer
             .find_meta::<spa::buffer::meta::MetaVideoCrop>()
@@ -2192,7 +2534,7 @@ fn process_pipewire_frame(
     } else {
         crop_bounds
     };
-    if take_cursor_metadata(&mut buffer, state, crop_bounds) {
+    if take_cursor_metadata(buffer, state, crop_bounds) {
         return Ok(None);
     }
     let datas = buffer.datas_mut();
@@ -2217,23 +2559,40 @@ fn process_pipewire_frame(
         return Ok(None);
     }
 
-    let modifier = state.format.modifier();
-    let tiled = datas[0].type_() == spa::buffer::DataType::DmaBuf
+    Ok(Some((crop_bounds, captured_at)))
+}
+
+/// Whether a frame is a GPU-tiled DMA-BUF only the GPU importer can read.
+fn pipewire_frame_tiled(
+    data: &spa::buffer::Data,
+    format: &spa::param::video::VideoInfoRaw,
+) -> bool {
+    let modifier = format.modifier();
+    data.type_() == spa::buffer::DataType::DmaBuf
         && modifier != linux_dmabuf_import::DRM_FORMAT_MOD_LINEAR
-        && modifier != linux_dmabuf_import::DRM_FORMAT_MOD_INVALID;
-    let raw_frame = if tiled {
+        && modifier != linux_dmabuf_import::DRM_FORMAT_MOD_INVALID
+}
+
+/// Reads an admitted frame and sends it on.
+fn send_pipewire_frame(
+    data: &mut spa::buffer::Data,
+    state: &mut PipewireCaptureState,
+    crop_bounds: Option<CropBounds>,
+    captured_at: Instant,
+) -> anyhow::Result<Option<StallSendOutcome>> {
+    let raw_frame = if pipewire_frame_tiled(data, &state.format) {
         let Some(importer) = state.importer.as_mut() else {
             bail!("PipeWire screen capture sent a tiled DMA-BUF Cap cannot import");
         };
         imported_pipewire_frame(
-            &datas[0],
+            data,
             state.format,
             crop_bounds,
             importer,
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
+        frame_from_pipewire_data(data, state.format, crop_bounds, state.slots.as_deref())?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -2254,6 +2613,47 @@ fn process_pipewire_frame(
         "linux-wayland-video",
         &state.health_tx,
     )))
+}
+
+/// A standby capture helper's frame: kept in its PipeWire buffer, not
+/// copied, until the helper is promoted or a newer frame replaces it.
+fn hold_pipewire_frame(
+    stream: &pw::stream::Stream,
+    state: &mut PipewireCaptureState,
+    hold: &HeldPipewireFrames,
+) -> anyhow::Result<Option<StallSendOutcome>> {
+    // SAFETY: the buffer goes back to the stream below, or when a newer frame
+    // replaces it, or when the helper is promoted.
+    let Some(raw) = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() }) else {
+        return Ok(None);
+    };
+    // SAFETY: `raw` came from this stream.
+    let give_back = |raw: std::ptr::NonNull<pw::sys::pw_buffer>| unsafe {
+        stream.queue_raw_buffer(raw.as_ptr());
+    };
+    let mut buffer = RawPipewireBuffer(raw);
+    let admitted = admit_pipewire_buffer(&mut buffer, state);
+    let Ok(Some((crop_bounds, captured_at))) = admitted else {
+        give_back(raw);
+        return admitted.map(|_| None);
+    };
+    let data = &mut buffer.datas_mut()[0];
+    // The first frame is read so the helper can set up its ring and report
+    // ready; a tiled frame needs this thread's GPU importer.
+    if !hold.first_read() || hold.depth() == 0 || pipewire_frame_tiled(data, &state.format) {
+        let outcome = send_pipewire_frame(data, state, crop_bounds, captured_at);
+        give_back(raw);
+        return outcome;
+    }
+    for old in hold.push(HeldBuffer {
+        raw,
+        captured_at,
+        crop_bounds,
+        format: state.format,
+    }) {
+        give_back(old);
+    }
+    Ok(None)
 }
 
 /// A region that starts outside its buffer would end the recording when read,
@@ -2444,6 +2844,7 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
+    slots: Option<&crate::standby_linux::SlotFrames>,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
@@ -2525,7 +2926,10 @@ fn frame_from_pipewire_data(
     };
     let row_bytes = crop_width * bytes_per_pixel;
 
-    let mut frame = ffmpeg::frame::Video::new(pixel_format, crop_width as u32, crop_height as u32);
+    let (width, height) = (crop_width as u32, crop_height as u32);
+    let mut frame = slots
+        .and_then(|slots| slots.frame(pixel_format, width, height))
+        .unwrap_or_else(|| ffmpeg::frame::Video::new(pixel_format, width, height));
     let target_stride = frame.stride(0);
     if target_stride < row_bytes {
         bail!(
@@ -4843,9 +5247,16 @@ fn capture_x11_ticking(
     mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
-    helper: Option<(Arc<AtomicU64>, usize)>,
+    helper: Option<X11HelperCapture>,
 ) -> anyhow::Result<()> {
-    let (liveness, publish_slots) = helper.unzip();
+    let (liveness, publish_slots, ring) = match helper {
+        Some(helper) => (
+            Some(helper.liveness),
+            Some(helper.publish_slots),
+            Some(helper.ring),
+        ),
+        None => (None, None, None),
+    };
     let tick = || {
         if let Some(liveness) = &liveness {
             liveness.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
@@ -4855,6 +5266,9 @@ fn capture_x11_ticking(
     let mut grabber = X11Grabber::new(&input_config)?;
     if let Some(slots) = publish_slots {
         grabber.set_publish_slots(slots);
+    }
+    if let Some(ring) = ring {
+        grabber.set_ring(ring);
     }
     grabber.output = video_info;
     let output = if input_config.window_id.is_none() {
@@ -4976,6 +5390,11 @@ pub struct X11Grabber {
     scaler: Option<FrameScaler>,
     show_cursor: bool,
     force_shm_row_copy: bool,
+    /// A capture helper's shared ring: the X server writes frames straight
+    /// into its slots.
+    ring: Option<Arc<crate::standby_linux::SlotFrames>>,
+    /// The ring generation attached to the X server, and its segment.
+    ring_seg: Option<(u32, x11rb::protocol::shm::Seg)>,
 }
 
 enum GrabBackend {
@@ -5311,6 +5730,8 @@ impl X11Grabber {
             scaler: None,
             show_cursor,
             force_shm_row_copy: false,
+            ring: None,
+            ring_seg: None,
         };
         grabber.refresh_window_pixmap()?;
         grabber.backend = grabber.initial_backend(allow_shm);
@@ -5515,7 +5936,9 @@ impl X11Grabber {
                 self.y,
             ),
         };
-        let source = if self.uses_shm() {
+        let source = if let Some(frame) = self.read_into_ring(drawable, x, y) {
+            frame
+        } else if self.uses_shm() {
             match self.read_shm_frame(drawable, x, y) {
                 Ok(frame) => frame,
                 Err(shm_error) => {
@@ -5549,6 +5972,97 @@ impl X11Grabber {
         }
 
         Ok(frame)
+    }
+
+    /// A capture helper's frame, written by the X server straight into a
+    /// free slot of the helper's ring. `None` when the frame cannot go there
+    /// as it is (it would be scaled, or rows differ), so the usual read runs.
+    fn read_into_ring(&mut self, drawable: u32, x: i16, y: i16) -> Option<ffmpeg::frame::Video> {
+        let slots = self.ring.clone()?;
+        let (width, height) = (u32::from(self.width), u32::from(self.height));
+        if !self.uses_shm()
+            || self.output.pixel_format != self.source_pixel
+            || self.output.width != width
+            || self.output.height != height
+        {
+            return None;
+        }
+        let stride = linux_shm::image_stride(self.width, self.bits_per_pixel, self.scanline_pad)?;
+        let target = slots.frame_in_ring(self.source_pixel, width, height)?;
+        if target.linesize != stride {
+            return None;
+        }
+        match self.read_ring_image(&target, drawable, x, y, stride) {
+            Ok(()) => Some(target.frame),
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "X11 capture into the shared ring failed; copying frames instead"
+                );
+                self.ring = None;
+                None
+            }
+        }
+    }
+
+    fn read_ring_image(
+        &mut self,
+        target: &crate::standby_linux::RingTarget,
+        drawable: u32,
+        x: i16,
+        y: i16,
+        stride: usize,
+    ) -> anyhow::Result<()> {
+        use x11rb::protocol::shm::ConnectionExt as _;
+        let seg = match self.ring_seg {
+            Some((generation, seg)) if generation == target.generation => seg,
+            _ => {
+                if let Some((_, old)) = self.ring_seg.take()
+                    && let Ok(cookie) = self.conn.shm_detach(old)
+                {
+                    cookie.ignore_error();
+                }
+                let seg = self
+                    .conn
+                    .generate_id()
+                    .context("allocate MIT-SHM segment id")?;
+                self.conn
+                    .shm_attach_fd(seg, target.fd().context("share the ring")?, false)
+                    .context("request MIT-SHM fd attach")?
+                    .check()
+                    .context("X server could not attach the ring")?;
+                self.ring_seg = Some((target.generation, seg));
+                seg
+            }
+        };
+        let reply = self
+            .conn
+            .shm_get_image(
+                drawable,
+                x,
+                y,
+                self.width,
+                self.height,
+                u32::MAX,
+                ImageFormat::Z_PIXMAP.into(),
+                seg,
+                target.offset,
+            )
+            .context("request X11 image into the ring")?
+            .reply()
+            .context("read X11 image into the ring")?;
+        let written = usize::try_from(reply.size).unwrap_or(usize::MAX);
+        let expected = stride * usize::from(self.height);
+        anyhow::ensure!(
+            written == expected,
+            "X11 image into the ring was {written} bytes, expected {expected}"
+        );
+        Ok(())
+    }
+
+    /// A capture helper's ring for frames the X server writes in place.
+    pub(crate) fn set_ring(&mut self, ring: Arc<crate::standby_linux::SlotFrames>) {
+        self.ring = Some(ring);
     }
 
     fn allocate_source_frame(&self) -> ffmpeg::frame::Video {
@@ -6715,6 +7229,8 @@ mod pipewire_frame_tests {
                         keep_shape: false,
                         cursor: None,
                         liveness: None,
+                        slots: None,
+                        hold: None,
                     },
                     video_tx,
                     stop,
@@ -6796,7 +7312,7 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
@@ -6854,7 +7370,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         unsafe {
@@ -6916,7 +7432,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, None)
             .unwrap()
             .expect("a frame");
         (0..height)
