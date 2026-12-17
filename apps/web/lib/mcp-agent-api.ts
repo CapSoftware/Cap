@@ -38,7 +38,14 @@ export const callAgentApi = async <T>(
 	method: Method,
 	path: string,
 	body?: Record<string, unknown>,
+	confirmed = false,
 ): Promise<T> => {
+	if (method !== "GET" && !confirmed)
+		throw new McpAgentApiError(
+			400,
+			"CONFIRMATION_REQUIRED",
+			"Ask the user to approve this exact change, then call again with confirmed set to true",
+		);
 	const headers = firewallRequestHeaders(caller.headers);
 	headers.set("Accept", "application/json");
 	if (method !== "GET") {

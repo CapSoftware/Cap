@@ -52,6 +52,21 @@ const object = (properties: Json, required: string[] = []) => ({
 	required,
 	additionalProperties: false,
 });
+const change = (properties: Json, required: string[]) =>
+	object(
+		{
+			...properties,
+			confirmed: {
+				type: "boolean",
+				const: true,
+				description: "True only after the user approved this exact change",
+			},
+		},
+		[...required, "confirmed"],
+	);
+const approved = (input: Json) => input.confirmed === true;
+const confirmFirst =
+	" Only call after the user approves it, with confirmed true.";
 
 const segment = (value: unknown) => encodeURIComponent(String(value));
 const query = (values: Record<string, unknown>) => {
@@ -217,9 +232,8 @@ export const mcpTools: McpToolDefinition[] = [
 		name: "caps_comment",
 		scope: "caps:comment",
 		title: "Comment on a Cap",
-		description:
-			"Post a comment on a recording as the signed-in user. Optional timestampMs pins it to a moment.",
-		inputSchema: object(
+		description: `Post a comment on a recording as the signed-in user. Optional timestampMs pins it to a moment.${confirmFirst}`,
+		inputSchema: change(
 			{
 				id,
 				content: { type: "string", minLength: 1, maxLength: 5_000 },
@@ -238,14 +252,15 @@ export const mcpTools: McpToolDefinition[] = [
 					content: input.content,
 					timestampMs: input.timestampMs ?? null,
 				},
+				approved(input),
 			),
 	},
 	{
 		name: "caps_reply",
 		scope: "caps:comment",
 		title: "Reply to a Cap comment",
-		description: "Reply to a comment on a recording as the signed-in user.",
-		inputSchema: object(
+		description: `Reply to a comment on a recording as the signed-in user.${confirmFirst}`,
+		inputSchema: change(
 			{
 				id,
 				commentId: { type: "string", minLength: 1, maxLength: 128 },
@@ -261,14 +276,15 @@ export const mcpTools: McpToolDefinition[] = [
 				"POST",
 				`/caps/${segment(input.id)}/comments/${segment(input.commentId)}/replies`,
 				{ content: input.content, timestampMs: null },
+				approved(input),
 			),
 	},
 	{
 		name: "caps_update_title",
 		scope: "caps:write",
 		title: "Rename a Cap",
-		description: "Change the title of a recording you can edit.",
-		inputSchema: object(
+		description: `Change the title of a recording you can edit.${confirmFirst}`,
+		inputSchema: change(
 			{ id, title: { type: "string", minLength: 1, maxLength: 200 } },
 			["id", "title"],
 		),
@@ -282,15 +298,15 @@ export const mcpTools: McpToolDefinition[] = [
 				{
 					title: input.title,
 				},
+				approved(input),
 			),
 	},
 	{
 		name: "caps_set_visibility",
 		scope: "caps:write",
 		title: "Set Cap visibility",
-		description:
-			"Make a recording's share link public (anyone with the link) or private.",
-		inputSchema: object({ id, public: { type: "boolean" } }, ["id", "public"]),
+		description: `Make a recording's share link public (anyone with the link) or private.${confirmFirst}`,
+		inputSchema: change({ id, public: { type: "boolean" } }, ["id", "public"]),
 		annotations: overwrite,
 		run: async (caller, input) =>
 			callAgentApi(
@@ -301,15 +317,15 @@ export const mcpTools: McpToolDefinition[] = [
 				{
 					public: input.public,
 				},
+				approved(input),
 			),
 	},
 	{
 		name: "caps_settings_update",
 		scope: "caps:write",
 		title: "Update Cap viewer settings",
-		description:
-			"Turn viewer features on or off for one recording. true hides the feature, null inherits.",
-		inputSchema: object(
+		description: `Turn viewer features on or off for one recording. true hides the feature, null inherits.${confirmFirst}`,
+		inputSchema: change(
 			{
 				id,
 				disableComments: { type: ["boolean", "null"] },
@@ -327,7 +343,7 @@ export const mcpTools: McpToolDefinition[] = [
 			["id"],
 		),
 		annotations: overwrite,
-		run: async (caller, { id: capId, ...settings }) => {
+		run: async (caller, { id: capId, confirmed, ...settings }) => {
 			if (Object.keys(settings).length === 0)
 				throw new McpAgentApiError(
 					400,
@@ -340,6 +356,7 @@ export const mcpTools: McpToolDefinition[] = [
 				"PATCH",
 				`/caps/${segment(capId)}/settings`,
 				settings,
+				confirmed === true,
 			);
 		},
 	},
@@ -446,9 +463,8 @@ export const mcpTools: McpToolDefinition[] = [
 		name: "caps_move",
 		scope: "library:write",
 		title: "Move a Cap",
-		description:
-			"Move a recording you own. Use container personal, organization or space to match where folders_list found the folder. folderId null moves it to the top level.",
-		inputSchema: object(
+		description: `Move a recording you own. Use container personal, organization or space to match where folders_list found the folder. folderId null moves it to the top level.${confirmFirst}`,
+		inputSchema: change(
 			{
 				id,
 				container: {
@@ -474,39 +490,32 @@ export const mcpTools: McpToolDefinition[] = [
 					spaceId: input.spaceId ?? null,
 					folderId: input.folderId ?? null,
 				},
+				approved(input),
 			),
 	},
 	{
 		name: "caps_process",
 		scope: "caps:process",
 		title: "Process a Cap",
-		description:
-			"Start transcript or AI processing for a recording. Only call after the user confirms, and set confirmed to true. retry redoes finished work.",
-		inputSchema: object(
+		description: `Start transcript or AI processing for a recording. retry redoes finished work.${confirmFirst}`,
+		inputSchema: change(
 			{
 				id,
 				target: { type: "string", enum: ["transcript", "ai", "all"] },
 				retry: { type: "boolean" },
-				confirmed: { type: "boolean", const: true },
 			},
-			["id", "target", "confirmed"],
+			["id", "target"],
 		),
 		annotations: { ...overwrite, idempotentHint: false },
-		run: async (caller, input) => {
-			if (input.confirmed !== true)
-				throw new McpAgentApiError(
-					400,
-					"CONFIRMATION_REQUIRED",
-					"Ask the user to confirm, then call again with confirmed set to true",
-				);
-			return callAgentApi(
+		run: async (caller, input) =>
+			callAgentApi(
 				caller,
 				["caps:read", "caps:process"],
 				"POST",
 				`/caps/${segment(input.id)}/process`,
 				{ target: input.target, retry: input.retry === true },
-			);
-		},
+				approved(input),
+			),
 	},
 	{
 		name: "analytics_get",

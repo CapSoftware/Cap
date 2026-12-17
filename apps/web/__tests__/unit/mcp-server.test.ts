@@ -285,6 +285,24 @@ describe("hosted MCP transport", () => {
 		expect(outside.headers.get("www-authenticate")).toBe(
 			'Bearer error="insufficient_scope", scope="caps:read caps:comment", resource_metadata="https://cap.so/.well-known/oauth-protected-resource/api/mcp"',
 		);
+		const unconfirmed = await POST(
+			request(
+				{
+					jsonrpc: "2.0",
+					id: 3,
+					method: "tools/call",
+					params: {
+						name: "caps_comment",
+						arguments: { id: "video-1", content: "Hi" },
+					},
+				},
+				"all",
+			),
+		);
+		expect(unconfirmed.status).toBe(200);
+		const unconfirmedText = await unconfirmed.text();
+		expect(unconfirmedText).toContain('"isError":true');
+		expect(unconfirmedText).toContain("confirmed");
 		const challenge = await POST(request(list, "invalid"));
 		expect(challenge.headers.get("www-authenticate")).toContain(
 			'scope="caps:read caps:comment caps:write library:read library:write caps:process analytics:read"',
