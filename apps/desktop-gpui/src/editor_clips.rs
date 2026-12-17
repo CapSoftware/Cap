@@ -1859,6 +1859,16 @@ struct PendingImportDirectory {
     retain: bool,
 }
 
+/// A file a clip import stages, or the AppleDouble `._` sibling macOS keeps
+/// next to it on exFAT/FAT volumes.
+fn is_import_staging_file(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_str().unwrap_or_default();
+    matches!(
+        name.strip_prefix("._").unwrap_or(name),
+        "display.mp4" | "display-source.mp4" | "audio.ogg"
+    )
+}
+
 impl Drop for PendingImportDirectory {
     fn drop(&mut self) {
         if self.retain {
@@ -1876,17 +1886,20 @@ impl Drop for PendingImportDirectory {
             return;
         };
         if entries.iter().any(|entry| {
-            !matches!(
-                entry.file_name().to_str(),
-                Some("display.mp4" | "display-source.mp4" | "audio.ogg")
-            ) || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            !is_import_staging_file(&entry.file_name())
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
         }) {
             tracing::warn!(path = %self.path.display(), "retaining unexpected import staging contents");
             return;
         }
         for entry in entries {
-            if let Err(error) = std::fs::remove_file(entry.path()) {
-                tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+            match std::fs::remove_file(entry.path()) {
+                // Removing a file on exFAT/FAT also removes its AppleDouble sibling.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+                }
+                Ok(()) => {}
             }
         }
         if let Err(error) = std::fs::remove_dir(&self.path) {
@@ -3772,6 +3785,31 @@ pub(crate) fn append_cap_project_to_editor(
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn import_staging_with_apple_double_siblings_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("segment-1");
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._display.mp4", "audio.ogg", "._audio.ogg"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(!staging.exists());
+
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._notes.txt"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(staging.join("._notes.txt").exists());
+    }
 
     #[cfg(target_os = "linux")]
     mod rename_and_delete {

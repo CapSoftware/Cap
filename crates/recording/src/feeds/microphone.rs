@@ -155,8 +155,8 @@ struct SteadyDeliveryClock {
     frames: u64,
     /// When the stream (or its recovery from a loss) has settled.
     settle_at: Option<Instant>,
-    /// Recent arrivals, each with the anchor it implies: the arrival minus
-    /// the frames delivered by then.
+    /// Candidate minima in arrival order. A later, lower implied anchor
+    /// outlives the earlier one in both the history and recent windows.
     recent: std::collections::VecDeque<(Instant, Instant)>,
     window_started: Option<Instant>,
     window_earliest: Option<Instant>,
@@ -230,29 +230,26 @@ impl SteadyDeliveryClock {
         {
             self.recent.pop_front();
         }
-        let kept_floor = self.recent.iter().map(|(_, implied)| *implied).min();
+        let kept_floor = self.recent[0].1;
+        while self
+            .recent
+            .back()
+            .is_some_and(|&(_, floor)| floor >= implied)
+        {
+            self.recent.pop_back();
+        }
         self.recent.push_back((received, implied));
-        let recent = |at: &Instant| received.saturating_duration_since(*at) <= Self::RECENT;
-        let floor = |is_recent: bool| {
-            self.recent
-                .iter()
-                .filter(|(at, _)| recent(at) == is_recent)
-                .map(|(_, implied)| *implied)
-                .min()
-        };
-        let lost = match (kept_floor, floor(true), floor(false)) {
-            // A stall: this arrival alone is far later than all before it.
-            (Some(kept), _, _) if implied.saturating_duration_since(kept) > Self::STALL => {
-                Some(implied.saturating_duration_since(kept))
-            }
-            // Even the earliest recent arrival is this much later than the
-            // ones before them.
-            (_, Some(now), Some(before)) if now.saturating_duration_since(before) > Self::LOSS => {
-                Some(now.saturating_duration_since(before))
-            }
-            _ => None,
-        };
-        if let Some(lost) = lost {
+        let stall = implied.saturating_duration_since(kept_floor);
+        // If the minimum is itself recent, the recent floor cannot have risen.
+        // Otherwise it is the older floor to compare the first recent entry to.
+        let first_recent = self
+            .recent
+            .partition_point(|(at, _)| received.saturating_duration_since(*at) > Self::RECENT);
+        let rise = self.recent[first_recent]
+            .1
+            .saturating_duration_since(kept_floor);
+        if stall > Self::STALL || rise > Self::LOSS {
+            let lost = if stall > Self::STALL { stall } else { rise };
             // The frames between were lost, so the audio after them moves on
             // by as much.
             anchor += lost;
@@ -268,7 +265,7 @@ impl SteadyDeliveryClock {
         // Losses too short to stand out one by one have added up: even the
         // earliest recent arrival lags far more than once the stream settled.
         if let Some(settled) = self.settled_lag
-            && let Some(floor) = self.recent.iter().map(|(_, implied)| *implied).min()
+            && let Some(&(_, floor)) = self.recent.front()
             && floor.saturating_duration_since(anchor) > settled + Self::LOSS
         {
             anchor += floor
