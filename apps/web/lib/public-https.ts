@@ -25,8 +25,7 @@ for (const [address, prefix] of [
 ] as const)
 	blocked.addSubnet(address, prefix, "ipv4");
 for (const [address, prefix] of [
-	["::", 128],
-	["::1", 128],
+	["::", 96],
 	["64:ff9b::", 96],
 	["64:ff9b:1::", 48],
 	["100::", 64],
@@ -39,11 +38,49 @@ for (const [address, prefix] of [
 ] as const)
 	blocked.addSubnet(address, prefix, "ipv6");
 
-export const isPublicAddress = (address: string) => {
+const ipv6Groups = (address: string) => {
+	let text = address;
+	const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(text)?.[1];
+	if (dotted) {
+		const [a = 0, b = 0, c = 0, d = 0] = dotted.split(".").map(Number);
+		text = `${text.slice(0, -dotted.length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+	}
+	const [head = "", tail] = text.split("::");
+	const left = head ? head.split(":") : [];
+	const right = tail ? tail.split(":") : [];
+	const middle =
+		tail === undefined ? [] : Array(8 - left.length - right.length).fill("0");
+	return [...left, ...middle, ...right].map((group) =>
+		Number.parseInt(group, 16),
+	);
+};
+
+// IPv4-compatible, IPv4-mapped, NAT64 and 6to4 addresses carry an IPv4 address,
+// which must also be public.
+const embeddedIpv4 = (address: string) => {
+	const groups = ipv6Groups(address);
+	const quad = (high = 0, low = 0) =>
+		`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+	const zeroHead = groups.slice(0, 5).every((group) => group === 0);
+	if (zeroHead && (groups[5] === 0 || groups[5] === 0xffff))
+		return quad(groups[6], groups[7]);
+	if (
+		groups[0] === 0x64 &&
+		groups[1] === 0xff9b &&
+		groups.slice(2, 6).every((group) => group === 0)
+	)
+		return quad(groups[6], groups[7]);
+	if (groups[0] === 0x2002) return quad(groups[1], groups[2]);
+	return null;
+};
+
+export const isPublicAddress = (address: string): boolean => {
 	const family = isIP(address);
 	if (family === 4) return !blocked.check(address, "ipv4");
-	if (family === 6) return !blocked.check(address, "ipv6");
-	return false;
+	if (family !== 6) return false;
+	if (blocked.check(address, "ipv6")) return false;
+	const embedded = embeddedIpv4(address);
+	return embedded === null || !blocked.check(embedded, "ipv4");
 };
 
 export const isPublicHttpsUrl = (value: string, maxLength = 2_048) => {
@@ -63,7 +100,11 @@ export const isPublicHttpsUrl = (value: string, maxLength = 2_048) => {
 	}
 };
 
-const publicOnlyLookup: LookupFunction = (hostname, options, callback) => {
+export const publicOnlyLookup: LookupFunction = (
+	hostname,
+	options,
+	callback,
+) => {
 	lookup(hostname, { ...options, all: true }, (error, addresses) => {
 		if (error) return callback(error, "", 0);
 		const list = addresses as LookupAddress[];
