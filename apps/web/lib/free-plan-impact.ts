@@ -26,6 +26,7 @@ export type FreePlanImpactVideo = {
 	ownerId: string;
 	createdAt: Date;
 	isScreenshot: boolean;
+	isNote: boolean;
 	imported: boolean;
 	source: { type: string; outputKey?: string };
 	metadata?: { desktopClient?: { stopsAtFreeLimit?: true } } | null;
@@ -39,7 +40,8 @@ const monthKey = (date: Date) =>
 // Mirrors isVideoOverShareableLinkLimit and isVideoOverFreePlanDuration for
 // an owner who is no longer Pro. Rows must be ordered by createdAt then id.
 // A Pro organization owner lifts the length limit for videos in that
-// organization, so those stay out of the count.
+// organization, so those stay out of the count. A shared note counts toward
+// the allowance but has no length limit.
 export function videosLockedOnFreePlan(rows: FreePlanImpactVideo[]): number {
 	const counted = new Map<string, number>();
 	let locked = 0;
@@ -55,6 +57,7 @@ export function videosLockedOnFreePlan(rows: FreePlanImpactVideo[]): number {
 		counted.set(key, earlier + 1);
 		const overQuota = earlier >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
 		const overLength =
+			!video.isNote &&
 			video.createdAt >= FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM &&
 			!video.organizationOwnerIsPro &&
 			exceedsFreePlanMeasuredDuration(video.seconds) &&
@@ -73,6 +76,7 @@ export async function countVideosLockedOnFreePlan(
 			ownerId: videos.ownerId,
 			createdAt: videos.createdAt,
 			isScreenshot: videos.isScreenshot,
+			isNote: videos.isNote,
 			source: videos.source,
 			duration: videos.duration,
 			measured: sql<
@@ -112,6 +116,7 @@ export async function countVideosLockedOnFreePlan(
 				ownerId: row.ownerId,
 				createdAt: row.createdAt,
 				isScreenshot: row.isScreenshot,
+				isNote: row.isNote,
 				imported: Number(row.imported) > 0,
 				source: row.source,
 				metadata:

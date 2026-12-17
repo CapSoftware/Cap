@@ -500,11 +500,13 @@ export const ShareHeader = ({
 	};
 
 	const copyShareLink = (url: string) =>
-		copyRichVideoLink({
-			url,
-			title: displayTitle || "Cap Recording",
-			previewImageUrl: videoPreviewImageUrl(webUrl, data.id),
-		});
+		data.isNote
+			? navigator.clipboard.writeText(url)
+			: copyRichVideoLink({
+					url,
+					title: displayTitle || "Cap Recording",
+					previewImageUrl: videoPreviewImageUrl(webUrl, data.id),
+				});
 
 	const handleCopyClick = () => {
 		const video = document.querySelector("video");
@@ -695,6 +697,7 @@ export const ShareHeader = ({
 	const canEditVideo =
 		isOwner &&
 		!data.isScreenshot &&
+		!data.isNote &&
 		!data.hasActiveUpload &&
 		(data.source.type === "desktopMP4" || data.source.type === "webMP4");
 	const customThumbnail = getCustomThumbnailMetadata(data.metadata);
@@ -858,7 +861,7 @@ export const ShareHeader = ({
 
 	return (
 		<>
-			{userIsOwnerAndNotPro && (
+			{userIsOwnerAndNotPro && !data.isNote && (
 				<div className="flex sticky flex-col sm:flex-row inset-x-0 top-0 z-10 gap-4 justify-center items-center px-3 py-2 mx-auto w-[calc(100%-20px)] max-w-fit rounded-b-xl border bg-gray-4 border-gray-6">
 					<p className="text-center text-gray-12">
 						Shareable links are limited to 5 mins on the free plan.
@@ -892,6 +895,7 @@ export const ShareHeader = ({
 					user={user}
 					onUpgradeRequest={setUpgradeModalOpen}
 					shareUrl={getVideoLink()}
+					isNote={data.isNote}
 				/>
 			)}
 			{shareLinkDialogMounted && (
@@ -908,6 +912,7 @@ export const ShareHeader = ({
 						setIsSharingDialogOpen(true);
 					}}
 					ownerIsPro={data.owner.isPro}
+					isNote={data.isNote}
 				/>
 			)}
 			{isOwner && (
@@ -936,6 +941,7 @@ export const ShareHeader = ({
 							user={user}
 							organizationSettings={data.orgSettings}
 							onSaved={refresh}
+							isNote={data.isNote}
 						/>
 					)}
 					{passwordDialogMounted && (
@@ -1141,7 +1147,7 @@ export const ShareHeader = ({
 							<div className="flex min-w-0 items-center gap-2">
 								{data.name && (
 									<SignedImageUrl
-										name={data.name}
+										name={data.owner.name ?? "Someone"}
 										image={data.owner.image}
 										className="size-8 shrink-0"
 										letterClass="text-base"
@@ -1303,7 +1309,7 @@ export const ShareHeader = ({
 													>
 														<FontAwesomeIcon className="size-3" icon={faGear} />
 														<p className="text-sm text-gray-12">
-															Video settings
+															{data.isNote ? "Note settings" : "Video settings"}
 														</p>
 													</DropdownMenuItem>
 													<DropdownMenuItem
@@ -1311,7 +1317,10 @@ export const ShareHeader = ({
 															if (!data.owner.isPro) setUpgradeModalOpen(true);
 															else setIsCtaDialogOpen(true);
 														}}
-														className="flex items-center gap-2 rounded-lg"
+														className={clsx(
+															"flex items-center gap-2 rounded-lg",
+															data.isNote && "hidden",
+														)}
 													>
 														<MousePointer2 className="size-3.5" />
 														<p className="text-sm text-gray-12">
@@ -1338,7 +1347,7 @@ export const ShareHeader = ({
 															</span>
 														) : null}
 													</DropdownMenuItem>
-													{!data.isScreenshot && (
+													{!data.isScreenshot && !data.isNote && (
 														<DropdownMenuItem
 															onClick={() => setIsThumbnailDialogOpen(true)}
 															className="flex items-center gap-2 rounded-lg"
@@ -1371,10 +1380,12 @@ export const ShareHeader = ({
 																: "Add password"}
 														</p>
 													</DropdownMenuItem>
-													<DuplicateCapMenuItem
-														videoId={data.id}
-														disabled={data.hasActiveUpload}
-													/>
+													{!data.isNote && (
+														<DuplicateCapMenuItem
+															videoId={data.id}
+															disabled={data.hasActiveUpload}
+														/>
+													)}
 													{/* Downloads used to live behind a second dots button next to
 												    the link. There is one "everything else about this Cap"
 												    menu, and this is it. */}

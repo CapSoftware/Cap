@@ -29,6 +29,7 @@ const video = (
 	ownerId: OWNER,
 	createdAt,
 	isScreenshot: false,
+	isNote: false,
 	imported: false,
 	source: { type: "webMP4" },
 	seconds: 60,
@@ -81,6 +82,27 @@ describe("videosLockedOnFreePlan", () => {
 			video(4, new Date("2026-10-05T00:00:00Z"), { seconds: 4000 }),
 		];
 		expect(videosLockedOnFreePlan(rows)).toBe(2);
+	});
+
+	it("counts a long shared note toward the allowance but never as too long", () => {
+		const after = new Date(
+			FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM.getTime() + 1000,
+		);
+		expect(
+			videosLockedOnFreePlan([
+				video(1, after, {
+					isNote: true,
+					source: { type: "local" },
+					seconds: 3600,
+				}),
+			]),
+		).toBe(0);
+		const limit = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
+		expect(
+			videosLockedOnFreePlan(
+				month(limit + 2, after, { isNote: true, seconds: 3600 }),
+			),
+		).toBe(2);
 	});
 
 	it("never counts a video twice", () => {
