@@ -672,13 +672,6 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
 
 #[cfg(target_os = "linux")]
 fn close_wayland_window(handle: gpui::AnyWindowHandle, cx: &mut App) {
-    if handle
-        .downcast::<crate::main_window::MainWindow>()
-        .is_some()
-    {
-        app_windows::request_close_main(cx);
-        return;
-    }
     if let Some(editor) = handle.downcast::<crate::editor_window::EditorWindow>() {
         editor
             .update(cx, |editor, window, cx| {
@@ -692,6 +685,12 @@ fn close_wayland_window(handle: gpui::AnyWindowHandle, cx: &mut App) {
             .update(cx, |editor, window, cx| {
                 editor.close_saving_edits(window, cx)
             })
+            .ok();
+        return;
+    }
+    if let Some(library) = handle.downcast::<crate::library_window::LibraryWindow>() {
+        library
+            .update(cx, |_, window, _| window.remove_window())
             .ok();
         return;
     }
@@ -736,11 +735,9 @@ fn close_wayland_window(handle: gpui::AnyWindowHandle, cx: &mut App) {
         .is_some()
     {
         crate::meetings_ui::setup::close(cx);
-        return;
     }
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
+    // Leave non-closable panels (capture overlays, controls bar, camera bubble,
+    // popups) alone so Super+W cannot remove a handle without its bookkeeping.
 }
 
 /// X11's form of `performClose:`: the window manager's close request
