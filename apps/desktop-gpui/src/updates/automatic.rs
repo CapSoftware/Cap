@@ -69,6 +69,8 @@ pub(super) fn schedule(cx: &mut App) {
     }
     let version = version.clone();
     let task = cx.spawn(async move |cx| {
+        // Verified and unpacked once, then kept while Cap waits to be idle.
+        let mut prepared = None;
         loop {
             if !cx.update(|cx| eligible(cx.global::<UpdateScheduler>(), &version, epoch)) {
                 return;
@@ -82,17 +84,23 @@ pub(super) fn schedule(cx: &mut App) {
                 cx.background_executor().timer(IDLE_RETRY_DELAY).await;
                 continue;
             }
-            let Some(staged) = cx.update(|cx| cx.global::<UpdateScheduler>().staged.clone()) else {
-                return;
-            };
-            let prepared = cx.background_executor().spawn(async move { prepare(staged) }).await;
-            let update = match prepared {
-                Ok(update) => update,
-                Err(error) => {
-                    cx.update(|cx| ask_instead(&version, epoch, &error, cx));
+            if prepared.is_none() {
+                let Some(staged) = cx.update(|cx| cx.global::<UpdateScheduler>().staged.clone())
+                else {
                     return;
+                };
+                match cx
+                    .background_executor()
+                    .spawn(async move { prepare(staged) })
+                    .await
+                {
+                    Ok(update) => prepared = Some(update),
+                    Err(error) => {
+                        cx.update(|cx| ask_instead(&version, epoch, &error, cx));
+                        return;
+                    }
                 }
-            };
+            }
             let finished = cx.update(|cx| {
                 if !eligible(cx.global::<UpdateScheduler>(), &version, epoch) {
                     return true;
@@ -110,6 +118,9 @@ pub(super) fn schedule(cx: &mut App) {
                     tracing::warn!(%version, %error, "automatic update deferred; unsaved edits");
                     return true;
                 }
+                let Some(update) = prepared.take() else {
+                    return true;
+                };
                 install(update, version.clone(), epoch, pause, cx);
                 true
             });
