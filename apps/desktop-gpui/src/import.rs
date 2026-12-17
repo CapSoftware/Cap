@@ -1100,9 +1100,9 @@ fn transcode_video_with(
         )
     };
     match attempt(true) {
-        // A copied library import found damage while checking its packets; the
-        // re-encode decides about the file exactly as it would have without the
-        // copy, rewriting both outputs from the start.
+        // The copy found damage while checking its packets; the re-encode
+        // decides about the file exactly as it would have without the copy,
+        // rewriting both outputs from the start.
         Err(error) if error == COPY_REJECTED => {
             tracing::warn!("copied video failed validation; re-encoding the import");
             attempt(false)
@@ -1111,9 +1111,10 @@ fn transcode_video_with(
     }
 }
 
-/// Library imports don't refuse damaged video up front, but a copied stream
-/// carries the damage into the project where export later fails on it, so
-/// such a copy hands the import back to the re-encode instead.
+/// A copied stream carries any damage in the source into the project, where
+/// export later fails on it or shows it, so a copy that finds damage hands the
+/// import back to the re-encode: always for a library import, and for an Add
+/// clip import when the damage is one main's re-encode would accept.
 const COPY_REJECTED: &str = "Copied video failed validation";
 
 #[allow(clippy::too_many_arguments)]
@@ -2918,7 +2919,7 @@ fn report_import_progress(
 /// Strict (Add clip) imports refuse damaged video outright; library imports
 /// fall back to the re-encode, which handles the file as it would without copying.
 fn copy_rejected(strict: bool, error: String) -> String {
-    if strict {
+    if strict && error != COPY_REJECTED {
         error
     } else {
         tracing::debug!("{error}");
@@ -2941,6 +2942,15 @@ fn validate_copied_video(
     while receive_import_output(decoder.receive_frame(frame), true, "Video decode")? {
         if frame.is_corrupt() {
             return Err("Imported video contains a corrupt frame".to_string());
+        }
+        // Damage the decoder papered over (a broken keyframe it concealed) is
+        // accepted on main, where the re-encode bakes in the repaired picture.
+        // Copied, every later decoder meets the damage again and may not
+        // repair it, so any such frame sends the import (strict or not) back
+        // to the re-encode.
+        if unsafe { (*frame.as_ptr()).decode_error_flags } != 0 {
+            tracing::debug!("copied video needed error concealment");
+            return Err(COPY_REJECTED.to_string());
         }
     }
     Ok(())
@@ -5293,7 +5303,11 @@ mod tests {
         };
         for index in 0..frames {
             let mut frame = ffmpeg::frame::Video::new(avformat::Pixel::YUV420P, 64, 64);
-            frame.data_mut(0).fill((index * 5 % 220) as u8 + 16);
+            // Textured, so keyframes carry real slice data to damage.
+            let shade = (index * 5 % 160) as usize;
+            for (i, pixel) in frame.data_mut(0).iter_mut().enumerate() {
+                *pixel = ((i * 37 + i / 64 * 11 + shade) % 200 + 16) as u8;
+            }
             frame.data_mut(1).fill(128);
             frame.data_mut(2).fill(128);
             frame.set_pts(Some(index));
@@ -5389,9 +5403,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Remuxes `source` with the payload of video packet `damaged` overwritten,
-    /// leaving its NAL length prefix intact so the file still demuxes cleanly.
-    fn write_damaged_copy(source: &Path, path: &Path, damaged: usize) {
+    /// Remuxes `source` with video packet `damaged` overwritten from `from` (a
+    /// fraction of its size) onwards, always leaving its NAL length prefix
+    /// intact so the file still demuxes cleanly.
+    fn write_damaged_copy(source: &Path, path: &Path, damaged: usize, from: f64) {
         let mut input = avformat::input(source).unwrap();
         let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
         let (index, time_base, parameters) =
@@ -5414,7 +5429,8 @@ mod tests {
             }
             if read == damaged {
                 let data = packet.data_mut().unwrap();
-                for (i, byte) in data.iter_mut().enumerate().skip(5) {
+                let start = ((data.len() as f64 * from) as usize).max(5);
+                for (i, byte) in data.iter_mut().enumerate().skip(start) {
                     *byte = (i as u8).wrapping_mul(151) ^ 0x5a;
                 }
             }
@@ -5433,7 +5449,7 @@ mod tests {
         let source = root.join("source.mp4");
         write_h264_source(&source, 50, 25, 0);
         let damaged = root.join("damaged.mp4");
-        write_damaged_copy(&source, &damaged, 30);
+        write_damaged_copy(&source, &damaged, 30, 0.0);
         std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
         assert!(stream_copy_eligible(&damaged, 25));
 
@@ -5478,6 +5494,51 @@ mod tests {
             false,
         );
         assert!(strict.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_keyframe_the_decoder_has_to_conceal_is_re_encoded_not_copied() {
+        let root = temp_dir("concealed-keyframe");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let damaged = root.join("damaged.mp4");
+        // The second keyframe keeps its slice header, so the decoder repairs
+        // the rest of it and reports no error.
+        write_damaged_copy(&source, &damaged, 25, 0.5);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(stream_copy_eligible(&damaged, 25));
+
+        let copied = transcode_video_attempt(
+            &damaged,
+            &root.join("copied.mp4"),
+            None,
+            &root,
+            &|_| {},
+            None,
+            false,
+            true,
+        );
+        assert_eq!(copied.unwrap_err(), COPY_REJECTED);
+
+        // Both kinds of import accept the file, as main does, and re-encode it.
+        let library = root.join("library.mp4");
+        transcode_video(&damaged, &library, None, &root, &|_| {}, None).unwrap();
+        let add_clip = root.join("add-clip.mp4");
+        transcode_video_with(
+            &damaged,
+            &add_clip,
+            None,
+            &root,
+            &|_| {},
+            Some(&AtomicBool::new(false)),
+            false,
+        )
+        .unwrap();
+        for output in [&library, &add_clip] {
+            assert_ne!(video_packet_data(output), video_packet_data(&damaged));
+            assert_eq!(decoded_video_frames(output), 50);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
