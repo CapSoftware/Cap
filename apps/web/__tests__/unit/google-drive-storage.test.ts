@@ -14,6 +14,11 @@ vi.mock("@cap/env", () => ({
 import { S3Buckets } from "../../../../packages/web-backend/src/S3Buckets";
 import { Storage as StorageService } from "../../../../packages/web-backend/src/Storage";
 import {
+	clearDriveTextCache,
+	readDriveText,
+	writeDriveText,
+} from "../../../../packages/web-backend/src/Storage/drive-text-cache";
+import {
 	copyGoogleDriveFile,
 	createGoogleDriveResumableUpload,
 	findGoogleDriveFileByObjectKey,
@@ -1852,6 +1857,162 @@ const getStorageObjectExit = async (harness: RepoHarness) => {
 	const access = await getStorageAccess(harness);
 	return Effect.runPromiseExit(access.getObject(resultKey));
 };
+
+describe("Google Drive transcript text cache", () => {
+	const transcriptKey = `${videoOwnerId}/${videoId}/transcription.vtt`;
+	const stubDriveText = (files: Record<string, string>) => {
+		const reads: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: string | URL | Request) => {
+				const url = new URL(String(input));
+				const fileId = url.pathname.split("/").at(-1) ?? "";
+				if (url.searchParams.get("alt") !== "media" || !(fileId in files))
+					throw new Error(`Unexpected Drive request: ${url}`);
+				reads.push(fileId);
+				return new Response(files[fileId], { status: 200 });
+			}),
+		);
+		return reads;
+	};
+	const readText = async (
+		harness: RepoHarness,
+		key: string,
+		allowCachedText = true,
+	) => {
+		const access = await getStorageAccess(harness);
+		return Effect.runPromise(access.getObject(key, { allowCachedText })).then(
+			Option.getOrNull,
+		);
+	};
+
+	afterEach(() => {
+		clearDriveTextCache();
+		vi.useRealTimers();
+	});
+
+	it("reads a stored transcript from Drive once while its row is unchanged", async () => {
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(transcriptKey, "vtt-1", {
+				contentType: "text/vtt",
+				uploadSessionUrl: "session-1",
+			}),
+		);
+		const reads = stubDriveText({ "vtt-1": "WEBVTT\n\nfirst" });
+
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nfirst");
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nfirst");
+		expect(reads).toEqual(["vtt-1"]);
+	});
+
+	it("reads Drive again after a new upload session, a new file or a recovery", async () => {
+		const harness = makeRepoHarness();
+		const files = { "vtt-1": "WEBVTT\n\nfirst", "vtt-2": "WEBVTT\n\ncopied" };
+		const reads = stubDriveText(files);
+		const write = (fileId: string, session: string | null) =>
+			harness.putObject(
+				storedObjectInput(transcriptKey, fileId, {
+					contentType: "text/vtt",
+					uploadSessionUrl: session,
+				}),
+			);
+
+		write("vtt-1", "session-1");
+		await readText(harness, transcriptKey);
+		files["vtt-1"] = "WEBVTT\n\nedited";
+		write("vtt-1", "session-2");
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nedited");
+		write("vtt-2", "session-2");
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\ncopied");
+		files["vtt-2"] = "WEBVTT\n\nrecovered";
+		write("vtt-2", null);
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nrecovered");
+		expect(reads).toEqual(["vtt-1", "vtt-1", "vtt-2", "vtt-2"]);
+	});
+
+	it("never caches an upload in progress or objects other than transcripts", async () => {
+		const harness = makeRepoHarness();
+		const jsonKey = `${videoOwnerId}/${videoId}/state.json`;
+		harness.putObject(
+			storedObjectInput(transcriptKey, "vtt-1", {
+				contentType: "text/vtt",
+				uploadSessionUrl: "session-1",
+				status: "pending",
+			}),
+		);
+		harness.putObject(
+			storedObjectInput(jsonKey, "json-1", {
+				contentType: "application/json",
+				uploadSessionUrl: "session-1",
+			}),
+		);
+		const reads = stubDriveText({ "vtt-1": "WEBVTT", "json-1": "{}" });
+
+		for (let i = 0; i < 2; i++) {
+			await readText(harness, transcriptKey);
+			await readText(harness, jsonKey);
+		}
+		expect(reads).toEqual(["vtt-1", "json-1", "vtt-1", "json-1"]);
+	});
+
+	it("always reads Drive for callers that did not opt in, and refreshes the cache", async () => {
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(transcriptKey, "vtt-1", {
+				contentType: "text/vtt",
+				uploadSessionUrl: "session-1",
+			}),
+		);
+		const files = { "vtt-1": "WEBVTT\n\nfirst" };
+		const reads = stubDriveText(files);
+
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nfirst");
+		files["vtt-1"] = "WEBVTT\n\nedited in Drive";
+		expect(await readText(harness, transcriptKey, false)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(await readText(harness, transcriptKey, false)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(await readText(harness, transcriptKey)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(reads).toEqual(["vtt-1", "vtt-1", "vtt-1"]);
+	});
+
+	it("keeps at most a fixed number of entries, empty ones included", () => {
+		for (let i = 0; i <= 1_000; i++)
+			writeDriveText("integration", `${i}.vtt`, "v1", "");
+		expect(readDriveText("integration", "0.vtt", "v1")).toBeNull();
+		expect(readDriveText("integration", "1.vtt", "v1")).toBe("");
+		expect(readDriveText("integration", "1000.vtt", "v1")).toBe("");
+	});
+
+	it("reads Drive again after five minutes for edits made in Drive itself", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date("2026-12-17T12:00:00.000Z"));
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(transcriptKey, "vtt-1", {
+				contentType: "text/vtt",
+				uploadSessionUrl: "session-1",
+			}),
+		);
+		const files = { "vtt-1": "WEBVTT\n\nfirst" };
+		const reads = stubDriveText(files);
+
+		await readText(harness, transcriptKey);
+		files["vtt-1"] = "WEBVTT\n\nedited in Drive";
+		vi.setSystemTime(new Date("2026-12-17T12:04:59.000Z"));
+		expect(await readText(harness, transcriptKey)).toBe("WEBVTT\n\nfirst");
+		vi.setSystemTime(new Date("2026-12-17T12:05:00.000Z"));
+		expect(await readText(harness, transcriptKey)).toBe(
+			"WEBVTT\n\nedited in Drive",
+		);
+		expect(reads).toEqual(["vtt-1", "vtt-1"]);
+	});
+});
 
 describe("Google Drive title synchronization", () => {
 	it("does not serve or clobber a newer pending mapping during Drive recovery", async () => {

@@ -930,9 +930,13 @@ impl EditorInstance {
         let jobs: Vec<_> = displays
             .into_iter()
             .enumerate()
-            .filter(|(_, (display, _))| crate::hover_analysis::needs_analysis(display))
             .filter_map(|(index, (display, offset_ms))| {
                 let segment = self.segment_medias.get(index)?;
+                if !crate::hover_analysis::has_pointer_position(&segment.cursor)
+                    || !crate::hover_analysis::needs_analysis(&display)
+                {
+                    return None;
+                }
                 Some((
                     index,
                     display,

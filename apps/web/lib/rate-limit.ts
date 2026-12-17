@@ -226,6 +226,10 @@ export const RATE_LIMIT_IDS = {
 	/** Google One Tap sign-in attempts. Suggested: 30 / 1m per IP. */
 	AUTH_GOOGLE_ONE_TAP: "rl_auth_google_one_tap",
 	MCP_CLIENT_REGISTRATION: "rl_mcp_client_registration",
+	/** Client metadata document downloads at MCP sign-in. Suggested: 30 / 1m per IP. */
+	MCP_CLIENT_METADATA: "rl_mcp_client_metadata",
+	/** Hosted MCP upload starts and URL imports, per user. */
+	MCP_VIDEO_UPLOAD: "rl_mcp_video_upload",
 	/** Share-page video password attempts. Suggested: 20 / 10m per IP. */
 	VIDEO_PASSWORD: "rl_video_password",
 	/**
@@ -321,6 +325,8 @@ const FALLBACK_RATE_LIMITS: Record<string, FallbackRateLimit> = {
 	[RATE_LIMIT_IDS.DOCS_ASK]: { limit: 10, windowMs: MINUTE_MS },
 	[RATE_LIMIT_IDS.AUTH_SSO_START]: { limit: 100, windowMs: MINUTE_MS },
 	[RATE_LIMIT_IDS.MCP_CLIENT_REGISTRATION]: { limit: 60, windowMs: MINUTE_MS },
+	[RATE_LIMIT_IDS.MCP_CLIENT_METADATA]: { limit: 30, windowMs: MINUTE_MS },
+	[RATE_LIMIT_IDS.MCP_VIDEO_UPLOAD]: { limit: 20, windowMs: 10 * MINUTE_MS },
 	[RATE_LIMIT_IDS.VIDEO_PASSWORD]: { limit: 20, windowMs: 10 * MINUTE_MS },
 	[RATE_LIMIT_IDS.PASSWORD_PER_RESOURCE]: {
 		limit: 200,
