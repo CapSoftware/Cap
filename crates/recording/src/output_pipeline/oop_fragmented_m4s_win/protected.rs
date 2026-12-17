@@ -56,7 +56,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                 }
 
                 let mut encoder = match builder.build_standalone() {
-                    Ok(e) => e,
+                    Ok(e) => e.reporting_drain_errors(),
                     Err(e) => {
                         let err = anyhow!("Failed to open standalone H264 encoder: {e:?}");
                         let _ = ready_tx.send(Err(anyhow!("{err:#}")));

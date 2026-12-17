@@ -60,7 +60,7 @@ impl Recording {
         if let Some((width, height)) = self.config.output_size {
             builder = builder.with_output_size(width, height)?;
         }
-        let mut encoder = builder.build_standalone()?;
+        let mut encoder = builder.build_standalone()?.reporting_drain_errors();
         let duration = self.config.segment_duration;
         let output = VideoInfo {
             width: encoder.output_width(),

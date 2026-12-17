@@ -31,6 +31,9 @@ pub struct H264PacketEncoder {
     encoder_time_base: Rational,
     frame_rate: Rational,
     codec_name: String,
+    /// Report a failed `receive_packet` instead of treating it as the end of
+    /// the output (protected recording's encoders).
+    report_drain_errors: bool,
     /// Last, so the hardware encoder is released before it reports idle.
     pub(crate) hardware_session: Option<crate::video::hardware_crash::HardwareEncoderSession>,
 }
@@ -77,8 +80,16 @@ impl H264PacketEncoder {
             encoder_time_base,
             frame_rate,
             codec_name,
+            report_drain_errors: false,
             hardware_session: None,
         }
+    }
+
+    /// A failed `receive_packet` becomes an error instead of the end of the
+    /// output, so a recording that restarts its writer or encoder sees it.
+    pub fn reporting_drain_errors(mut self) -> Self {
+        self.report_drain_errors = true;
+        self
     }
 
     pub fn codec_name(&self) -> &str {
@@ -244,7 +255,10 @@ impl H264PacketEncoder {
                 Ok(()) => {}
                 Err(ffmpeg::Error::Eof) => break,
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                Err(error) => return Err(EncodePacketError::Encode(error)),
+                Err(error) if self.report_drain_errors => {
+                    return Err(EncodePacketError::Encode(error));
+                }
+                Err(_) => break,
             }
             match (self.packet.pts(), self.packet.dts()) {
                 (Some(pts), None) => self.packet.set_dts(Some(pts)),
