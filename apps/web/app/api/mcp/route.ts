@@ -19,6 +19,7 @@ import { mcpToolScopes } from "@/lib/mcp-tools";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 const allowedOrigins = () =>
 	new Set([
@@ -128,7 +129,7 @@ async function handlePost(request: Request) {
 			new Response("Expected application/json", { status: 415 }),
 		);
 	}
-	const body = await readMcpBody(request, 32_768);
+	const body = await readMcpBody(request, 524_288);
 	if (!body)
 		return respond(
 			request,

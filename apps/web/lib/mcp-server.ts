@@ -7,11 +7,13 @@ import {
 	registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
 import {
+	acceptedContent,
 	createMcpHandler,
 	fromJsonSchema,
+	inputRequired,
 	McpServer,
 } from "@modelcontextprotocol/server";
-import type { McpAgentCaller } from "./mcp-agent-api";
+import { McpAgentApiError, type McpAgentCaller } from "./mcp-agent-api";
 import type { McpScope } from "./mcp-scopes";
 import { mcpToolFailure, mcpToolResult, mcpTools } from "./mcp-tools";
 
@@ -41,6 +43,13 @@ const failure = (error: unknown) => ({
 	],
 	isError: true,
 });
+
+const canElicit = (envelope: unknown) => {
+	const capabilities = (envelope as Record<string, unknown> | undefined)?.[
+		"io.modelcontextprotocol/clientCapabilities"
+	] as { elicitation?: unknown } | undefined;
+	return Boolean(capabilities?.elicitation);
+};
 
 export const createCapMcpServer = (
 	userId: User.UserId,
@@ -136,9 +145,36 @@ export const createCapMcpServer = (
 				description: tool.description,
 				inputSchema: fromJsonSchema<Record<string, unknown>>(tool.inputSchema),
 				annotations: { ...tool.annotations, title: tool.title },
+				...(tool.meta ? { _meta: tool.meta } : {}),
 			},
-			async (input) => {
+			async (input, ctx) => {
 				if (!caller) return mcpToolFailure(new Error("Missing Cap user"));
+				if (tool.kind === "remove" && canElicit(ctx.mcpReq.envelope)) {
+					const responses = ctx.mcpReq.inputResponses;
+					if (!responses?.approve)
+						return inputRequired({
+							inputRequests: {
+								approve: inputRequired.elicit({
+									message: `${tool.title}? This cannot be undone.`,
+									requestedSchema: {
+										type: "object",
+										properties: {
+											approve: { type: "boolean", title: "Approve" },
+										},
+										required: ["approve"],
+									},
+								}),
+							},
+						});
+					if (acceptedContent(responses, "approve")?.approve !== true)
+						return mcpToolFailure(
+							new McpAgentApiError(
+								400,
+								"DECLINED",
+								"The user did not approve this",
+							),
+						);
+				}
 				try {
 					return mcpToolResult(await tool.run(caller, input));
 				} catch (error) {

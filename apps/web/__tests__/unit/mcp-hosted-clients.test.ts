@@ -38,6 +38,7 @@ import {
 import {
 	grantedMcpScopes,
 	MCP_SCOPES,
+	requestedMcpPermissions,
 	requestedMcpScopes,
 	storedMcpScopes,
 } from "@/lib/mcp-scopes";
@@ -444,11 +445,33 @@ describe("hosted MCP client compatibility", () => {
 			"caps:write",
 		]);
 		expect(
-			grantedMcpScopes(requestedMcpScopes("caps:write caps:comment"), [
-				"caps:comment",
-				"billing:write",
+			grantedMcpScopes(
+				requestedMcpScopes("library:read caps:write caps:comment caps:delete"),
+				["comment", "delete", "billing"],
+			),
+		).toEqual(["caps:read", "library:read", "caps:comment", "caps:delete"]);
+		expect(
+			requestedMcpPermissions(requestedMcpScopes(null)).map((permission) => [
+				permission.id,
+				permission.checked,
 			]),
-		).toEqual(["caps:read", "caps:comment"]);
+		).toEqual([
+			["read", true],
+			["comment", true],
+			["edit", true],
+			["upload", true],
+			["organize", true],
+			["process", true],
+			["analytics", true],
+			["notifications", true],
+			["delete", false],
+			["manage", false],
+		]);
+		expect(
+			requestedMcpPermissions(requestedMcpScopes("caps:read")).map(
+				(permission) => permission.id,
+			),
+		).toEqual(["read"]);
 		expect(storedMcpScopes("caps:read")).toEqual(["caps:read"]);
 		expect(storedMcpScopes("")).toEqual(["caps:read"]);
 		expect(storedMcpScopes("caps:read developer:secrets caps:process")).toEqual(

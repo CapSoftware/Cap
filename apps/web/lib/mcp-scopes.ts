@@ -1,26 +1,94 @@
 export const MCP_SCOPES = [
 	"caps:read",
+	"library:read",
+	"organizations:read",
+	"profile:read",
 	"caps:comment",
 	"caps:write",
-	"library:read",
+	"caps:upload",
 	"library:write",
 	"caps:process",
 	"analytics:read",
+	"notifications:read",
+	"notifications:write",
+	"caps:delete",
+	"organizations:manage",
+	"organizations:members",
 ] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
 
-export const MCP_SCOPE_DESCRIPTIONS: Record<McpScope, string> = {
-	"caps:read":
-		"Find and read recordings you can see, with summaries, transcripts and comments",
-	"caps:comment": "Post comments and replies",
-	"caps:write":
-		"Rename recordings and change their sharing and viewer settings",
-	"library:read": "See your organizations, spaces and folders",
-	"library:write": "Move your recordings between folders and spaces",
-	"caps:process": "Start transcript and AI processing",
-	"analytics:read": "Read view counts and analytics",
+export type McpPermission = {
+	id: string;
+	label: string;
+	scopes: readonly McpScope[];
+	checked: boolean;
+	fixed?: boolean;
 };
+
+export const MCP_PERMISSIONS: readonly McpPermission[] = [
+	{
+		id: "read",
+		label: "Read your recordings and library",
+		scopes: ["caps:read", "library:read", "organizations:read", "profile:read"],
+		checked: true,
+		fixed: true,
+	},
+	{
+		id: "comment",
+		label: "Comment and react",
+		scopes: ["caps:comment"],
+		checked: true,
+	},
+	{
+		id: "edit",
+		label: "Edit recordings and transcripts",
+		scopes: ["caps:write"],
+		checked: true,
+	},
+	{
+		id: "upload",
+		label: "Upload and import videos",
+		scopes: ["caps:upload"],
+		checked: true,
+	},
+	{
+		id: "organize",
+		label: "Organize your library",
+		scopes: ["library:write"],
+		checked: true,
+	},
+	{
+		id: "process",
+		label: "Start transcript and AI processing",
+		scopes: ["caps:process"],
+		checked: true,
+	},
+	{
+		id: "analytics",
+		label: "See view analytics",
+		scopes: ["analytics:read"],
+		checked: true,
+	},
+	{
+		id: "notifications",
+		label: "Read and manage notifications",
+		scopes: ["notifications:read", "notifications:write"],
+		checked: true,
+	},
+	{
+		id: "delete",
+		label: "Delete recordings",
+		scopes: ["caps:delete"],
+		checked: false,
+	},
+	{
+		id: "manage",
+		label: "Manage your organization",
+		scopes: ["organizations:manage", "organizations:members"],
+		checked: false,
+	},
+];
 
 const known = new Set<string>(MCP_SCOPES);
 
@@ -32,17 +100,30 @@ const ordered = (scopes: Iterable<string>) => {
 	return MCP_SCOPES.filter((scope) => scope === "caps:read" || set.has(scope));
 };
 
+const permissionOf = (scope: McpScope) =>
+	MCP_PERMISSIONS.find((permission) => permission.scopes.includes(scope));
+
 export const requestedMcpScopes = (value: string | null | undefined) =>
 	value === null || value === undefined || value.trim() === ""
 		? [...MCP_SCOPES]
 		: ordered(value.trim().split(/\s+/));
 
+export const requestedMcpPermissions = (requested: readonly McpScope[]) =>
+	MCP_PERMISSIONS.filter((permission) =>
+		permission.scopes.some((scope) => requested.includes(scope)),
+	);
+
 export const grantedMcpScopes = (
 	requested: readonly McpScope[],
-	approved: Iterable<string>,
+	approvedPermissions: Iterable<string>,
 ) => {
-	const approvedSet = new Set(approved);
-	return ordered(requested.filter((scope) => approvedSet.has(scope)));
+	const approved = new Set(approvedPermissions);
+	return ordered(
+		requested.filter((scope) => {
+			const permission = permissionOf(scope);
+			return permission?.fixed === true || approved.has(permission?.id ?? "");
+		}),
+	);
 };
 
 export const storedMcpScopes = (value: string | null | undefined) =>

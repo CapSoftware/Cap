@@ -12,12 +12,20 @@ vi.mock("@/lib/mcp-auth", () => ({
 					activeOrganizationId: "org",
 					scopes: [
 						"caps:read",
+						"library:read",
+						"organizations:read",
+						"profile:read",
 						"caps:comment",
 						"caps:write",
-						"library:read",
+						"caps:upload",
 						"library:write",
 						"caps:process",
 						"analytics:read",
+						"notifications:read",
+						"notifications:write",
+						"caps:delete",
+						"organizations:manage",
+						"organizations:members",
 					],
 					expiresAt: new Date(Date.now() + 60_000),
 				}
@@ -151,7 +159,7 @@ describe("hosted MCP transport", () => {
 		wrongMediaType.headers.set("Content-Type", "text/plain");
 		expect((await POST(wrongMediaType)).status).toBe(415);
 		const oversized = request(payload);
-		oversized.headers.set("Content-Length", "32769");
+		oversized.headers.set("Content-Length", "524289");
 		expect((await POST(oversized)).status).toBe(413);
 	});
 
@@ -224,6 +232,7 @@ describe("hosted MCP transport", () => {
 			name: string;
 			title?: string;
 			annotations?: Record<string, unknown>;
+			_meta?: Record<string, unknown>;
 		}[];
 	};
 
@@ -235,29 +244,28 @@ describe("hosted MCP transport", () => {
 			"caps_context",
 			"caps_get",
 			"caps_list",
+			"caps_settings_get",
+			"caps_shares_get",
+			"caps_status",
+			"caps_transcript",
 			"fetch",
+			"operations_get",
 			"search",
 		]);
 		const allTools = await toolsOf(await POST(request(list, "all")));
-		expect(allTools.map((tool) => tool.name).sort()).toEqual([
-			"analytics_get",
-			"caps_comment",
-			"caps_comments",
-			"caps_context",
-			"caps_get",
-			"caps_list",
-			"caps_move",
-			"caps_process",
-			"caps_reply",
-			"caps_set_visibility",
-			"caps_settings_update",
-			"caps_update_title",
-			"fetch",
-			"folders_list",
-			"organizations_list",
-			"search",
-			"spaces_list",
-		]);
+		const { mcpTools } = await import("@/lib/mcp-tools");
+		expect(allTools.map((tool) => tool.name).sort()).toEqual(
+			[
+				"caps_list",
+				"caps_get",
+				"caps_context",
+				...mcpTools.map((tool) => tool.name),
+			].sort(),
+		);
+		expect(allTools.length).toBeGreaterThan(55);
+		expect(
+			allTools.find((tool) => tool.name === "caps_import_url"),
+		).toMatchObject({ _meta: { "openai/fileParams": ["file"] } });
 		for (const tool of allTools) {
 			expect(tool.name.length).toBeLessThan(64);
 			expect(tool.title).toBeTruthy();
@@ -305,7 +313,7 @@ describe("hosted MCP transport", () => {
 		expect(unconfirmedText).toContain("confirmed");
 		const challenge = await POST(request(list, "invalid"));
 		expect(challenge.headers.get("www-authenticate")).toContain(
-			'scope="caps:read caps:comment caps:write library:read library:write caps:process analytics:read"',
+			'scope="caps:read library:read organizations:read profile:read caps:comment caps:write caps:upload library:write caps:process analytics:read notifications:read notifications:write caps:delete organizations:manage organizations:members"',
 		);
 	});
 
@@ -320,6 +328,50 @@ describe("hosted MCP transport", () => {
 		const response = await POST(plain);
 		expect(response.status).toBe(200);
 		expect((await toolsOf(response)).length).toBeGreaterThan(0);
+	});
+
+	it("asks a client that supports elicitation before a delete", async () => {
+		const call = (inputResponses?: Record<string, unknown>) =>
+			POST(
+				new Request("https://cap.so/api/mcp", {
+					method: "POST",
+					headers: {
+						Authorization: "Bearer all",
+						"Content-Type": "application/json",
+						"MCP-Protocol-Version": "2026-07-28",
+						"Mcp-Method": "tools/call",
+						"Mcp-Name": "caps_delete",
+					},
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 9,
+						method: "tools/call",
+						params: {
+							name: "caps_delete",
+							arguments: { id: "video-1", confirmed: true },
+							...(inputResponses ? { inputResponses } : {}),
+							_meta: {
+								"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+								"io.modelcontextprotocol/clientInfo": {
+									name: "test",
+									version: "1.0.0",
+								},
+								"io.modelcontextprotocol/clientCapabilities": {
+									elicitation: { form: {} },
+								},
+							},
+						},
+					}),
+				}),
+			);
+		const asked = await call();
+		expect(asked.status).toBe(200);
+		const askedText = await asked.text();
+		expect(askedText).toContain("input_required");
+		expect(askedText).toContain("This cannot be undone");
+		const declined = await call({ approve: { action: "decline" } });
+		const declinedText = await declined.text();
+		expect(declinedText).toContain("did not approve");
 	});
 
 	it("serves modern per-request tool and app resource calls", async () => {

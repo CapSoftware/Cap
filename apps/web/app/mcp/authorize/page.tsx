@@ -5,7 +5,7 @@ import {
 	MCP_AUTHORIZATION_PARAMS,
 	validateMcpAuthorizationRequest,
 } from "@/lib/mcp-auth";
-import { MCP_SCOPE_DESCRIPTIONS } from "@/lib/mcp-scopes";
+import { requestedMcpPermissions } from "@/lib/mcp-scopes";
 import { authorizeMcpClient } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -50,8 +50,8 @@ export default async function McpAuthorizePage(props: {
 					Connect {request.clientName} to Cap
 				</h1>
 				<p className="mt-3 text-sm leading-6 text-gray-10">
-					Choose what this app can do in your Cap account. It can never delete
-					recordings or change billing.
+					Choose what this app can do in your Cap account. It can never change
+					billing or see passwords and keys.
 				</p>
 				<form action={authorizeMcpClient} className="mt-6 space-y-3">
 					{Array.from(params.entries()).map(([key, value]) => (
@@ -59,20 +59,20 @@ export default async function McpAuthorizePage(props: {
 					))}
 					<fieldset className="space-y-2 pb-3">
 						<legend className="sr-only">Permissions</legend>
-						{request.scopes.map((scope) => (
+						{requestedMcpPermissions(request.scopes).map((permission) => (
 							<label
-								key={scope}
+								key={permission.id}
 								className="flex items-start gap-3 rounded-lg border border-gray-4 px-3 py-2.5 text-sm text-gray-12"
 							>
 								<input
 									className="mt-0.5"
-									defaultChecked
-									disabled={scope === "caps:read"}
+									defaultChecked={permission.checked}
+									disabled={permission.fixed}
 									name="grant"
 									type="checkbox"
-									value={scope}
+									value={permission.id}
 								/>
-								<span>{MCP_SCOPE_DESCRIPTIONS[scope]}</span>
+								<span>{permission.label}</span>
 							</label>
 						))}
 					</fieldset>
