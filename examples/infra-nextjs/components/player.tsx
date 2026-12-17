@@ -76,8 +76,11 @@ export function Player({
 		};
 	}, [hlsUrl, mp4Url]);
 
+	// HLS lists the caption tracks in its playlist, so the track elements only
+	// get sources when the MP4 plays. A track without a source shows nothing.
+	const [firstCaption, ...moreCaptions] = playingMp4 ? captions : [];
+
 	return (
-		// biome-ignore lint/a11y/useMediaCaption: HLS lists the caption tracks in its playlist, and the MP4 gets them from the tracks below
 		<video
 			ref={ref}
 			className="player"
@@ -89,15 +92,19 @@ export function Player({
 				width && height ? { aspectRatio: `${width} / ${height}` } : undefined
 			}
 		>
-			{playingMp4 &&
-				captions.map((track) => (
-					<track
-						key={track.language}
-						kind="captions"
-						srcLang={track.language}
-						src={track.url}
-					/>
-				))}
+			<track
+				kind="captions"
+				srcLang={firstCaption?.language}
+				src={firstCaption?.url}
+			/>
+			{moreCaptions.map((track) => (
+				<track
+					key={track.language}
+					kind="captions"
+					srcLang={track.language}
+					src={track.url}
+				/>
+			))}
 		</video>
 	);
 }
