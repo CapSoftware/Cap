@@ -89,15 +89,13 @@ fn preview_size(area: Bounds<Pixels>, source: (u32, u32), scale_factor: f32) -> 
     model::fitted_size(source, target)
 }
 
-fn bounded_preview(mut composed: RgbaImage, size: (u32, u32)) -> RgbaImage {
+fn bounded_preview(mut composed: RgbaImage, size: (u32, u32)) -> Option<RgbaImage> {
     let size = (size.0.min(composed.width()), size.1.min(composed.height()));
-    if composed.dimensions() == size {
-        composed
+    let source = composed.dimensions();
+    if source == size {
+        Some(composed)
     } else {
-        cap_gpui_kernels::screenshot::premultiply(&mut composed);
-        let mut preview = image::imageops::thumbnail(&composed, size.0, size.1);
-        cap_gpui_kernels::screenshot::demultiply(&mut preview);
-        preview
+        cap_gpui_kernels::screenshot::crop_preview(&mut composed, source, size)
     }
 }
 
@@ -424,7 +422,7 @@ impl ScreenshotEditorWindow {
                         let backdrop = backdrop_color(&composed);
                         (composed, Some(backdrop))
                     };
-                    let preview = bounded_preview(pixels, request.size);
+                    let preview = bounded_preview(pixels, request.size)?;
                     let image = compose_and_orient(
                         &preview,
                         request.turns,
@@ -1581,17 +1579,9 @@ mod tests {
     }
 
     #[test]
-    fn transparent_pixels_do_not_darken_preview_edges() {
-        let mut source = RgbaImage::new(2, 1);
-        source.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
-        let preview = bounded_preview(source, (1, 1));
-        assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
-    }
-
-    #[test]
     fn bounded_pixels_follow_every_rotation_and_reflection() {
         let original = RgbaImage::from_fn(513, 257, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
-        let preview = bounded_preview(original, (256, 128));
+        let preview = bounded_preview(original, (256, 128)).unwrap();
         for turns in 0..4 {
             for horizontal in [false, true] {
                 for vertical in [false, true] {

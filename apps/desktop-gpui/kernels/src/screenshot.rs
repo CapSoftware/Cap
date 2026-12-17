@@ -242,6 +242,22 @@ pub fn demultiply(rgba: &mut [u8]) {
     }
 }
 
+pub fn crop_preview(
+    scratch: &mut [u8],
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<image::RgbaImage> {
+    if target.0 == 0 || target.1 == 0 || target.0 > source.0 || target.1 > source.1 {
+        return None;
+    }
+    let mut image =
+        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.0, source.1, scratch)?;
+    premultiply(&mut image);
+    let mut preview = image::imageops::thumbnail(&image, target.0, target.1);
+    demultiply(&mut preview);
+    Some(preview)
+}
+
 pub fn blend_rect_premultiplied(
     data: &mut [u8],
     size: (u32, u32),
@@ -2052,6 +2068,21 @@ mod tests {
     fn flattening_an_opaque_canvas_is_the_identity() {
         let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255];
         assert_eq!(flatten_onto_white(&rgba), rgba);
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_darken_crop_preview_edges() {
+        let mut rgba = [255, 255, 255, 255, 0, 0, 0, 0];
+        let preview = crop_preview(&mut rgba, (2, 1), (1, 1)).unwrap();
+        assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn crop_preview_rejects_short_buffers_and_invalid_sizes() {
+        let mut rgba = [0; 8];
+        assert!(crop_preview(&mut rgba[..7], (2, 1), (1, 1)).is_none());
+        assert!(crop_preview(&mut rgba, (2, 1), (0, 1)).is_none());
+        assert!(crop_preview(&mut rgba, (2, 1), (3, 1)).is_none());
     }
 
     #[test]
