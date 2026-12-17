@@ -238,6 +238,26 @@ class NewFolderTest {
     }
 
     @Test
+    fun aRefusedSaveAfterTheSheetClosedSaysWhyInAToast() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val session = session { held.answer() }
+        val library = session.loaded()
+        val draft = session.draft("Launch")
+
+        val save = checkNotNull(session.saveFolder())
+        held.arrived.await()
+        session.cancelFolder()
+        held.release.complete(Unit)
+        save.join()
+
+        assertEquals(CapApiError.Server(500).description, session.toast)
+        assertNull(draft.error)
+        assertFalse(draft.isSaving)
+        assertNull(session.folderDraft)
+        assertEquals(listOf("old"), library.folderIds)
+    }
+
+    @Test
     fun aPageRequestedBeforeTheFolderWasCreatedKeepsIt() = runBlocking {
         val page = HeldReply(page())
         var lists = 0

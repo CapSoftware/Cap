@@ -233,7 +233,11 @@ class SessionModel(
                 toasts.show("Folder created", R.drawable.ic_folder)
                 if (folderDraft === draft) folderDraft = null
             } catch (failure: CapApiException) {
-                draft.error = failure.error.description
+                if (folderDraft === draft) {
+                    draft.error = failure.error.description
+                } else {
+                    toasts.show(failure.error)
+                }
             } finally {
                 draft.isSaving = false
             }
