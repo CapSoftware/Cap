@@ -6227,7 +6227,6 @@ impl Meetings {
         })
     }
 
-    /// Takes back a merge [`Self::merge_lines`] made.
     pub fn undo_merge(&mut self, doc_id: &str, undo: MergeUndo, cx: &mut Context<Self>) {
         for line in undo.lines {
             self.edit_transcript(doc_id, line, cx);

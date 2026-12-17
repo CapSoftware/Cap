@@ -957,7 +957,6 @@ impl TranscriptView {
             .collect()
     }
 
-    /// Clicks `into` under "Same person as" in the popover for `label`.
     #[cfg(test)]
     pub(super) fn pick_same_person(
         &mut self,
