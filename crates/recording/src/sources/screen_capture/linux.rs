@@ -1292,6 +1292,8 @@ pub(crate) struct X11HelperCapture {
 /// instead of copied, and read into the helper's ring when it is promoted.
 pub(crate) struct HeldPipewireFrames {
     on_held: Box<dyn Fn(u64) + Send + Sync>,
+    /// The standby's ring depth (`standby::ring_depth`).
+    ring_depth: usize,
     /// Set while capture runs. Promotion holds it, so capture cannot stop
     /// while held buffers are read.
     capture: std::sync::Mutex<Option<HeldCapture>>,
@@ -1331,9 +1333,10 @@ unsafe impl Send for HeldBuffer {}
 
 impl HeldPipewireFrames {
     /// `on_held` hears the capture time of each frame held.
-    pub(crate) fn new(on_held: Box<dyn Fn(u64) + Send + Sync>) -> Self {
+    pub(crate) fn new(on_held: Box<dyn Fn(u64) + Send + Sync>, ring_depth: usize) -> Self {
         Self {
             on_held,
+            ring_depth,
             capture: std::sync::Mutex::new(None),
             held: std::sync::Mutex::new(HeldList::default()),
             holding: AtomicBool::new(true),
@@ -1358,8 +1361,8 @@ impl HeldPipewireFrames {
     /// buffers to fill. A stream with fewer buffers holds none: the standby
     /// copies its frames instead, so a promotion still has the whole ring.
     fn depth(&self) -> usize {
-        if self.list().buffers >= crate::standby::RING_DEPTH + 2 {
-            crate::standby::RING_DEPTH
+        if self.list().buffers >= self.ring_depth + 2 {
+            self.ring_depth
         } else {
             0
         }
@@ -1804,7 +1807,7 @@ fn capture_pipewire_node(
                         state.video_crop_meta,
                         state.cursor.is_some(),
                         change == PipewireFormatChange::DmaBuf,
-                        state.hold.is_some(),
+                        state.hold.as_ref().map(|hold| hold.ring_depth),
                     ) {
                         state.set_fatal_error(error.to_string());
                     }
@@ -2004,7 +2007,7 @@ fn request_buffer_meta(
     crop: bool,
     cursor: bool,
     dmabuf: bool,
-    hold: bool,
+    hold: Option<usize>,
 ) -> anyhow::Result<()> {
     let mut params = Vec::new();
     if crop {
@@ -2025,7 +2028,7 @@ fn request_buffer_meta(
     if cursor {
         params.push(cursor_meta_param()?);
     }
-    if dmabuf || hold {
+    if dmabuf || hold.is_some() {
         params.push(buffers_param(dmabuf, hold)?);
     }
     let mut pods = params
@@ -2268,17 +2271,14 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
 }
 
 fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
-    buffers_param(true, false)
+    buffers_param(true, None)
 }
 
-/// Buffers a capture helper asks for, so a standby can hold its newest
-/// frames and leave the producer two to fill. The range starts at 2 so the
-/// request never fails a negotiation that works without it.
-const HELPER_PIPEWIRE_BUFFERS: i32 = crate::standby::RING_DEPTH as i32 + 2;
-
 /// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
-/// (`hold`), more buffers.
-fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
+/// whose standby keeps `hold` frames, enough buffers to hold them and leave
+/// the producer two to fill. The range starts at 2 so the request never
+/// fails a negotiation that works without it.
+fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
     // The data types always come with the request: a Buffers parameter
     // without them would let a shared-memory stream switch to DMA-BUFs,
     // which are far slower to read on the CPU.
@@ -2297,15 +2297,16 @@ fn buffers_param(dmabuf: bool, hold: bool) -> anyhow::Result<Vec<u8>> {
             },
         ))),
     )];
-    if hold {
+    if let Some(depth) = hold {
+        let buffers = i32::try_from(depth + 2).unwrap_or(i32::MAX);
         properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_buffers,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
                 spa::utils::ChoiceFlags::empty(),
                 spa::utils::ChoiceEnum::Range {
-                    default: HELPER_PIPEWIRE_BUFFERS,
+                    default: buffers,
                     min: 2,
-                    max: 16,
+                    max: buffers.max(16),
                 },
             ))),
         ));

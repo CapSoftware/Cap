@@ -16,7 +16,7 @@ use crate::{
     output_pipeline::{self, StallSendOutcome, send_with_stall_budget_futures},
     sources::screen_capture::{self, CropBounds, X11InputConfig},
     standby::{
-        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_DEPTH, Ring,
+        self, Decision, Gate, HEARTBEAT_INTERVAL, HelperMessage, PipelineMessage, RING_MAX, Ring,
         Supervisor, Watchdog, active_frozen,
     },
 };
@@ -49,11 +49,13 @@ const CONTROL_FD: RawFd = 3;
 const PIPEWIRE_FD: RawFd = 4;
 const CURSOR_FD: RawFd = 5;
 
-/// Slots per ring: the standby's kept frames plus frames the recording holds.
-const SLOTS: usize = 12;
+/// Slots per ring: the standby's kept frames (at most `RING_MAX`) plus frames
+/// the recording holds. Slots are taken lowest first, so a take whose ring
+/// is shorter never touches the pages of the rest.
+const SLOTS: usize = RING_MAX + 6;
 /// Past this many held slots the recording copies a frame out and releases
 /// its slot at once, so the helper never runs out of slots.
-const MAX_HELD: usize = SLOTS - RING_DEPTH - 1;
+const MAX_HELD: usize = SLOTS - RING_MAX - 1;
 /// Frames the recording may hold copied out of the rings while the encoder is
 /// behind: as many as the in-app capture may queue (the pipeline's video
 /// source channel). Past it a frame is dropped, so a protected recording
@@ -62,7 +64,7 @@ fn copy_budget_bytes(slot_size: u64) -> usize {
     (slot_size as usize).saturating_mul(crate::output_pipeline::get_video_source_channel_capacity())
 }
 const _: () = assert!(
-    SLOTS > RING_DEPTH + 2,
+    SLOTS > RING_MAX + 2,
     "the ring needs slots beyond the standby's kept frames"
 );
 const HEADER_LEN: usize = 4096;
@@ -140,6 +142,14 @@ enum SourceSpec {
         memfd_only: bool,
         cursor: bool,
     },
+}
+
+impl SourceSpec {
+    fn fps(&self) -> u32 {
+        match self {
+            Self::X11 { fps, .. } | Self::Wayland { fps, .. } => *fps,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1136,16 +1146,18 @@ fn helper_main() -> anyhow::Result<()> {
 
     let (video_tx, mut video_rx) = mpsc::channel::<FFmpegVideoFrame>(2);
     let slot_frames = Arc::new(SlotFrames::default());
+    let ring_depth = standby::ring_depth(spec.source.fps());
     let hold = matches!(spec.source, SourceSpec::Wayland { .. }).then(|| {
         let events_tx = std::sync::Mutex::new(events_tx.clone());
-        Arc::new(screen_capture::HeldPipewireFrames::new(Box::new(
-            move |timestamp_ns| {
+        Arc::new(screen_capture::HeldPipewireFrames::new(
+            Box::new(move |timestamp_ns| {
                 let _ = events_tx
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .send(HelperEvent::Held(timestamp_ns));
-            },
-        )))
+            }),
+            ring_depth,
+        ))
     });
     let (health_tx, health_rx) = tokio::sync::mpsc::channel(64);
     std::thread::Builder::new()
@@ -1188,7 +1200,7 @@ fn helper_main() -> anyhow::Result<()> {
                     health_tx,
                     screen_capture::X11HelperCapture {
                         liveness,
-                        publish_slots: RING_DEPTH + 4,
+                        publish_slots: ring_depth + 4,
                         ring: slots,
                     },
                 )
@@ -1284,7 +1296,7 @@ fn helper_main() -> anyhow::Result<()> {
         slot_frames: slot_frames.clone(),
         hold,
         current: None,
-        kept: Ring::default(),
+        kept: Ring::with_depth(ring_depth),
         active: false,
         active_flag: active,
         seq: 0,
