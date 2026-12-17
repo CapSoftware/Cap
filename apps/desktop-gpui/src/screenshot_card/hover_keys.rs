@@ -69,14 +69,9 @@ impl Key {
         self.us_code()
     }
 
-    /// The combo on a US keyboard.
-    pub fn hotkey(self) -> HotKey {
-        self.hotkey_on(self.us_code())
-    }
-
     /// The combo for the current keyboard layout, which is what the card
-    /// holds.
-    fn layout_hotkey(self) -> HotKey {
+    /// holds. Main thread only.
+    pub fn hotkey(self) -> HotKey {
         self.hotkey_on(self.layout_code())
     }
 
@@ -147,7 +142,7 @@ impl HoverKeys {
         let keys: Vec<(Key, HotKey)> = Key::ALL
             .into_iter()
             .filter(|key| key.held())
-            .map(|key| (key, key.layout_hotkey()))
+            .map(|key| (key, key.hotkey()))
             .collect();
         let combos: Vec<HotKey> = keys.iter().map(|(_, hotkey)| *hotkey).collect();
         let held = crate::hotkeys::hold(&combos, cx);
@@ -190,10 +185,6 @@ impl HoverKeys {
             .iter()
             .find(|(_, hotkey)| hotkey.id() == id)
             .map(|(key, _)| *key)
-    }
-
-    pub fn owns(&self, id: u32) -> bool {
-        self.key(id).is_some()
     }
 
     pub fn holds(&self, key: Key) -> bool {
@@ -428,7 +419,10 @@ mod tests {
 
     #[test]
     fn every_key_has_its_own_combo() {
-        let ids: Vec<u32> = Key::ALL.iter().map(|key| key.hotkey().id()).collect();
+        let ids: Vec<u32> = Key::ALL
+            .iter()
+            .map(|key| key.hotkey_on(key.us_code()).id())
+            .collect();
         for (index, id) in ids.iter().enumerate() {
             assert!(!ids[index + 1..].contains(id));
         }
@@ -466,7 +460,7 @@ mod tests {
     #[test]
     fn only_quick_look_goes_without_a_modifier() {
         for key in Key::ALL {
-            let modifiers = key.hotkey().mods;
+            let modifiers = key.hotkey_on(key.us_code()).mods;
             assert_eq!(modifiers.is_empty(), key == Key::QuickLook, "{key:?}");
             assert_eq!(key.chips().is_empty(), !key.held(), "{key:?}");
         }
@@ -485,8 +479,9 @@ mod tests {
     #[test]
     fn nothing_is_owned_before_a_hover() {
         let keys = HoverKeys::default();
-        assert!(!keys.owns(Key::Copy.hotkey().id()));
-        assert_eq!(keys.key(Key::Copy.hotkey().id()), None);
+        let copy = Key::Copy.hotkey_on(Key::Copy.us_code());
+        assert_eq!(keys.key(copy.id()), None);
+        assert_eq!(keys.combo(Key::Copy), None);
         assert!(!keys.holds(Key::QuickLook));
         assert!(!keys.is_held());
     }
