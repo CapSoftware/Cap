@@ -3,6 +3,11 @@ import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
+	isStripeCustomerOwnedByAnotherUser,
+	orderStripeCustomerCandidates,
+	STRIPE_CUSTOMER_LOOKUP_LIMIT,
+} from "@cap/database/auth/stripe-customer";
+import {
 	decrypt,
 	encrypt,
 	hashPassword,
@@ -1391,36 +1396,63 @@ const ensureAgentStripeCustomer = Effect.fn("Agent.ensureStripeCustomer")(
 		);
 		if (!account) return yield* notFound(requestId);
 		if (account.stripeCustomerId) return account.stripeCustomerId;
-		const customer = yield* Effect.tryPromise(async () => {
-			const existing = await stripe().customers.list({
-				email: principal.email,
-				limit: 1,
-			});
-			const first = existing.data[0];
-			if (first) {
-				return stripe().customers.update(
-					first.id,
-					{
-						metadata: { ...first.metadata, userId: principal.id },
-					},
-					{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
-				);
-			}
-			return stripe().customers.create(
-				{
-					email: principal.email,
-					metadata: { userId: principal.id },
-				},
-				{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+
+		const email = principal.email.trim();
+		const candidates = email
+			? orderStripeCustomerCandidates(
+					(yield* Effect.tryPromise(() =>
+						stripe().customers.list({
+							email,
+							limit: STRIPE_CUSTOMER_LOOKUP_LIMIT,
+						}),
+					)).data,
+					principal.id,
+				)
+			: [];
+
+		let claimable: (typeof candidates)[number] | undefined;
+		for (const candidate of candidates) {
+			const ownedByAnotherUser = yield* database.use((db) =>
+				isStripeCustomerOwnedByAnotherUser(db, candidate, principal.id),
 			);
-		});
-		yield* database.use((db) =>
-			db
+			if (!ownedByAnotherUser) {
+				claimable = candidate;
+				break;
+			}
+		}
+
+		const customer = yield* Effect.tryPromise(() =>
+			claimable
+				? stripe().customers.update(
+						claimable.id,
+						{
+							metadata: { ...claimable.metadata, userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
+					)
+				: stripe().customers.create(
+						{
+							email: principal.email,
+							metadata: { userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+					),
+		);
+
+		return yield* database.use(async (db) => {
+			await db
 				.update(Db.users)
 				.set({ stripeCustomerId: customer.id })
-				.where(eq(Db.users.id, principal.id)),
-		);
-		return customer.id;
+				.where(
+					and(eq(Db.users.id, principal.id), isNull(Db.users.stripeCustomerId)),
+				);
+			const [persisted] = await db
+				.select({ stripeCustomerId: Db.users.stripeCustomerId })
+				.from(Db.users)
+				.where(eq(Db.users.id, principal.id))
+				.limit(1);
+			return persisted?.stripeCustomerId ?? customer.id;
+		});
 	},
 );
 
