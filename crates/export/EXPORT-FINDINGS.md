@@ -155,8 +155,8 @@ total_size = bytes_per_frame * total_frames
 | `crates/enc-ffmpeg/src/video/h264.rs` | H.264 encoder with BPP-based bitrate |
 | `crates/enc-ffmpeg/src/mux/mp4.rs` | MP4 muxer |
 | `crates/enc-gif/src/lib.rs` | GIF encoder wrapper |
-| `apps/desktop/src-tauri/src/export.rs` | Size/time estimation, Tauri export command |
-| `apps/desktop/src/routes/editor/ExportPage.tsx` | Export UI, preset options, size display |
+| `crates/export/src/estimates.rs` | Size/time estimation used by the export page |
+| `apps/desktop-gpui/src/editor_export.rs` | Export page, preset options, size display |
 | `crates/export/examples/export-benchmark-runner.rs` | Export benchmark runner |
 
 ---
