@@ -32,7 +32,6 @@ impl Key {
         Self::QuickLook,
     ];
 
-    /// The key's place on a US keyboard.
     fn us_code(self) -> Code {
         match self {
             Self::Copy => Code::KeyC,
@@ -44,7 +43,6 @@ impl Key {
         }
     }
 
-    /// The letter the key is named after.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn letter(self) -> Option<char> {
         match self {
@@ -179,7 +177,6 @@ impl HoverKeys {
         }
     }
 
-    /// The held key a shortcut press belongs to.
     pub fn key(&self, id: u32) -> Option<Key> {
         self.held
             .iter()
@@ -191,7 +188,6 @@ impl HoverKeys {
         self.combo(key).is_some()
     }
 
-    /// The combo `key` is held on.
     pub fn combo(&self, key: Key) -> Option<HotKey> {
         self.held
             .iter()
