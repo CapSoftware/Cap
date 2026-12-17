@@ -1026,6 +1026,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
