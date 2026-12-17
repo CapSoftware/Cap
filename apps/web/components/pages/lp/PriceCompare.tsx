@@ -200,7 +200,7 @@ export const PriceCompare = ({
 						for {seats} {seats === 1 ? "person" : "people"}.{" "}
 					</>
 				)}
-				Teammates who only watch join for free.
+				Viewers never need a seat.
 			</p>
 		</div>
 	);

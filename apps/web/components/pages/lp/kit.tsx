@@ -1,8 +1,15 @@
 import { classNames } from "@cap/utils/helpers";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Github, ShieldCheck, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { htMono, htSans, htSerif } from "@/components/pages/HomeTwo/fonts";
-import { FADE_CSS, POP_CSS } from "@/components/pages/HomeTwo/showcase/layout";
+import { HeroSky } from "@/components/pages/HomeTwo/HeroSky";
+import {
+	FADE_CSS,
+	POP_CSS,
+	Section,
+	SectionHead,
+	TONES,
+} from "@/components/pages/HomeTwo/showcase/layout";
 import {
 	BAND,
 	BODY_TEXT,
@@ -10,14 +17,34 @@ import {
 	CREAM,
 	grainBg,
 	H_HERO,
-	H_SECTION,
 	SHELL,
 } from "@/components/pages/HomeTwo/theme";
-import { type Faq, proofItems, TRUST_PORTAL_URL } from "./content";
+import { TRUST_PORTAL_URL } from "./content";
 import { DownloadAppLink, StartFreeLink } from "./LpActions";
 
-// Shared building blocks for the paid landing pages under /lp. They use the
-// home page theme so the pages look like the rest of cap.so.
+// Shared building blocks for the paid landing pages under /lp. They are built
+// from the home page's own sky, stages and sections so the pages look like
+// cap.so, not a separate template.
+
+const RISE_CSS = `
+.lp-rise { animation: lp-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) var(--d, 0s) both; }
+@keyframes lp-rise {
+	from { opacity: 0; transform: translate3d(0, 14px, 0); }
+	to { opacity: 1; transform: none; }
+}
+.lp-headline, .lp-headline span { line-height: 0.98; }
+.lp-tail {
+	margin-top: 0.06em;
+	font-family: var(--font-ht-serif), Georgia, serif;
+	font-style: italic;
+	font-weight: 400;
+	font-size: 1.06em;
+	letter-spacing: -0.025em;
+}
+@media (prefers-reduced-motion: reduce) { .lp-rise { animation: none; } }
+`;
+
+const CARD_RADIUS = "rounded-[24px]";
 
 export const LandingShell = ({ children }: { children: ReactNode }) => (
 	<div
@@ -25,10 +52,10 @@ export const LandingShell = ({ children }: { children: ReactNode }) => (
 		className={`${htSans.className} ${htSans.variable} ${htSerif.variable} ${htMono.variable} text-[#111111]`}
 		style={grainBg(SHELL)}
 	>
-		<style>{FADE_CSS + POP_CSS}</style>
-		<div className="px-2.5 pb-2.5 pt-[68px] sm:px-4 sm:pb-4 lg:pt-[76px]">
+		<style>{FADE_CSS + POP_CSS + RISE_CSS}</style>
+		<div className="px-2.5 pb-2.5 pt-[68px] sm:px-5 sm:pb-4 lg:px-8 lg:pt-[76px]">
 			<div
-				className="rounded-[24px] shadow-[0_0_0_1px_rgba(17,17,17,0.045)]"
+				className={`${CARD_RADIUS} shadow-[0_0_0_1px_rgba(17,17,17,0.045)]`}
 				style={grainBg(CREAM)}
 			>
 				{children}
@@ -37,29 +64,49 @@ export const LandingShell = ({ children }: { children: ReactNode }) => (
 	</div>
 );
 
-export const HeaderSentinel = () => (
-	<span
-		data-header-sentinel
-		aria-hidden="true"
-		className="pointer-events-none absolute bottom-0 left-0 size-px"
-	/>
+/** The home page hero's painted sky, with room for the stage under it. */
+export const SkyBand = ({
+	children,
+	footer,
+}: {
+	children: ReactNode;
+	footer?: ReactNode;
+}) => (
+	<div className={`${CARD_RADIUS} rounded-b-[28px]`} style={grainBg(BAND)}>
+		<section className="relative px-5 pb-14 pt-12 sm:pt-14 md:pt-[64px] lg:pb-16">
+			<HeroSky />
+			<span
+				data-header-sentinel
+				aria-hidden="true"
+				className="pointer-events-none absolute bottom-0 left-0 size-px"
+			/>
+			<div className="relative">{children}</div>
+		</section>
+		{footer}
+	</div>
 );
 
 export const HeroTitle = ({
-	children,
+	line,
+	tail,
 	className,
 }: {
-	children: ReactNode;
+	line: string;
+	tail: string;
 	className?: string;
 }) => (
 	<h1
 		className={classNames(
+			"lp-rise [--d:0.06s]",
 			H_HERO,
-			"text-balance text-[clamp(38px,5vw,64px)]",
+			"text-balance text-[clamp(40px,5.2vw,72px)]",
 			className,
 		)}
 	>
-		{children}
+		<span className="lp-headline block">
+			<span className="block">{line}</span>
+			<span className="lp-tail block">{tail}</span>
+		</span>
 	</h1>
 );
 
@@ -72,8 +119,9 @@ export const HeroLead = ({
 }) => (
 	<p
 		className={classNames(
+			"lp-rise [--d:0.14s]",
 			BODY_TEXT,
-			"mt-6 max-w-[580px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)] sm:text-[18.5px]",
+			"mt-7 max-w-[600px] text-balance text-[17px] leading-[1.5] text-[rgba(17,17,17,0.78)] sm:text-[19px]",
 			className,
 		)}
 	>
@@ -90,7 +138,7 @@ export const HeroActions = ({
 }) => (
 	<div
 		className={classNames(
-			"mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center",
+			"lp-rise mt-9 flex w-full flex-col items-stretch gap-3 [--d:0.2s] sm:w-auto sm:flex-row sm:items-center",
 			className,
 		)}
 	>
@@ -99,198 +147,140 @@ export const HeroActions = ({
 	</div>
 );
 
-export const ProofRow = () => (
-	<section aria-label="Why teams trust Cap" className="px-5">
-		<ul className="mx-auto flex max-w-[1200px] flex-wrap justify-center gap-x-7 gap-y-3 border-y border-[#E1E7EE] py-6 text-[14.5px] text-[rgba(17,17,17,0.72)]">
-			{proofItems.map((item) => (
-				<li key={item} className="flex items-center gap-2">
-					<span
-						aria-hidden="true"
-						className="size-1.5 rounded-full bg-[#8DBCF0]"
-					/>
-					{item}
-				</li>
-			))}
-		</ul>
-	</section>
-);
+const PROOF = [
+	{ icon: Users, label: "Trusted by 100,000+ users" },
+	{ icon: Github, label: "Open source, 26k+ GitHub stars" },
+	{ icon: ShieldCheck, label: "SOC 2 Type II, ISO 27001, HIPAA" },
+] as const;
 
-export const LpSection = ({
-	id,
-	className,
-	children,
-}: {
-	id?: string;
-	className?: string;
-	children: ReactNode;
-}) => (
-	<section
-		id={id}
-		className={classNames("scroll-mt-24 px-5 py-20 lg:py-28", className)}
-	>
-		<div className="mx-auto max-w-[1120px]">{children}</div>
-	</section>
-);
-
-export const LpHeading = ({
-	title,
-	children,
-	className,
-}: {
-	title: ReactNode;
-	children?: ReactNode;
-	className?: string;
-}) => (
-	<div className={classNames("max-w-[680px]", className)}>
-		<h2 className={`${H_SECTION} text-balance text-[clamp(32px,3.9vw,48px)]`}>
-			{title}
-		</h2>
-		{children ? (
-			<p
-				className={`${BODY_TEXT} mt-5 text-[16.5px] leading-[1.55] text-[rgba(17,17,17,0.72)] sm:text-[17.5px]`}
-			>
-				{children}
-			</p>
-		) : null}
-	</div>
-);
-
-export type FeatureCard = { title: string; body: string };
-
-export const FeatureGrid = ({
-	items,
-	className,
-}: {
-	items: readonly FeatureCard[];
-	className?: string;
-}) => (
+export const ProofLine = ({ className }: { className?: string }) => (
 	<ul
+		aria-label="Why teams trust Cap"
 		className={classNames(
-			"mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3",
+			"lp-rise flex flex-wrap gap-x-6 gap-y-2.5 text-[14px] text-[rgba(17,17,17,0.62)] [--d:0.26s]",
 			className,
 		)}
 	>
-		{items.map((item) => (
-			<li
-				key={item.title}
-				className="flex flex-col rounded-[20px] p-7"
-				style={grainBg(BAND)}
-			>
-				<h3 className="text-[20px] font-normal leading-[1.2] tracking-[-0.02em] text-[#111111]">
-					{item.title}
-				</h3>
-				<p
-					className={`${BODY_TEXT} mt-3 text-[15.5px] leading-[1.5] text-[rgba(17,17,17,0.72)]`}
-				>
-					{item.body}
-				</p>
+		{PROOF.map(({ icon: Icon, label }) => (
+			<li key={label} className="flex items-center gap-2">
+				<Icon
+					aria-hidden="true"
+					className="size-[15px] text-[rgba(17,17,17,0.5)]"
+					strokeWidth={1.8}
+				/>
+				{label}
 			</li>
 		))}
 	</ul>
 );
 
-export const FaqList = ({ title, items }: { title: string; items: Faq[] }) => (
-	<LpSection className="pt-0 lg:pt-0">
-		<div className="grid gap-12 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)] lg:gap-20">
-			<div className="lg:sticky lg:top-28 lg:self-start">
-				<h2
-					className={`${H_SECTION} text-balance text-[clamp(32px,3.9vw,48px)]`}
-				>
-					{title}
-				</h2>
-				<p
-					className={`${BODY_TEXT} mt-5 max-w-[320px] text-[16px] leading-[1.5] text-[rgba(17,17,17,0.72)]`}
-				>
-					Something else? Mail{" "}
-					<a
-						href="mailto:hello@cap.so"
-						className="underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
-					>
-						hello@cap.so
-					</a>{" "}
-					and a human answers.
-				</p>
-			</div>
-			<div>
-				{items.map((item) => (
-					<details
-						key={item.question}
-						className="group border-t border-[#E1E7EE] last:border-b"
-					>
-						<summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-6 text-left text-[17px] font-normal tracking-[-0.02em] text-[rgba(17,17,17,0.75)] transition-colors duration-200 hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] group-open:text-[#111111] lg:text-[19px] [&::-webkit-details-marker]:hidden">
-							{item.question}
-							<span
-								aria-hidden="true"
-								className="relative grid size-8 shrink-0 place-items-center rounded-full bg-[#E7EDF3] transition-colors duration-200 group-hover:bg-[#DCE4EC]"
-							>
-								<span className="absolute h-[1.5px] w-3 rounded-full bg-[#111111]" />
-								<span className="absolute h-3 w-[1.5px] rounded-full bg-[#111111] transition-transform duration-200 group-open:scale-y-0" />
-							</span>
-						</summary>
-						<p
-							className={`${BODY_TEXT} max-w-[640px] pb-7 pr-10 text-[15.5px] leading-[1.6] text-[rgba(17,17,17,0.72)]`}
-						>
-							{item.answer}
-						</p>
-					</details>
-				))}
-			</div>
-		</div>
-	</LpSection>
+export const GlassCard = ({
+	children,
+	className,
+	id,
+}: {
+	children: ReactNode;
+	className?: string;
+	id?: string;
+}) => (
+	<div
+		id={id}
+		className={classNames(
+			"scroll-mt-28 rounded-[22px] bg-white/80 p-5 shadow-[0_0_0_1px_rgba(17,17,17,0.06),0_1px_2px_rgba(17,17,17,0.04),0_40px_80px_-40px_rgba(30,58,110,0.35)] backdrop-blur-xl sm:p-6",
+			className,
+		)}
+	>
+		{children}
+	</div>
 );
 
-export const FinalCta = ({
+/** A white band with one line of copy and the primary action. */
+export const CtaBand = ({
 	title,
 	body,
-	actions,
+	sourcePage,
+	location,
+	aside,
 }: {
 	title: string;
 	body: string;
-	actions: ReactNode;
+	sourcePage: string;
+	location: string;
+	aside?: ReactNode;
 }) => (
-	<section className="px-5 pb-20 lg:pb-28">
-		<div
-			className="mx-auto flex max-w-[1200px] flex-col items-center rounded-[24px] px-6 py-16 text-center lg:py-20"
-			style={grainBg(BAND)}
-		>
-			<h2
-				className={`${H_HERO} max-w-[720px] text-balance text-[clamp(34px,5vw,58px)]`}
-			>
-				{title}
-			</h2>
-			<p
-				className={`${BODY_TEXT} mt-6 max-w-[520px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)]`}
-			>
-				{body}
-			</p>
-			<div className="mt-9 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center">
-				{actions}
+	<section className="px-5 pb-6 pt-2 lg:pb-10">
+		<div className="mx-auto flex max-w-[1060px] flex-col items-center gap-6 rounded-[24px] bg-white px-6 py-10 text-center shadow-[0_0_0_1px_rgba(17,17,17,0.06),0_1px_2px_rgba(17,17,17,0.03)] md:flex-row md:justify-between md:px-10 md:text-left">
+			<div>
+				<h2 className="text-balance text-[clamp(26px,3vw,34px)] font-normal leading-[1.04] tracking-[-0.03em] text-[#111111]">
+					{title}
+				</h2>
+				<p
+					className={`${BODY_TEXT} mt-3 max-w-[520px] text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.72)]`}
+				>
+					{body}
+				</p>
+			</div>
+			<div className="flex w-full shrink-0 flex-col items-center gap-3 md:w-auto md:items-end">
+				<StartFreeLink
+					sourcePage={sourcePage}
+					location={location}
+					className="w-full md:w-auto"
+				/>
+				{aside}
 			</div>
 		</div>
 	</section>
 );
 
-export const SecurityBand = () => (
-	<LpSection className="pt-0 lg:pt-0">
-		<div
-			className="flex flex-col items-start justify-between gap-8 rounded-[24px] p-8 lg:flex-row lg:items-center lg:p-12"
-			style={grainBg(BAND)}
+export const TrustLink = () => (
+	<div className="-mt-6 flex justify-center px-5 pb-6 lg:-mt-16 lg:pb-10">
+		<a
+			href={TRUST_PORTAL_URL}
+			target="_blank"
+			rel="noreferrer"
+			className={classNames(BTN_SECONDARY, "gap-2")}
 		>
-			<LpHeading title="Security your IT team will ask about.">
-				Cap is SOC 2 Type II and ISO 27001 audited, and a BAA is available for
-				HIPAA. Keep recordings on Cap Cloud, in your own S3 bucket, or self-host
-				the whole platform. The code is open source, so your security team can
-				read it.
-			</LpHeading>
-			<a
-				href={TRUST_PORTAL_URL}
-				target="_blank"
-				rel="noreferrer"
-				className={classNames(BTN_SECONDARY, "shrink-0 gap-2")}
-			>
-				Visit the trust portal
-				<ArrowUpRight className="size-4 text-[rgba(17,17,17,0.45)]" />
-			</a>
-		</div>
-	</LpSection>
+			See our security reports
+			<ArrowUpRight className="size-4 text-[rgba(17,17,17,0.45)]" />
+		</a>
+	</div>
 );
+
+export const FinalCta = ({
+	title,
+	tail,
+	body,
+	actions,
+	footer,
+}: {
+	title: string;
+	tail: string;
+	body: string;
+	actions: ReactNode;
+	footer?: ReactNode;
+}) => (
+	<section className="mt-10 lg:mt-16">
+		<div className="relative overflow-hidden rounded-b-[24px] rounded-t-[28px]">
+			<HeroSky className="rounded-b-[24px] rounded-t-[28px]" />
+			<div className="relative mx-auto flex max-w-[900px] flex-col items-center px-5 pb-24 pt-20 text-center lg:pb-32 lg:pt-28">
+				<h2 className={`${H_HERO} text-balance text-[clamp(40px,5.6vw,72px)]`}>
+					<span className="lp-headline block">
+						<span className="block">{title}</span>
+						<span className="lp-tail block">{tail}</span>
+					</span>
+				</h2>
+				<p
+					className={`${BODY_TEXT} mt-7 max-w-[540px] text-balance text-[17px] leading-[1.5] text-[rgba(17,17,17,0.72)] sm:text-[18px]`}
+				>
+					{body}
+				</p>
+				<div className="mt-9 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center">
+					{actions}
+				</div>
+				{footer}
+			</div>
+		</div>
+	</section>
+);
+
+export { Section, SectionHead, TONES };

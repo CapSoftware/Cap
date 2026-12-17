@@ -13,15 +13,6 @@ export const SIGNUP_PATH = "/signup";
 
 export const TRUST_PORTAL_URL = "https://trust.cap.so";
 
-export const proofItems = [
-	"SOC 2 Type II",
-	"ISO 27001",
-	"HIPAA, BAA available",
-	"Open source, 26k+ GitHub stars",
-	"100,000+ users",
-	"Mac, Windows and Linux",
-] as const;
-
 export type Faq = { question: string; answer: string };
 
 const freePlanFaq: Faq = {
@@ -45,7 +36,7 @@ const baaFaq: Faq = {
 const seatFaq: Faq = {
 	question: "Who needs a paid seat?",
 	answer:
-		"People who record and share on Cap Pro need a seat. Teammates who only watch join for free, and anyone you share a link with can watch in the browser without an account.",
+		"People who record and share on Cap Pro need a seat. Anyone you share a link with watches in the browser, with no seat and no account needed.",
 };
 
 export const loomFaqs: Faq[] = [
