@@ -1211,7 +1211,13 @@ impl Pane {
         }
     }
 
-    pub(super) fn merge_in_summary(&mut self, merge: u64, from: &str, to: &str, cx: &mut Context<Self>) {
+    pub(super) fn merge_in_summary(
+        &mut self,
+        merge: u64,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
         let before = self.enhanced.read(cx).document().clone();
         self.rename_in_summary(from, to, cx);
         let after = self.enhanced.read(cx).document().clone();
