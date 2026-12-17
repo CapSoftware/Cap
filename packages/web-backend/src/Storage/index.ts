@@ -16,6 +16,12 @@ import type {
 	S3BucketAccess,
 } from "../S3Buckets/S3BucketAccess.ts";
 import {
+	driveTextVersion,
+	isCacheableDriveTextKey,
+	readDriveText,
+	writeDriveText,
+} from "./drive-text-cache.ts";
+import {
 	copyGoogleDriveFile,
 	createGoogleDriveResumableUpload,
 	deleteGoogleDriveFile,
@@ -959,9 +965,22 @@ const makeGoogleDriveAccess = ({
 					repo.getObjectByKey(integrationId, key),
 				);
 				if (Option.isNone(object)) return Option.none<string>();
+				const version = isCacheableDriveTextKey(key)
+					? driveTextVersion(object.value)
+					: null;
+				if (version !== null) {
+					const cached = readDriveText(integrationId, key, version);
+					if (cached !== null) return Option.some(cached);
+				}
 				return yield* withRecoveredDriveFile(key, object.value, (fileId) =>
 					getGoogleDriveObjectText(config, fileId, tokenStore),
 				).pipe(
+					Effect.tap((text) =>
+						Effect.sync(() => {
+							if (version !== null)
+								writeDriveText(integrationId, key, version, text);
+						}),
+					),
 					Effect.map(Option.some),
 					Effect.catchTag("StorageError", (error) =>
 						isMissingDriveObject(error)
