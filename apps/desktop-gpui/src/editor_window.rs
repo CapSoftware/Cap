@@ -1097,7 +1097,7 @@ const STAGE_INSET: f32 = PLAYER_STAGE_PADDING - PLAYER_CANVAS_PADDING;
 /// How long a paused preview has to sit still before it is redrawn at the
 /// canvas's device-pixel size. Scrubs and slider drags deliver a frame every
 /// 16 to 60 ms, so they stay on the cheaper interactive size.
-const SHARP_PREVIEW_IDLE: Duration = Duration::from_millis(150);
+pub(crate) const SHARP_PREVIEW_IDLE: Duration = Duration::from_millis(150);
 /// A pause stops the engine on the transport task, and the preview renderer
 /// ignores paused requests until it has.
 const SHARP_PREVIEW_ENGINE_WAIT: Duration = Duration::from_millis(500);
@@ -1118,10 +1118,64 @@ pub(crate) enum SharpPreview {
 
 pub(crate) type PreviewCanvasPx = Rc<std::cell::Cell<Option<[u32; 2]>>>;
 
+/// Records the device-pixel size the preview is drawn at, and asks for a
+/// sharper paused frame when it changes. The stage and the watch card share
+/// one cell: whichever is showing the picture owns it.
+pub(crate) fn track_canvas_px(
+    canvas_px: &PreviewCanvasPx,
+    editor: &WeakEntity<EditorWindow>,
+    size: (f32, f32),
+    window: &Window,
+    cx: &mut gpui::App,
+) {
+    let scale = window.scale_factor() * crate::editor_latency::backing_scale();
+    let device = [
+        (size.0 * scale).round() as u32,
+        (size.1 * scale).round() as u32,
+    ];
+    if canvas_px.replace(Some(device)) != Some(device) {
+        let editor = editor.clone();
+        cx.defer(move |cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
+            });
+        });
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PreviewPaints {
     painted: std::cell::Cell<u64>,
     waiting: std::cell::Cell<bool>,
+}
+
+impl PreviewPaints {
+    /// Marks `frame_sequence` as on screen and releases the playback frame
+    /// waiting behind it. Called by whichever view painted the picture.
+    pub(crate) fn acknowledge(
+        &self,
+        frame_sequence: u64,
+        editor: &WeakEntity<EditorWindow>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.painted.set(frame_sequence);
+        if self.waiting.get() {
+            let editor = editor.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.show_waiting_frame(window, cx);
+                });
+            });
+        }
+    }
+}
+
+/// What the watch card needs to account for a paint the way the stage does.
+pub(crate) struct WatchPaintCounters {
+    pub(crate) stats: Option<Arc<PumpStats>>,
+    pub(crate) frame_sequence: u64,
+    pub(crate) frame_number: u32,
 }
 
 /// The playback frame that waits for the one before it to be painted.
@@ -1234,8 +1288,12 @@ impl PreviewFrameView {
         }
     }
 
-    fn paint_counters(&self) -> (Option<Arc<PumpStats>>, u64) {
-        (self.stats.clone(), self.frame_sequence)
+    fn paint_counters(&self) -> WatchPaintCounters {
+        WatchPaintCounters {
+            stats: self.stats.clone(),
+            frame_sequence: self.frame_sequence,
+            frame_number: self.frame_number,
+        }
     }
 
     fn set_frame(
@@ -1304,22 +1362,12 @@ impl Render for PreviewFrameView {
                     container: bounds,
                     frame: fitted,
                 }));
-                let scale = window.scale_factor() * crate::editor_latency::backing_scale();
-                let device = [
-                    (width * scale).round() as u32,
-                    (height * scale).round() as u32,
-                ];
-                if canvas_px.replace(Some(device)) != Some(device) {
-                    let editor = editor.clone();
-                    cx.defer(move |cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
-                        });
-                    });
-                }
+                // While hidden, the watch card owns the canvas size and the
+                // paint acknowledgement.
                 if hidden {
                     return;
                 }
+                track_canvas_px(&canvas_px, &editor, (width, height), window, cx);
                 let radius = px(PREVIEW_RADIUS);
                 window.paint_drop_shadows(fitted, gpui::Corners::all(radius), &shadow);
                 window.paint_quad(gpui::fill(fitted, gpui::black()).corner_radii(radius));
@@ -1340,15 +1388,7 @@ impl Render for PreviewFrameView {
                     frame_number,
                     frame_sequence,
                 );
-                paints.painted.set(frame_sequence);
-                if paints.waiting.get() {
-                    let editor = editor.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.show_waiting_frame(window, cx);
-                        });
-                    });
-                }
+                paints.acknowledge(frame_sequence, &editor, window, cx);
             },
         )
         .size_full()
@@ -2929,7 +2969,9 @@ impl EditorWindow {
         let editor = cx.entity();
         let watch_preview = cx.new({
             let editor = editor.downgrade();
-            move |_| crate::editor_watch::WatchView::new(editor)
+            let canvas_px = preview_canvas_px.clone();
+            let paints = preview_paints.clone();
+            move |_| crate::editor_watch::WatchView::new(editor, canvas_px, paints)
         });
         let header = cx.new({
             let editor = editor.clone();
@@ -4080,7 +4122,7 @@ impl EditorWindow {
             .update(cx, |preview, cx| preview.set_hidden(hidden, cx));
     }
 
-    pub(crate) fn watch_paint_counters(&self, cx: &Context<Self>) -> (Option<Arc<PumpStats>>, u64) {
+    pub(crate) fn watch_paint_counters(&self, cx: &Context<Self>) -> WatchPaintCounters {
         self.preview.read(cx).paint_counters()
     }
 
@@ -9347,9 +9389,9 @@ impl EditorWindow {
             preview.set_frame(picture, frame.number, frame_size, self.stats.clone(), cx)
         });
         if let Some(watch_frame) = watch_frame {
-            let (stats, frame_sequence) = self.watch_paint_counters(cx);
+            let counters = self.watch_paint_counters(cx);
             self.watch_preview.update(cx, |watch, cx| {
-                watch.set_frame(watch_frame, frame_size, stats, frame_sequence, cx);
+                watch.set_frame(watch_frame, frame_size, counters, cx);
             });
         }
         if let Some(EditorPreviewFrame::Image(previous)) = previous {

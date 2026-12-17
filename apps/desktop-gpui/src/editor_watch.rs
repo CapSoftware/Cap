@@ -1,7 +1,7 @@
 //! This gpui rev has no backdrop blur, so the wash is a dim. The stage keeps
 //! measuring its rect while hidden so the card can animate back to it.
 
-use std::sync::Arc;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -11,7 +11,10 @@ use gpui::{
 };
 
 use crate::{
-    editor_window::{EditorPreviewFrame, EditorWindow, PREVIEW_RADIUS, PumpStats, ease_out_quint},
+    editor_window::{
+        EditorPreviewFrame, EditorWindow, PREVIEW_RADIUS, PreviewCanvasPx, PreviewPaints,
+        WatchPaintCounters, ease_out_quint, track_canvas_px,
+    },
     ui,
 };
 
@@ -132,19 +135,29 @@ pub(crate) struct WatchView {
     frame: Option<EditorPreviewFrame>,
     frame_size: (f32, f32),
     motion: Option<WatchMotion>,
-    stats: Option<Arc<PumpStats>>,
-    frame_sequence: u64,
+    counters: Option<WatchPaintCounters>,
+    /// Shared with the hidden stage: the card's device size drives the paused
+    /// redraw's resolution, so the enlarged frame is rendered sharp.
+    canvas_px: PreviewCanvasPx,
+    /// Shared with the stage: the card's paints release the playback frame
+    /// waiting behind the one on screen.
+    paints: Rc<PreviewPaints>,
 }
 
 impl WatchView {
-    pub(crate) fn new(editor: WeakEntity<EditorWindow>) -> Self {
+    pub(crate) fn new(
+        editor: WeakEntity<EditorWindow>,
+        canvas_px: PreviewCanvasPx,
+        paints: Rc<PreviewPaints>,
+    ) -> Self {
         Self {
             editor,
             frame: None,
             frame_size: (1920., 1080.),
             motion: None,
-            stats: None,
-            frame_sequence: 0,
+            counters: None,
+            canvas_px,
+            paints,
         }
     }
 
@@ -153,14 +166,12 @@ impl WatchView {
         frame: EditorPreviewFrame,
         frame_size: (f32, f32),
         origin: Option<Bounds<Pixels>>,
-        stats: Option<Arc<PumpStats>>,
-        frame_sequence: u64,
+        counters: WatchPaintCounters,
         cx: &mut Context<Self>,
     ) {
         self.frame = Some(frame);
         self.frame_size = frame_size;
-        self.stats = stats;
-        self.frame_sequence = frame_sequence;
+        self.counters = Some(counters);
         self.motion = Some(WatchMotion {
             phase: WatchPhase::Opening,
             started: Instant::now(),
@@ -197,21 +208,19 @@ impl WatchView {
         &mut self,
         frame: EditorPreviewFrame,
         frame_size: (f32, f32),
-        stats: Option<Arc<PumpStats>>,
-        frame_sequence: u64,
+        counters: WatchPaintCounters,
         cx: &mut Context<Self>,
     ) {
         self.frame = Some(frame);
         self.frame_size = frame_size;
-        self.stats = stats;
-        self.frame_sequence = frame_sequence;
+        self.counters = Some(counters);
         cx.notify();
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.frame = None;
         self.motion = None;
-        self.stats = None;
+        self.counters = None;
         cx.notify();
     }
 }
@@ -242,8 +251,16 @@ impl Render for WatchView {
         let radius = px(lerp(PREVIEW_RADIUS, WATCH_RADIUS, progress));
         let shadow = crate::theme::preview_shadow();
         let editor = self.editor.clone();
-        let painted = self.stats.clone();
-        let frame_sequence = self.frame_sequence;
+        let counters = self.counters.as_ref().map(|counters| {
+            (
+                counters.stats.clone(),
+                counters.frame_sequence,
+                counters.frame_number,
+            )
+        });
+        let canvas_px = self.canvas_px.clone();
+        let paints = self.paints.clone();
+        let paint_editor = self.editor.clone();
 
         div()
             .absolute()
@@ -276,7 +293,14 @@ impl Render for WatchView {
                     .child(
                         gpui::canvas(
                             |bounds, _window, _cx| bounds,
-                            move |_, bounds, window, _cx| {
+                            move |_, bounds, window, cx| {
+                                track_canvas_px(
+                                    &canvas_px,
+                                    &paint_editor,
+                                    (f32::from(bounds.size.width), f32::from(bounds.size.height)),
+                                    window,
+                                    cx,
+                                );
                                 let corners = gpui::Corners::all(radius);
                                 window.paint_drop_shadows(bounds, corners, &shadow);
                                 window.paint_quad(
@@ -291,8 +315,16 @@ impl Render for WatchView {
                                     gpui::hsla(0., 0., 1., 0.08),
                                     gpui::BorderStyle::Solid,
                                 ));
-                                if let Some(stats) = &painted {
-                                    stats.record_paint(frame_sequence);
+                                if let Some((stats, frame_sequence, frame_number)) = &counters {
+                                    if let Some(stats) = stats {
+                                        stats.record_paint(*frame_sequence);
+                                    }
+                                    crate::editor_latency::mark(
+                                        crate::editor_latency::Stage::Painted,
+                                        *frame_number,
+                                        *frame_sequence,
+                                    );
+                                    paints.acknowledge(*frame_sequence, &paint_editor, window, cx);
                                 }
                             },
                         )
@@ -336,9 +368,9 @@ impl EditorWindow {
         window.focus(&self.focus, cx);
 
         self.watch_preview_open = true;
-        let (stats, frame_sequence) = self.watch_paint_counters(cx);
+        let counters = self.watch_paint_counters(cx);
         self.watch_preview.update(cx, |watch, cx| {
-            watch.open(frame, frame_size, origin, stats, frame_sequence, cx)
+            watch.open(frame, frame_size, origin, counters, cx)
         });
         self.set_stage_frame_hidden(true, cx);
         cx.notify();
