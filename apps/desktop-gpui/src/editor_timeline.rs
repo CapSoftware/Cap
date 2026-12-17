@@ -52,7 +52,7 @@ use gpui::{
 };
 
 use crate::{
-    editor_edits::{Selection, clip_is_muted},
+    editor_edits::{Selection, TrackSegmentOps, clip_is_muted},
     i18n::tr,
     theme::Theme,
 };
@@ -1519,6 +1519,41 @@ impl TimelineModel {
         }
     }
 
+    /// Moves one drawn segment to its config's edges after a live drag,
+    /// leaving labels, keycaps and lanes as built. Clip boxes depend on
+    /// fullscreen text holds, audio carries its trim offset and a 3D shot's
+    /// label reads its refitted motion, so those tracks always rebuild, as
+    /// does any edit that changed the total or reordered the track.
+    pub fn patch_segment_times(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        kind: TrackKind,
+        index: usize,
+    ) -> bool {
+        if timeline.duration() != self.total_duration {
+            return false;
+        }
+        let total = Some(self.total_duration);
+        match kind {
+            TrackKind::Zoom => patch_times(&mut self.zoom, &timeline.zoom_segments, index, None),
+            TrackKind::Scene => patch_times(&mut self.scene, &timeline.scene_segments, index, None),
+            TrackKind::Shape => patch_times(&mut self.shape, &timeline.shape_segments, index, None),
+            TrackKind::Mask => patch_times(&mut self.mask, &timeline.mask_segments, index, None),
+            TrackKind::Style => patch_times(&mut self.style, &timeline.style_segments, index, None),
+            TrackKind::Image => patch_times(&mut self.image, &timeline.image_segments, index, None),
+            TrackKind::Caption => {
+                patch_times(&mut self.caption, &timeline.caption_segments, index, total)
+            }
+            TrackKind::Keyboard => patch_times(
+                &mut self.keyboard,
+                &timeline.keyboard_segments,
+                index,
+                total,
+            ),
+            TrackKind::Clip | TrackKind::Text | TrackKind::Audio | TrackKind::ThreeD => false,
+        }
+    }
+
     pub fn track_height(&self) -> f32 {
         TRACK_HEIGHT
     }
@@ -1844,6 +1879,42 @@ impl TimelineModel {
         model.rows = build_rows(config, &model, has_camera, lanes);
         model
     }
+}
+
+fn patch_times<T: TrackSegmentOps>(
+    drawn: &mut [Segment],
+    config: &[T],
+    index: usize,
+    clamp_end: Option<f64>,
+) -> bool {
+    if drawn.len() != config.len() {
+        return false;
+    }
+    let end_of = |source: &T| clamp_end.map_or(source.end(), |total| source.end().min(total));
+    let key = |source: &T| (source.lane(), source.start(), end_of(source));
+    // A reorder only hides behind matching edges when two segments draw the
+    // same box, so a tie leaves no way to tell which detail belongs where.
+    if config.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+        return false;
+    }
+    let others_match = drawn
+        .iter()
+        .zip(config)
+        .enumerate()
+        .all(|(position, (segment, source))| {
+            segment.lane == source.lane()
+                && (position == index
+                    || (segment.start == source.start() && segment.end == end_of(source)))
+        });
+    let (Some(segment), Some(source)) = (drawn.get_mut(index), config.get(index)) else {
+        return false;
+    };
+    if !others_match {
+        return false;
+    }
+    segment.start = source.start();
+    segment.end = end_of(source);
+    true
 }
 
 /// Which rows are visible, in source order.
@@ -5776,6 +5847,144 @@ mod tests {
         assert_eq!(first_key(cap_project::Platform::MacOS), "⌘");
         assert_eq!(first_key(cap_project::Platform::Windows), "Win");
         assert_eq!(first_key(cap_project::Platform::Linux), "Super");
+    }
+
+    fn live_drag_config() -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": [
+                    { "start": 1.0, "end": 2.0, "amount": 1.5, "mode": "auto" },
+                    { "start": 6.0, "end": 7.0, "amount": 1.5, "mode": "auto" }
+                ],
+                "textSegments": [{ "start": 1.0, "end": 2.0, "track": 0, "content": "a" }],
+                "maskSegments": [
+                    { "start": 1.0, "end": 2.0, "track": 0, "maskType": "sensitive",
+                      "center": {"x": 0.5, "y": 0.5}, "size": {"x": 0.2, "y": 0.2} }
+                ],
+                "captionSegments": [{ "id": "c", "start": 8.0, "end": 9.5, "text": "hi" }],
+                "keyboardSegments": [{ "id": "k", "start": 3.0, "end": 4.0, "displayText": "⌘C" }]
+            },
+            "keyboard": { "settings": { "enabled": true } }
+        }))
+        .expect("the fixture parses")
+    }
+
+    fn drawn_times(model: &TimelineModel, kind: TrackKind) -> Vec<(f64, f64, u32)> {
+        model
+            .segments(kind)
+            .iter()
+            .map(|segment| (segment.start, segment.end, segment.lane))
+            .collect()
+    }
+
+    #[test]
+    fn a_live_drag_patches_the_model_to_what_a_rebuild_draws() {
+        let mut config = live_drag_config();
+        let mut model = TimelineModel::build(&config, false, false);
+        for (kind, index, start, end) in [
+            (TrackKind::Zoom, 1, 5.0, 6.5),
+            (TrackKind::Mask, 0, 3.0, 4.0),
+            (TrackKind::Caption, 0, 8.5, 20.0),
+            (TrackKind::Keyboard, 0, 2.5, 3.5),
+        ] {
+            let timeline = config
+                .timeline
+                .as_mut()
+                .expect("the fixture has a timeline");
+            assert!(crate::editor_edits::move_segment(
+                timeline, kind, index, start, end
+            ));
+            assert!(model.patch_segment_times(timeline, kind, index));
+            assert_eq!(
+                drawn_times(&model, kind),
+                drawn_times(&TimelineModel::build(&config, false, false), kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_the_patch_could_miss_a_change() {
+        let config = live_drag_config();
+        let model = TimelineModel::build(&config, false, false);
+
+        let mut text = config.clone();
+        let timeline = text.timeline.as_mut().expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Text,
+            0,
+            3.0,
+            4.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Text, 0)
+        );
+
+        let mut longer = config.clone();
+        let timeline = longer
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Mask,
+            0,
+            9.0,
+            12.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Mask, 0)
+        );
+
+        let mut reordered = config;
+        let timeline = reordered
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_start(
+            timeline,
+            TrackKind::Zoom,
+            0,
+            6.5
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Zoom, 0)
+        );
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_clamping_hides_a_reorder() {
+        let mut config = live_drag_config();
+        config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline")
+            .keyboard_segments = serde_json::from_value(serde_json::json!([
+            { "id": "a", "start": 8.0, "end": 11.0, "displayText": "A" },
+            { "id": "b", "start": 8.0, "end": 12.0, "displayText": "B" }
+        ]))
+        .expect("the segments parse");
+        let mut model = TimelineModel::build(&config, false, false);
+        let timeline = config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_end(
+            timeline,
+            TrackKind::Keyboard,
+            1,
+            10.0
+        ));
+        assert_eq!(timeline.keyboard_segments[0].display_text, "B");
+        assert!(!model.patch_segment_times(timeline, TrackKind::Keyboard, 1));
     }
 
     #[test]

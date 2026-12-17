@@ -39,8 +39,20 @@ pub fn scale_to_1x(image: RgbaImage, scale: f64) -> RgbaImage {
 
 pub fn add_border(image: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
-    let mut out = RgbaImage::from_pixel(width + 2, height + 2, image::Rgba(BORDER_RGBA));
-    image::imageops::replace(&mut out, image, 1, 1);
+    let mut out = RgbaImage::new(width + 2, height + 2);
+    let width = width as usize;
+    let stride = width + 2;
+    let pixels = out.as_flat_samples_mut().samples.as_chunks_mut::<4>().0;
+    let (top, rest) = pixels.split_at_mut(stride);
+    let (middle, bottom) = rest.split_at_mut(height as usize * stride);
+    top.fill(BORDER_RGBA);
+    bottom.fill(BORDER_RGBA);
+    let source = image.as_raw().as_chunks::<4>().0;
+    for (y, row) in middle.chunks_exact_mut(stride).enumerate() {
+        row[0] = BORDER_RGBA;
+        row[1..width + 1].copy_from_slice(&source[y * width..(y + 1) * width]);
+        row[width + 1] = BORDER_RGBA;
+    }
     out
 }
 
@@ -535,6 +547,18 @@ mod tests {
             for x in 0..4 {
                 assert_eq!(bordered.get_pixel(x + 1, y + 1), image.get_pixel(x, y));
             }
+        }
+    }
+
+    #[test]
+    fn border_matches_replace_for_transparent_and_narrow_images() {
+        for (w, h) in [(0, 0), (0, 7), (5, 0), (1, 1), (1, 33), (65, 1), (37, 25)] {
+            let image = RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba((y * w + x).wrapping_mul(2654435761).to_le_bytes())
+            });
+            let mut expected = RgbaImage::from_pixel(w + 2, h + 2, image::Rgba(BORDER_RGBA));
+            image::imageops::replace(&mut expected, &image, 1, 1);
+            assert_eq!(add_border(&image), expected);
         }
     }
 
