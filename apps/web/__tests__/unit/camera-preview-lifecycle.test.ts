@@ -93,4 +93,25 @@ describe("camera preview acquisition", () => {
 		await act(async () => root.render(null));
 		expect(secondStop).toHaveBeenCalledOnce();
 	});
+
+	it("shows the recording's own camera stream without acquiring or stopping it", async () => {
+		const stop = vi.fn();
+		const recording = {
+			getTracks: () => [{ stop }],
+		} as unknown as MediaStream;
+		await act(async () =>
+			root.render(
+				createElement(CameraPreviewWindow, {
+					cameraId: "camera-1",
+					stream: recording,
+					onClose: vi.fn(),
+				}),
+			),
+		);
+		expect(acquire).not.toHaveBeenCalled();
+		expect(document.querySelector("video")?.srcObject).toBe(recording);
+		expect(document.querySelector('[aria-label="Turn off camera"]')).toBeNull();
+		await act(async () => root.render(null));
+		expect(stop).not.toHaveBeenCalled();
+	});
 });
