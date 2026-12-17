@@ -894,14 +894,19 @@ fn open_mp4_headers(path: &Path) -> Option<avformat::context::Input> {
 }
 
 /// The container duration `avformat_find_stream_info` derives from the
-/// stream timings: the longer of the widest start-to-end span and the
-/// longest stream.
+/// audio and video stream timings: the longer of the widest start-to-end span
+/// and the longest stream.
 fn header_media_duration(path: &Path) -> Option<Duration> {
     let input = open_mp4_headers(path)?;
     let mut start = None::<i64>;
     let mut end = None::<i64>;
     let mut longest = 0_i64;
-    for stream in input.streams() {
+    for stream in input.streams().filter(|stream| {
+        matches!(
+            stream.parameters().medium(),
+            ffmpeg::media::Type::Audio | ffmpeg::media::Type::Video
+        )
+    }) {
         let time_base = stream.time_base();
         let duration = stream.duration();
         if duration == ffmpeg::ffi::AV_NOPTS_VALUE {
@@ -2321,6 +2326,50 @@ mod tests {
         output.write_trailer().unwrap();
     }
 
+    /// Copies `source` and adds a text track that runs five seconds, past
+    /// the end of its audio and video.
+    fn remux_with_long_text_track(source: &Path, destination: &Path) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        let text_index = {
+            let mut text = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            text.set_time_base((1, 1000));
+            unsafe {
+                let parameters = &mut *text.parameters().as_mut_ptr();
+                parameters.codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_SUBTITLE;
+                parameters.codec_id = ffmpeg::ffi::AVCodecID::AV_CODEC_ID_MOV_TEXT;
+            }
+            text.index()
+        };
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            packet.rescale_ts(time_bases[index], output.stream(index).unwrap().time_base());
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        let text_base = output.stream(text_index).unwrap().time_base();
+        let mut cue = ffmpeg::Packet::copy(b"\x00\x04text");
+        cue.set_stream(text_index);
+        cue.set_pts(Some(0));
+        cue.set_dts(Some(0));
+        cue.set_duration(ffmpeg::Rescale::rescale(&5_000_i64, (1, 1000), text_base));
+        cue.write_interleaved(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
     /// Two seconds of 30 fps video with an AAC track.
     fn encode_test_av_mp4(path: &Path) {
         use crate::h264::H264Encoder;
@@ -2596,8 +2645,10 @@ mod tests {
         remux_with_delayed_stream(&av, &late_video, 0, 700_000);
         let late_audio = dir.path().join("late-audio.mp4");
         remux_with_delayed_stream(&av, &late_audio, 1, 700_000);
+        let long_text = dir.path().join("long-text.mp4");
+        remux_with_long_text_track(&av, &long_text);
 
-        for path in [&mic, &av, &late_video, &late_audio] {
+        for path in [&mic, &av, &late_video, &late_audio, &long_text] {
             let full = ffmpeg::format::input(path).unwrap();
             let starts: Vec<_> = full.streams().map(|stream| stream.start_time()).collect();
             assert_eq!(
