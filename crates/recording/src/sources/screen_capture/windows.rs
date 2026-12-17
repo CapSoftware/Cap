@@ -355,6 +355,62 @@ impl WindowsFrameScaler {
     }
 }
 
+impl ScreenFrame {
+    /// A frame from tightly packed BGRA pixels, for tests that drive the
+    /// Windows writers without Windows Graphics Capture. Writers read it
+    /// through `as_ffmpeg`, like a scaled capture frame.
+    #[doc(hidden)]
+    pub fn from_bgra_for_testing(
+        pixel_data: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<Self> {
+        thread_local! {
+            static DEVICE: std::cell::OnceCell<ID3D11Device> = const { std::cell::OnceCell::new() };
+        }
+        anyhow::ensure!(
+            pixel_data.len() >= width as usize * height as usize * 4,
+            "not enough pixels"
+        );
+        let device = DEVICE.with(|device| {
+            if let Some(device) = device.get() {
+                return Ok(device.clone());
+            }
+            let created = crate::capture_pipeline::create_d3d_device()?;
+            Ok::<_, anyhow::Error>(device.get_or_init(|| created).clone())
+        })?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixel_data.as_ptr() as *const _,
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))? };
+        Ok(ScreenFrame::Scaled(ScaledScreenFrame {
+            texture: texture.ok_or_else(|| anyhow!("no texture"))?,
+            pixel_data,
+            width,
+            height,
+            pixel_format: scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+        }))
+    }
+}
+
 pub struct VideoFrame {
     pub frame: ScreenFrame,
     pub timestamp: Timestamp,

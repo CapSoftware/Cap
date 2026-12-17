@@ -27,7 +27,7 @@ type Picture = (ffmpeg::frame::Video, Duration);
 /// start cap-muxer.
 const WRITER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(crate) struct StudioMuxer {
+pub struct StudioMuxer {
     frames: Option<flume::Sender<Picture>>,
     /// Until the writer is ready: the recording starts at once, like the
     /// in-process writer, and frames wait upstream for it.
