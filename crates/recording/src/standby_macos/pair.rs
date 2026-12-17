@@ -365,6 +365,7 @@ fn launch_ready(
             Err(error) => {
                 warn!(attempt, error = %error, "Capture helper did not start; trying again");
                 link.kill();
+                reap(&link);
                 last = error;
                 std::thread::sleep(RETRY_PAUSE);
             }
@@ -869,6 +870,19 @@ fn supervise(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|link| link.role.load(Ordering::SeqCst) != DEAD || !link_reaped(link));
+    }
+}
+
+/// Waits for a killed helper and its threads, so none is left a zombie.
+fn reap(link: &Link) {
+    link.process.wait();
+    for thread in link
+        .threads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+    {
+        let _ = thread.join();
     }
 }
 
