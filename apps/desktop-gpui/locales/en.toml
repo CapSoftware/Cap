@@ -1458,6 +1458,7 @@ paused = { text = "Paused", max_px = 73, size = 14 }
 pausing = { text = "Pausing…", max_px = 73, size = 14 }
 resuming = { text = "Resuming…", max_px = 73, size = 14 }
 saving = { text = "Saving…", max_px = 73, size = 14 }
+saving_percent = { text = "{percent}%", context = "Stop control while the stopped recording is being saved. {percent} is a whole number.", max_px = 73, size = 14 }
 starting = { text = "Starting", max_px = 73, size = 14 }
 
 [controls.disconnected]

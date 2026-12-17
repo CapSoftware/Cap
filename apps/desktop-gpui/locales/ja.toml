@@ -1456,6 +1456,7 @@ paused = "一時停止"
 pausing = "休止中…"
 resuming = "再開中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "開始中"
 
 [controls.disconnected]

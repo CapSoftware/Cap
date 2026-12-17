@@ -49,6 +49,7 @@ const FORMATTED: &[&str] = &[
     "main.storage.can_start",
     "main.storage.check_failed",
     "controls.settings.switch_failed",
+    "controls.stop.saving_percent",
 ];
 
 #[test]
@@ -1013,6 +1014,7 @@ fn main_surface_messages_format_like_the_code_they_replaced() {
         );
     }
     assert_eq!(tr::main::recording::saving(42), "Saving... 42%");
+    assert_eq!(tr::controls::stop::saving_percent(42), "42%");
     for bytes in [0_u64, 549_755_813, 3_373_259_571, 1_073_741_824_000] {
         let available = bytes as f64 / 1_073_741_824.0;
         let shown = format!("{:.2}", available);

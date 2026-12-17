@@ -1456,6 +1456,7 @@ paused = "Pausiert"
 pausing = "Pause…"
 resuming = "Weiter…"
 saving = "Sichert…"
+saving_percent = "{percent} %"
 starting = "Startet"
 
 [controls.disconnected]
