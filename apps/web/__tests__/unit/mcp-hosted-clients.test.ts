@@ -281,7 +281,7 @@ describe("hosted MCP client compatibility", () => {
 				"https://grok.com/connectors-oauth-exchange-code/",
 				"https://grok.com/connectors-oauth-exchange-code",
 			],
-		])
+		] as const)
 			expect(mcpRedirectUriMatches(registeredUri, requested)).toBe(false);
 	});
 
