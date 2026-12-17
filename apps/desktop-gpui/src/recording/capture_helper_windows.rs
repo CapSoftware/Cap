@@ -7,6 +7,17 @@ use cap_recording::{screen_capture::ScreenCaptureTarget, studio_recording};
 /// one (`--capture-helper`). Called before logging and the single-instance
 /// check, like the other helper roles.
 pub(crate) fn run_if_requested() {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == cap_recording::standby_windows::HELPER_ARG)
+    {
+        // The same DPI awareness GPUI gives the app, so display sizes and
+        // positions read the same in a helper as in the app.
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
     if let Some(code) = cap_recording::standby_windows::run_if_requested() {
         std::process::exit(code);
     }
