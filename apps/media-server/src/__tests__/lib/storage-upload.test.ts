@@ -33,6 +33,82 @@ describe("uploadFileToStorage", () => {
 		globalThis.fetch = originalFetch;
 	});
 
+	test.each([
+		{
+			name: "retries a B2-style 501 for If-None-Match",
+			header: "<Header>If-None-Match</Header>",
+			retry: true,
+			succeeds: true,
+		},
+		{
+			name: "retries a 501 without a Header element",
+			header: "",
+			retry: true,
+			succeeds: true,
+		},
+		{
+			name: "does not retry a 501 for a different header",
+			header: "<Header>If-Match</Header>",
+			retry: false,
+			succeeds: false,
+		},
+		{
+			name: "does not retry a second 501",
+			header: "<Header>if-none-match</Header>",
+			retry: true,
+			succeeds: false,
+		},
+	])("$name", async ({ header, retry, succeeds }) => {
+		const uploadFile = await createTempUploadFile(2);
+		const requests: Array<{
+			method: string;
+			ifNoneMatch: string | null;
+			bytes: number[];
+		}> = [];
+		const errorBody = `<Error><Code>NotImplemented</Code>${header}</Error>`;
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(request) {
+				requests.push({
+					method: request.method,
+					ifNoneMatch: request.headers.get("If-None-Match"),
+					bytes: Array.from(new Uint8Array(await request.arrayBuffer())),
+				});
+				if (succeeds && requests.length === 2) {
+					return new Response(null, {
+						headers: { ETag: '"written-version"' },
+					});
+				}
+				return new Response(errorBody, {
+					status: 501,
+					headers: { "Content-Type": "application/xml" },
+				});
+			},
+		});
+		try {
+			const upload = uploadFileToStorage(
+				uploadFile.path,
+				{ type: "put", url: server.url.href, ifNoneMatch: "*" },
+				"video/mp4",
+			);
+			if (succeeds) {
+				expect(await upload).toEqual({ objectIdentity: '"written-version"' });
+			} else {
+				await expect(upload).rejects.toThrow(
+					`501 Not Implemented ${errorBody}`,
+				);
+			}
+			expect(requests).toEqual([
+				{ method: "PUT", ifNoneMatch: "*", bytes: [1, 2] },
+				...(retry ? [{ method: "PUT", ifNoneMatch: null, bytes: [1, 2] }] : []),
+			]);
+		} finally {
+			await server.stop(true);
+			await uploadFile.cleanup();
+		}
+	});
+
 	test("uploads a 10 GB sparse file as 160 bounded parts with its Loom attempt", async () => {
 		const uploadFile = await createTempUploadFile(1);
 		const handle = await open(uploadFile.path, "r+");

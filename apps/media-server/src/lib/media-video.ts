@@ -1062,16 +1062,31 @@ async function readStreamWithLimit(
 		.join("");
 }
 
+async function readStorageResponseBody(response: Response): Promise<string> {
+	return response.body
+		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
+		: "";
+}
+
+function storageResponseErrorFromBody(
+	prefix: string,
+	response: Response,
+	body: string,
+): Error {
+	const details = body.trim();
+	return new Error(
+		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	);
+}
+
 async function storageResponseError(
 	prefix: string,
 	response: Response,
 ): Promise<Error> {
-	const body = response.body
-		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
-		: "";
-	const details = body.trim();
-	return new Error(
-		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	return storageResponseErrorFromBody(
+		prefix,
+		response,
+		await readStorageResponseBody(response),
 	);
 }
 
@@ -2894,6 +2909,17 @@ export async function generatePreviewGif(
 		: new Error("Preview GIF generation failed");
 }
 
+function isUnsupportedIfNoneMatchResponse(
+	status: number,
+	body: string,
+): boolean {
+	if (status !== 501 || !/<Code>\s*NotImplemented\s*<\/Code>/i.test(body)) {
+		return false;
+	}
+	const header = body.match(/<Header>([\s\S]*?)<\/Header>/i);
+	return !header || header[1]?.toLowerCase() === "if-none-match";
+}
+
 function isRetryableUploadStatus(status: number): boolean {
 	return (
 		status === 408 ||
@@ -3042,9 +3068,23 @@ async function uploadWithRetry(
 			return receipt;
 		}
 
-		const responseError = await storageResponseError(
+		const body = await readStorageResponseBody(response);
+		if (
+			ifNoneMatch &&
+			isUnsupportedIfNoneMatchResponse(response.status, body)
+		) {
+			console.warn(
+				"[media-video] Storage does not support If-None-Match; retrying PUT without it",
+			);
+			ifNoneMatch = undefined;
+			attempt--;
+			continue;
+		}
+
+		const responseError = storageResponseErrorFromBody(
 			"Storage upload failed",
 			response,
+			body,
 		);
 
 		if (
