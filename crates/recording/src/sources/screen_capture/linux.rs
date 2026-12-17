@@ -92,6 +92,11 @@ impl VideoSourceConfig {
     pub(crate) fn video_info(&self) -> VideoInfo {
         self.video_info
     }
+
+    /// Captured in helper processes (protected recording).
+    pub(crate) fn protected(&self) -> bool {
+        self.protected
+    }
 }
 
 enum LinuxInputConfig {
@@ -762,6 +767,8 @@ struct PipewireCaptureState {
     slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// A capture helper's held frames, while it is the standby.
     hold: Option<Arc<HeldPipewireFrames>>,
+    /// A capture helper's pace, while it is the standby.
+    pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 impl PipewireCaptureState {
@@ -1219,6 +1226,7 @@ fn capture_wayland(
             liveness: None,
             slots: None,
             hold: None,
+            pace: None,
         },
         video_tx,
         stop_token,
@@ -1286,6 +1294,8 @@ pub(crate) struct X11HelperCapture {
     pub(crate) publish_slots: usize,
     /// The helper's ring, for frames the X server writes straight into it.
     pub(crate) ring: Arc<crate::standby_linux::SlotFrames>,
+    /// A standby skips the readback of paced frames.
+    pub(crate) pace: Arc<crate::standby_linux::HelperPace>,
 }
 
 /// A standby capture helper's newest frames, kept in their PipeWire buffers
@@ -1481,6 +1491,8 @@ pub(crate) struct HelperPipewireInput {
     pub(crate) slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// Where a standby keeps its frames uncopied.
     pub(crate) hold: Option<Arc<HeldPipewireFrames>>,
+    /// A standby gives paced frames straight back.
+    pub(crate) pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 /// A capture helper's PipeWire capture: the same stream the app reads in
@@ -1506,6 +1518,7 @@ pub(crate) fn capture_pipewire_for_helper(
             liveness: input.liveness,
             slots: input.slots,
             hold: input.hold,
+            pace: input.pace,
         },
         video_tx,
         stop_token,
@@ -1623,6 +1636,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     liveness: None,
                     slots: None,
                     hold: None,
+                    pace: None,
                 },
                 video_tx,
                 stop,
@@ -1709,6 +1723,8 @@ struct PipewireNodeInput {
     slots: Option<Arc<crate::standby_linux::SlotFrames>>,
     /// A capture helper's held frames, while it is the standby.
     hold: Option<Arc<HeldPipewireFrames>>,
+    /// A capture helper's pace, while it is the standby.
+    pace: Option<Arc<crate::standby_linux::HelperPace>>,
 }
 
 fn capture_pipewire_node(
@@ -1774,6 +1790,7 @@ fn capture_pipewire_node(
         imported: Vec::new(),
         slots: input.slots.clone(),
         hold: input.hold.clone(),
+        pace: input.pace.clone(),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -2415,6 +2432,11 @@ fn process_pipewire_frame(
     stream: &pw::stream::Stream,
     state: &mut PipewireCaptureState,
 ) -> anyhow::Result<Option<StallSendOutcome>> {
+    if state.pace.as_ref().is_some_and(|pace| pace.skip()) {
+        // A paced standby gives this frame straight back.
+        drop(stream.dequeue_buffer());
+        return Ok(None);
+    }
     if let Some(hold) = state.hold.clone()
         && hold.holding()
     {
@@ -5250,13 +5272,14 @@ fn capture_x11_ticking(
     health_tx: output_pipeline::HealthSender,
     helper: Option<X11HelperCapture>,
 ) -> anyhow::Result<()> {
-    let (liveness, publish_slots, ring) = match helper {
+    let (liveness, publish_slots, ring, pace) = match helper {
         Some(helper) => (
             Some(helper.liveness),
             Some(helper.publish_slots),
             Some(helper.ring),
+            Some(helper.pace),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     let tick = || {
         if let Some(liveness) = &liveness {
@@ -5290,45 +5313,49 @@ fn capture_x11_ticking(
     let mut dropped = 0u64;
 
     while !stop_token.is_cancelled() {
-        let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
-            (Ok(frame), _) => frame,
-            (Err(error), Some(output)) => {
-                output.mark_lost();
-                // Give the app's loss handler time to finalize the valid frames.
-                // Never switch to the root drawable while controls may be visible.
-                let lost = Instant::now();
-                while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
-                    if stop_token.is_cancelled() {
-                        return Ok(());
+        // A paced standby skips this frame's readback: the X server and the
+        // encoder share the machine.
+        if !pace.as_ref().is_some_and(|pace| pace.skip()) {
+            let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
+                (Ok(frame), _) => frame,
+                (Err(error), Some(output)) => {
+                    output.mark_lost();
+                    // Give the app's loss handler time to finalize the valid frames.
+                    // Never switch to the root drawable while controls may be visible.
+                    let lost = Instant::now();
+                    while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
+                        if stop_token.is_cancelled() {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    return Err(error);
                 }
-                return Err(error);
-            }
-            (Err(error), None) if input_config.window_id.is_some() => return Err(error),
-            (Err(error), None) => {
-                // X11 servers can transiently fail GetImage (e.g. while the
-                // root geometry changes). Log, back off one interval, retry.
-                tracing::warn!(error = %error, "X11 frame capture failed");
-                std::thread::sleep(frame_interval);
-                continue;
-            }
-        };
-        frame.set_pts(Some(started.elapsed().as_micros() as i64));
+                (Err(error), None) if input_config.window_id.is_some() => return Err(error),
+                (Err(error), None) => {
+                    // X11 servers can transiently fail GetImage (e.g. while the
+                    // root geometry changes). Log, back off one interval, retry.
+                    tracing::warn!(error = %error, "X11 frame capture failed");
+                    std::thread::sleep(frame_interval);
+                    continue;
+                }
+            };
+            frame.set_pts(Some(started.elapsed().as_micros() as i64));
 
-        let timestamp = Timestamp::Instant(Instant::now());
-        match send_with_stall_budget_futures(
-            &mut video_tx,
-            FFmpegVideoFrame {
-                inner: frame,
-                timestamp,
-            },
-            "linux-screen-video",
-            &health_tx,
-        ) {
-            StallSendOutcome::Sent => sent += 1,
-            StallSendOutcome::StalledAndDropped { .. } => dropped += 1,
-            StallSendOutcome::Disconnected => return Ok(()),
+            let timestamp = Timestamp::Instant(Instant::now());
+            match send_with_stall_budget_futures(
+                &mut video_tx,
+                FFmpegVideoFrame {
+                    inner: frame,
+                    timestamp,
+                },
+                "linux-screen-video",
+                &health_tx,
+            ) {
+                StallSendOutcome::Sent => sent += 1,
+                StallSendOutcome::StalledAndDropped { .. } => dropped += 1,
+                StallSendOutcome::Disconnected => return Ok(()),
+            }
         }
 
         // Pace to the requested framerate without accumulating drift, while
@@ -7232,6 +7259,7 @@ mod pipewire_frame_tests {
                         liveness: None,
                         slots: None,
                         hold: None,
+                        pace: None,
                     },
                     video_tx,
                     stop,

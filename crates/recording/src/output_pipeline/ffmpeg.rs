@@ -336,7 +336,8 @@ impl AudioMuxer for SegmentedAudioMuxer {
     }
 }
 
-fn get_muxer_buffer_size() -> usize {
+/// Frames a segmented writer may queue ahead of its encoder.
+pub(crate) fn get_muxer_buffer_size() -> usize {
     std::env::var("CAP_MUXER_BUFFER_SIZE")
         .ok()
         .and_then(|s| s.parse().ok())

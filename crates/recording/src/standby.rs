@@ -46,6 +46,57 @@ pub const RESPAWN_LIMIT: usize = 6;
 pub const RESPAWN_WINDOW: Duration = Duration::from_secs(60);
 /// Largest control message accepted from a helper.
 const MAX_MESSAGE: u32 = 64 * 1024;
+/// Frames waiting for the encoder at which the standby is paced, and at or
+/// below which it captures every frame again. The gap keeps it from flapping.
+pub const PACE_HIGH_WATER: usize = 30;
+pub const PACE_LOW_WATER: usize = 6;
+/// A paced standby keeps every this many frames.
+pub const PACE_EVERY: u32 = 3;
+
+/// When to pace the standby, from the encoder's backlog.
+#[derive(Debug)]
+pub struct PaceControl {
+    high: usize,
+    low: usize,
+    every: u32,
+    paced: bool,
+}
+
+impl Default for PaceControl {
+    fn default() -> Self {
+        Self::new(PACE_HIGH_WATER, PACE_LOW_WATER, PACE_EVERY)
+    }
+}
+
+impl PaceControl {
+    pub fn new(high: usize, low: usize, every: u32) -> Self {
+        Self {
+            high,
+            low: low.min(high),
+            every: every.max(1),
+            paced: false,
+        }
+    }
+
+    /// Feeds the frames waiting for the encoder. Returns the new pace when it
+    /// changes.
+    pub fn update(&mut self, backlog: usize) -> Option<u32> {
+        if !self.paced && backlog >= self.high {
+            self.paced = true;
+            return Some(self.every);
+        }
+        if self.paced && backlog <= self.low {
+            self.paced = false;
+            return Some(1);
+        }
+        None
+    }
+
+    /// The pace the standby should have now.
+    pub fn current(&self) -> u32 {
+        if self.paced { self.every } else { 1 }
+    }
+}
 
 /// Frames a standby keeps at `fps`: at least `RING_SPAN` of capture,
 /// between `RING_MIN` and `RING_MAX`.
@@ -80,6 +131,13 @@ pub enum PipelineMessage {
     Activate { after_ns: Option<u64> },
     /// The pipeline no longer reads this slot.
     Release { slot: u32 },
+    /// Standby only: capture and keep only every `every`th frame (1 is every
+    /// frame). The pipeline paces the standby while its encoder is behind, so
+    /// the standby's capture stops competing with the encoder. The stall rule
+    /// keeps working, since `Latest` still advances, only less often. The
+    /// cost: a freeze during overload can lose up to `every - 1` frames per
+    /// kept frame. The active helper ignores it.
+    Pace { every: u32 },
     Stop,
 }
 
@@ -312,6 +370,32 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_round_trips_and_has_hysteresis() {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, &PipelineMessage::Pace { every: 3 }).unwrap();
+        let mut reader = bytes.as_slice();
+        assert_eq!(
+            read_message::<_, PipelineMessage>(&mut reader).unwrap(),
+            Some(PipelineMessage::Pace { every: 3 })
+        );
+
+        let mut pace = PaceControl::new(30, 6, 3);
+        assert_eq!(pace.current(), 1);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(30), Some(3));
+        assert_eq!(pace.current(), 3);
+        // Between the marks nothing changes, either way.
+        assert_eq!(pace.update(31), None);
+        assert_eq!(pace.update(7), None);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(6), Some(1));
+        assert_eq!(pace.current(), 1);
+        assert_eq!(pace.update(7), None);
+        assert_eq!(pace.update(29), None);
+        assert_eq!(pace.update(40), Some(3));
+    }
 
     #[test]
     fn messages_round_trip_and_eof_between_messages_is_clean() {

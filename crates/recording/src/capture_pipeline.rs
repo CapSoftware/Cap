@@ -465,11 +465,15 @@ impl MakeCapturePipeline for screen_capture::X11Capture {
             shared_pause_state,
             segment_tx: None,
         };
+        // Only protected recording moves Linux Studio takes to the separate
+        // writer; the separate-writer setting alone keeps the in-process
+        // writer, as it always has on Linux.
+        let protected = screen_capture.protected();
         let builder = OutputPipeline::builder(fragments_dir)
             .with_video::<screen_capture::VideoSource>(screen_capture)
             .with_timestamps(start_time)
             .with_start_gate(start_gate);
-        if fragmented && use_oop_muxer {
+        if fragmented && use_oop_muxer && protected {
             match oop_muxer::resolve_muxer_binary() {
                 Ok(path) => {
                     return builder
