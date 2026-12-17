@@ -33,31 +33,7 @@ impl Continuation {
         );
         let content = project.join("content");
         let segments = content.join("segments");
-        let mut indexes = Vec::new();
-        for entry in std::fs::read_dir(&segments)? {
-            let entry = entry?;
-            ensure!(
-                entry.file_type()?.is_dir(),
-                "Unexpected file among recording segments"
-            );
-            let name = entry.file_name();
-            let index = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("segment-"))
-                .context("Unknown recording segment")?
-                .parse::<u32>()?;
-            ensure!(
-                name == std::ffi::OsStr::new(&format!("segment-{index}")),
-                "Noncanonical recording segment"
-            );
-            indexes.push(index);
-        }
-        indexes.sort_unstable();
-        let index = u32::try_from(indexes.len())?;
-        ensure!(
-            index > 0 && indexes.into_iter().eq(0..index),
-            "Missing recording segment"
-        );
+        let index = segment_count(project)?;
         let mut cursor = 0;
         for entry in std::fs::read_dir(content.join("cursors"))? {
             let name = entry?.file_name();
@@ -88,6 +64,44 @@ impl Continuation {
         ensure!(project == self.project, "Recording project changed");
         Ok(self.index)
     }
+}
+
+/// The number of recorded segments, which must be `segment-0` up to it.
+fn segment_count(project: &Path) -> Result<u32> {
+    let mut indexes = Vec::new();
+    for entry in std::fs::read_dir(project.join("content/segments"))? {
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_dir(),
+            "Unexpected file among recording segments"
+        );
+        let name = entry.file_name();
+        let index = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("segment-"))
+            .context("Unknown recording segment")?
+            .parse::<u32>()?;
+        ensure!(
+            name == std::ffi::OsStr::new(&format!("segment-{index}")),
+            "Noncanonical recording segment"
+        );
+        indexes.push(index);
+    }
+    indexes.sort_unstable();
+    let count = u32::try_from(indexes.len())?;
+    ensure!(
+        count > 0 && indexes.into_iter().eq(0..count),
+        "Missing recording segment"
+    );
+    Ok(count)
+}
+
+/// Saves a take whose current host recorded nothing (it took over while the
+/// take was paused or stopping): every segment came from earlier hosts.
+pub fn recover_held(project: &Path) -> Result<CompletedRecording> {
+    let _lock = RecordingLockHolder::exclusive(project)?;
+    validate_recovery_paths(project)?;
+    recover_continued(project, segment_count(project)?)
 }
 
 pub fn recover_continued(project: &Path, expected: u32) -> Result<CompletedRecording> {

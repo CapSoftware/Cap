@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{DoneFut, PipelineDoneError, screen_capture::ScreenCaptureTarget};
 
 mod continuation;
-pub use continuation::{Continuation, recover_continued};
+pub use continuation::{Continuation, recover_continued, recover_held};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(1);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(8);
