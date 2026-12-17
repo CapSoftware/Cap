@@ -93,8 +93,7 @@ export function CancelPlanDialog({
 	const [error, setError] = useState<string | null>(null);
 	const [changed, setChanged] = useState(false);
 	const ids = useId();
-	const endsNow =
-		details.status === "past_due" || details.status === "unpaid";
+	const endsNow = details.status === "past_due" || details.status === "unpaid";
 
 	const reset = () => {
 		setStep({ name: "reason" });
