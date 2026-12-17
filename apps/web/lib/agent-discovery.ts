@@ -91,7 +91,7 @@ export const mcpServerCardResponse = (contentType?: string) => {
 			name: "so.cap/cap",
 			title: "Cap",
 			description:
-				"Search and read your Cap screen recordings, summaries, transcripts and comments, and comment, rename, share, organize and process them with your permission.",
+				"Manage your Cap screen recordings: search and read transcripts, summaries and comments, upload and import videos, edit, organize, process, and manage your organization, with the permissions you choose.",
 			version: "1.0.0",
 			websiteUrl: `${base}/agents`,
 			repository: {
