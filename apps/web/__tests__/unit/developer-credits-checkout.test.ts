@@ -45,9 +45,15 @@ vi.mock("@cap/database/schema", () => ({
 	developerCreditAccounts: {
 		id: "id",
 		appId: "appId",
+		ownerId: "ownerId",
 		stripeCustomerId: "stripeCustomerId",
 	},
-	users: { id: "id" },
+	organizationSso: {
+		organizationId: "organizationId",
+		purchasedByUserId: "purchasedByUserId",
+		stripeCustomerId: "stripeCustomerId",
+	},
+	users: { id: "id", stripeCustomerId: "stripeCustomerId" },
 }));
 
 vi.mock("@cap/env", () => ({
@@ -100,6 +106,7 @@ vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((a: unknown, b: unknown) => ({ eq: [a, b] })),
 	isNull: vi.fn((a: unknown) => ({ isNull: a })),
+	ne: vi.fn((a: unknown, b: unknown) => ({ ne: [a, b] })),
 }));
 
 import { getCurrentUser } from "@cap/database/auth/session";
@@ -312,6 +319,43 @@ describe("POST /api/developer/credits/checkout", () => {
 			}),
 		);
 		expect(mockStripe.customers.create).not.toHaveBeenCalled();
+	});
+
+	it("creates a fresh Stripe customer instead of claiming one owned by another user", async () => {
+		mockGetCurrentUser.mockResolvedValue(mockUser);
+		mockDb.limit
+			.mockResolvedValueOnce([mockApp])
+			.mockResolvedValueOnce([mockAccount])
+			.mockResolvedValueOnce([{ id: "victim-user" }]);
+
+		mockStripe.customers.list.mockResolvedValue({
+			data: [
+				{
+					id: "cus_victim",
+					metadata: { userId: "victim-user" },
+				},
+			],
+		});
+		mockStripe.customers.create.mockResolvedValue({
+			id: "cus_fresh",
+			metadata: { userId: "user-123" },
+		});
+		mockStripe.checkout.sessions.create.mockResolvedValue({
+			url: "https://checkout.stripe.com/test",
+		});
+
+		const res = await POST(
+			makeRequest({ appId: "app-456", amountCents: 1000 }),
+		);
+		expect(res.status).toBe(200);
+		expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		expect(mockStripe.customers.create).toHaveBeenCalledWith({
+			email: "test@example.com",
+			metadata: { userId: "user-123" },
+		});
+		expect(mockStripe.checkout.sessions.create).toHaveBeenCalledWith(
+			expect.objectContaining({ customer: "cus_fresh" }),
+		);
 	});
 
 	it("skips customer creation when account already has stripeCustomerId", async () => {
