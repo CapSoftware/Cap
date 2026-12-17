@@ -12051,8 +12051,6 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    /// Settings chosen again while its window sits behind another one brings
-    /// that window to the front.
     #[gpui::test]
     fn choosing_settings_again_raises_the_open_window(cx: &mut gpui::TestAppContext) {
         use gpui::{px, size};
