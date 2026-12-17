@@ -1885,6 +1885,19 @@ const SPARE_WAIT: Duration = Duration::from_secs(10);
 /// How long after a helper process exits its closed socket may still be on
 /// the way.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
+/// The active and the standby fell quiet together: what they capture
+/// stalled (an X server that stopped answering), not a helper. Capture in the
+/// app waits in the same request, so both helpers are left to wait it out,
+/// with no replacement spent, for up to this long; after it the usual losses
+/// apply, so two helpers that really froze still get replaced.
+const SHARED_STALL_LIMIT: Duration = Duration::from_secs(20);
+
+/// Whether the helpers stalled together: the active is past its watchdog and
+/// the standby has also been quiet past `SILENT_AFTER`.
+fn shared_stall(active_expired: bool, standby_silent_for: Option<Duration>) -> bool {
+    active_expired && standby_silent_for.is_some_and(|silent| silent >= standby::SILENT_AFTER)
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -2184,6 +2197,7 @@ pub(crate) fn run(
     // The standby is paced while frames pile up for the encoder, so its
     // capture stops competing with it; what it was last told, per helper.
     let mut pacer = standby::PaceControl::default();
+    let mut stalled_together: Option<Instant> = None;
     let mut pace_told: (u64, u32) = (0, 1);
     // Stall switches happen while the old active still runs (a busy machine
     // can delay a live helper past the rule): they are rate-limited instead
@@ -2427,13 +2441,40 @@ pub(crate) fn run(
                 None
             }
         };
+        let quiet_together = shared_stall(
+            active
+                .as_ref()
+                .is_some_and(|helper| helper.spoke && helper.dog.expired(now)),
+            standby
+                .as_ref()
+                .filter(|helper| helper.spoke)
+                .map(|helper| helper.dog.silent_for(now)),
+        );
+        match (quiet_together, stalled_together) {
+            (true, None) => {
+                tracing::warn!("Capture helpers stalled together; waiting for the screen source");
+                stalled_together = Some(now);
+            }
+            (false, Some(since)) => {
+                tracing::info!(
+                    "Capture helpers came back after a shared stall of {} ms",
+                    now.duration_since(since).as_millis()
+                );
+                stalled_together = None;
+            }
+            _ => {}
+        }
+        let waiting_out =
+            stalled_together.is_some_and(|since| now.duration_since(since) < SHARED_STALL_LIMIT);
+        let lost_unless_waiting =
+            |kind: Option<&'static str>| kind.filter(|kind| !(waiting_out && *kind == "frozen"));
         if lost_active.is_none()
             && let Some(helper) = active.as_mut()
         {
-            lost_active = unhealthy(helper);
+            lost_active = lost_unless_waiting(unhealthy(helper));
         }
         if !lost_standby && let Some(helper) = standby.as_mut() {
-            lost_standby = unhealthy(helper).is_some();
+            lost_standby = lost_unless_waiting(unhealthy(helper)).is_some();
         }
         // The standby sees screen changes the active has not delivered: the
         // active is frozen, so promote now instead of waiting for the watchdog.
@@ -2722,6 +2763,18 @@ mod tests {
             drop(wrapped);
             assert_eq!(link.held.load(Ordering::Acquire), 0);
         }
+    }
+
+    #[test]
+    fn helpers_quiet_together_are_one_shared_stall() {
+        let quiet = Some(standby::SILENT_AFTER);
+        assert!(shared_stall(true, quiet));
+        assert!(
+            !shared_stall(true, Some(Duration::from_millis(10))),
+            "standby still talking"
+        );
+        assert!(!shared_stall(true, None), "no standby to compare with");
+        assert!(!shared_stall(false, quiet), "active not past its watchdog");
     }
 
     #[test]
