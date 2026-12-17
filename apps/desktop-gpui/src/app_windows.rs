@@ -1312,6 +1312,24 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
         return;
     }
     #[cfg(target_os = "linux")]
+    {
+        let session = RecordingSession::global(cx);
+        let phase = session.read(cx).phase;
+        let instant_cleanup_safe = session.read(cx).instant_cleanup_safe();
+        match clean_capture_reopen_action(
+            cx.global_mut::<AppWindows>().clean_capture.as_mut(),
+            phase,
+            instant_cleanup_safe,
+        ) {
+            CleanCaptureReopenAction::RetryRestore => {
+                begin_retained_capture_restore(cx);
+                return;
+            }
+            CleanCaptureReopenAction::WaitForRestore => return,
+            CleanCaptureReopenAction::Continue => {}
+        }
+    }
+    #[cfg(target_os = "linux")]
     if clean_capture_active(cx) {
         let session = RecordingSession::global(cx);
         if !session.read(cx).clean_capture_controls_safe() {
@@ -3172,6 +3190,69 @@ pub fn open_editor_target_overlays(editor_path: PathBuf, request: OverlayRequest
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let reopen_path = editor_path.clone();
+        let reopen_request = request.clone();
+        if crate::screenshot::permission_for_picker_with(
+            request.clone(),
+            move |cx| {
+                if RecordingSession::global(cx)
+                    .read(cx)
+                    .editor_recording_target()
+                    .as_ref()
+                    == Some(&reopen_path)
+                {
+                    open_editor_target_overlays(reopen_path, reopen_request, cx);
+                }
+            },
+            cx,
+        ) {
+            return;
+        }
+    }
+
+    let hide_path = editor_path.clone();
+    let reopen_path = editor_path.clone();
+    let reopen_request = request.clone();
+    if crate::capture_overlay::freeze_first(
+        request.mode,
+        request.recording_mode,
+        move |cx| {
+            let key = editor_key(&hide_path);
+            let mut cleared = false;
+            if cx.global::<AppWindows>().editor_hidden_for_picker.as_ref() != Some(&key) {
+                cx.global_mut::<AppWindows>().editor_hidden_for_picker = Some(key.clone());
+                hide_editor_window(&key, cx);
+                cleared = true;
+            }
+            if main_on_screen(cx) {
+                hide_main_window(cx);
+                cleared = true;
+            }
+            (cleared, None)
+        },
+        move |cx| {
+            if RecordingSession::global(cx)
+                .read(cx)
+                .editor_recording_target()
+                .as_ref()
+                == Some(&reopen_path)
+            {
+                open_editor_target_overlays(reopen_path, reopen_request, cx);
+            } else {
+                let key = editor_key(&reopen_path);
+                if cx.global::<AppWindows>().editor_hidden_for_picker.as_ref() == Some(&key) {
+                    cx.global_mut::<AppWindows>().editor_hidden_for_picker = None;
+                    reveal_editor_window(&key, cx);
+                }
+            }
+        },
+        cx,
+    ) {
+        return;
+    }
+
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
@@ -4050,6 +4131,10 @@ pub fn seed_area_selection(display: Option<DisplayId>, crop: AreaRect, cx: &mut 
     handle
         .update(cx, |view, _window, cx| view.set_crop(crop, cx))
         .is_ok()
+}
+
+pub fn has_overlay(display: Option<DisplayId>, cx: &App) -> bool {
+    overlay_handle(display, cx).is_some()
 }
 
 /// Drive an overlay's Start button (harness path).
@@ -5647,6 +5732,26 @@ fn cancel_clean_capture_with(keep_main: bool, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
+fn clean_capture_awaiting_start(generation: u64, cx: &App) -> bool {
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows.clean_capture.as_ref().is_some_and(|lease| {
+            lease.generation == generation && !lease.restoring && lease.restoration_error.is_none()
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn fail_clean_capture_preflight(error: anyhow::Error, cx: &mut App) {
+    let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
+    if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+        lease.keep_main_away = false;
+        lease.restore_main_as(true, |handle| handle == main);
+    }
+    restore_clean_capture_ui(cx);
+    report_clean_capture_error(error, cx);
+}
+
+#[cfg(target_os = "linux")]
 fn report_clean_capture_error(error: anyhow::Error, cx: &mut App) {
     tracing::error!(%error, "clean capture preflight failed");
     RecordingSession::global(cx).update(cx, |session, cx| {
@@ -5820,6 +5925,12 @@ where
         match receipt.await {
             Ok(Ok((_, visible))) if visible == expected => {}
             Ok(Ok(_)) => errors.push("A restored window acknowledged the wrong visibility".into()),
+            // A newer show or hide on the same window replaces this waiter and
+            // reports its own acknowledgement; failing cleanup here would lock
+            // out future recordings behind a stale request.
+            Ok(Err(error)) if error.to_string() == VISIBILITY_SUPERSEDED => {
+                tracing::debug!(expected, "restored window visibility request superseded");
+            }
             Ok(Err(error)) => errors.push(error.to_string()),
             Err(error) => errors.push(error.to_string()),
         }
@@ -6117,13 +6228,11 @@ fn start_clean_capture(cx: &mut App) {
         .as_ref()
         .is_none_or(|lease| lease.requested_inputs != current_inputs)
     {
-        restore_clean_capture_ui(cx);
-        report_clean_capture_error(anyhow::anyhow!(tr::dialog::capture::devices_changed()), cx);
+        fail_clean_capture_preflight(anyhow::anyhow!(tr::dialog::capture::devices_changed()), cx);
         return;
     }
     if let Err(error) = refresh_linux_instant_camera(&mut config, cx) {
-        restore_clean_capture_ui(cx);
-        report_clean_capture_error(error, cx);
+        fail_clean_capture_preflight(error, cx);
         return;
     }
     if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
@@ -6273,8 +6382,7 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
     let visibility = match hide_clean_capture_ui(cx) {
         Ok(visibility) => visibility,
         Err(error) => {
-            restore_clean_capture_ui(cx);
-            report_clean_capture_error(error, cx);
+            fail_clean_capture_preflight(error, cx);
             return;
         }
     };
@@ -6286,9 +6394,8 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
             .and_then(|result| result);
         if let Err(error) = result {
             cx.update(|cx| {
-                if clean_capture_generation_matches(generation, cx) {
-                    restore_clean_capture_ui(cx);
-                    report_clean_capture_error(error, cx);
+                if clean_capture_awaiting_start(generation, cx) {
+                    fail_clean_capture_preflight(error, cx);
                 }
             });
             return;
@@ -6303,11 +6410,12 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
                 .clean_capture
                 .as_ref()
                 .is_some_and(|lease| {
-                    lease.generation == generation && lease.requested_inputs != current_inputs
+                    lease.generation == generation
+                        && !lease.restoring
+                        && lease.requested_inputs != current_inputs
                 })
             {
-                restore_clean_capture_ui(cx);
-                report_clean_capture_error(
+                fail_clean_capture_preflight(
                     anyhow::anyhow!(tr::dialog::capture::devices_changed_before_start()),
                     cx,
                 );
@@ -13502,6 +13610,21 @@ mod tests {
         assert!(error.contains("wrong visibility"));
         assert!(error.contains("window closed"));
         assert!(error.contains("missing window"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn restoration_ignores_superseded_visibility_requests() {
+        let receipts = vec![
+            (
+                true,
+                std::future::ready(Ok::<_, String>(Err(anyhow::anyhow!(VISIBILITY_SUPERSEDED)))),
+            ),
+            (false, std::future::ready(Ok::<_, String>(Ok((2, false))))),
+        ];
+        acknowledge_restored_windows(receipts, Vec::new())
+            .await
+            .unwrap();
     }
 
     #[cfg(target_os = "linux")]

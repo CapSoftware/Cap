@@ -13332,12 +13332,12 @@ impl EditorWindow {
         let theme = self.theme;
         let name_focused = self.name_input.read(cx).focus_handle().is_focused(window);
         let overlay = overlay_side_panel(window.viewport_size().width.into());
+        let client_caption = ui::needs_client_caption_controls(window);
         let compact = compact_header_controls(
             f32::from(window.viewport_size().width),
-            cfg!(target_os = "windows"),
+            client_caption,
             true,
         );
-
         let drag_area = |area: gpui::Div| {
             area.flex_1()
                 .h_full()
@@ -13354,6 +13354,9 @@ impl EditorWindow {
                         }
                     })
                 })
+                .when(cfg!(target_os = "linux"), |area| {
+                    ui::attach_client_titlebar_drag(area, true)
+                })
         };
 
         let header = div()
@@ -13367,14 +13370,13 @@ impl EditorWindow {
             .gap(px(6.))
             .px(px(10.))
             .when(compact, |header| header.px(px(6.)))
+            .when(client_caption, |header| header.pr_0())
             .when(cfg!(target_os = "windows"), |header| {
                 header.window_control_area(gpui::WindowControlArea::Drag)
             })
-            // The macOS spacer for the inset traffic lights.
-            .when(
-                cfg!(target_os = "macos") || (!cfg!(target_os = "windows") && !overlay),
-                |header| header.child(div().h_full().w(px(82.)).flex_none()),
-            )
+            .when(cfg!(target_os = "macos"), |header| {
+                header.child(div().h_full().w(px(82.)).flex_none())
+            })
             // The name field plus its literal `.cap` suffix, editable. The
             // Solid version is an `<input>` overlaying a measuring `<span>`;
             // here the field paints its own text, so the span is not needed and
@@ -13532,14 +13534,15 @@ impl EditorWindow {
                     })),
             );
 
-        #[cfg(target_os = "windows")]
-        let header = header.child(ui::windows_caption_controls(
-            theme,
-            window.is_window_active(),
-            window.is_maximized(),
-            true,
-            true,
-        ));
+        let header = header.when(client_caption, |header| {
+            header.child(ui::windows_caption_controls(
+                theme,
+                window.is_window_active(),
+                window.is_maximized(),
+                true,
+                true,
+            ))
+        });
 
         header
     }

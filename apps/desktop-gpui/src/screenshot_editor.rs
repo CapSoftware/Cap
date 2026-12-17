@@ -69,7 +69,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(1000);
 /// `Header.tsx:112` -- `h-14`.
 const HEADER_HEIGHT: f32 = 52.;
 pub const TRAFFIC_LIGHTS: Point<Pixels> = gpui::point(px(16.), px((HEADER_HEIGHT - 14.) / 2.));
-const WINDOW_BUTTON_SPACE: f32 = if cfg!(target_os = "macos") { 68. } else { 56. };
+const WINDOW_BUTTON_SPACE: f32 = 68.;
 /// `AnnotationConfig.tsx:44` -- `h-11`.
 const CONFIG_BAR_HEIGHT: f32 = 44.;
 /// `LayersPanel.tsx:203` -- `w-56`.
@@ -3219,6 +3219,7 @@ impl ScreenshotEditorWindow {
                 tools.flex_shrink_0().occlude(),
             ));
 
+        let client_caption = ui::needs_client_caption_controls(window);
         let header = div()
             .relative()
             .flex()
@@ -3228,11 +3229,9 @@ impl ScreenshotEditorWindow {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .px(px(16.))
+            .when(client_caption, |header| header.pr_0().gap(px(8.)))
             .when(cfg!(target_os = "windows"), |header| {
-                header
-                    .pr_0()
-                    .gap(px(8.))
-                    .window_control_area(gpui::WindowControlArea::Drag)
+                header.window_control_area(gpui::WindowControlArea::Drag)
             })
             .flex_shrink_0()
             .border_b_1()
@@ -3241,8 +3240,7 @@ impl ScreenshotEditorWindow {
             .when(!cfg!(target_os = "windows"), |header| {
                 header.child(crate::screenshot_canvas::window::title_drag_layer())
             })
-            // The inset traffic lights' spacer (`Header.tsx:115`).
-            .when(!cfg!(target_os = "windows"), |header| {
+            .when(cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(WINDOW_BUTTON_SPACE)).flex_shrink_0())
             })
             // `absolute left-1/2 -translate-x-1/2` -- a full-width centred row
@@ -3258,21 +3256,21 @@ impl ScreenshotEditorWindow {
                     .gap(px(8.))
                     .h_full()
                     .pr(px(8.))
-                    .when(cfg!(target_os = "windows"), |actions| {
+                    .when(client_caption, |actions| {
                         actions.h(px(32.)).flex_shrink_0().occlude()
                     })
-                    .when(!cfg!(target_os = "windows"), |actions| actions.occlude())
+                    .when(!client_caption, |actions| actions.occlude())
                     .children(self.render_save_buttons(exporting, cx)),
-            );
-
-        #[cfg(target_os = "windows")]
-        let header = header.child(ui::windows_caption_controls(
-            theme,
-            window.is_window_active(),
-            window.is_maximized(),
-            true,
-            true,
-        ));
+            )
+            .when(client_caption, |header| {
+                header.child(ui::windows_caption_controls(
+                    theme,
+                    window.is_window_active(),
+                    window.is_maximized(),
+                    true,
+                    true,
+                ))
+            });
 
         header
     }
@@ -4722,6 +4720,7 @@ impl ScreenshotEditorWindow {
             .occlude()
             .child(tools.flex_shrink_0().mx_auto());
 
+        let client_caption = ui::needs_client_caption_controls(_window);
         let header = div()
             .relative()
             .flex()
@@ -4731,17 +4730,18 @@ impl ScreenshotEditorWindow {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .px(px(16.))
+            .when(client_caption, |header| header.pr_0().gap(px(8.)))
             .when(cfg!(target_os = "windows"), |header| {
-                header
-                    .pr_0()
-                    .gap(px(8.))
-                    .window_control_area(gpui::WindowControlArea::Drag)
+                header.window_control_area(gpui::WindowControlArea::Drag)
             })
             .flex_shrink_0()
             .border_b_1()
             .border_color(crate::screenshot_canvas::chrome_line(&theme))
             .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .when(!cfg!(target_os = "windows"), |header| {
+                header.child(crate::screenshot_canvas::window::title_drag_layer())
+            })
+            .when(cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(WINDOW_BUTTON_SPACE)).flex_shrink_0())
             })
             .child(tools)
@@ -4752,21 +4752,19 @@ impl ScreenshotEditorWindow {
                     .items_center()
                     .gap(px(8.))
                     .pr(px(8.))
-                    .when(cfg!(target_os = "windows"), |actions| {
-                        actions.flex_shrink_0()
-                    })
+                    .when(client_caption, |actions| actions.flex_shrink_0())
                     .child(divider(&theme, 24.))
                     .children((0..3).map(|_| block(36.))),
-            );
-
-        #[cfg(target_os = "windows")]
-        let header = header.child(ui::windows_caption_controls(
-            theme,
-            _window.is_window_active(),
-            _window.is_maximized(),
-            true,
-            true,
-        ));
+            )
+            .when(client_caption, |header| {
+                header.child(ui::windows_caption_controls(
+                    theme,
+                    _window.is_window_active(),
+                    _window.is_maximized(),
+                    true,
+                    true,
+                ))
+            });
 
         div().size_full().flex().flex_col().child(header).child(
             div()
@@ -6665,10 +6663,10 @@ mod tests {
                     .anchor(CanvasAnchor::Tools)
                     .get()
                     .expect("the tool row is laid out");
-                let inset = if cfg!(target_os = "macos") { 84. } else { 72. };
+                let inset = if cfg!(target_os = "macos") { 84. } else { 16. };
                 assert!(
                     tools.left() >= px(inset),
-                    "the tools start under the traffic lights at {:?}",
+                    "the tools start inside the left header inset at {:?}",
                     tools.left()
                 );
                 if width == 990. {

@@ -733,6 +733,10 @@ impl DocumentsWindow {
     }
 
     fn close(&mut self, _: &CloseDocuments, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window(window, cx);
+    }
+
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_close(window, cx);
         window.defer(cx, |window, _| window.remove_window());
     }
@@ -1131,22 +1135,31 @@ impl Render for DocumentsWindow {
             .locale_font()
             .text_color(palette.text);
 
-        #[cfg(target_os = "windows")]
-        let shell = shell.child(
-            div()
-                .h(px(32.))
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .window_control_area(gpui::WindowControlArea::Drag)
-                .child(crate::ui::windows_caption_controls(
-                    self.theme,
-                    window.is_window_active(),
-                    window.is_maximized(),
-                    true,
-                    true,
-                )),
+        let shell = shell.when(
+            crate::ui::needs_client_caption_controls(window),
+            |shell| {
+                shell.child(
+                    div()
+                        .h(px(32.))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .when(cfg!(target_os = "windows"), |bar| {
+                            bar.window_control_area(gpui::WindowControlArea::Drag)
+                        })
+                        .when(cfg!(target_os = "linux"), |bar| {
+                            crate::ui::attach_client_titlebar_drag(bar, true)
+                        })
+                        .child(crate::ui::windows_caption_controls(
+                            self.theme,
+                            window.is_window_active(),
+                            window.is_maximized(),
+                            true,
+                            true,
+                        )),
+                )
+            },
         );
         shell
             .child(crate::ui::keyboard_nav::pointer_watcher())
