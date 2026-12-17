@@ -220,10 +220,10 @@ fn command_line_tools_running() -> bool {
 }
 
 fn blocks_install(name: &OsStr, exe: Option<&Path>, cmd: &[OsString], folder: &Path) -> bool {
-    let name = name.to_string_lossy();
+    let name = name.to_string_lossy().to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    let cli = name.eq_ignore_ascii_case("cap-cli");
-    if !cli && !name.eq_ignore_ascii_case("cap-muxer") {
+    let cli = name == "cap-cli";
+    if !cli && name != "cap-muxer" {
         return false;
     }
     let Some(parent) = exe.and_then(Path::parent) else {
