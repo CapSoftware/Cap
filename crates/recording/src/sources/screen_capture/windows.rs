@@ -1174,6 +1174,28 @@ impl output_pipeline::VideoSource for VideoSource {
                 let cancel_token = CancellationToken::new();
                 let mut error_tx = error_tx;
                 let mut d3d_device = d3d_device;
+                let mut display_id = display_id;
+                // Protected recording: the display's GDI device name and size.
+                // A GPU reset hands the display a new handle, and the in-app
+                // capture that takes the recording back has to find it again.
+                let display_device = capture_helpers
+                    .then(|| Display::from_id(&display_id))
+                    .flatten()
+                    .as_ref()
+                    .and_then(crate::standby_windows::display_device);
+
+                macro_rules! refind_display {
+                    () => {
+                        if let Some(wanted) = &display_device
+                            && Display::from_id(&display_id).is_none()
+                            && let Some(found) =
+                                crate::standby_windows::find_display_by_device(wanted)
+                        {
+                            info!("Found the recorded display again under a new handle");
+                            display_id = found.id();
+                        }
+                    };
+                }
 
                 macro_rules! build_params {
                     ($device:expr) => {
@@ -1337,6 +1359,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             } else if take_back {
                                 continue;
                             }
+                            refind_display!();
                             warn!("Recreating D3D device after device-lost");
                             if let Some(mut old) = capturer.take() {
                                 let _ = old.stop();
@@ -1396,6 +1419,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                 info!("Capture helpers own the screen capture; in-app restart skipped");
                                 continue;
                             }
+                            refind_display!();
                             info!("Restarting Windows screen capture");
                             output_pipeline::emit_health(
                                 &stats_health_tx,

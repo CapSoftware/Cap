@@ -376,7 +376,7 @@ fn capture_item(
 }
 
 /// GDI device name and physical size of a display.
-fn display_device(display: &Display) -> Option<(String, u32, u32)> {
+pub(crate) fn display_device(display: &Display) -> Option<(String, u32, u32)> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -408,7 +408,11 @@ fn find_display(config: &HelperConfig) -> Option<Display> {
     if let Some(display) = Display::from_id(&config.display_id) {
         return Some(display);
     }
-    let wanted = config.display_device.as_ref()?;
+    find_display_by_device(config.display_device.as_ref()?)
+}
+
+/// The attached display with this GDI device name and physical size.
+pub(crate) fn find_display_by_device(wanted: &(String, u32, u32)) -> Option<Display> {
     Display::list()
         .into_iter()
         .find(|display| display_device(display).as_ref() == Some(wanted))
