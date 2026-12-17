@@ -746,6 +746,10 @@ impl VideoSourceConfig {
         self.capture_helpers = capture_helpers;
         self
     }
+
+    pub fn capture_helpers(&self) -> bool {
+        self.capture_helpers
+    }
 }
 pub struct VideoSource {
     video_info: VideoInfo,

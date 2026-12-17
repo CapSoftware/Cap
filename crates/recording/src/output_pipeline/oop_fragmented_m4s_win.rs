@@ -126,6 +126,9 @@ pub struct WindowsOOPFragmentedM4SMuxerConfig {
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     pub max_respawns: u32,
+    /// Hold before the first repeat of a stalled frame; see
+    /// `FramePacer::holding_first_repeat`.
+    pub repeat_hold: Option<Duration>,
 }
 
 impl Default for WindowsOOPFragmentedM4SMuxerConfig {
@@ -140,6 +143,7 @@ impl Default for WindowsOOPFragmentedM4SMuxerConfig {
             disk_space_callback: None,
             segment_tx: None,
             max_respawns: DEFAULT_MAX_RESPAWNS,
+            repeat_hold: None,
         }
     }
 }
@@ -158,6 +162,7 @@ pub struct WindowsOOPFragmentedM4SMuxer {
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     health_tx: SharedHealthSender,
     max_respawns: u32,
+    repeat_hold: Option<Duration>,
 }
 
 impl Muxer for WindowsOOPFragmentedM4SMuxer {
@@ -204,6 +209,7 @@ impl Muxer for WindowsOOPFragmentedM4SMuxer {
             segment_tx: config.segment_tx,
             health_tx: SharedHealthSender::new(),
             max_respawns: config.max_respawns,
+            repeat_hold: config.repeat_hold,
         };
 
         muxer.start_encoder()?;
@@ -276,6 +282,7 @@ impl WindowsOOPFragmentedM4SMuxer {
         let health_tx = self.health_tx.clone();
         let max_respawns = self.max_respawns;
         let stop_cut = super::core::StopCut::current();
+        let repeat_hold = self.repeat_hold;
 
         let encoder_handle = std::thread::Builder::new()
             .name("win-oop-m4s-segment-encoder".to_string())
@@ -376,7 +383,9 @@ impl WindowsOOPFragmentedM4SMuxer {
                     return Err(err);
                 }
 
-                let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
+                let mut pacer = FramePacer::new(video_config.fps())
+                    .stopping_at(stop_cut)
+                    .holding_first_repeat(repeat_hold);
                 let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
                 let mut last_timestamp: Option<Duration> = None;
                 let mut first_timestamp: Option<Duration> = None;

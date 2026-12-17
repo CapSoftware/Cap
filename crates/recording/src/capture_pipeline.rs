@@ -317,6 +317,12 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 use crate::output_pipeline::{
                     WindowsOOPFragmentedM4SMuxer, WindowsOOPFragmentedM4SMuxerConfig,
                 };
+                // A frozen capture helper is replaced 60 to 110 ms after its
+                // last frame, and the replacement then sends the frames it
+                // holds from that gap. Repeats must not take their slots first.
+                let repeat_hold = screen_capture
+                    .capture_helpers()
+                    .then_some(std::time::Duration::from_millis(120));
 
                 OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
@@ -331,6 +337,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         shared_pause_state,
                         disk_space_callback: None,
                         segment_tx: None,
+                        repeat_hold,
                         ..Default::default()
                     })
                     .await

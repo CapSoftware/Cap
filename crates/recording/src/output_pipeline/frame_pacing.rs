@@ -30,6 +30,7 @@ pub(crate) enum Paced<F> {
 
 pub(crate) struct FramePacer {
     interval: Duration,
+    first_repeat_hold: Duration,
     last: Option<LastFrame>,
     paused_since: Option<Instant>,
     #[cfg(windows)]
@@ -46,6 +47,7 @@ impl FramePacer {
     pub(crate) fn new(frame_rate: u32) -> Self {
         Self {
             interval: Duration::from_secs_f64(1.0 / f64::from(frame_rate.max(1))),
+            first_repeat_hold: Duration::ZERO,
             last: None,
             paused_since: None,
             #[cfg(windows)]
@@ -58,6 +60,16 @@ impl FramePacer {
     #[cfg(windows)]
     pub(crate) fn stopping_at(mut self, stop_cut: Option<super::core::StopCut>) -> Self {
         self.stop_cut = stop_cut;
+        self
+    }
+
+    /// Holds the first repeat after a frame until at least `hold` has passed
+    /// since it arrived. A source that can take a moment to switch to a
+    /// replacement capture, and then delivers the frames it missed, needs
+    /// them to land before any repeat stamped over their slots. Repeats that
+    /// fall due during the hold are sent when it ends, on the same grid.
+    pub(crate) fn holding_first_repeat(mut self, hold: Option<Duration>) -> Self {
+        self.first_repeat_hold = hold.unwrap_or(Duration::ZERO);
         self
     }
 
@@ -86,10 +98,14 @@ impl FramePacer {
                 }
                 _ => {}
             }
-            let due = self
-                .last
-                .as_ref()
-                .map(|last| last.arrived + self.interval * (STALL_INTERVALS + last.repeats));
+            let due = self.last.as_ref().map(|last| {
+                let due = last.arrived + self.interval * (STALL_INTERVALS + last.repeats);
+                if last.repeats == 0 {
+                    due.max(last.arrived + self.first_repeat_hold)
+                } else {
+                    due
+                }
+            });
             // A repeat fires about two intervals after the slot it fills, so
             // past this point it would fill a slot after the stop request.
             #[cfg(windows)]
@@ -198,6 +214,48 @@ mod tests {
         // The source resumes with a frame captured after the stall.
         tx.send(Some((8, at(16)))).unwrap();
         assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(8, ts) if ts == at(16)));
+    }
+
+    /// A held pacer sends no repeat until the hold has passed, then catches
+    /// up on the same grid.
+    #[test]
+    fn a_held_first_repeat_waits_for_the_hold_then_keeps_the_grid() {
+        let (tx, rx) = sync_channel(4);
+        let hold = INTERVAL * (STALL_INTERVALS + 2);
+        let mut pacer = FramePacer::new(FPS).holding_first_repeat(Some(hold));
+        let paused = AtomicBool::new(false);
+        tx.send(Some((7u32, at(10)))).unwrap();
+        let start = Instant::now();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(7, ts) if ts == at(10)));
+        let Paced::Repeat(first) = pacer.next(&rx, &paused) else {
+            panic!("expected a repeat");
+        };
+        assert_eq!(first, at(11));
+        assert!(start.elapsed() >= hold);
+        let Paced::Repeat(second) = pacer.next(&rx, &paused) else {
+            panic!("expected a repeat");
+        };
+        assert_eq!(second, at(12));
+    }
+
+    /// Frames that arrive during the hold, even ones captured during the
+    /// silence, go out without a repeat ahead of them.
+    #[test]
+    fn frames_during_the_hold_go_out_before_any_repeat() {
+        let (tx, rx) = sync_channel(4);
+        let hold = INTERVAL * (STALL_INTERVALS + 2);
+        let mut pacer = FramePacer::new(FPS).holding_first_repeat(Some(hold));
+        let paused = AtomicBool::new(false);
+        tx.send(Some((7u32, at(10)))).unwrap();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(7, ts) if ts == at(10)));
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(INTERVAL * (STALL_INTERVALS + 1));
+            tx.send(Some((8, at(11)))).unwrap();
+            tx.send(Some((9, at(12)))).unwrap();
+        });
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(8, ts) if ts == at(11)));
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(9, ts) if ts == at(12)));
+        sender.join().unwrap();
     }
 
     /// Once the recording was asked to stop, a stalled source is not carried
