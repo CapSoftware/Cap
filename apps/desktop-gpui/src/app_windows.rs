@@ -503,6 +503,13 @@ pub struct AppWindows {
     /// closed rather than bringing back a window the user put away; the tray,
     /// the dock and the shortcuts still reach it.
     main_closed_by_user: bool,
+    /// The main window was created hidden (a login or background update
+    /// start), so gpui still holds the placement it was opened with. Its
+    /// first show goes through `activate_window`, which applies that
+    /// placement and brings it forward; a plain show would leave it where
+    /// Windows created it, in the corner at its client size.
+    #[cfg(target_os = "windows")]
+    main_awaits_first_placement: bool,
     /// Whether the main window was on screen when Settings took its place.
     /// Closing Settings over a video editor brings it back only when it was.
     main_showing_before_settings: bool,
@@ -915,6 +922,8 @@ pub(crate) fn register_windows(main: WindowHandle<MainWindow>, cx: &mut App) {
         main_visible_before_picker: false,
         main_hidden_by_app: false,
         main_closed_by_user: false,
+        #[cfg(target_os = "windows")]
+        main_awaits_first_placement: false,
         main_showing_before_settings: false,
         editor_hidden_for_picker: None,
         camera_park: CameraPark::default(),
@@ -1390,9 +1399,17 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
         }
         cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
     }
+    #[cfg(target_os = "windows")]
+    let first_placement =
+        std::mem::take(&mut cx.global_mut::<AppWindows>().main_awaits_first_placement);
+    #[cfg(not(target_os = "windows"))]
+    let first_placement = false;
     let main = cx.global::<AppWindows>().main;
     let native = main
         .update(cx, |view, window, cx| {
+            if first_placement {
+                window.activate_window();
+            }
             if resume_inputs {
                 view.resume_device_restore(cx);
             }
@@ -1419,8 +1436,11 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
             // hidden window (see `restore_borderless_style`); strip them
             // before the window is visible again.
             platform::restore_borderless_style(native);
-            platform::show_native(native);
-            tracing::info!("main window shown");
+            // The first show after a hidden start is `activate_window`'s.
+            if !first_placement {
+                platform::show_native(native);
+            }
+            tracing::info!(first_placement, "main window shown");
         }
         // The unit-3 macOS 26 display-link repair, and the reason a window
         // hidden before its FIRST paint reshows as nothing at all: AppKit
@@ -1514,6 +1534,12 @@ fn offer_main_activation(cx: &mut App) {
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
     hide_main_window_then(cx, || {});
+}
+
+/// See [`AppWindows::main_awaits_first_placement`].
+#[cfg(target_os = "windows")]
+pub(crate) fn main_started_hidden(cx: &mut App) {
+    cx.global_mut::<AppWindows>().main_awaits_first_placement = true;
 }
 
 /// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
@@ -4791,6 +4817,8 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
         main_visible_before_picker: _,
         main_hidden_by_app: _,
         main_closed_by_user: _,
+        #[cfg(target_os = "windows")]
+            main_awaits_first_placement: _,
         main_showing_before_settings: _,
         editor_hidden_for_picker: _,
         camera_park: _,

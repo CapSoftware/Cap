@@ -734,6 +734,10 @@ fn main() {
         .detach();
 
         app_windows::init(window_handle, session, cx);
+        #[cfg(target_os = "windows")]
+        if start_hidden {
+            app_windows::main_started_hidden(cx);
+        }
         // A login launch starts in the background when a tray can show Cap's
         // icon; the tray opens the window again if none does.
         #[cfg(target_os = "linux")]
