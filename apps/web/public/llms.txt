@@ -70,6 +70,10 @@ Cap does not assign global recording shortcuts by default. Users configure suppo
 
 Captions, transcripts, titles, summaries, and chapters depend on the recording, processing state, plan, and effective organization settings. Do not promise that every recording has every AI field immediately.
 
+## Cap Notes (AI meeting notes)
+
+Cap Notes is a meeting note taker built into the Cap desktop app on macOS, Windows and Linux. No bot joins the call: Cap records the microphone and the computer's audio locally, notices calls in about 30 apps (Zoom, Microsoft Teams, Google Meet, Slack huddles, Discord, FaceTime and others), shows a live transcript with speaker labels, and writes up decisions and action items when the call ends. Users can ask questions about a meeting. On-device transcription is free and works offline. AI notes and Ask come with Cap Pro, and free accounts get them for their first three meetings.
+
 ## Teams, Storage, and Migration
 
 - Working with your team: https://cap.so/docs/teams
