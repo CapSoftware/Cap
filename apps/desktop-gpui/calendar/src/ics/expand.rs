@@ -5,7 +5,10 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 
 use super::budget::Budget;
 use super::{Exclusion, ParsedCalendar, RawEvent, RawPerson};
-use crate::link::{classify_url, event_meeting_link, find_meeting_link};
+use crate::link::{
+    classify_url, event_meeting_link, find_meeting_link, max_conference_link_bytes,
+    max_text_link_bytes,
+};
 use crate::model::{
     CalendarEvent, EventStatus, MAX_ID_BYTES, MAX_PERSON_BYTES, MAX_TEXT_BYTES, MAX_TITLE_BYTES,
     Person, Response, SourceKind, derive_self_response, is_self_email,
@@ -314,21 +317,16 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn max_template_bytes(&self, raw: &RawEvent) -> usize {
         let opt_len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
-        let link_source_max = raw
-            .conference
-            .iter()
-            .map(|c| c.uri.len())
-            .max()
-            .unwrap_or(0)
-            .max(opt_len(&raw.location))
-            .max(opt_len(&raw.description))
-            .max(opt_len(&raw.alt_description))
-            .max(opt_len(&raw.url));
-        let link_max = if link_source_max > 0 {
-            link_source_max.saturating_mul(2).saturating_add(64)
-        } else {
-            0
-        };
+        let link_max = max_conference_link_bytes(&raw.conference).max(max_text_link_bytes(
+            [
+                &raw.location,
+                &raw.description,
+                &raw.alt_description,
+                &raw.url,
+            ]
+            .into_iter()
+            .filter_map(|text| text.as_deref()),
+        ));
         let person_max = MAX_PERSON_BYTES * 2 + 48;
         let has_desc = raw.description.is_some() || raw.alt_description.is_some();
         256usize
@@ -478,5 +476,67 @@ mod tests {
 
         let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, vec!["Filler", "Small Series", "Small Series"]);
+    }
+
+    fn expand_daily_series(properties: &str) -> Vec<CalendarEvent> {
+        let feed = format!(
+            concat!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:series\r\n",
+                "DTSTART:20260316T100000Z\r\nDTEND:20260316T103000Z\r\n",
+                "RRULE:FREQ=DAILY;COUNT=2\r\n{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            ),
+            properties,
+        );
+        let cal = parse_calendar(&feed, &ParseOptions::default());
+        let builder = Builder {
+            calendar_id: &cal.options.calendar_id,
+            self_emails: &[],
+        };
+        let raw = &cal.events[0];
+        let weight = builder.template(raw).approx_bytes();
+        let bound = builder.max_template_bytes(raw);
+        assert!(weight <= bound, "{weight} > {bound}");
+        let start = Utc.with_ymd_and_hms(2026, 3, 14, 0, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 3, 28, 0, 0, 0).unwrap();
+        expand(&cal, start..end, &[])
+    }
+
+    #[test]
+    fn recurring_event_with_non_ascii_conference_url_expands() {
+        let uri = format!("https://example.com/{}", "é".repeat(100));
+        let events = expand_daily_series(&format!("CONFERENCE;VALUE=URI;FEATURE=VIDEO:{uri}"));
+
+        assert_eq!(events.len(), 2);
+        let expected = format!("https://example.com/{}", "%C3%A9".repeat(100));
+        for event in events {
+            assert_eq!(event.link.unwrap().url, expected);
+        }
+    }
+
+    #[test]
+    fn template_bound_covers_links_that_grow_when_serialized() {
+        let teams_path = "é".repeat(1_000);
+        let teams = format!("https://teams.microsoft.com/l/meetup-join/{teams_path}");
+        let sources = [
+            format!("https://{}example.com/", "㍿.".repeat(1_000)),
+            format!("https://{}zoom.us/j/123456789", "㌖.".repeat(1_000)),
+            format!("https://zoom.us/j/123456789?utm_a=b&{}", "(".repeat(2_000)),
+            format!(
+                "https://zoom.us/j/123456789?utm_a=b&{}",
+                "%FF".repeat(2_000)
+            ),
+            format!("msteams:/l/meetup-join/{teams_path}"),
+            format!("https://www.google.com/url?q={teams}"),
+            teams,
+        ];
+        for source in &sources {
+            for property in ["CONFERENCE;VALUE=URI;FEATURE=VIDEO", "LOCATION", "URL"] {
+                let events = expand_daily_series(&format!("{property}:{source}"));
+                assert_eq!(events.len(), 2);
+                if property.starts_with("CONFERENCE") && source.starts_with("https://") {
+                    assert!(events[0].link.is_some(), "{source}");
+                }
+            }
+        }
     }
 }
