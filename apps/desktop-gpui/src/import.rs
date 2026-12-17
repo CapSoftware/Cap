@@ -1087,6 +1087,46 @@ fn transcode_video_with(
     cancelled: Option<&AtomicBool>,
     software_only: bool,
 ) -> Result<(u32, Option<u32>), String> {
+    let attempt = |allow_copy| {
+        transcode_video_attempt(
+            source_path,
+            output_path,
+            audio_output_path,
+            project_path,
+            report_converting,
+            cancelled,
+            software_only,
+            allow_copy,
+        )
+    };
+    match attempt(true) {
+        // A copied library import found damage while checking its packets; the
+        // re-encode decides about the file exactly as it would have without the
+        // copy, rewriting both outputs from the start.
+        Err(error) if error == COPY_REJECTED => {
+            tracing::warn!("copied video failed validation; re-encoding the import");
+            attempt(false)
+        }
+        result => result,
+    }
+}
+
+/// Library imports don't refuse damaged video up front, but a copied stream
+/// carries the damage into the project where export later fails on it, so
+/// such a copy hands the import back to the re-encode instead.
+const COPY_REJECTED: &str = "Copied video failed validation";
+
+#[allow(clippy::too_many_arguments)]
+fn transcode_video_attempt(
+    source_path: &Path,
+    output_path: &Path,
+    audio_output_path: Option<&Path>,
+    project_path: &Path,
+    report_converting: &dyn Fn(f64),
+    cancelled: Option<&AtomicBool>,
+    software_only: bool,
+    allow_copy: bool,
+) -> Result<(u32, Option<u32>), String> {
     check_editor_import_cancelled(project_path, cancelled)?;
     let strict = cancelled.is_some();
     let mut input = match cancelled {
@@ -1152,7 +1192,8 @@ fn transcode_video_with(
         let stream = input
             .stream(video_stream_index)
             .ok_or("No video stream found in file")?;
-        (rotation == SourceRotation::None
+        (allow_copy
+            && rotation == SourceRotation::None
             && h264_stream_copy_eligible(
                 source_path,
                 &stream,
@@ -1179,7 +1220,9 @@ fn transcode_video_with(
         .decoder()
         .video()
         .map_err(|e| format!("Failed to create decoder: {e}"))?;
-    if strict {
+    // Copied packets skip the encoder, so every copy (not only strict imports)
+    // decodes them with the same checks Add clip uses to catch damage.
+    if strict || copy_video.is_some() {
         video_decoder.check(ffmpeg::codec::decoder::Check::EXPLODE);
     }
 
@@ -1242,9 +1285,14 @@ fn transcode_video_with(
         if stream_index == video_stream_index {
             let video_encoder = match &mut video_output {
                 ImportVideoOutput::Copy(copy) => {
-                    if strict {
-                        validate_copied_video(&mut video_decoder, Some(&packet), &mut video_frame)?;
+                    if packet.is_corrupt() {
+                        return Err(copy_rejected(
+                            strict,
+                            "Imported media contains a corrupt packet".to_string(),
+                        ));
                     }
+                    validate_copied_video(&mut video_decoder, Some(&packet), &mut video_frame)
+                        .map_err(|error| copy_rejected(strict, error))?;
                     copy.write(&mut packet, &mut output)?;
                     frames_processed += 1;
                     report_import_progress(
@@ -1297,8 +1345,9 @@ fn transcode_video_with(
     }
 
     check_editor_import_cancelled(project_path, cancelled)?;
-    if strict && matches!(video_output, ImportVideoOutput::Copy(_)) {
-        validate_copied_video(&mut video_decoder, None, &mut video_frame)?;
+    if matches!(video_output, ImportVideoOutput::Copy(_)) {
+        validate_copied_video(&mut video_decoder, None, &mut video_frame)
+            .map_err(|error| copy_rejected(strict, error))?;
     }
     if let ImportVideoOutput::Encode(video_encoder) = &mut video_output {
         video_decoder
@@ -2866,8 +2915,19 @@ fn report_import_progress(
     Ok(())
 }
 
-// Strict (editor) imports reject damaged video that the container doesn't flag;
-// copying skips the encoder, so the packets are still decoded to catch it.
+/// Strict (Add clip) imports refuse damaged video outright; library imports
+/// fall back to the re-encode, which handles the file as it would without copying.
+fn copy_rejected(strict: bool, error: String) -> String {
+    if strict {
+        error
+    } else {
+        tracing::debug!("{error}");
+        COPY_REJECTED.to_string()
+    }
+}
+
+// Copying skips the encoder, so copied packets are still decoded to catch
+// damaged video the container doesn't flag.
 fn validate_copied_video(
     decoder: &mut ffmpeg::codec::decoder::Video,
     packet: Option<&ffmpeg::Packet>,
@@ -5326,6 +5386,98 @@ mod tests {
         let output = root.join("display.mp4");
         transcode_video(&trimmed, &output, None, &root, &|_| {}, None).unwrap();
         assert_eq!(decoded_video_frames(&output), 40);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Remuxes `source` with the payload of video packet `damaged` overwritten,
+    /// leaving its NAL length prefix intact so the file still demuxes cleanly.
+    fn write_damaged_copy(source: &Path, path: &Path, damaged: usize) {
+        let mut input = avformat::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        let mut read = 0;
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            if read == damaged {
+                let data = packet.data_mut().unwrap();
+                for (i, byte) in data.iter_mut().enumerate().skip(5) {
+                    *byte = (i as u8).wrapping_mul(151) ^ 0x5a;
+                }
+            }
+            read += 1;
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn damaged_library_imports_fall_back_to_the_re_encode() {
+        let root = temp_dir("damaged");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let damaged = root.join("damaged.mp4");
+        write_damaged_copy(&source, &damaged, 30);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(stream_copy_eligible(&damaged, 25));
+
+        let import = |name: &str, allow_copy: bool| {
+            let output = root.join(format!("{name}.mp4"));
+            let result = transcode_video_attempt(
+                &damaged,
+                &output,
+                None,
+                &root,
+                &|_| {},
+                None,
+                false,
+                allow_copy,
+            );
+            (result, output)
+        };
+        let (copied, _) = import("copied", true);
+        assert_eq!(copied.unwrap_err(), COPY_REJECTED);
+
+        // The full library import gives the same result the re-encode alone does.
+        let (re_encoded, re_encoded_output) = import("re-encoded", false);
+        let output = root.join("display.mp4");
+        let imported = transcode_video(&damaged, &output, None, &root, &|_| {}, None);
+        assert_eq!(imported.is_ok(), re_encoded.is_ok());
+        if imported.is_ok() {
+            assert_ne!(video_packet_data(&output), video_packet_data(&damaged));
+            assert_eq!(
+                decoded_video_frames(&output),
+                decoded_video_frames(&re_encoded_output)
+            );
+        }
+
+        // Add clip still refuses the file outright.
+        let strict = transcode_video_with(
+            &damaged,
+            &root.join("strict.mp4"),
+            None,
+            &root,
+            &|_| {},
+            Some(&AtomicBool::new(false)),
+            false,
+        );
+        assert!(strict.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
