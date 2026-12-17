@@ -29,6 +29,11 @@ use tracing::{debug, error, info, warn};
 mod hidden_sink;
 mod restart;
 
+// An unprotected take restarts an interrupted stream as main does; the
+// protected take's policy is in `restart`.
+const MAX_CAPTURE_RESTARTS: u32 = 3;
+const RESTART_DELAY: Duration = Duration::from_secs(2);
+
 // Each check is a WindowServer round trip that measured several percent of an
 // Instant recording's CPU at 100 ms, so a still window is checked less often and
 // the fast interval only runs while the window is changing.
@@ -1634,6 +1639,7 @@ impl output_pipeline::VideoSource for VideoSource {
 
         ctx.tasks().spawn("screen-capture-monitor", async move {
             let mut restart_budget = restart::RestartBudget::default();
+            let mut restart_count = 0u32;
             let mut window_watch =
                 window_to_watch(&rebuild_params.config, &rebuild_params.excluded_windows)
                     .map(|window| (window, tokio::time::interval(WINDOW_WATCH_INTERVAL), 0u32));
@@ -1774,7 +1780,97 @@ impl output_pipeline::VideoSource for VideoSource {
                             break Ok(());
                         }
 
-                        if restart::interrupted(&err) {
+                        if rebuild_params.video_gate.is_none() && is_system_stop_error(err.as_ref()) {
+                            if monitor_cancel.is_cancelled() {
+                                break Ok(());
+                            }
+
+                            if restart_count >= MAX_CAPTURE_RESTARTS {
+                                error!(
+                                    restart_count,
+                                    max_restarts = MAX_CAPTURE_RESTARTS,
+                                    "Screen capture failed after max restart attempts"
+                                );
+                                return Err(anyhow!(system_stop_message()));
+                            }
+
+                            restart_count += 1;
+                            warn!(
+                                restart_count,
+                                max_restarts = MAX_CAPTURE_RESTARTS,
+                                "Screen capture stream stopped by system, attempting restart"
+                            );
+
+                            output_pipeline::emit_health(
+                                &health_tx,
+                                output_pipeline::PipelineHealthEvent::SourceRestarting,
+                            );
+
+                            tokio::time::sleep(RESTART_DELAY).await;
+
+                            if monitor_cancel.is_cancelled() {
+                                break Ok(());
+                            }
+
+                            if Display::from_id(&rebuild_params.display_id).is_none() {
+                                error!(
+                                    display_id = ?rebuild_params.display_id,
+                                    "Capture target display is gone; aborting restart"
+                                );
+                                output_pipeline::emit_health(
+                                    &health_tx,
+                                    output_pipeline::PipelineHealthEvent::CaptureTargetLost {
+                                        target: "display".to_string(),
+                                    },
+                                );
+                                return Err(anyhow!(
+                                    "Capture target display disappeared: {:?}",
+                                    rebuild_params.display_id
+                                ));
+                            }
+
+                            let writers = hidden_sink_watch
+                                .take()
+                                .map(|watch| watch.exclusion.writers)
+                                .unwrap_or_default();
+                            let rebuilt = match rebuild_capturer(&rebuild_params, writers).await {
+                                Ok((new_capturer, exclusion)) => new_capturer
+                                    .start()
+                                    .await
+                                    .map(|()| (new_capturer, exclusion)),
+                                Err(error) => Err(error),
+                            };
+                            match rebuilt {
+                                Ok((new_capturer, exclusion)) => {
+                                    if let Ok(mut guard) = active_capturer.lock() {
+                                        *guard = Some(new_capturer);
+                                    }
+                                    hidden_sink_watch = exclusion.watch();
+                                    info!(
+                                        restart_count,
+                                        "macOS screen capture restarted successfully"
+                                    );
+                                    output_pipeline::emit_health(
+                                        &health_tx,
+                                        output_pipeline::PipelineHealthEvent::SourceRestarted,
+                                    );
+                                    continue;
+                                }
+                                Err(e) => {
+                                    error!(
+                                        restart_count,
+                                        error = %e,
+                                        "Failed to restart macOS screen capture"
+                                    );
+                                    return Err(anyhow!(
+                                        "Screen capture restart failed after {} attempts: {e}",
+                                        restart_count
+                                    ));
+                                }
+                            }
+                        }
+
+                        if rebuild_params.video_gate.is_some() && restart::interrupted(&err) {
                             output_pipeline::emit_health(
                                 &health_tx,
                                 output_pipeline::PipelineHealthEvent::SourceRestarting,
@@ -2027,6 +2123,15 @@ async fn follow_window_size(
             Err(error) => warn!(%error, "Could not resize the window capture"),
         }
     }
+}
+
+fn is_system_stop_error(err: &ns::Error) -> bool {
+    err.code() == sc::error::code::SYSTEM_STOPPED_STREAM as ns::Integer
+        && err.domain().to_string() == sc::error::domain().to_string()
+}
+
+fn system_stop_message() -> &'static str {
+    "Screen capture stopped because macOS made the display unavailable. This commonly happens when the lid is closed or the display sleeps."
 }
 
 fn is_user_stop_error(err: &ns::Error) -> bool {
@@ -2554,9 +2659,10 @@ impl output_pipeline::AudioSource for SystemAudioSource {
             mut error_rx,
             frame_counter,
             drop_counter,
-            _rebuild_params,
+            rebuild_params,
             standalone,
         ) = config;
+        let protected = rebuild_params.video_gate.is_some();
 
         let cancel_token = CancellationToken::new();
         let pipeline_cancel = ctx.stop_token();
@@ -2566,6 +2672,8 @@ impl output_pipeline::AudioSource for SystemAudioSource {
         ctx.tasks().spawn("system-audio", {
             let cancel = cancel_token.child_token();
             async move {
+                let mut system_stop_count = 0u32;
+
                 loop {
                     tokio::select! {
                         biased;
@@ -2589,7 +2697,30 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                                         pipeline_cancel.cancel();
                                         break;
                                     }
-                                    if standalone && err.code() == sc::error::code::SYSTEM_STOPPED_STREAM
+                                    if !protected && is_system_stop_error(err.as_ref()) && standalone {
+                                        capturer_for_monitor.mark_stopped();
+                                        warn!("System audio stream stopped by the system; ending the audio-only recording");
+                                        stop_signal.mark_user_stopped();
+                                        pipeline_cancel.cancel();
+                                        break;
+                                    }
+                                    if !protected && is_system_stop_error(err.as_ref()) {
+                                        system_stop_count += 1;
+                                        if system_stop_count > MAX_CAPTURE_RESTARTS {
+                                            capturer_for_monitor.mark_stopped();
+                                            warn!("Screen capture audio stream stopped by the system (exhausted restarts)");
+                                            return Err(anyhow!(system_stop_message()));
+                                        }
+                                        warn!(
+                                            system_stop_count,
+                                            "Screen capture audio stream stopped by system, waiting for restart"
+                                        );
+                                        tokio::time::sleep(RESTART_DELAY + Duration::from_secs(1)).await;
+                                        continue;
+                                    }
+                                    if protected
+                                        && standalone
+                                        && err.code() == sc::error::code::SYSTEM_STOPPED_STREAM
                                         && restart::interrupted(&err)
                                     {
                                         capturer_for_monitor.mark_stopped();
@@ -2598,7 +2729,7 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                                         pipeline_cancel.cancel();
                                         break;
                                     }
-                                    if !standalone && restart::interrupted(&err) {
+                                    if protected && !standalone && restart::interrupted(&err) {
                                         // The video monitor owns the shared stream and its retry budget.
                                         continue;
                                     }
