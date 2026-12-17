@@ -894,46 +894,39 @@ fn open_mp4_headers(path: &Path) -> Option<avformat::context::Input> {
 }
 
 /// The container duration `avformat_find_stream_info` derives from the
-/// audio and video stream timings: the longer of the widest start-to-end span
-/// and the longest stream.
+/// stream timings: the longer of the widest start-to-end span and the longest
+/// stream. Files with other tracks, or a stream missing its start or duration,
+/// are left to the full probe, whose estimate can run longer.
 fn header_media_duration(path: &Path) -> Option<Duration> {
     let input = open_mp4_headers(path)?;
-    let mut start = None::<i64>;
-    let mut end = None::<i64>;
+    let mut start = i64::MAX;
+    let mut end = i64::MIN;
     let mut longest = 0_i64;
-    for stream in input.streams().filter(|stream| {
-        matches!(
+    for stream in input.streams() {
+        if !matches!(
             stream.parameters().medium(),
             ffmpeg::media::Type::Audio | ffmpeg::media::Type::Video
-        )
-    }) {
-        let time_base = stream.time_base();
-        let duration = stream.duration();
-        if duration == ffmpeg::ffi::AV_NOPTS_VALUE {
+        ) || stream.start_time() == ffmpeg::ffi::AV_NOPTS_VALUE
+            || stream.duration() == ffmpeg::ffi::AV_NOPTS_VALUE
+        {
             return None;
         }
-        let duration_us = unsafe {
+        let time_base = stream.time_base();
+        let duration = unsafe {
             ffmpeg::ffi::av_rescale_q_rnd(
-                duration,
+                stream.duration(),
                 time_base.into(),
                 ffmpeg::ffi::AV_TIME_BASE_Q,
                 ffmpeg::ffi::AVRounding::AV_ROUND_NEAR_INF,
             )
         };
-        longest = longest.max(duration_us);
-        if stream.start_time() != ffmpeg::ffi::AV_NOPTS_VALUE {
-            let stream_start = ffmpeg::Rescale::rescale(
-                &stream.start_time(),
-                time_base,
-                ffmpeg::rescale::TIME_BASE,
-            );
-            start = Some(start.map_or(stream_start, |start| start.min(stream_start)));
-            let stream_end = stream_start + duration_us;
-            end = Some(end.map_or(stream_end, |end| end.max(stream_end)));
-        }
+        let stream_start =
+            ffmpeg::Rescale::rescale(&stream.start_time(), time_base, ffmpeg::rescale::TIME_BASE);
+        longest = longest.max(duration);
+        start = start.min(stream_start);
+        end = end.max(stream_start + duration);
     }
-    let span = start.zip(end).map_or(0, |(start, end)| end - start);
-    let duration = span.max(longest);
+    let duration = end.saturating_sub(start).max(longest);
     (duration > 0).then(|| Duration::from_micros(duration as u64))
 }
 
@@ -2648,7 +2641,7 @@ mod tests {
         let long_text = dir.path().join("long-text.mp4");
         remux_with_long_text_track(&av, &long_text);
 
-        for path in [&mic, &av, &late_video, &late_audio, &long_text] {
+        for path in [&mic, &av, &late_video, &late_audio] {
             let full = ffmpeg::format::input(path).unwrap();
             let starts: Vec<_> = full.streams().map(|stream| stream.start_time()).collect();
             assert_eq!(
@@ -2662,6 +2655,13 @@ mod tests {
                 "{path:?}"
             );
         }
+
+        let full = ffmpeg::format::input(&long_text).unwrap();
+        assert_eq!(super::header_media_duration(&long_text), None);
+        assert_eq!(
+            super::get_media_duration(&long_text),
+            Some(Duration::from_micros(full.duration() as u64))
+        );
     }
 
     #[test]
