@@ -263,6 +263,73 @@ async fn mp4_cancellation_never_leaves_a_partial_or_replaces_a_previous_export()
     assert_rendered(&output, 10);
 }
 
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn trimmed_mp4_reloads_music_after_a_video_encoder_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    let tone = project.join("tone.wav");
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=20"])
+            .arg(&tone)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        project.join("recording-meta.json"),
+        r#"{"pretty_name":"Trim","display":{"path":"display.mp4","fps":10},"audio":{"path":"tone.wav"}}"#,
+    )
+    .unwrap();
+    let mut config = ProjectConfiguration::default();
+    config.audio.mute = true;
+    config.timeline = Some(
+        serde_json::from_value(serde_json::json!({
+            "segments": [{"recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 1.0}],
+            "zoomSegments": [],
+            "audioSegments": [{"path": "tone.wav", "start": 0.5, "end": 1.0}]
+        }))
+        .unwrap(),
+    );
+    let output = directory.path().join("trim.mp4");
+    let mut base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(config)
+            .with_output_path(output.clone())
+            .build_for_mp4(Default::default()),
+    )
+    .await
+    .unwrap();
+    assert!(base.uses_streaming_audio());
+    base.fail_video_encoder_at(1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    Box::pin(settings().export_prepared(base, move |frame| tx.send(frame).is_ok()))
+        .await
+        .unwrap();
+    assert_eq!(rx.try_iter().filter(|&frame| frame == 0).count(), 2);
+    assert_rendered(&output, 10);
+    let audio = Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args([
+            "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(audio.status.success());
+    let levels: Vec<_> = audio
+        .stdout
+        .chunks_exact(2)
+        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs())
+        .collect();
+    assert!(levels.len() >= 48_000);
+    assert!(levels[..18_000].iter().all(|&level| level <= 8));
+    assert!(levels[30_000..42_000].iter().any(|&level| level > 256));
+}
+
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn mp4_does_not_replace_a_file_created_while_encoding() {

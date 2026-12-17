@@ -737,6 +737,35 @@ mod tests {
     }
 
     #[test]
+    fn trimmed_stereo_read_ahead_keeps_late_decode_errors() {
+        let file = pcm_wav(48_000, 2, 1);
+        let mut decoder = AudioStream::open(file.path(), Arc::default()).unwrap();
+        let frames = 17 * 48_000 + 7;
+        decoder.pending = (0..frames * 2).map(|i| i as f32).collect();
+        decoder.failure = Some(Failure {
+            stage: "send-packet",
+            detail: "invalid final packet".into(),
+        });
+        let mut stream = crate::AudioStream::from(decoder);
+        stream.start_read_ahead(Some(15 * 48_000 + 4_096));
+        for frame in 0..15 * 30 {
+            let ChunkRead::Chunk(chunk) = stream.read_chunk(1_600).unwrap() else {
+                panic!("unexpected early EOF");
+            };
+            assert_eq!(chunk.source_start_sample, frame * 1_600);
+            assert_eq!(chunk.samples.len(), 3_200);
+            assert!(chunk.samples.iter().enumerate().all(|(i, &sample)| {
+                sample == (chunk.source_start_sample * 2 + i as u64) as f32
+            }));
+        }
+        assert_eq!(stream.position(), 15 * 48_000);
+        let error = stream.validate_to_end().unwrap_err();
+        assert_eq!(error.stage, "send-packet");
+        assert_eq!(error.next_sample, frames as u64);
+        assert_eq!(stream.validate_to_end().unwrap_err(), error);
+    }
+
+    #[test]
     fn read_ahead_does_not_report_the_trim_boundary_as_eof() {
         let file = pcm_wav(48_000, 2, 144_007);
         let mut stream = crate::AudioStream::open(file.path(), Arc::default()).unwrap();

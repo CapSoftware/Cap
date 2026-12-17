@@ -14,6 +14,8 @@ use std::{
 
 pub struct AudioStream(Source);
 
+const TRIMMED_QUEUE_BLOCKS: usize = 6 * 1024 * 1024 / (MAX_CHUNK_FRAMES * size_of::<f32>());
+
 enum Source {
     Inline(Box<Decoder>),
     Buffered(ReadAhead),
@@ -90,13 +92,19 @@ impl AudioStream {
             return;
         };
         let (handoff, start) = mpsc::sync_channel::<Box<Decoder>>(1);
-        let (tx, rx) = mpsc::sync_channel(3);
+        // The small mixing queue leaves too little video time to validate a long
+        // tail. A trimmed track can queue up to 6 MiB, plus one block at either end.
+        let capacity = if through.is_some() {
+            TRIMMED_QUEUE_BLOCKS
+        } else {
+            3
+        };
+        let (tx, rx) = mpsc::sync_channel(capacity);
         // Keep the inline reader if the OS cannot create another thread.
         let Ok(worker) = thread::Builder::new()
             .name("export-decode".into())
             .spawn(move || {
                 let mut decoder = start.recv().map_err(|_| stopped(0))?;
-                // Three queued 192 kB blocks, plus one decoding and one in use.
                 let frames = MAX_CHUNK_FRAMES / usize::from(decoder.channels());
                 while let ChunkRead::Chunk(chunk) = decoder.read_chunk(frames)? {
                     if tx.send(chunk).is_err()

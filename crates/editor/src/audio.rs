@@ -268,15 +268,17 @@ impl AudioRenderer {
         project: &ProjectConfiguration,
     ) -> Option<FFAudio> {
         self.render_frame_raw(requested_samples, project)
-            .map(move |(samples, data)| {
-                let mut raw_frame =
-                    FFAudio::new(AudioData::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
-                raw_frame.set_rate(AudioData::SAMPLE_RATE);
-                raw_frame.data_mut(0)[0..data.len() * f32::BYTE_SIZE]
-                    .copy_from_slice(unsafe { cast_f32_slice_to_bytes(&data) });
+            .map(|(_, data)| Self::packed_stereo_frame(&data))
+    }
 
-                raw_frame
-            })
+    pub fn packed_stereo_frame(data: &[f32]) -> FFAudio {
+        let samples = data.len() / usize::from(Self::CHANNELS);
+        debug_assert_eq!(data.len(), samples * usize::from(Self::CHANNELS));
+        let mut frame = FFAudio::new(Self::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
+        frame.set_rate(Self::SAMPLE_RATE);
+        let bytes = unsafe { cast_f32_slice_to_bytes(data) };
+        frame.data_mut(0)[..bytes.len()].copy_from_slice(bytes);
+        frame
     }
 
     pub fn render_frame_raw(
@@ -431,10 +433,8 @@ impl AudioRenderer {
                             self.playhead_to_samples(incoming.source_time) + span_offset;
                         let outgoing_buffer = &mut self.transition_outgoing;
                         let incoming_buffer = &mut self.transition_incoming;
-                        outgoing_buffer.clear();
-                        outgoing_buffer.resize(count * 2, 0.0);
-                        incoming_buffer.clear();
-                        incoming_buffer.resize(count * 2, 0.0);
+                        zero_f32_buf(outgoing_buffer, count * 2);
+                        zero_f32_buf(incoming_buffer, count * 2);
                         if outgoing.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
                             sources.render(
                                 project,

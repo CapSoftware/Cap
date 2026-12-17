@@ -486,13 +486,7 @@ impl Mp4ExportSettings {
         video_info.time_base = ffmpeg::Rational::new(1, fps as i32);
 
         let audio_segments = get_audio_segments(&base.segments).await;
-        let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
-
-        let has_recording_audio = audio_segments
-            .first()
-            .filter(|_| !base.project_config.audio.mute)
-            .is_some();
-        let has_audio = has_recording_audio || !music.is_empty() || input_sounds.is_some();
+        let project_path = base.project_path.clone();
 
         let record_first_queued_ms = mode.record_first_queued_ms_since_pipeline;
         let software_encoder = mode.software_encoder;
@@ -510,12 +504,24 @@ impl Mp4ExportSettings {
             let _temporary_output_guard = encoder_temporary_output;
             trace!("Creating MP4File encoder (NV12 path)");
 
-            // The encoder's input mode has to match what the renderer actually
-            // produces, so the first frame decides: IOSurface frames open
-            // VideoToolbox for zero-copy hardware input (falling back to
-            // software frames if that fails), CPU frames keep today's path.
+            let cancelled = || {
+                sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled())
+                    || encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                    || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            };
+            if cancelled() {
+                return Err(Mp4PipelineError::Interrupted);
+            }
+            let music = load_music_tracks_uncached(&project_for_audio, &project_path);
+            let has_audio = (!audio_segments.is_empty() && !project_for_audio.audio.mute)
+                || !music.is_empty()
+                || input_sounds.is_some();
+
+            // Only VideoToolbox needs the first frame to decide between
+            // IOSurface and CPU input. Other encoders can open during render setup.
+            #[cfg(target_os = "macos")]
             let first_frame = frame_rx.recv().ok();
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
             #[cfg(target_os = "macos")]
@@ -608,6 +614,8 @@ impl Mp4ExportSettings {
                 "Created MP4File encoder (NV12, export settings)"
             );
 
+            #[cfg(not(target_os = "macos"))]
+            let first_frame = frame_rx.recv().ok();
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
                     let source = match streaming_audio.take() {
@@ -651,10 +659,7 @@ impl Mp4ExportSettings {
                 .into_iter()
                 .chain(std::iter::from_fn(|| frame_rx.recv().ok()));
             for input in frames {
-                if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
-                    return Err(Mp4PipelineError::Interrupted);
-                }
-                if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                if cancelled() {
                     return Err(Mp4PipelineError::Interrupted);
                 }
                 if let Some(worker) = &mut audio_worker {
@@ -757,7 +762,7 @@ impl Mp4ExportSettings {
             if let Some(audio) = &mut streaming_audio {
                 audio.validate_to_end().map_err(Mp4PipelineError::from)?;
             }
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
 
@@ -1185,7 +1190,7 @@ impl ExportAudioWorker {
                                 cursor = pts as u64 + samples as u64;
                                 let rendered = audio
                                     .render_chunks(samples, &project, |offset, data| {
-                                        let mut frame = packed_audio_frame(data);
+                                        let mut frame = AudioRenderer::packed_stereo_frame(data);
                                         frame.set_pts(Some(pts + offset as i64));
                                         encoder
                                             .send_frame_to(frame, Duration::MAX, &mut queue)
@@ -1678,23 +1683,6 @@ pub(crate) fn temporary_export_output(
         #[cfg(unix)]
         final_permissions,
     })
-}
-
-fn packed_audio_frame(data: &[f32]) -> ffmpeg::frame::Audio {
-    let mut frame = ffmpeg::frame::Audio::new(
-        AudioRenderer::SAMPLE_FORMAT,
-        data.len() / 2,
-        ffmpeg::ChannelLayout::STEREO,
-    );
-    frame.set_rate(AudioRenderer::SAMPLE_RATE);
-    for (sample, bytes) in data.iter().zip(
-        frame
-            .data_mut(0)
-            .chunks_exact_mut(std::mem::size_of::<f32>()),
-    ) {
-        bytes.copy_from_slice(&sample.to_ne_bytes());
-    }
-    frame
 }
 
 fn silent_audio_frame(samples: usize) -> ffmpeg::frame::Audio {
