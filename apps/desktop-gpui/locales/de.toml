@@ -209,7 +209,7 @@ seconds_3 = "3 Sekunden"
 seconds_5 = "5 Sekunden"
 
 [settings.general.recording.confirm_without_mic]
-description = "Bestätigung verlangen, wenn kein Mikrofon ausgewählt oder das ausgewählte Mikrofon nicht verfügbar ist."
+description = "Bestätigung verlangen, wenn Sie noch keine Mikrofonauswahl getroffen haben oder das ausgewählte Mikrofon nicht verfügbar ist."
 label = "Vor Aufnahmen ohne Mikrofon nachfragen"
 
 [settings.general.recording.studio_sound]
