@@ -676,9 +676,10 @@ unsafe impl Sync for FrameReader {}
 /// A frame a capture helper wrote into one of its shared textures, opened on
 /// the pipeline's device. Dropping it hands the texture back to the helper.
 ///
-/// When the encoder holds nearly every shared texture, the frame is copied
-/// into memory instead and its texture goes back to the helper at once, so
-/// the active helper always has one to write to.
+/// When the encoder holds nearly every shared texture, the frame is copied on
+/// the GPU into a texture of the pipeline's own and its shared texture goes
+/// back to the helper at once, so the active helper always has one to write
+/// to.
 pub struct SharedFrame {
     slot: Arc<OpenedSlot>,
     reader: Arc<FrameReader>,
@@ -688,15 +689,90 @@ pub struct SharedFrame {
     height: u32,
 }
 
+/// Most memory the copies may hold, beyond the helper's ring.
+const COPY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Textures for copied frames. Past `limit` in use, a frame the encoder has
+/// no room for is dropped, as the in-app capture drops one when the encoder
+/// holds all of its frames.
+struct CopyPool {
+    device: ID3D11Device,
+    free: Mutex<Vec<ID3D11Texture2D>>,
+    in_use: std::sync::atomic::AtomicUsize,
+    limit: usize,
+}
+
+unsafe impl Send for CopyPool {}
+unsafe impl Sync for CopyPool {}
+
+impl CopyPool {
+    fn new(device: ID3D11Device, ring: usize, width: u32, height: u32) -> Self {
+        let frame_bytes = (width as usize * height as usize * 4).max(1);
+        Self {
+            device,
+            free: Mutex::new(Vec::new()),
+            in_use: Default::default(),
+            limit: ring.max(COPY_BUDGET_BYTES / frame_bytes),
+        }
+    }
+
+    fn take(&self, width: u32, height: u32) -> Option<ID3D11Texture2D> {
+        if self.in_use.load(Ordering::Relaxed) >= self.limit {
+            return None;
+        }
+        let texture = match self.free.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            Some(texture) => texture,
+            None => {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: Direct3DCapture::PIXEL_FORMAT.as_dxgi(),
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut texture = None;
+                unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.ok()?;
+                texture?
+            }
+        };
+        self.in_use.fetch_add(1, Ordering::Relaxed);
+        Some(texture)
+    }
+
+    fn give(&self, texture: ID3D11Texture2D) {
+        self.free
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(texture);
+        self.in_use.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct CopiedFrame {
-    frame: ffmpeg::frame::Video,
-    copies: Arc<std::sync::atomic::AtomicUsize>,
+    texture: Option<ID3D11Texture2D>,
+    pool: Arc<CopyPool>,
 }
 
 impl Drop for CopiedFrame {
     fn drop(&mut self) {
-        self.copies.fetch_sub(1, Ordering::Relaxed);
+        if let Some(texture) = self.texture.take() {
+            self.pool.give(texture);
+        }
     }
+}
+
+enum CopyOut {
+    Copied,
+    OverBudget,
+    Failed,
 }
 
 unsafe impl Send for SharedFrame {}
@@ -717,10 +793,11 @@ impl Drop for SlotRelease {
 }
 
 impl SharedFrame {
-    /// The shared texture the frame arrived in. A copied frame's texture may
-    /// hold a newer picture since; read its pixels with `as_ffmpeg`.
     pub fn texture(&self) -> &ID3D11Texture2D {
-        &self.slot.texture
+        self.copied
+            .as_ref()
+            .and_then(|copied| copied.texture.as_ref())
+            .unwrap_or(&self.slot.texture)
     }
 
     pub fn width(&self) -> u32 {
@@ -732,30 +809,54 @@ impl SharedFrame {
     }
 
     pub fn as_ffmpeg(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
-        if let Some(copied) = &self.copied {
-            return Ok(copied.frame.clone());
+        match self
+            .copied
+            .as_ref()
+            .and_then(|copied| copied.texture.as_ref())
+        {
+            Some(texture) => self.read(texture, None),
+            None => self.read(&self.slot.texture, Some(&self.slot.mutex)),
         }
-        self.read_slot()
     }
 
-    /// Copies the frame into memory and hands its shared texture back to the
-    /// helper. Unchanged when the read fails.
-    fn copy_out(&mut self, copies: &Arc<std::sync::atomic::AtomicUsize>) -> bool {
-        match self.read_slot() {
-            Ok(frame) => {
-                copies.fetch_add(1, Ordering::Relaxed);
-                self.copied = Some(CopiedFrame {
-                    frame,
-                    copies: copies.clone(),
-                });
-                self._release = None;
+    /// Copies the frame on the GPU into a texture of the pipeline's own and
+    /// hands its shared texture back to the helper. Only queues the copy; the
+    /// encoder's read waits for it. Unchanged unless `Copied`.
+    fn copy_out(&mut self, pool: &Arc<CopyPool>) -> CopyOut {
+        let Some(texture) = pool.take(self.width, self.height) else {
+            return CopyOut::OverBudget;
+        };
+        let copied = {
+            let guard = self
+                .reader
+                .context
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if acquire(&self.slot.mutex, 100) {
+                unsafe { guard.0.CopyResource(&texture, &self.slot.texture) };
+                release(&self.slot.mutex);
                 true
+            } else {
+                false
             }
-            Err(_) => false,
+        };
+        if !copied {
+            pool.give(texture);
+            return CopyOut::Failed;
         }
+        self.copied = Some(CopiedFrame {
+            texture: Some(texture),
+            pool: pool.clone(),
+        });
+        self._release = None;
+        CopyOut::Copied
     }
 
-    fn read_slot(&self) -> Result<ffmpeg::frame::Video, windows::core::Error> {
+    fn read(
+        &self,
+        source: &ID3D11Texture2D,
+        mutex: Option<&IDXGIKeyedMutex>,
+    ) -> Result<ffmpeg::frame::Video, windows::core::Error> {
         let timeout = || windows::core::Error::from(windows::core::HRESULT(0x8000_000Au32 as i32));
         let mut guard = self
             .reader
@@ -788,11 +889,15 @@ impl SharedFrame {
             *staging = texture;
         }
         let staging = staging.as_ref().ok_or_else(timeout)?;
-        if !acquire(&self.slot.mutex, 200) {
+        if let Some(mutex) = mutex
+            && !acquire(mutex, 200)
+        {
             return Err(timeout());
         }
-        unsafe { context.CopyResource(staging, &self.slot.texture) };
-        release(&self.slot.mutex);
+        unsafe { context.CopyResource(staging, source) };
+        if let Some(mutex) = mutex {
+            release(mutex);
+        }
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe { context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))? };
         let result: Result<ffmpeg::frame::Video, windows::core::Error> = (|| {
@@ -889,8 +994,9 @@ struct Helpers {
     gaps_ms: Vec<f64>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     max_in_flight: usize,
-    /// Frames copied out of a shared texture and still queued for the encoder.
-    copies: Arc<std::sync::atomic::AtomicUsize>,
+    /// Textures for frames copied out of a shared texture while the encoder
+    /// holds nearly all of them.
+    copies: Arc<CopyPool>,
     copied: u64,
     stalls: usize,
     /// When a standby that could not find the target tries again, and the
@@ -1349,14 +1455,17 @@ impl Helpers {
         self.max_in_flight = self.max_in_flight.max(in_flight);
         // An encoder that has stopped draining (a frozen writer) would
         // otherwise hold every shared texture and leave the active helper
-        // nowhere to write. Past this point frames wait in memory, as many as
-        // the in-app capture may queue.
-        if in_flight + 1 >= self.template.slots as usize
-            && self.copies.load(Ordering::Relaxed)
-                < output_pipeline::get_video_source_channel_capacity()
-            && frame.copy_out(&self.copies)
-        {
-            self.copied += 1;
+        // nowhere to write. Past this point frames wait in copies, up to
+        // `COPY_BUDGET_BYTES`; past that they are dropped.
+        if in_flight + 1 >= self.template.slots as usize {
+            match frame.copy_out(&self.copies) {
+                CopyOut::Copied => self.copied += 1,
+                CopyOut::OverBudget => {
+                    self.dropped += 1;
+                    return;
+                }
+                CopyOut::Failed => {}
+            }
         }
         let timestamp = Timestamp::PerformanceCounter(PerformanceCounterTimestamp::from_100ns(
             (timestamp_ns / 100) as i64,
@@ -1679,7 +1788,12 @@ pub(crate) fn begin(
         gaps_ms: Vec::new(),
         in_flight: Default::default(),
         max_in_flight: 0,
-        copies: Default::default(),
+        copies: Arc::new(CopyPool::new(
+            d3d_device.clone(),
+            standby::ring_depth(video_info.fps()),
+            video_info.width,
+            video_info.height,
+        )),
         copied: 0,
         stalls: 0,
         standby_retry: None,
