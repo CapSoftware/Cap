@@ -284,15 +284,24 @@ class SessionModel(
         draft.isSaving = true
         draft.error = null
         return scope.launch {
-            try {
-                val folder = api.createFolder(name, draft.color, draft.scope.spaceId)
-                libraries[LibraryKey(organization, draft.scope, folderId = null)]?.insert(folder)
-                toasts.show("Folder created", R.drawable.ic_folder)
-                if (folderDraft === draft) folderDraft = null
-            } catch (failure: CapApiException) {
-                draft.error = failure.error.description
-            } finally {
-                draft.isSaving = false
+            organizationWrites.withLock {
+                try {
+                    if (organizationId != organization) return@withLock
+                    val folder = api.createFolder(name, draft.color, draft.scope.spaceId)
+                    libraries[LibraryKey(organization, draft.scope, folderId = null)]?.insert(
+                        folder
+                    )
+                    toasts.show("Folder created", R.drawable.ic_folder)
+                    if (folderDraft === draft) folderDraft = null
+                } catch (failure: CapApiException) {
+                    if (folderDraft === draft) {
+                        draft.error = failure.error.description
+                    } else {
+                        toasts.show(failure.error)
+                    }
+                } finally {
+                    draft.isSaving = false
+                }
             }
         }
     }
