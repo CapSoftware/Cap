@@ -112,6 +112,7 @@ export const useThumnailQuery = (
 		enabled,
 		initialData: seededUrl,
 		staleTime: seededUrl === undefined ? 0 : SEEDED_THUMBNAIL_STALE_TIME,
+		refetchOnWindowFocus: false,
 	});
 };
 
