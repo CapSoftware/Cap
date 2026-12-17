@@ -7,7 +7,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -60,6 +60,7 @@ struct ConcatenatedFiles {
     managed: Option<Vec<RelocatableReader>>,
     managed_current: Option<usize>,
     interrupt: Option<Arc<InterruptState>>,
+    progress: Option<Arc<AtomicU64>>,
 }
 
 impl ConcatenatedFiles {
@@ -87,6 +88,9 @@ impl ConcatenatedFiles {
             });
             length = end;
         }
+        let progress = parts
+            .first()
+            .and_then(|part| crate::read_progress::counter_for(&part.path));
         Ok(Self {
             parts,
             length,
@@ -96,6 +100,7 @@ impl ConcatenatedFiles {
             managed: None,
             managed_current: None,
             interrupt: None,
+            progress,
         })
     }
 
@@ -237,6 +242,7 @@ impl Read for ConcatenatedFiles {
         }
         self.position += count as u64;
         current.position += count as u64;
+        crate::read_progress::add(self.progress.as_ref(), count as u64);
         if self.position == part.end && current.file.metadata()?.len() != length {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
