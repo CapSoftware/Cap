@@ -437,6 +437,7 @@ mod x11 {
         let handle = cx
             .open_window(
                 WindowOptions {
+                    app_id: Some(crate::app_windows::app_id().into()),
                     // Placed and shaped right after it opens, before it shows.
                     window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
                         origin: point(px(0.), px(0.)),

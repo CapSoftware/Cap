@@ -11304,12 +11304,24 @@ impl RendererLayers {
             };
         }
 
-        if should_render_screen && self.frame.has_content() {
-            self.frame.render(passes.pass(content_view!(), load));
+        let target = session.current_texture().size();
+        if should_render_screen
+            && self.frame.has_content()
+            && let Some(frame) = &uniforms.frame_chrome
+        {
+            frame
+                .composite
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.frame.render(pass)
+                });
         }
 
         if should_render_screen {
-            self.display.render(passes.pass(content_view!(), load));
+            uniforms
+                .display
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.display.render(pass)
+                });
         }
 
         if should_render_cursor {
@@ -11322,8 +11334,15 @@ impl RendererLayers {
 
         // After the cursor, which really does disappear behind the notch on a
         // Mac, but before masks and text, which are editor annotations.
-        if should_render_screen && self.notch.has_content() {
-            self.notch.render(passes.pass(content_view!(), load));
+        if should_render_screen
+            && self.notch.has_content()
+            && let Some(notch) = &uniforms.notch
+        {
+            notch
+                .composite
+                .draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                    self.notch.render(pass)
+                });
         }
 
         if let Some(visualizer) = self
@@ -11335,15 +11354,22 @@ impl RendererLayers {
         }
 
         // Render camera-only layer when transitioning with CameraOnly mode
-        if uniforms.scene.is_transitioning_camera_only() {
-            self.camera_only.render(passes.pass(content_view!(), load));
+        if uniforms.scene.is_transitioning_camera_only()
+            && let Some(camera) = &uniforms.camera_only
+        {
+            camera.draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                self.camera_only.render(pass)
+            });
         }
 
         // Also render regular camera overlay during transitions when its opacity > 0
         if uniforms.scene.should_render_camera()
             && uniforms.scene.regular_camera_transition_opacity() > 0.01
+            && let Some(camera) = &uniforms.camera
         {
-            self.camera.render(passes.pass(content_view!(), load));
+            camera.draw_in_bounds(passes.pass(content_view!(), load), target, |pass| {
+                self.camera.render(pass)
+            });
         }
 
         if camera3d_active {

@@ -3,9 +3,43 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/mcp-auth", () => ({
 	authenticateMcpBearer: async (authorization: string | null) =>
-		authorization === "Bearer valid"
-			? { userId: "owner", clientId: "client" }
-			: null,
+		authorization === "Bearer all"
+			? {
+					tokenId: "token",
+					userId: "owner",
+					clientId: "client",
+					email: "owner@example.com",
+					activeOrganizationId: "org",
+					scopes: [
+						"caps:read",
+						"library:read",
+						"organizations:read",
+						"profile:read",
+						"caps:comment",
+						"caps:write",
+						"caps:upload",
+						"library:write",
+						"caps:process",
+						"analytics:read",
+						"notifications:read",
+						"notifications:write",
+						"caps:delete",
+						"organizations:manage",
+						"organizations:members",
+					],
+					expiresAt: new Date(Date.now() + 60_000),
+				}
+			: authorization === "Bearer valid"
+				? {
+						tokenId: "token",
+						userId: "owner",
+						clientId: "client",
+						email: "owner@example.com",
+						activeOrganizationId: "org",
+						scopes: ["caps:read"],
+						expiresAt: new Date(Date.now() + 60_000),
+					}
+				: null,
 	mcpIssuer: () => "https://cap.so",
 	mcpResource: () => "https://cap.so/api/mcp",
 	mcpProtectedResourceMetadataUrl: () =>
@@ -125,7 +159,7 @@ describe("hosted MCP transport", () => {
 		wrongMediaType.headers.set("Content-Type", "text/plain");
 		expect((await POST(wrongMediaType)).status).toBe(415);
 		const oversized = request(payload);
-		oversized.headers.set("Content-Length", "32769");
+		oversized.headers.set("Content-Length", "524289");
 		expect((await POST(oversized)).status).toBe(413);
 	});
 
@@ -188,6 +222,156 @@ describe("hosted MCP transport", () => {
 		);
 		expect(called.status).toBe(200);
 		expect(await called.text()).toContain("A recording");
+	});
+
+	const toolsOf = async (response: Response) => {
+		const data = (await response.text())
+			.split("\n")
+			.find((line) => line.startsWith("data: "));
+		return JSON.parse(data?.slice(6) ?? "").result.tools as {
+			name: string;
+			title?: string;
+			annotations?: Record<string, unknown>;
+			_meta?: Record<string, unknown>;
+		}[];
+	};
+
+	it("lists tools by granted scope and refuses calls outside it", async () => {
+		const list = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
+		const readTools = await toolsOf(await POST(request(list)));
+		expect(readTools.map((tool) => tool.name).sort()).toEqual([
+			"caps_comments",
+			"caps_context",
+			"caps_get",
+			"caps_list",
+			"caps_settings_get",
+			"caps_shares_get",
+			"caps_status",
+			"caps_transcript",
+			"fetch",
+			"operations_get",
+			"search",
+		]);
+		const allTools = await toolsOf(await POST(request(list, "all")));
+		const { mcpTools } = await import("@/lib/mcp-tools");
+		expect(allTools.map((tool) => tool.name).sort()).toEqual(
+			[
+				"caps_list",
+				"caps_get",
+				"caps_context",
+				...mcpTools.map((tool) => tool.name),
+			].sort(),
+		);
+		expect(allTools.length).toBeGreaterThan(55);
+		expect(
+			allTools.find((tool) => tool.name === "caps_import_url"),
+		).toMatchObject({ _meta: { "openai/fileParams": ["file"] } });
+		for (const tool of allTools) {
+			expect(tool.name.length).toBeLessThan(64);
+			expect(tool.title).toBeTruthy();
+			for (const hint of [
+				"readOnlyHint",
+				"destructiveHint",
+				"idempotentHint",
+				"openWorldHint",
+			])
+				expect(typeof tool.annotations?.[hint]).toBe("boolean");
+			expect(tool.annotations?.openWorldHint).toBe(false);
+		}
+		const outside = await POST(
+			request({
+				jsonrpc: "2.0",
+				id: 2,
+				method: "tools/call",
+				params: {
+					name: "caps_comment",
+					arguments: { id: "video-1", content: "Hi" },
+				},
+			}),
+		);
+		expect(outside.status).toBe(403);
+		expect(outside.headers.get("www-authenticate")).toBe(
+			'Bearer error="insufficient_scope", scope="caps:read caps:comment", resource_metadata="https://cap.so/.well-known/oauth-protected-resource/api/mcp"',
+		);
+		const unconfirmed = await POST(
+			request(
+				{
+					jsonrpc: "2.0",
+					id: 3,
+					method: "tools/call",
+					params: {
+						name: "caps_comment",
+						arguments: { id: "video-1", content: "Hi" },
+					},
+				},
+				"all",
+			),
+		);
+		expect(unconfirmed.status).toBe(200);
+		const unconfirmedText = await unconfirmed.text();
+		expect(unconfirmedText).toContain('"isError":true');
+		expect(unconfirmedText).toContain("confirmed");
+		const challenge = await POST(request(list, "invalid"));
+		expect(challenge.headers.get("www-authenticate")).toContain(
+			'scope="caps:read library:read organizations:read profile:read caps:comment caps:write caps:upload library:write caps:process analytics:read notifications:read notifications:write caps:delete organizations:manage organizations:members"',
+		);
+	});
+
+	it("accepts requests without an MCP-Protocol-Version header", async () => {
+		const plain = request({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/list",
+			params: {},
+		});
+		expect(plain.headers.has("mcp-protocol-version")).toBe(false);
+		const response = await POST(plain);
+		expect(response.status).toBe(200);
+		expect((await toolsOf(response)).length).toBeGreaterThan(0);
+	});
+
+	it("asks a client that supports elicitation before a delete", async () => {
+		const call = (inputResponses?: Record<string, unknown>) =>
+			POST(
+				new Request("https://cap.so/api/mcp", {
+					method: "POST",
+					headers: {
+						Authorization: "Bearer all",
+						"Content-Type": "application/json",
+						"MCP-Protocol-Version": "2026-07-28",
+						"Mcp-Method": "tools/call",
+						"Mcp-Name": "caps_delete",
+					},
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 9,
+						method: "tools/call",
+						params: {
+							name: "caps_delete",
+							arguments: { id: "video-1", confirmed: true },
+							...(inputResponses ? { inputResponses } : {}),
+							_meta: {
+								"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+								"io.modelcontextprotocol/clientInfo": {
+									name: "test",
+									version: "1.0.0",
+								},
+								"io.modelcontextprotocol/clientCapabilities": {
+									elicitation: { form: {} },
+								},
+							},
+						},
+					}),
+				}),
+			);
+		const asked = await call();
+		expect(asked.status).toBe(200);
+		const askedText = await asked.text();
+		expect(askedText).toContain("input_required");
+		expect(askedText).toContain("This cannot be undone");
+		const declined = await call({ approve: { action: "decline" } });
+		const declinedText = await declined.text();
+		expect(declinedText).toContain("did not approve");
 	});
 
 	it("serves modern per-request tool and app resource calls", async () => {

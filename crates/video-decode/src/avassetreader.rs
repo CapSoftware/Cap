@@ -14,6 +14,7 @@ use tokio::runtime::Handle as TokioHandle;
 #[derive(Clone)]
 pub struct KeyframeIndex {
     keyframes: Vec<(u32, f64)>,
+    sample_times: Vec<f64>,
     time_base: ffmpeg::Rational,
     fps: f64,
     duration_secs: f64,
@@ -31,11 +32,34 @@ fn ticks_to_secs(ticks: i64, time_base: ffmpeg::Rational) -> f64 {
 // stores decode timestamps, which only match presentation timestamps when the
 // stream has no reordering delay, and fragmented files only index the
 // fragments read so far; either case falls back to scanning packets.
+struct ContainerIndex {
+    keyframes: Vec<(u32, f64)>,
+    sample_times: Vec<f64>,
+}
+
+// FFmpeg selects the best stream, while AVAssetReader opens the first.
+fn single_video_track(streams: impl Iterator<Item = ffmpeg::media::Type>) -> bool {
+    streams
+        .filter(|kind| *kind == ffmpeg::media::Type::Video)
+        .count()
+        == 1
+}
+
+// Edit lists can hide negative pre-roll from AVAssetReader while FFmpeg still indexes it.
+fn validated_sample_times(times: Vec<f64>) -> Vec<f64> {
+    if times.iter().any(|&time| !time.is_finite() || time < 0.0)
+        || !times.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return Vec::new();
+    }
+    times
+}
+
 fn container_keyframes(
     stream: &avformat::stream::Stream,
     fps: f64,
     duration_secs: f64,
-) -> Option<Vec<(u32, f64)>> {
+) -> Option<ContainerIndex> {
     let time_base = stream.time_base();
     let raw = unsafe { stream.as_ptr() };
     if unsafe { (*(*raw).codecpar).video_delay } > 0 {
@@ -47,21 +71,30 @@ fn container_keyframes(
     }
 
     let mut keyframes = Vec::new();
-    let mut last_secs = f64::MIN;
+    let mut sample_times = Vec::new();
     for index in 0..count {
         let entry =
             unsafe { ffmpeg::ffi::avformat_index_get_entry(raw.cast_mut(), index).as_ref() }?;
         let secs = ticks_to_secs(entry.timestamp, time_base);
-        last_secs = last_secs.max(secs);
+        sample_times.push(secs);
         let flags = entry.flags();
         if flags & ffmpeg::ffi::AVINDEX_KEYFRAME != 0 {
             keyframes.push(((secs * fps).round() as u32, secs));
         }
     }
 
+    let last_secs = *sample_times.last()?;
+    let sample_times = if stream.frames() == i64::from(count) {
+        validated_sample_times(sample_times)
+    } else {
+        Vec::new()
+    };
     let covers_stream =
         duration_secs > 0.0 && last_secs >= duration_secs - INDEX_COVERAGE_SLACK_SECS;
-    (covers_stream && !keyframes.is_empty()).then_some(keyframes)
+    (covers_stream && !keyframes.is_empty()).then_some(ContainerIndex {
+        keyframes,
+        sample_times,
+    })
 }
 
 const INDEX_COVERAGE_SLACK_SECS: f64 = 1.0;
@@ -243,7 +276,11 @@ impl KeyframeIndex {
             let width = decoder.width();
             let height = decoder.height();
             let indexed = container_keyframes(&video_stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, video_stream.id())
+                is_mp4_family(&input)
+                    && single_video_track(
+                        input.streams().map(|stream| stream.parameters().medium()),
+                    )
+                    && track_has_no_composition_offsets(path, video_stream.id())
             });
 
             (
@@ -259,9 +296,12 @@ impl KeyframeIndex {
         };
 
         let from_container = indexed.is_some();
-        let keyframes = match indexed {
-            Some(keyframes) => keyframes,
-            None => scan_keyframes(&mut input, stream_index, time_base, fps),
+        let (keyframes, sample_times) = match indexed {
+            Some(index) => (index.keyframes, index.sample_times),
+            None => (
+                scan_keyframes(&mut input, stream_index, time_base, fps),
+                Vec::new(),
+            ),
         };
 
         let elapsed = build_start.elapsed();
@@ -277,6 +317,7 @@ impl KeyframeIndex {
 
         Ok(Self {
             keyframes,
+            sample_times,
             time_base,
             fps,
             duration_secs,
@@ -300,6 +341,13 @@ impl KeyframeIndex {
             .collect();
         Self {
             keyframes,
+            sample_times: validated_sample_times(
+                script
+                    .frames
+                    .iter()
+                    .map(|frame| script.secs(frame.pts))
+                    .collect(),
+            ),
             time_base: ffmpeg::Rational::new(script.time_base.0, script.time_base.1),
             fps,
             duration_secs: script.duration_secs(),
@@ -307,6 +355,11 @@ impl KeyframeIndex {
             width: crate::scripted::FRAME_WIDTH,
             height: crate::scripted::FRAME_HEIGHT,
         }
+    }
+
+    /// Complete presentation order for unfragmented MP4 tracks without reordering.
+    pub fn sample_times(&self) -> &[f64] {
+        &self.sample_times
     }
 
     pub fn nearest_keyframe_before(&self, target_frame: u32) -> Option<(u32, f64)> {
@@ -664,6 +717,17 @@ impl AVAssetReaderDecoder {
         }
     }
 
+    /// Only a completed reader can confirm the end of the indexed track.
+    pub fn completed(&self) -> bool {
+        match &self.source {
+            ReaderSource::Native { reader, .. } => {
+                reader.status() == av::AssetReaderStatus::Completed
+            }
+            #[cfg(feature = "scripted")]
+            ReaderSource::Scripted(reader) => !reader.failed() && reader.at_end(),
+        }
+    }
+
     /// Why the reader stopped vending, when it failed instead of reaching the
     /// end of its range. A failed reader never vends again.
     pub fn failure(&self) -> Option<String> {
@@ -764,10 +828,26 @@ pub fn pixel_format_to_pixel(format: cv::PixelFormat) -> avformat::Pixel {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_single_video_track_can_certify_samples() {
+        use ffmpeg::media::Type::{Audio, Video};
+        assert!(single_video_track([Audio, Video, Audio].into_iter()));
+        assert!(!single_video_track([Video, Audio, Video].into_iter()));
+        assert!(!single_video_track([Audio].into_iter()));
+    }
+
+    #[test]
+    fn hidden_preroll_invalidates_the_entire_sample_index() {
+        assert!(validated_sample_times(vec![-0.5, 0.0, 0.5]).is_empty());
+        assert!(validated_sample_times(vec![0.0, -0.5, 0.5]).is_empty());
+        assert_eq!(validated_sample_times(vec![-0.0, 0.5]), vec![0.0, 0.5]);
+    }
+
     type Keyframes = Vec<(u32, f64)>;
 
     fn seek_index(keyframes: Keyframes) -> Arc<KeyframeIndex> {
         Arc::new(KeyframeIndex {
+            sample_times: Vec::new(),
             keyframes,
             time_base: ffmpeg::Rational::new(1, 600),
             fps: 2.0,
@@ -822,9 +902,18 @@ mod tests {
             let fps = f64::from(rate.numerator()) / f64::from(rate.denominator().max(1));
             let duration_secs = ticks_to_secs(stream.duration(), stream.time_base());
             let indexed = container_keyframes(&stream, fps, duration_secs).filter(|_| {
-                is_mp4_family(&input) && track_has_no_composition_offsets(path, stream.id())
+                is_mp4_family(&input)
+                    && single_video_track(
+                        input.streams().map(|stream| stream.parameters().medium()),
+                    )
+                    && track_has_no_composition_offsets(path, stream.id())
             });
-            (stream.index(), stream.time_base(), fps, indexed)
+            (
+                stream.index(),
+                stream.time_base(),
+                fps,
+                indexed.map(|index| index.keyframes),
+            )
         };
         let scanned = scan_keyframes(&mut input, stream_index, time_base, fps);
         Some((indexed, scanned))

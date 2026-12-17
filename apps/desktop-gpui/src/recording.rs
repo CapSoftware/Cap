@@ -3725,7 +3725,9 @@ async fn start_attempt_with_upload(
                 builder = builder.with_camera_feed(lock);
             }
             if let Some(lock) = mic_lock.clone() {
-                builder = builder.with_mic_feed(lock);
+                builder = builder
+                    .with_mic_feed(lock)
+                    .with_stereo_mic(cfg!(target_os = "macos") && settings.stereo_microphone);
             }
             Handle::Studio(
                 builder

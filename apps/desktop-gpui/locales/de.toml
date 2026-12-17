@@ -209,12 +209,16 @@ seconds_3 = "3 Sekunden"
 seconds_5 = "5 Sekunden"
 
 [settings.general.recording.confirm_without_mic]
-description = "Bestätigung verlangen, wenn kein Mikrofon ausgewählt oder das ausgewählte Mikrofon nicht verfügbar ist."
+description = "Bestätigung verlangen, wenn Sie noch keine Mikrofonauswahl getroffen haben oder das ausgewählte Mikrofon nicht verfügbar ist."
 label = "Vor Aufnahmen ohne Mikrofon nachfragen"
 
 [settings.general.recording.studio_sound]
 description = "Bereinigt das Mikrofon-Audio automatisch. Im Editor können Sie es für jede Aufnahme wieder ausschalten."
 label = "Studio Sound für neue Aufnahmen"
+
+[settings.general.recording.stereo_mic]
+description = "Behält beide Kanäle einer Stereoquelle wie Loopback oder einem Mischpult. Für ein normales Mikrofon ausgeschaltet lassen."
+label = "Mikrofon in Stereo aufnehmen"
 
 [settings.general.recording.main_window_start]
 description = "Was mit dem Hauptfenster passiert, sobald eine Aufnahme beginnt."
@@ -1324,6 +1328,7 @@ personal = "Privat"
 cancel = "Aufnahme abbrechen"
 paused_notice = "Aufnahme pausiert. Cap wird vor dem Fortsetzen ausgeblendet."
 resume = "Fortsetzen"
+saving = "Wird gespeichert... {percent} %"
 starting = "Wird gestartet..."
 starts_in = "Aufnahme beginnt in {remaining}"
 stop = "Aufnahme beenden"
@@ -1455,6 +1460,7 @@ paused = "Pausiert"
 pausing = "Pause…"
 resuming = "Weiter…"
 saving = "Sichert…"
+saving_percent = "{percent} %"
 starting = "Startet"
 
 [controls.disconnected]
@@ -3377,6 +3383,7 @@ draw = "Zeichnen"
 add_shot = "Einstellung hinzufügen"
 add_shot_with_look = "Einstellung hinzufügen · {look} · {seconds} s"
 paused = "Pausiert"
+saving = "Sichert… {percent} %"
 title = "Zeitleiste"
 
 [editor.timeline.empty]
@@ -4419,6 +4426,7 @@ replace = "Ersetzen"
 [documents.toast]
 moved_line = "Zu {name} verschoben"
 renamed = "Umbenannt in {name}"
+merged = "Mit {name} zusammengeführt"
 copied = "Kopiert"
 nothing_to_copy = "Noch nichts zum Kopieren"
 exported = "Exportiert"

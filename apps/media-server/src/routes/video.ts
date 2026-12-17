@@ -3122,7 +3122,15 @@ type MuxContext = Pick<
 function getMuxSegmentsOutputUpload(
 	body: z.infer<typeof muxSegmentsSchema>,
 ): StorageUploadTarget {
-	if (body.outputUpload) return body.outputUpload;
+	const { outputUpload, userId, videoId, generation, attemptId, outputKey } =
+		body;
+	if (outputUpload?.type === "put" && generation && attemptId && outputKey) {
+		return {
+			...outputUpload,
+			recordingAttempt: { userId, videoId, generation, attemptId, outputKey },
+		};
+	}
+	if (outputUpload) return outputUpload;
 	if (body.outputPresignedUrl) {
 		return { type: "put", url: body.outputPresignedUrl };
 	}

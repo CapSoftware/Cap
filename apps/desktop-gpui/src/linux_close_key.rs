@@ -13,7 +13,8 @@ use gpui::{AnyWindowHandle, App, KeystrokeEvent, Window};
 
 use crate::{
     editor_window::EditorWindow, library_window::LibraryWindow, main_window::MainWindow,
-    screenshot_editor::ScreenshotEditorWindow,
+    mode_select_window::ModeSelectWindow, screenshot_editor::ScreenshotEditorWindow,
+    settings_window::SettingsWindow, teleprompter_window::TeleprompterWindow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,9 @@ enum Kind {
     Editor,
     ScreenshotEditor,
     Library,
+    Settings,
+    ModeSelect,
+    Teleprompter,
 }
 
 fn is_close_chord(event: &KeystrokeEvent) -> bool {
@@ -44,6 +48,12 @@ fn kind_of(window: &Window) -> Option<Kind> {
         Some(Kind::ScreenshotEditor)
     } else if window.root::<LibraryWindow>().flatten().is_some() {
         Some(Kind::Library)
+    } else if window.root::<SettingsWindow>().flatten().is_some() {
+        Some(Kind::Settings)
+    } else if window.root::<ModeSelectWindow>().flatten().is_some() {
+        Some(Kind::ModeSelect)
+    } else if window.root::<TeleprompterWindow>().flatten().is_some() {
+        Some(Kind::Teleprompter)
     } else {
         None
     }
@@ -91,6 +101,24 @@ fn close(kind: Kind, handle: AnyWindowHandle, cx: &mut App) {
             handle
                 .update(cx, |_, window, _| window.remove_window())
                 .ok();
+        }
+        Kind::Settings => crate::app_windows::close_settings(cx),
+        Kind::ModeSelect => {
+            if let Some(handle) = handle.downcast::<ModeSelectWindow>() {
+                handle
+                    .update(cx, |_, window, cx| {
+                        cx.defer(crate::app_windows::mode_select_closed);
+                        window.remove_window();
+                    })
+                    .ok();
+            }
+        }
+        Kind::Teleprompter => {
+            if let Some(handle) = handle.downcast::<TeleprompterWindow>() {
+                handle
+                    .update(cx, |view, window, cx| view.close_window(window, cx))
+                    .ok();
+            }
         }
     }
 }
