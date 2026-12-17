@@ -321,6 +321,7 @@ const runImport = async (
 			if (created.upload.type !== "put")
 				throw invalid("This organization's storage does not accept imports.");
 			await putStream(created.upload, response, length);
+			if (signal?.aborted) throw superseded();
 			const completed = await callAgentApi<{ processing: string }>(
 				caller,
 				["caps:read", "caps:upload"],
