@@ -538,6 +538,29 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			});
 		});
 
+		it("ignores an active event that arrives after the cancellation", async () => {
+			stripeSubscriptions([
+				fakeSubscription("sub_own", "cus_own", 5, "canceled"),
+			]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent(
+					"customer.subscription.updated",
+					fakeSubscription("sub_own", "cus_own", 5),
+				),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
+				stripeSubscriptionStatus: "canceled",
+			});
+		});
+
 		it("keeps Pro for a paid plan paused outside Cap", async () => {
 			const draftPaused = {
 				...fakeSubscription("sub_own", "cus_own", 1),
