@@ -24,6 +24,9 @@ use std::{
 const MIN_CHUNK_SECS: u32 = 4;
 const MAX_CHUNKS: usize = 4;
 const CORES_PER_CHUNK: usize = 4;
+/// Up to this many cores, one renderer feeding libx264 on every core beats
+/// splitting them across chunks, each with its own decoders and renderer.
+const SINGLE_CHUNK_MAX_CORES: usize = 12;
 
 /// Frames a later chunk renders and discards before its first frame, so
 /// state carried from frame to frame (the camera blur's mask smoothing)
@@ -61,6 +64,7 @@ struct TurboPlan {
 fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> TurboPlan {
     let count = match requested {
         Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
+        None if cores <= SINGLE_CHUNK_MAX_CORES => 1,
         None => (cores / CORES_PER_CHUNK)
             .clamp(1, MAX_CHUNKS)
             .min((total_frames / (fps.max(1) * MIN_CHUNK_SECS)).max(1) as usize),
@@ -1097,6 +1101,17 @@ mod tests {
             }
             assert!(plan.threads >= 1);
         }
+    }
+
+    #[test]
+    fn up_to_twelve_cores_export_in_one_chunk() {
+        for cores in [8, 10, 12] {
+            let plan = plan(60 * 60, 60, cores, None);
+            assert_eq!(plan.chunks, vec![0..60 * 60], "{cores} cores");
+            assert_eq!(plan.threads, cores);
+        }
+        assert_eq!(plan(60 * 60, 60, 16, None).chunks.len(), 4);
+        assert_eq!(plan(60 * 60, 60, 12, Some(3)).chunks.len(), 3);
     }
 
     #[test]
