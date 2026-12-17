@@ -23,7 +23,10 @@ import {
 	type Source,
 	UrlSource,
 } from "mediabunny";
-import { createGuardedMediaFetch } from "./media-address-guard";
+import {
+	createGuardedMediaFetch,
+	fetchGuardedMedia,
+} from "./media-address-guard";
 import { registerMediaEngine } from "./media-engine";
 
 export {
@@ -43,7 +46,7 @@ const mediaFetch = ((input: string | URL | Request, init?: RequestInit) => {
 			: input instanceof URL
 				? input.toString()
 				: input.url;
-	return createGuardedMediaFetch(url)(url, init);
+	return fetchGuardedMedia(url, init);
 }) as typeof fetch;
 
 const ENCODE_LENGTH_MARGIN_SECONDS = 2;

@@ -21,7 +21,7 @@ import {
 } from "./hdr";
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
-import { fetchGuardedMedia } from "./media-address-guard";
+import { fetchGuardedMedia, MediaAddressError } from "./media-address-guard";
 import {
 	capOutputSeconds,
 	createGuardedMediaFetch,
@@ -35,7 +35,6 @@ import {
 	UPLOAD_TIMEOUT_MS,
 	withTimeout,
 } from "./media-common";
-import { MediaDownloads } from "./media-downloads";
 import {
 	assertMediaFileContent,
 	assertTrustedStreamingUrl,
@@ -327,22 +326,111 @@ function escapeXmlAttribute(value: string): string {
 	});
 }
 
+const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
+const MAX_HLS_PLAYLISTS = 256;
+const MAX_HLS_PLAYLIST_CONCURRENCY = 4;
+
+interface ManifestFetchState {
+	fetcher: typeof fetch;
+	controller: AbortController;
+	signal: AbortSignal;
+	fetched: number;
+	active: number;
+	waiting: (() => void)[];
+}
+
+function createManifestFetchState(
+	rootUrl: string,
+	abortSignal?: AbortSignal,
+): ManifestFetchState {
+	const controller = new AbortController();
+	const signal = abortSignal
+		? AbortSignal.any([controller.signal, abortSignal])
+		: controller.signal;
+	return {
+		fetcher: createGuardedMediaFetch(rootUrl, { fetchImpl: fetch }),
+		controller,
+		signal,
+		fetched: 0,
+		active: 0,
+		waiting: [],
+	};
+}
+
+async function fetchManifestText(
+	url: string,
+	label: string,
+	state: ManifestFetchState,
+): Promise<{ content: string; url: string }> {
+	state.signal.throwIfAborted();
+	if (++state.fetched > MAX_HLS_PLAYLISTS) {
+		throw new Error("Playlist resource count limit exceeded");
+	}
+	if (state.active >= MAX_HLS_PLAYLIST_CONCURRENCY) {
+		await new Promise<void>((resolve) => state.waiting.push(resolve));
+	} else {
+		state.active++;
+	}
+	try {
+		state.signal.throwIfAborted();
+		const response = await state.fetcher(url, {
+			signal: getFetchSignal(DOWNLOAD_TIMEOUT_MS, state.signal),
+		});
+		if (!response.ok) {
+			await response.body?.cancel().catch(() => {});
+			throw new Error(
+				`Failed to fetch ${label}: ${response.status} ${response.statusText}`,
+			);
+		}
+		if (!response.body) {
+			return { content: "", url: response.url || url };
+		}
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		const reader = response.body.getReader();
+		try {
+			while (true) {
+				state.signal.throwIfAborted();
+				const { done, value } = await reader.read();
+				if (done) break;
+				totalBytes += value.byteLength;
+				if (totalBytes > MAX_MANIFEST_BYTES) {
+					throw new Error("Media manifest size limit exceeded");
+				}
+				chunks.push(value);
+			}
+		} finally {
+			await reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+		return {
+			content: Buffer.concat(chunks).toString("utf8"),
+			url: response.url || url,
+		};
+	} finally {
+		const next = state.waiting.shift();
+		if (next) next();
+		else state.active--;
+	}
+}
+
 export async function materializeHlsPlaylist(
 	playlistUrl: string,
 	dirPath: string,
 	cache = new Map<string, string>(),
 	abortSignal?: AbortSignal,
-	downloads?: MediaDownloads,
+	state?: ManifestFetchState,
 ): Promise<string> {
-	if (!downloads)
-		return new MediaDownloads(abortSignal).run((group) =>
-			materializeHlsPlaylist(playlistUrl, dirPath, cache, group.signal, group),
-		);
-	abortSignal = downloads.signal;
+	const activeState =
+		state ?? createManifestFetchState(playlistUrl, abortSignal);
 	const cached = cache.get(playlistUrl);
 	if (cached) return cached;
 
-	const manifest = await downloads.text(playlistUrl, "HLS playlist");
+	const manifest = await fetchManifestText(
+		playlistUrl,
+		"HLS playlist",
+		activeState,
+	);
 	const content = manifest.content;
 	const parsedUrl = new URL(manifest.url);
 	const baseUrl = new URL(".", parsedUrl).toString();
@@ -351,55 +439,61 @@ export async function materializeHlsPlaylist(
 
 	cache.set(playlistUrl, filePath);
 
-	const lines = await downloads.all(
-		content.split("\n").map(async (line) => {
-			const trimmed = line.trim();
+	const tasks = content.split("\n").map(async (line) => {
+		const trimmed = line.trim();
 
-			if (!trimmed) return line;
+		if (!trimmed) return line;
 
-			if (!trimmed.startsWith("#")) {
-				const resolved = resolveResourceUrl(trimmed, baseUrl, query);
-				if (isHlsUrl(resolved)) {
-					return await materializeHlsPlaylist(
+		if (!trimmed.startsWith("#")) {
+			const resolved = resolveResourceUrl(trimmed, baseUrl, query);
+			return isHlsUrl(resolved)
+				? await materializeHlsPlaylist(
 						resolved,
 						dirPath,
 						cache,
-						abortSignal,
-						downloads,
-					);
-				}
-				return await downloads.download(resolved, dirPath);
-			}
+						activeState.signal,
+						activeState,
+					)
+				: resolved;
+		}
 
-			if (!line.includes('URI="')) return line;
+		if (!line.includes('URI="')) return line;
 
-			const matches = [...line.matchAll(/URI="([^"]+)"/g)];
-			let rewritten = line;
+		const matches = [...line.matchAll(/URI="([^"]+)"/g)];
+		let rewritten = line;
 
-			for (const match of matches) {
-				const original = match[1];
-				if (!original) continue;
+		for (const match of matches) {
+			const original = match[1];
+			if (!original) continue;
 
-				const resolved = resolveResourceUrl(original, baseUrl, query);
-				const replacement = isHlsUrl(resolved)
-					? await materializeHlsPlaylist(
-							resolved,
-							dirPath,
-							cache,
-							abortSignal,
-							downloads,
-						)
-					: await downloads.download(resolved, dirPath);
+			const resolved = resolveResourceUrl(original, baseUrl, query);
+			const replacement = isHlsUrl(resolved)
+				? await materializeHlsPlaylist(
+						resolved,
+						dirPath,
+						cache,
+						activeState.signal,
+						activeState,
+					)
+				: resolved;
 
-				rewritten = rewritten.replace(
-					`URI="${original}"`,
-					`URI="${replacement}"`,
-				);
-			}
+			rewritten = rewritten.replace(
+				`URI="${original}"`,
+				`URI="${replacement}"`,
+			);
+		}
 
-			return rewritten;
-		}),
-	);
+		return rewritten;
+	});
+
+	let lines: string[];
+	try {
+		lines = await Promise.all(tasks);
+	} catch (error) {
+		activeState.controller.abort(error);
+		await Promise.allSettled(tasks);
+		throw error;
+	}
 
 	await writeFile(filePath, lines.join("\n"));
 	return filePath;
@@ -409,32 +503,12 @@ interface DashBaseFrame {
 	inherited: string;
 	effective: string;
 	hasBaseUrl: boolean;
-	alternatives?: DashAlternative[];
-}
-
-function currentDashBase(frames: DashBaseFrame[], fallback: string): string {
-	return frames[frames.length - 1]?.effective ?? fallback;
-}
-
-function rememberDashResource(
-	resource: string,
-	base: string,
-	query: string,
-	urls: string[],
-): string {
-	const resolved = resolveResourceUrl(resource, base, query);
-	if (resolved.includes("$")) {
-		throw new Error("DASH template URL cannot be fetched locally");
-	}
-	if (!new URL(resolved).pathname.endsWith("/")) urls.push(resolved);
-	return resolved;
 }
 
 function rewriteDashAttributes(
 	attributes: string,
 	base: string,
 	query: string,
-	urls: string[],
 ): string {
 	return attributes.replace(
 		/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g,
@@ -456,29 +530,21 @@ function rewriteDashAttributes(
 				return original;
 			const resource = doubleQuoted ?? singleQuoted ?? "";
 			if (!resource) return `${attribute}=""`;
-			const resolved = rememberDashResource(
+			const resolved = resolveResourceUrl(
 				decodeXmlAttribute(resource),
 				base,
 				query,
-				urls,
 			);
 			return `${attribute}="${escapeXmlAttribute(resolved)}"`;
 		},
 	);
 }
 
-interface DashAlternative {
-	url: string;
-	element: string;
-}
-
 function rewriteDashManifest(
 	content: string,
 	manifestBase: string,
 	query: string,
-): { urls: string[]; alternatives: DashAlternative[][]; xml: string } {
-	const urls: string[] = [];
-	const alternatives: DashAlternative[][] = [];
+): string {
 	const frames: DashBaseFrame[] = [
 		{ inherited: manifestBase, effective: manifestBase, hasBaseUrl: false },
 	];
@@ -498,9 +564,8 @@ function rewriteDashManifest(
 
 		const baseElement = match[1];
 		if (baseElement) {
-			// MPD@Location points at a refreshed manifest, not at media. The
-			// materialized copy is static, so drop it instead of fetching it or
-			// letting it change how segments resolve.
+			// MPD@Location points at a refreshed manifest, not at media. Drop it so
+			// the materialized copy stays static and does not alter segment bases.
 			if (baseElement.toLowerCase() === "location") continue;
 
 			const frame = frames[frames.length - 1] ?? {
@@ -508,32 +573,25 @@ function rewriteDashManifest(
 				effective: manifestBase,
 				hasBaseUrl: false,
 			};
-			// Sibling BaseURLs are alternatives, so each one resolves against the
-			// enclosing element's base rather than against the previous sibling.
+			// Sibling BaseURLs are alternatives, so each resolves against the
+			// enclosing element's base rather than the previous sibling.
 			const resolved = resolveResourceUrl(
 				decodeXmlAttribute((match[3] ?? "").trim()),
 				frame.inherited,
 				query,
 			);
-			const directory = new URL(resolved).pathname.endsWith("/");
-			const primary = !frame.hasBaseUrl;
-			if (primary) {
+			if (!frame.hasBaseUrl) {
 				frame.hasBaseUrl = true;
-				frame.effective = directory
+				frame.effective = new URL(resolved).pathname.endsWith("/")
 					? new URL(".", resolved).toString()
 					: resolved;
 			}
-			if (directory) continue;
-			if (resolved.includes("$")) {
-				throw new Error("DASH template URL cannot be fetched locally");
-			}
-			const element = `<${baseElement}${rewriteDashAttributes(match[2] ?? "", frame.effective, query, urls)}>${escapeXmlAttribute(resolved)}</${baseElement}>`;
-			if (!frame.alternatives) {
-				frame.alternatives = [];
-				alternatives.push(frame.alternatives);
-			}
-			frame.alternatives.push({ url: resolved, element });
-			xml += element;
+			const attrs = rewriteDashAttributes(
+				match[2] ?? "",
+				frame.effective,
+				query,
+			);
+			xml += `<${baseElement}${attrs}>${escapeXmlAttribute(resolved)}</${baseElement}>`;
 			continue;
 		}
 
@@ -543,8 +601,8 @@ function rewriteDashManifest(
 			continue;
 		}
 
-		const base = currentDashBase(frames, manifestBase);
-		const attributes = rewriteDashAttributes(match[6] ?? "", base, query, urls);
+		const base = frames[frames.length - 1]?.effective ?? manifestBase;
+		const attributes = rewriteDashAttributes(match[6] ?? "", base, query);
 		const selfClosing = Boolean(match[7]);
 		xml += `<${match[5]}${attributes}${selfClosing ? " />" : ">"}`;
 		if (!selfClosing) {
@@ -552,65 +610,28 @@ function rewriteDashManifest(
 		}
 	}
 
-	return { urls, alternatives, xml: xml + content.slice(cursor) };
+	return xml + content.slice(cursor);
 }
 
 export async function materializeMpdManifest(
 	manifestUrl: string,
 	dirPath: string,
 	abortSignal?: AbortSignal,
-	downloads?: MediaDownloads,
 ): Promise<string> {
-	if (!downloads)
-		return new MediaDownloads(abortSignal).run((group) =>
-			materializeMpdManifest(manifestUrl, dirPath, group.signal, group),
-		);
-	const manifest = await downloads.text(manifestUrl, "DASH manifest");
-	const content = manifest.content;
+	const manifest = await fetchManifestText(
+		manifestUrl,
+		"DASH manifest",
+		createManifestFetchState(manifestUrl, abortSignal),
+	);
 	const parsedUrl = new URL(manifest.url);
 	const filePath = join(dirPath, `${randomUUID()}.mpd`);
-	const {
-		urls: resolvedUrls,
-		alternatives,
-		xml: rewritten,
-	} = rewriteDashManifest(
-		content,
+	const rewritten = rewriteDashManifest(
+		manifest.content,
 		new URL(".", parsedUrl).toString(),
 		parsedUrl.search,
 	);
-	const localByUrl = new Map<string, string>();
-	const failedElements = new Set<string>();
-	await downloads.all([
-		...[...new Set(resolvedUrls)].map(async (url) => {
-			localByUrl.set(url, await downloads.download(url, dirPath));
-		}),
-		...alternatives.map(async (choices) => {
-			const results = await Promise.allSettled(
-				choices.map(async ({ url }) => {
-					localByUrl.set(url, await downloads.download(url, dirPath));
-				}),
-			);
-			if (results.every((result) => result.status === "rejected")) {
-				const first = results[0];
-				if (first?.status === "rejected") throw first.reason;
-			}
-			for (const [index, result] of results.entries()) {
-				if (result.status === "rejected")
-					failedElements.add(choices[index].element);
-			}
-		}),
-	]);
-	let localized = rewritten;
-	for (const element of failedElements)
-		localized = localized.split(element).join("");
-	for (const [url, name] of [...localByUrl.entries()].sort(
-		(left, right) => right[0].length - left[0].length,
-	)) {
-		localized = localized
-			.split(escapeXmlAttribute(url))
-			.join(escapeXmlAttribute(name));
-	}
-	await writeFile(filePath, localized);
+
+	await writeFile(filePath, rewritten);
 	return filePath;
 }
 
@@ -819,9 +840,9 @@ function buildDashSegments(
 			: null;
 	const segments: DashSegment[] = [];
 	const assertWithinLimit = (count: number) => {
-		if (!Number.isSafeInteger(count) || count > maxSegments) {
+		if (count > maxSegments) {
 			throw new Error(
-				`DASH playlist resource count limit exceeded (${maxSegments} segments)`,
+				`DASH manifest lists more than ${MAX_DASH_SEGMENTS} segments`,
 			);
 		}
 	};
@@ -969,20 +990,12 @@ export async function materializeMpdAsHlsPlaylist(
 	dirPath: string,
 	abortSignal?: AbortSignal,
 	options: StreamingInputOptions = {},
-	downloads?: MediaDownloads,
 ): Promise<string> {
-	if (!downloads)
-		return new MediaDownloads(abortSignal).run((group) =>
-			materializeMpdAsHlsPlaylist(
-				manifestUrl,
-				dirPath,
-				group.signal,
-				options,
-				group,
-			),
-		);
-	abortSignal = downloads.signal;
-	const manifest = await downloads.text(manifestUrl, "DASH manifest");
+	const manifest = await fetchManifestText(
+		manifestUrl,
+		"DASH manifest",
+		createManifestFetchState(manifestUrl, abortSignal),
+	);
 	const content = manifest.content;
 	const sanitizedContent = content.replace(/<!--[\s\S]*?-->/g, "");
 	const parsedUrl = new URL(manifest.url);
@@ -1040,8 +1053,8 @@ export async function materializeMpdAsHlsPlaylist(
 			const templateContent =
 				[representationTemplate, adaptationTemplate, periodTemplate]
 					.map((entry) => entry?.content ?? "")
-					.find((content) =>
-						getFirstXmlElementBlock(content, "SegmentTimeline"),
+					.find((entryContent) =>
+						getFirstXmlElementBlock(entryContent, "SegmentTimeline"),
 					) ?? template.content;
 			const templateAttrs = {
 				...(periodTemplate?.attributes ?? {}),
@@ -1080,20 +1093,13 @@ export async function materializeMpdAsHlsPlaylist(
 				resourceBaseUrl,
 				query,
 				presentationDuration,
-				Math.min(downloads.maxResources, MAX_DASH_SEGMENTS - segmentTotal),
-			);
-			const localInit = await downloads.download(initUrl, dirPath);
-			const localSegments = await downloads.all(
-				segments.map(async (segment) => ({
-					...segment,
-					url: await downloads.download(segment.url, dirPath),
-				})),
+				MAX_DASH_SEGMENTS - segmentTotal,
 			);
 			segmentTotal += segments.length;
 			const path = await writeDashRepresentationPlaylist(
 				dirPath,
-				localInit,
-				localSegments,
+				initUrl,
+				segments,
 			);
 
 			playlists.push({
@@ -1170,7 +1176,6 @@ export async function materializeStreamingInput(
 	abortSignal?: AbortSignal,
 	trustedHosts?: readonly string[],
 	options: StreamingInputOptions = {},
-	downloads?: MediaDownloads,
 ): Promise<string> {
 	let inputPath: string;
 
@@ -1183,7 +1188,6 @@ export async function materializeStreamingInput(
 			dirPath,
 			undefined,
 			abortSignal,
-			downloads,
 		);
 	} else if (isMpdUrl(videoUrl)) {
 		try {
@@ -1192,16 +1196,10 @@ export async function materializeStreamingInput(
 				dirPath,
 				abortSignal,
 				options,
-				downloads,
 			);
 		} catch (err) {
 			if (!shouldFallbackToGenericMpd(err)) throw err;
-			inputPath = await materializeMpdManifest(
-				videoUrl,
-				dirPath,
-				abortSignal,
-				downloads,
-			);
+			inputPath = await materializeMpdManifest(videoUrl, dirPath, abortSignal);
 		}
 	} else {
 		return videoUrl;
@@ -1411,7 +1409,7 @@ export function buildStreamingDownloadFfmpegArgs(
 		"-threads",
 		"2",
 		"-protocol_whitelist",
-		"file,crypto,data",
+		"file,http,https,tcp,tls,crypto,data",
 		"-allowed_extensions",
 		"ALL",
 		...(capabilities.allowedSegmentExtensions
@@ -2747,48 +2745,33 @@ export async function generateThumbnail(
 	const opts = { ...DEFAULT_THUMBNAIL_OPTIONS, ...options };
 	const timestamp = getThumbnailTimestamp(duration, opts.timestamp);
 	const deadline = performance.now() + THUMBNAIL_TIMEOUT_MS;
-	abortSignal = getFetchSignal(THUMBNAIL_TIMEOUT_MS, abortSignal);
-	let localInput: { path: string; cleanup: () => Promise<void> };
 	try {
-		localInput = /^https?:/i.test(inputPath)
-			? await downloadVideoToTemp(inputPath, undefined, abortSignal)
-			: { path: inputPath, cleanup: async () => {} };
+		return await generateThumbnailFrame(
+			inputPath,
+			opts,
+			timestamp,
+			THUMBNAIL_TIMEOUT_MS,
+			abortSignal,
+		);
 	} catch (error) {
 		abortSignal?.throwIfAborted();
-		throw error;
-	}
-	try {
-		try {
-			return await generateThumbnailFrame(
-				localInput.path,
-				opts,
-				timestamp,
-				Math.max(1, deadline - performance.now()),
-				abortSignal,
-				true,
-			);
-		} catch (error) {
-			abortSignal?.throwIfAborted();
-			const remainingMs = deadline - performance.now();
-			if (
-				!(error instanceof EmptyThumbnailError) ||
-				!isAbsolute(normalizeLocalPath(localInput.path)) ||
-				timestamp <= 0 ||
-				remainingMs <= 0
-			) {
-				throw error;
-			}
-			return await generateThumbnailFrame(
-				localInput.path,
-				opts,
-				0,
-				remainingMs,
-				abortSignal,
-				true,
-			);
+		const remainingMs = deadline - performance.now();
+		if (
+			!(error instanceof EmptyThumbnailError) ||
+			!isAbsolute(normalizeLocalPath(inputPath)) ||
+			timestamp <= 0 ||
+			remainingMs <= 0
+		) {
+			throw error;
 		}
-	} finally {
-		await localInput.cleanup();
+		return await generateThumbnailFrame(
+			inputPath,
+			opts,
+			0,
+			remainingMs,
+			abortSignal,
+			true,
+		);
 	}
 }
 
@@ -3239,7 +3222,7 @@ async function uploadWithRetry(
 			abortSignal?.throwIfAborted();
 			const uploadError = err instanceof Error ? err : new Error(String(err));
 
-			if (attempt === UPLOAD_MAX_RETRIES) {
+			if (err instanceof MediaAddressError || attempt === UPLOAD_MAX_RETRIES) {
 				throw uploadError;
 			}
 
@@ -3406,7 +3389,7 @@ async function uploadMultipartPart(
 			abortSignal?.throwIfAborted();
 			const uploadError = err instanceof Error ? err : new Error(String(err));
 
-			if (attempt === UPLOAD_MAX_RETRIES) {
+			if (err instanceof MediaAddressError || attempt === UPLOAD_MAX_RETRIES) {
 				throw uploadError;
 			}
 

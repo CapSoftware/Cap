@@ -138,7 +138,7 @@ function inProcess<Op extends ProbeWorkerOp>(
 		: stopped.signal;
 	const run =
 		op === "metadata"
-			? probeMedia(path, combined)
+			? probeMedia(path)
 			: op === "trackSpans"
 				? computeTrackSpans(path)
 				: measureFastestFrameRate(path, combined);

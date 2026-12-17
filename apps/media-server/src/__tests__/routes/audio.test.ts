@@ -10,39 +10,6 @@ const AUTH_HEADERS = {
 
 process.env.MEDIA_SERVER_WEBHOOK_SECRET = MEDIA_SERVER_SECRET;
 
-describe("audio staging failures", () => {
-	beforeEach(() => mock.restore());
-
-	test.each(["/audio/extract", "/audio/convert"])(
-		"returns URL_NOT_ALLOWED JSON before streaming from %s",
-		async (path) => {
-			const server = Bun.serve({
-				port: 0,
-				fetch() {
-					return Response.redirect("http://169.254.169.254/private", 307);
-				},
-			});
-			try {
-				const url = new URL("input.mp4", server.url).href;
-				const response = await app.fetch(
-					audioPostRequest(
-						path,
-						path === "/audio/extract"
-							? { videoUrl: url, stream: true }
-							: { audioUrl: url },
-					),
-				);
-				expect(response.status).toBe(400);
-				expect(await response.json()).toMatchObject({
-					code: "URL_NOT_ALLOWED",
-				});
-			} finally {
-				server.stop(true);
-			}
-		},
-	);
-});
-
 function audioPostRequest(path: string, body: unknown): Request {
 	return new Request(`http://localhost${path}`, {
 		method: "POST",

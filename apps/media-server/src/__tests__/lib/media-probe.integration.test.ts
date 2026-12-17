@@ -84,9 +84,11 @@ describe("mediaProbe integration tests", () => {
 			await expectRejected(probeVideo("file:///nonexistent/path/to/video.mp4"));
 		});
 
-		test("throws error for an unresolvable host", async () => {
+		test("throws error for invalid URL", async () => {
 			await expectRejected(
-				probeVideo("https://unresolvable.invalid/video.mp4"),
+				probeVideo(
+					"https://invalid-domain-that-does-not-exist.example/video.mp4",
+				),
 			);
 		});
 

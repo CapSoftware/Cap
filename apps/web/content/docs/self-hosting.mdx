@@ -145,7 +145,7 @@ The media server checks HTTP and HTTPS destinations before connecting. It connec
 
 If storage or cap-web runs on a private network, include both private hostnames in `MEDIA_SERVER_INTERNAL_MEDIA_HOSTS` on the media server. For example, use `minio,cap-web` for the bundled services. List hostnames without schemes or ports. The standalone self-hosting image defaults to `*`, which permits any private host. Reserved addresses, including link-local cloud metadata, remain blocked.
 
-HLS and DASH inputs must also match `MEDIA_SERVER_STREAMING_HOSTS` (default `loom.com`). The Loom importer uses its own source host list. The media server stages remote resources locally, with limits of 20,000 resources, 32 GiB per download group and 8 MiB per manifest. The job's transfer budget still applies.
+HLS and DASH inputs must also match `MEDIA_SERVER_STREAMING_HOSTS` (default `loom.com`); the Loom importer uses its own source host list. Manifest fetches are capped at 8 MiB per manifest and 256 playlists per HLS tree.
 
 ## Media Server Capacity
 

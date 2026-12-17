@@ -7,7 +7,6 @@ import {
 	updateJob,
 	type VideoMetadata,
 } from "../lib/job-manager";
-import { MediaDownloads } from "../lib/media-downloads";
 import { trustLocalPlaylist } from "../lib/media-input-policy";
 import {
 	abortStorageUploadTarget,
@@ -184,21 +183,6 @@ interface PreparedSource {
 	skippedSeconds: number;
 }
 
-class LoomManifestDownloads extends MediaDownloads {
-	constructor(
-		signal: AbortSignal,
-		private readonly allowedHosts: string[],
-	) {
-		super(signal, createAllowedFetch(allowedHosts));
-	}
-
-	// The prefetch pass applies Loom's missing-segment tolerance and byte budget.
-	override async download(url: string): Promise<string> {
-		this.countResource();
-		return assertAllowedSourceUrl(url, this.allowedHosts).toString();
-	}
-}
-
 async function prepareSource(
 	job: Job,
 	request: ImportRequest,
@@ -232,16 +216,12 @@ async function prepareSource(
 	await mkdir(segmentDir);
 	let master: string;
 	try {
-		master = await new LoomManifestDownloads(signal, settings.allowedHosts).run(
-			(downloads) =>
-				materializeStreamingInput(
-					request.videoUrl,
-					manifestDir,
-					downloads.signal,
-					settings.allowedHosts,
-					{ allowAudioOnly: true },
-					downloads,
-				),
+		master = await materializeStreamingInput(
+			request.videoUrl,
+			manifestDir,
+			signal,
+			settings.allowedHosts,
+			{ allowAudioOnly: true },
 		);
 	} catch (error) {
 		const rebuilt = isMissingHlsPlaylist(error)

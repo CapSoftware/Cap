@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "../../lib/media-common";
-import { MediaDownloads } from "../../lib/media-downloads";
 import { probeVideo } from "../../lib/media-probe";
 import {
 	buildStreamingDownloadFfmpegArgs,
@@ -359,7 +358,7 @@ describe("generateThumbnail integration tests", () => {
 		}
 	});
 
-	test("cancels an in-flight remote thumbnail download", async () => {
+	test("joins an in-flight thumbnail decoder when its worker is cancelled", async () => {
 		let ready: (() => void) | undefined;
 		const started = new Promise<void>((resolve) => {
 			ready = resolve;
@@ -389,8 +388,35 @@ describe("generateThumbnail integration tests", () => {
 		);
 		try {
 			await withTimeout(started, 5_000);
+			const commands =
+				process.platform === "linux"
+					? readdirSync("/proc")
+							.filter((entry) => /^\d+$/.test(entry))
+							.map((pid) => {
+								try {
+									return `${pid} ${readFileSync(`/proc/${pid}/cmdline`, "utf8")}`;
+								} catch (error) {
+									if (
+										error instanceof Error &&
+										"code" in error &&
+										(error.code === "ENOENT" || error.code === "ESRCH")
+									)
+										return "";
+									throw error;
+								}
+							})
+					: execFileSync("ps", ["-axo", "pid=,command="])
+							.toString()
+							.split("\n");
+			const pids = commands
+				.filter(
+					(command) => command.includes("ffmpeg") && command.includes(name),
+				)
+				.map((command) => Number.parseInt(command.trim(), 10));
+			expect(pids).toHaveLength(1);
 			controller.abort(reason);
 			expect(await withTimeout(outcome, 7_000)).toBe(reason);
+			for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
 		} finally {
 			controller.abort(reason);
 			await server.stop(true);
@@ -782,16 +808,11 @@ describe("processVideo integration tests", () => {
 		const originalFetch = globalThis.fetch;
 		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-"));
 
-		const requestedUrls: string[] = [];
-		globalThis.fetch = (async (input: RequestInfo | URL) => {
-			requestedUrls.push(
-				input instanceof Request ? input.url : input.toString(),
-			);
-			return new Response(
-				'<MPD><Period><AdaptationSet><Representation><Initialization sourceURL="init.mp4"/><SegmentURL media="escaped.mp4?part=1&amp;token=x"/></Representation></AdaptationSet></Period></MPD>',
+		globalThis.fetch = (async () =>
+			new Response(
+				'<MPD><Period><AdaptationSet><Representation><SegmentTemplate initialization="init.mp4" media="chunk-$Number$.m4s"/><Initialization sourceURL="escaped.mp4?part=1&amp;token=x"/></Representation></AdaptationSet></Period></MPD>',
 				{ status: 200, statusText: "OK" },
-			);
-		}) as unknown as typeof fetch;
+			)) as unknown as typeof fetch;
 
 		try {
 			const path = await materializeMpdManifest(
@@ -800,13 +821,13 @@ describe("processVideo integration tests", () => {
 			);
 			const content = readFileSync(path, "utf8");
 
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/init.mp4?Policy=a&Signature=b&Key-Pair-Id=c",
+			expect(content).toContain(
+				"init.mp4?Policy=a&amp;Signature=b&amp;Key-Pair-Id=c",
 			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/escaped.mp4?part=1&token=x",
+			expect(content).toContain(
+				"chunk-$Number$.m4s?Policy=a&amp;Signature=b&amp;Key-Pair-Id=c",
 			);
-			expect(content).not.toContain("https://cdn.example");
+			expect(content).toContain("escaped.mp4?part=1&amp;token=x");
 			expect(content).not.toContain("&amp;amp;");
 		} finally {
 			globalThis.fetch = originalFetch;
@@ -859,10 +880,21 @@ describe("processVideo integration tests", () => {
 			const videoPlaylist = readFileSync(videoPlaylistPath ?? "", "utf8");
 			const audioPlaylist = readFileSync(mediaMatch?.[1] ?? "", "utf8");
 
-			expect(videoPlaylist).not.toContain("https://cdn.example");
-			expect(audioPlaylist).not.toContain("https://cdn.example");
-			expect(videoPlaylist).toContain(".m4s");
-			expect(audioPlaylist).toContain(".m4s");
+			expect(videoPlaylist).toContain(
+				"https://cdn.example/video/video/init-v1.mp4?Policy=a&Signature=b",
+			);
+			expect(videoPlaylist).toContain(
+				"https://cdn.example/video/video/chunk-00003.m4s?Policy=a&Signature=b",
+			);
+			expect(videoPlaylist).toContain(
+				"https://cdn.example/video/video/chunk-00004.m4s?Policy=a&Signature=b",
+			);
+			expect(audioPlaylist).toContain(
+				"https://cdn.example/video/audio/chunk-0.m4s?Policy=a&Signature=b",
+			);
+			expect(audioPlaylist).toContain(
+				"https://cdn.example/video/audio/chunk-48000.m4s?Policy=a&Signature=b",
+			);
 		} finally {
 			globalThis.fetch = originalFetch;
 			rmSync(manifestDir, { recursive: true, force: true });
@@ -872,15 +904,10 @@ describe("processVideo integration tests", () => {
 	test("skips the zero-length closing entry Loom adds to DASH timelines", async () => {
 		const originalFetch = globalThis.fetch;
 		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-zero-"));
-		const requestedUrls: string[] = [];
 
-		globalThis.fetch = Object.assign(
-			async (input: RequestInfo | URL) => {
-				const url = input instanceof Request ? input.url : input.toString();
-				requestedUrls.push(url);
-				if (!new URL(url).pathname.endsWith(".mpd")) return new Response(url);
-				return new Response(
-					`<MPD mediaPresentationDuration="PT7.001S">
+		globalThis.fetch = (async () =>
+			new Response(
+				`<MPD mediaPresentationDuration="PT7.001S">
 					<Period id="0">
 						<AdaptationSet id="1" contentType="video">
 							<Representation id="1" bandwidth="500000" codecs="vp9" mimeType="video/webm" width="1280" height="720">
@@ -895,11 +922,8 @@ describe("processVideo integration tests", () => {
 						</AdaptationSet>
 					</Period>
 				</MPD>`,
-					{ status: 200, statusText: "OK" },
-				);
-			},
-			{ preconnect: originalFetch.preconnect },
-		);
+				{ status: 200, statusText: "OK" },
+			)) as unknown as typeof fetch;
 
 		try {
 			const masterPath = await materializeMpdAsHlsPlaylist(
@@ -916,32 +940,9 @@ describe("processVideo integration tests", () => {
 				"utf8",
 			);
 
-			const segmentPaths = videoPlaylist
-				.split("\n")
-				.filter((line) => line && !line.startsWith("#"));
-			expect(segmentPaths).toHaveLength(2);
-			expect(
-				segmentPaths.map((path) =>
-					readFileSync(join(manifestDir, path), "utf8"),
-				),
-			).toEqual([
-				"https://luna.example/id/x/resource/dash/loom-video-0.webm?Signature=s",
-				"https://luna.example/id/x/resource/dash/loom-video-1.webm?Signature=s",
-			]);
-			const initializationPath = videoPlaylist.match(
-				/#EXT-X-MAP:URI="([^"]+)"/,
-			)?.[1];
-			expect(initializationPath).toBeDefined();
-			expect(
-				readFileSync(join(manifestDir, initializationPath ?? ""), "utf8"),
-			).toBe(
-				"https://luna.example/id/x/resource/dash/loom-video-init.webm?Signature=s",
-			);
-			expect(requestedUrls).toHaveLength(4);
-			expect(
-				requestedUrls.some((url) => url.includes("loom-video-2.webm")),
-			).toBe(false);
-			expect(videoPlaylist).not.toContain("https:");
+			expect(videoPlaylist).toContain("loom-video-0.webm?Signature=s");
+			expect(videoPlaylist).toContain("loom-video-1.webm?Signature=s");
+			expect(videoPlaylist).not.toContain("loom-video-2.webm");
 			expect(videoPlaylist.match(/#EXTINF:/g)?.length).toBe(2);
 			expect(videoPlaylist).toContain("#EXTINF:3.539000,");
 			expect(videoPlaylist).toContain("#EXTINF:3.479000,");
@@ -954,17 +955,12 @@ describe("processVideo integration tests", () => {
 	test("falls back to generic DASH manifest materialization for unsupported MPD shapes", async () => {
 		const originalFetch = globalThis.fetch;
 		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-fallback-"));
-		const requestedUrls: string[] = [];
+		let requests = 0;
 
-		globalThis.fetch = (async (input: RequestInfo | URL) => {
-			const url = input instanceof Request ? input.url : input.toString();
-			requestedUrls.push(url);
-			if (new URL(url).pathname.endsWith("/")) {
-				return new Response("Missing directory", { status: 404 });
-			}
-			if (url.includes("manifest.mpd")) {
-				return new Response(
-					`<MPD>
+		globalThis.fetch = (async () => {
+			requests++;
+			return new Response(
+				`<MPD>
 						<Period>
 							<AdaptationSet mimeType="video/mp4">
 								<Representation id="v1" bandwidth="800000">
@@ -977,10 +973,8 @@ describe("processVideo integration tests", () => {
 							</AdaptationSet>
 						</Period>
 					</MPD>`,
-					{ status: 200, statusText: "OK" },
-				);
-			}
-			return new Response("segment", { status: 200, statusText: "OK" });
+				{ status: 200, statusText: "OK" },
+			);
 		}) as unknown as typeof fetch;
 
 		try {
@@ -991,161 +985,13 @@ describe("processVideo integration tests", () => {
 			const content = readFileSync(path, "utf8");
 
 			expect(path.endsWith(".mpd")).toBe(true);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/media/init.mp4?Policy=a&Signature=b",
+			expect(requests).toBe(2);
+			expect(content).toContain(
+				"https://cdn.example/video/media/?Policy=a&amp;Signature=b",
 			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/media/seg-1.m4s?Policy=a&Signature=b",
-			);
-			expect(
-				requestedUrls.some((url) => new URL(url).pathname.endsWith("/")),
-			).toBe(false);
-			expect(content).not.toContain("https://cdn.example");
-			expect(content).not.toContain("<BaseURL>");
+			expect(content).toContain("seg-1.m4s?Policy=a&amp;Signature=b");
 		} finally {
 			globalThis.fetch = originalFetch;
-			rmSync(manifestDir, { recursive: true, force: true });
-		}
-	});
-
-	test("ignores MPD Location and resolves sibling BaseURLs against their parent", async () => {
-		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-alternatives-"));
-		const requestedUrls: string[] = [];
-
-		const server = Bun.serve({
-			port: 0,
-			fetch(request) {
-				const url = request.url;
-				requestedUrls.push(url);
-				if (url.includes("manifest.mpd")) {
-					return new Response(
-						`<MPD>
-						<Location>https://cdn.example/elsewhere/live/updated.mpd</Location>
-						<Period>
-							<AdaptationSet mimeType="video/mp4">
-								<Representation id="v1" bandwidth="800000">
-									<BaseURL>primary/video.mp4</BaseURL>
-									<BaseURL>backup/video.mp4</BaseURL>
-									<SegmentBase indexRange="0-100"/>
-								</Representation>
-							</AdaptationSet>
-						</Period>
-					</MPD>`,
-						{ status: 200, statusText: "OK" },
-					);
-				}
-				return new Response("segment", { status: 200, statusText: "OK" });
-			},
-		});
-
-		try {
-			const path = await materializeStreamingInput(
-				`${server.url.origin}/video/manifest.mpd?Policy=a&Signature=b`,
-				manifestDir,
-			);
-			const content = readFileSync(path, "utf8");
-
-			expect(requestedUrls).toContain(
-				`${server.url.origin}/video/primary/video.mp4?Policy=a&Signature=b`,
-			);
-			expect(requestedUrls).toContain(
-				`${server.url.origin}/video/backup/video.mp4?Policy=a&Signature=b`,
-			);
-			expect(requestedUrls.some((url) => url.includes("primary/backup"))).toBe(
-				false,
-			);
-			expect(requestedUrls.some((url) => url.includes("elsewhere"))).toBe(
-				false,
-			);
-			expect(content).not.toContain("<Location>");
-			expect(content).not.toContain(server.url.origin);
-			expect(content.match(/<BaseURL>/g)?.length).toBe(2);
-		} finally {
-			server.stop(true);
-			rmSync(manifestDir, { recursive: true, force: true });
-		}
-	});
-
-	test("resolves DASH segments against the parent when MPD Location is in another directory", async () => {
-		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-location-"));
-		const requestedUrls: string[] = [];
-
-		const server = Bun.serve({
-			port: 0,
-			fetch(request) {
-				const url = request.url;
-				requestedUrls.push(url);
-				if (url.includes("manifest.mpd")) {
-					return new Response(
-						`<MPD>
-						<Location>../other/updated.mpd</Location>
-						<Period>
-							<AdaptationSet mimeType="video/mp4">
-								<Representation id="v1" bandwidth="800000">
-									<SegmentList>
-										<Initialization sourceURL="init.mp4"/>
-										<SegmentURL media="seg-1.m4s"/>
-									</SegmentList>
-								</Representation>
-							</AdaptationSet>
-						</Period>
-					</MPD>`,
-						{ status: 200, statusText: "OK" },
-					);
-				}
-				return new Response("segment", { status: 200, statusText: "OK" });
-			},
-		});
-
-		try {
-			await materializeStreamingInput(
-				`${server.url.origin}/video/manifest.mpd`,
-				manifestDir,
-			);
-
-			expect(requestedUrls).toContain(`${server.url.origin}/video/init.mp4`);
-			expect(requestedUrls).toContain(`${server.url.origin}/video/seg-1.m4s`);
-			expect(requestedUrls.some((url) => url.includes("/other/"))).toBe(false);
-		} finally {
-			server.stop(true);
-			rmSync(manifestDir, { recursive: true, force: true });
-		}
-	});
-
-	test("drops a missing alternative BaseURL instead of failing", async () => {
-		const manifestDir = mkdtempSync(join(tmpdir(), "cap-mpd-alt-missing-"));
-
-		const server = Bun.serve({
-			port: 0,
-			fetch(request) {
-				const url = request.url;
-				if (url.includes("manifest.mpd")) {
-					return new Response(
-						`<MPD><Period><AdaptationSet mimeType="video/mp4"><Representation id="v1" bandwidth="800000"><BaseURL>primary/video.mp4</BaseURL><BaseURL>backup/video.mp4</BaseURL><SegmentBase indexRange="0-100"/></Representation></AdaptationSet></Period></MPD>`,
-						{ status: 200, statusText: "OK" },
-					);
-				}
-				if (url.includes("backup/")) {
-					return new Response("missing", {
-						status: 404,
-						statusText: "Not Found",
-					});
-				}
-				return new Response("segment", { status: 200, statusText: "OK" });
-			},
-		});
-
-		try {
-			const path = await materializeStreamingInput(
-				`${server.url.origin}/video/manifest.mpd`,
-				manifestDir,
-			);
-			const content = readFileSync(path, "utf8");
-
-			expect(content.match(/<BaseURL>/g)?.length).toBe(1);
-			expect(content).not.toContain(server.url.origin);
-		} finally {
-			server.stop(true);
 			rmSync(manifestDir, { recursive: true, force: true });
 		}
 	});
@@ -1245,7 +1091,10 @@ describe("processVideo integration tests", () => {
 				);
 			}
 
-			return new Response("segment", { status: 200, statusText: "OK" });
+			return new Response("not found", {
+				status: 404,
+				statusText: "Not Found",
+			});
 		}) as unknown as typeof fetch;
 
 		try {
@@ -1261,24 +1110,21 @@ describe("processVideo integration tests", () => {
 			expect(requestedUrls).toContain(
 				"https://cdn.example/video/variant.m3u8?Policy=a&Signature=b",
 			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/init.mp4?Policy=a&Signature=b",
-			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/key.bin?Policy=a&Signature=b",
-			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/segment-1.ts?Policy=a&Signature=b",
-			);
-			expect(requestedUrls).toContain(
-				"https://cdn.example/video/segment-2.ts?Policy=a&Signature=b",
-			);
 			expect(variantPath).toBeTruthy();
 
 			const variant = readFileSync(variantPath ?? "", "utf8");
-			expect(variant).not.toContain("https://cdn.example");
-			expect(variant).toContain(".ts");
-			expect(variant).toContain(".bin");
+			expect(variant).toContain(
+				'URI="https://cdn.example/video/init.mp4?Policy=a&Signature=b"',
+			);
+			expect(variant).toContain(
+				'URI="https://cdn.example/video/key.bin?Policy=a&Signature=b"',
+			);
+			expect(variant).toContain(
+				"https://cdn.example/video/segment-1.ts?Policy=a&Signature=b",
+			);
+			expect(variant).toContain(
+				"https://cdn.example/video/segment-2.ts?Policy=a&Signature=b",
+			);
 		} finally {
 			globalThis.fetch = originalFetch;
 			rmSync(manifestDir, { recursive: true, force: true });
@@ -1896,35 +1742,19 @@ describe("ffmpeg-backed media utilities integration tests", () => {
 });
 
 describe("DASH segment expansion", () => {
-	class ManifestDownloads extends MediaDownloads {
-		override readonly maxResources = 200_001;
-
-		override async download(url: string): Promise<string> {
-			this.countResource();
-			return url;
-		}
-	}
-
 	async function withManifest<T>(
 		manifest: string,
-		run: (dir: string, downloads: MediaDownloads) => Promise<T>,
+		run: (dir: string) => Promise<T>,
 	): Promise<T> {
 		const originalFetch = globalThis.fetch;
 		const dir = mkdtempSync(join(tmpdir(), "cap-mpd-segments-"));
-		globalThis.fetch = (async (input: RequestInfo | URL) =>
-			new Response(
-				new URL(String(input)).pathname.endsWith(".mpd")
-					? manifest
-					: String(input),
-				{
-					status: 200,
-					statusText: "OK",
-				},
-			)) as unknown as typeof fetch;
+		globalThis.fetch = (async () =>
+			new Response(manifest, {
+				status: 200,
+				statusText: "OK",
+			})) as unknown as typeof fetch;
 		try {
-			return await new ManifestDownloads().run((downloads) =>
-				run(dir, downloads),
-			);
+			return await run(dir);
 		} finally {
 			globalThis.fetch = originalFetch;
 			rmSync(dir, { recursive: true, force: true });
@@ -1932,9 +1762,9 @@ describe("DASH segment expansion", () => {
 	}
 
 	async function materializeNormalized(url: string, manifest: string) {
-		return withManifest(manifest, async (dir, downloads) => {
+		return withManifest(manifest, async (dir) => {
 			let master = readFileSync(
-				await materializeMpdAsHlsPlaylist(url, dir, undefined, {}, downloads),
+				await materializeMpdAsHlsPlaylist(url, dir),
 				"utf8",
 			);
 			const paths = [...master.matchAll(/(\/[^\s"]+\.m3u8)/g)].map(
@@ -2127,32 +1957,28 @@ describe("DASH segment expansion", () => {
 		}
 	});
 
-	test("rejects oversized templates when the generic DASH path cannot localize them", async () => {
-		await withManifest(longTemplate(300_000), async (dir, downloads) => {
+	test("falls back to the generic DASH path when segments exceed the limit", async () => {
+		await withManifest(longTemplate(300_000), async (dir) => {
 			await expect(
 				materializeMpdAsHlsPlaylist(
 					"https://cdn.example/long/manifest.mpd",
 					dir,
-					undefined,
-					{},
-					downloads,
 				),
 			).rejects.toThrow(/^DASH /);
-			await expect(
-				materializeStreamingInput("https://cdn.example/long/manifest.mpd", dir),
-			).rejects.toThrow("DASH template URL cannot be fetched locally");
+			const path = await materializeStreamingInput(
+				"https://cdn.example/long/manifest.mpd",
+				dir,
+			);
+			expect(path.endsWith(".mpd")).toBe(true);
 		});
 	});
 
 	test("counts segments across every representation against the limit", async () => {
-		await withManifest(longTemplate(80_000, 3), async (dir, downloads) => {
+		await withManifest(longTemplate(80_000, 3), async (dir) => {
 			await expect(
 				materializeMpdAsHlsPlaylist(
 					"https://cdn.example/long/manifest.mpd",
 					dir,
-					undefined,
-					{},
-					downloads,
 				),
 			).rejects.toThrow(/^DASH /);
 		});
@@ -2162,22 +1988,18 @@ describe("DASH segment expansion", () => {
 		const startedAt = performance.now();
 		await withManifest(
 			'<MPD mediaPresentationDuration="PT24H"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1000000"><SegmentTemplate media="seg-$Number$.m4s" initialization="init.mp4" duration="1" timescale="1000"/></Representation></AdaptationSet></Period></MPD>',
-			async (dir, downloads) => {
+			async (dir) => {
 				await expect(
 					materializeMpdAsHlsPlaylist(
 						"https://cdn.example/day/manifest.mpd",
 						dir,
-						undefined,
-						{},
-						downloads,
 					),
 				).rejects.toThrow(/^DASH /);
-				await expect(
-					materializeStreamingInput(
-						"https://cdn.example/day/manifest.mpd",
-						dir,
-					),
-				).rejects.toThrow("DASH template URL cannot be fetched locally");
+				const path = await materializeStreamingInput(
+					"https://cdn.example/day/manifest.mpd",
+					dir,
+				);
+				expect(path.endsWith(".mpd")).toBe(true);
 			},
 		);
 		expect(performance.now() - startedAt).toBeLessThan(5_000);
@@ -2193,9 +2015,8 @@ describe("DASH segment expansion", () => {
 				await expect(materializeMpdAsHlsPlaylist(url, dir)).rejects.toThrow(
 					"DASH manifest did not contain a supported video track",
 				);
-				await expect(materializeStreamingInput(url, dir)).rejects.toThrow(
-					"DASH template URL cannot be fetched locally",
-				);
+				const path = await materializeStreamingInput(url, dir);
+				expect(path.endsWith(".mpd")).toBe(true);
 			});
 		});
 
@@ -2218,18 +2039,11 @@ describe("DASH segment expansion", () => {
 					master.trim().split("\n").at(-1) ?? "",
 					"utf8",
 				);
-				expect(playlist).not.toContain("https://");
-				const initName = playlist.match(/#EXT-X-MAP:URI="([^"]+)"/)?.[1];
-				expect(initName).toBeTruthy();
-				expect(readFileSync(join(dir, initName ?? ""), "utf8")).toBe(
-					"https://cdn.example/audio/a-init.webm?Policy=p",
+				expect(playlist).toContain(
+					'#EXT-X-MAP:URI="https://cdn.example/audio/a-init.webm?Policy=p"',
 				);
 				expect(playlist).toContain("#EXTINF:4.020000,");
-				const segments = playlist
-					.split("\n")
-					.filter((line) => line && !line.startsWith("#"));
-				expect(segments).toHaveLength(2);
-				expect(readFileSync(join(dir, segments[1] ?? ""), "utf8")).toBe(
+				expect(playlist).toContain(
 					"https://cdn.example/audio/a-1.webm?Policy=p",
 				);
 			});
@@ -2270,22 +2084,18 @@ describe("DASH segment expansion", () => {
 			const startedAt = performance.now();
 			await withManifest(
 				`<MPD mediaPresentationDuration="${duration}"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1000000"><SegmentTemplate media="seg-$Time$.m4s" initialization="init.mp4" timescale="1000"><SegmentTimeline>${timeline}</SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>`,
-				async (dir, downloads) => {
+				async (dir) => {
 					await expect(
 						materializeMpdAsHlsPlaylist(
 							"https://cdn.example/r/manifest.mpd",
 							dir,
-							undefined,
-							{},
-							downloads,
 						),
 					).rejects.toThrow(/^DASH /);
-					await expect(
-						materializeStreamingInput(
-							"https://cdn.example/r/manifest.mpd",
-							dir,
-						),
-					).rejects.toThrow("DASH template URL cannot be fetched locally");
+					const path = await materializeStreamingInput(
+						"https://cdn.example/r/manifest.mpd",
+						dir,
+					);
+					expect(path.endsWith(".mpd")).toBe(true);
 				},
 			);
 			expect(performance.now() - startedAt).toBeLessThan(5_000);

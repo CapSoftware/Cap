@@ -132,16 +132,11 @@ function asUnreadable(
 
 // The first bytes of a remote input, an empty array for an empty file, or
 // null when it cannot be fetched.
-async function readHttpHead(
-	path: string,
-	abortSignal?: AbortSignal,
-): Promise<Uint8Array | null> {
+async function readHttpHead(path: string): Promise<Uint8Array | null> {
 	try {
 		const response = await createGuardedMediaFetch(path)(path, {
 			headers: { Range: `bytes=0-${SNIFF_BYTES - 1}` },
-			signal: abortSignal
-				? AbortSignal.any([abortSignal, AbortSignal.timeout(10_000)])
-				: AbortSignal.timeout(10_000),
+			signal: AbortSignal.timeout(10_000),
 		});
 		if (response.status === 416) {
 			await response.body?.cancel();
@@ -218,14 +213,10 @@ export function playlistReferences(playlist: string): string[] {
 export async function assertRemotePlaylistStaysOnHost(
 	rootUrl: string,
 	timeoutMs = PLAYLIST_WALK_TIMEOUT_MS,
-	abortSignal?: AbortSignal,
 ): Promise<void> {
 	// One budget for the whole walk, shorter than the probe's own timeout, so
 	// no request from it is still running once the probe has given up.
-	const timeout = AbortSignal.timeout(timeoutMs);
-	const signal = abortSignal
-		? AbortSignal.any([abortSignal, timeout])
-		: timeout;
+	const signal = AbortSignal.timeout(timeoutMs);
 	const root = new URL(rootUrl);
 	const fetchPlaylist = createGuardedMediaFetch(rootUrl);
 	const queue = [rootUrl];
@@ -282,12 +273,9 @@ export interface ProbedMedia {
 	mayTrim: boolean;
 }
 
-export async function probeMedia(
-	path: string,
-	abortSignal?: AbortSignal,
-): Promise<ProbedMedia> {
+export async function probeMedia(path: string): Promise<ProbedMedia> {
 	if (isHttpUrl(path)) {
-		const head = await readHttpHead(path, abortSignal);
+		const head = await readHttpHead(path);
 		if (!head) throw new MediaInputNotAccessibleError();
 		if (head.length === 0) {
 			throw new UnreadableMediaInputError("Media input is empty");
@@ -299,12 +287,7 @@ export async function probeMedia(
 				"the file is a playlist or resource list, not a media file",
 			);
 		}
-		if (isHlsPath(path))
-			await assertRemotePlaylistStaysOnHost(
-				path,
-				PLAYLIST_WALK_TIMEOUT_MS,
-				abortSignal,
-			);
+		if (isHlsPath(path)) await assertRemotePlaylistStaysOnHost(path);
 	}
 
 	const input = createMediaInput(path);

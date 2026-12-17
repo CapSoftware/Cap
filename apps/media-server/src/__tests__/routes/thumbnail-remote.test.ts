@@ -132,12 +132,11 @@ describe("POST /video/thumbnail with a remote video", () => {
 		expect((await response.json()).code).toBe("UNREADABLE_INPUT");
 	}, 30_000);
 
-	test("answers 400 for an address the server may not fetch", async () => {
+	test("answers 422 for an address the server may not fetch", async () => {
 		process.env.MEDIA_SERVER_INTERNAL_MEDIA_HOSTS = "";
-
 		const response = await app.fetch(thumbnailRequest(`${origin}/video.mp4`));
-		expect(response.status).toBe(400);
-		expect((await response.json()).code).toBe("URL_NOT_ALLOWED");
+		expect(response.status).toBe(422);
+		expect((await response.json()).code).toBe("input-policy-violation");
 	}, 30_000);
 
 	test("a size request that fails is not taken for an unreadable file", async () => {

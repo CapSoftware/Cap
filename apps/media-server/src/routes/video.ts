@@ -74,7 +74,6 @@ import {
 	probeVideo,
 	probeVideoFile,
 } from "../lib/media-probe";
-import { blockedUrlPayload } from "../lib/media-request-urls";
 import {
 	fetchMedia,
 	MediaTransferBudgetError,
@@ -630,9 +629,6 @@ video.post("/probe", async (c) => {
 
 		console.error("[video/probe] Error:", err);
 
-		const blocked = blockedUrlPayload(err);
-		if (blocked) return c.json(blocked, 400);
-
 		if (isBusyError(err)) {
 			return c.json(
 				{
@@ -749,9 +745,6 @@ video.post("/thumbnail", async (c) => {
 		}
 
 		console.error("[video/thumbnail] Error:", err);
-
-		const blocked = blockedUrlPayload(err);
-		if (blocked) return c.json(blocked, 400);
 
 		if (isBusyError(err)) {
 			return c.json(
@@ -896,9 +889,6 @@ video.post("/convert", async (c) => {
 			...getVideoCapacitySnapshot(),
 		});
 		console.error("[video/convert] Error:", err);
-
-		const blocked = blockedUrlPayload(err);
-		if (blocked) return c.json(blocked, 400);
 
 		if (isBusyError(err)) {
 			c.header("Retry-After", VIDEO_BUSY_RETRY_AFTER_SECONDS.toString());
