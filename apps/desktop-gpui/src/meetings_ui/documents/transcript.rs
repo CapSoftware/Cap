@@ -1411,11 +1411,18 @@ impl TranscriptView {
                 .flex_col()
                 .gap(px(6.))
                 .child(caption(tr::documents::transcript::same_as()))
-                .child(div().flex().flex_wrap().gap(px(6.)).children(
-                    others.into_iter().enumerate().map(|(i, name)| {
-                        chip(("speaker-merge", i), name.clone()).on_click(pick(name, true, cx))
-                    }),
-                ))
+                .child(
+                    div()
+                        .id("speaker-merge-list")
+                        .max_h(px(84.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(others.into_iter().enumerate().map(|(i, name)| {
+                            chip(("speaker-merge", i), name.clone()).on_click(pick(name, true, cx))
+                        })),
+                )
         });
         let check = div()
             .id("speaker-line-only")
@@ -2001,8 +2008,9 @@ impl TranscriptView {
     }
 
     /// "Same person as": every line of the speaker being renamed becomes the
-    /// picked speaker's. While the meeting's voices can still change, the
-    /// name is given instead, so lines still to come read as them too.
+    /// picked speaker's. While the meeting's voices can still change, or the
+    /// picked speaker is known only by the other track, the name is given
+    /// instead, so lines still to come read as them too.
     fn merge_into(&mut self, name: String, cx: &mut Context<Self>) {
         let (Some(doc), Some(meetings)) = (self.doc_id.clone(), Meetings::try_global(cx)) else {
             return;
@@ -2011,6 +2019,7 @@ impl TranscriptView {
             return;
         };
         let mut ids: Vec<String> = Vec::new();
+        let mut sources: Vec<Source> = Vec::new();
         let mut into: Option<MergeTarget> = None;
         for row in self.rows.iter() {
             let TRow::Turn(turn) = row else {
@@ -2021,6 +2030,7 @@ impl TranscriptView {
             }
             if turn.label == from.label {
                 ids.extend(turn.ids.iter().cloned());
+                sources.push(turn.source);
             } else if into.is_none() && turn.label == name {
                 into = Some(MergeTarget {
                     source: turn.source,
@@ -2031,14 +2041,21 @@ impl TranscriptView {
             }
         }
         let into = match into {
-            Some(into) if !self.live && !meetings.read(cx).voices_settling(&doc) => into,
+            Some(into)
+                if !self.live
+                    && !meetings.read(cx).voices_settling(&doc)
+                    && sources.iter().all(|source| into.joins(*source)) =>
+            {
+                into
+            }
             _ => {
                 self.finish_rename(Some(name), cx);
                 return;
             }
         };
         self.renaming = None;
-        let undo = meetings.update(cx, |m, cx| m.merge_lines(&doc, &ids, &into, cx));
+        let speaker = rename_target(&from);
+        let undo = meetings.update(cx, |m, cx| m.merge_lines(&doc, &speaker, &ids, &into, cx));
         if let Some(undo) = undo {
             let action: super::window::ToastAction = Rc::new(move |_, cx| {
                 let undo = undo.clone();

@@ -457,27 +457,30 @@ pub struct MergeTarget {
     pub source: Source,
     pub speaker: Option<String>,
     pub speaker_id: Option<u32>,
-    /// The speaker's label, for a line from the other track: a track has no
-    /// id to share, so that line carries the name instead.
+    /// The speaker's label, given to the voice a merge leaves behind.
     pub label: String,
 }
 
-/// What undoes a merge: the lines as they were, and the choices on voices
-/// it made.
+/// What undoes a merge: the lines as they were, the choices on voices it
+/// made, and the summary's rename.
 #[derive(Clone, Debug)]
 pub struct MergeUndo {
     lines: Vec<LogLine>,
     choices: Vec<ChoiceUndo>,
+    renamed: Option<(String, String)>,
 }
 
 impl MergeTarget {
+    /// Whether a line from `source` can become this speaker's: a speaker
+    /// known only by its track cannot take lines from the other track.
+    pub fn joins(&self, source: Source) -> bool {
+        self.speaker.is_some() || self.speaker_id.is_some() || source == self.source
+    }
+
     pub(crate) fn take(&self, utterance: &Utterance) -> Utterance {
         let mut moved = utterance.clone();
         moved.speaker = self.speaker.clone();
         moved.speaker_id = self.speaker_id;
-        if moved.speaker.is_none() && moved.speaker_id.is_none() && moved.source != self.source {
-            moved.speaker = Some(self.label.clone());
-        }
         moved
     }
 
@@ -6132,10 +6135,15 @@ impl Meetings {
     pub fn merge_lines(
         &mut self,
         doc_id: &str,
+        from: &SpeakerRef,
         ids: &[String],
         into: &MergeTarget,
         cx: &mut Context<Self>,
     ) -> Option<MergeUndo> {
+        let renamed = self
+            .speaker_label(doc_id, from)
+            .zip(self.speaker_label(doc_id, &into.speaker_ref()))
+            .filter(|(from, to)| !from.is_empty() && from != to);
         let (before, moved, keep_out, into_out) = {
             let transcript = self.transcript(doc_id)?;
             let into_out =
@@ -6146,7 +6154,7 @@ impl Meetings {
             let (before, moved): (Vec<Utterance>, Vec<Utterance>) = ids
                 .iter()
                 .filter_map(|id| transcript.get(id))
-                .filter(|u| u.is_final)
+                .filter(|u| u.is_final && into.joins(u.source))
                 .map(|u| (u.clone(), into.take(u)))
                 .filter(|(was, now)| was != now)
                 .unzip();
@@ -6188,12 +6196,20 @@ impl Meetings {
             choices.extend(self.leave_out_speaker(doc_id, who, true, cx));
         }
         self.notes_follow_left_out(doc_id, cx);
+        if let Some((from, to)) = renamed.clone() {
+            cx.emit(MeetingEvent::SpeakerRenamed {
+                doc_id: doc_id.to_string(),
+                from,
+                to,
+            });
+        }
         Some(MergeUndo {
             lines: before
                 .into_iter()
                 .map(|utterance| LogLine::Upsert { utterance })
                 .collect(),
             choices,
+            renamed,
         })
     }
 
@@ -6206,6 +6222,13 @@ impl Meetings {
             self.undo_speaker_choice(doc_id, choice, cx);
         }
         self.notes_follow_left_out(doc_id, cx);
+        if let Some((from, to)) = undo.renamed {
+            cx.emit(MeetingEvent::SpeakerRenamed {
+                doc_id: doc_id.to_string(),
+                from: to,
+                to: from,
+            });
+        }
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
