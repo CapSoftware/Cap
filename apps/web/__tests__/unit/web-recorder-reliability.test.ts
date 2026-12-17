@@ -1079,7 +1079,7 @@ describe("web recording upload recovery", () => {
 		expect(prompts).toEqual([false]);
 	});
 
-	it("keeps the dashboard open when the free plan limit stops the recording", async () => {
+	it("keeps the dashboard open when the free plan limit stops the recording, then goes to the next take's page", async () => {
 		isProUser = false;
 		await rerender();
 		await start();
@@ -1089,5 +1089,17 @@ describe("web recording upload recovery", () => {
 		expect(mocks.open).toHaveBeenCalledWith("https://cap.so/s/video");
 		expect(mocks.navigate).not.toHaveBeenCalled();
 		expect(mocks.refresh).toHaveBeenCalled();
+
+		mocks.open.mockClear();
+		mocks.acquire.mockResolvedValue(new Stream([new Track()]));
+		mocks.spoolCreate.mockResolvedValue(makeSpool());
+		await act(async () => recorder.startRecording());
+		expect(recorder.phase).toBe("recording");
+		expect(recorder.stoppedAtFreeLimit).toBe(false);
+		await act(async () => recorder.stopRecording());
+		expect(recorder.phase).toBe("completed");
+		expect(mocks.navigate).toHaveBeenCalledOnce();
+		expect(mocks.navigate).toHaveBeenCalledWith("https://cap.so/s/video");
+		expect(mocks.open).not.toHaveBeenCalled();
 	});
 });
