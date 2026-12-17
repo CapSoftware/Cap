@@ -732,8 +732,7 @@ fn supervise(
                 lost.push((link.id, "frozen".into()));
             }
         }
-        lost.sort();
-        lost.dedup_by_key(|(id, _)| *id);
+        first_cause_per_helper(&mut lost);
         let lost_ids: Vec<usize> = lost.iter().map(|(id, _)| *id).collect();
         for (id, cause) in lost {
             let Some(link) = links.iter().find(|l| l.id == id) else {
@@ -874,6 +873,14 @@ fn supervise(
 }
 
 /// Waits for a killed helper and its threads, so none is left a zombie.
+/// One loss per helper, with the first cause recorded for it. Messages are
+/// read before the polled checks, so a helper that reports a failure and then
+/// exits is handled as the failure, with its backoff and retry rules.
+fn first_cause_per_helper(lost: &mut Vec<(usize, String)>) {
+    lost.sort_by_key(|(id, _)| *id);
+    lost.dedup_by_key(|(id, _)| *id);
+}
+
 fn reap(link: &Link) {
     link.process.wait();
     for thread in link
@@ -905,4 +912,29 @@ fn link_reaped(link: &Link) -> bool {
         }
     }
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_loss_keeps_the_first_cause() {
+        let mut lost = vec![
+            (2, "failed: stream: interrupted".to_string()),
+            (1, "failed: stream: interrupted".to_string()),
+            (2, "exited".to_string()),
+            (1, "exited".to_string()),
+            (3, "exited".to_string()),
+        ];
+        first_cause_per_helper(&mut lost);
+        assert_eq!(
+            lost,
+            vec![
+                (1, "failed: stream: interrupted".to_string()),
+                (2, "failed: stream: interrupted".to_string()),
+                (3, "exited".to_string()),
+            ]
+        );
+    }
 }
