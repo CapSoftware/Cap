@@ -128,6 +128,10 @@ impl AudioSegmentTrack {
         &self.data
     }
 
+    pub fn is_microphone(&self) -> bool {
+        self.is_microphone
+    }
+
     pub fn gain(&self, config: &AudioConfiguration) -> f32 {
         (self.get_gain)(config)
     }

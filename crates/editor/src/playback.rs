@@ -26,7 +26,7 @@ use crate::{
     audio_output::{AudioOutput, PlaySpec},
     editor,
     editor_instance::{CursorTimelineMemo, SegmentMedia, cursor_timeline_settings},
-    segments::get_audio_segments,
+    segments::{get_audio_segments_for_project, recording_track_ranges},
     telemetry::{
         PlaybackFrameSource, PlaybackSkipReason, PlaybackTelemetry, PlaybackTelemetryEvent,
     },
@@ -48,6 +48,17 @@ const INITIAL_PARALLEL_DECODE_TASKS: usize = 4;
 const FRAME_CACHE_SIZE: usize = 4;
 const MAX_FRAME_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const RAMP_UP_FRAME_COUNT: u32 = 15;
+
+fn recording_audio_ranges(
+    project: &ProjectConfiguration,
+    segments: &[SegmentMedia],
+) -> Vec<crate::segments::RecordingAudioRanges> {
+    let repairs = segments
+        .iter()
+        .map(|segment| segment.audio_timing_repair)
+        .collect::<Vec<_>>();
+    recording_track_ranges(project, &repairs)
+}
 
 fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfiguration) -> bool {
     let settings = |project: &ProjectConfiguration, segment: &cap_project::TimelineSegment| {
@@ -1234,16 +1245,15 @@ impl Playback {
             }
         });
 
-        // Resolve the background audio decodes before entering the sync
-        // playback thread. This only waits when playback starts before the
-        // decode kicked off at editor open has finished.
-        diagnostic.stage("waiting_for_audio_decode");
+        diagnostic.stage("decoding_audio_ranges");
         let audio_wait_start = Instant::now();
-        let audio_segments = if audio_enabled {
-            get_audio_segments(&self.segment_medias).await
+        let audio_project = self.project.borrow().clone();
+        let mut audio_segments = if audio_enabled {
+            get_audio_segments_for_project(&self.segment_medias, &audio_project, None).await
         } else {
             Vec::new()
         };
+        let mut audio_ranges = recording_audio_ranges(&audio_project, &self.segment_medias);
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
@@ -1791,6 +1801,15 @@ impl Playback {
                     preparing_owns_clock.store(false, Ordering::Release);
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
+                    let required_ranges = recording_audio_ranges(&project, &self.segment_medias);
+                    if required_ranges != audio_ranges {
+                        audio_segments = runtime.block_on(get_audio_segments_for_project(
+                            &self.segment_medias,
+                            &project,
+                            Some(&audio_segments),
+                        ));
+                        audio_ranges = required_ranges;
+                    }
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
@@ -1890,6 +1909,8 @@ impl Playback {
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
                     let audio_changed = built_audio.changed_by(&next_project);
+                    let required_ranges =
+                        recording_audio_ranges(&next_project, &self.segment_medias);
                     if refresh_music
                         && crate::music_track_ranges(&cached_project)
                             != crate::music_track_ranges(&next_project)
@@ -1908,6 +1929,14 @@ impl Playback {
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
                     if audio_enabled && adopted.is_none() && audio_changed {
+                        if required_ranges != audio_ranges {
+                            audio_segments = runtime.block_on(get_audio_segments_for_project(
+                                &self.segment_medias,
+                                &cached_project,
+                                Some(&audio_segments),
+                            ));
+                            audio_ranges = required_ranges;
+                        }
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {
