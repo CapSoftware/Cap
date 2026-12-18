@@ -16,7 +16,10 @@ export type ProvenEmailSignIn = {
 function verifiedClaimEmail(profile: unknown) {
 	if (!profile || typeof profile !== "object") return null;
 	const claims = profile as { email?: unknown; email_verified?: unknown };
-	if (claims.email_verified !== true || typeof claims.email !== "string")
+	if (
+		(claims.email_verified !== true && claims.email_verified !== "true") ||
+		typeof claims.email !== "string"
+	)
 		return null;
 	return claims.email;
 }

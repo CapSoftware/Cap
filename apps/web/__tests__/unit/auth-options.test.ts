@@ -330,7 +330,6 @@ describe("authOptions", () => {
 				account,
 				profile: { email: PROFILE.email, email_verified },
 			});
-		// String form from claims mapping is honoured without the opt-in.
 		await expect(attempt("true")).resolves.toBe(true);
 		await expect(attempt("false")).resolves.toBe(
 			"/login?error=OidcEmailUnverified",
@@ -338,8 +337,6 @@ describe("authOptions", () => {
 		await expect(attempt(undefined)).resolves.toBe(
 			"/login?error=OidcEmailUnverified",
 		);
-		// With the opt-in (e.g. Entra ID, which omits the claim), a missing
-		// claim passes but an explicit false still rejects.
 		env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = true;
 		await expect(attempt(undefined)).resolves.toBe(true);
 		await expect(attempt(false)).resolves.toBe(
@@ -348,6 +345,11 @@ describe("authOptions", () => {
 		await expect(attempt("false")).resolves.toBe(
 			"/login?error=OidcEmailUnverified",
 		);
+		for (const malformed of ["FALSE", "0", 0, null, "unknown"]) {
+			await expect(attempt(malformed)).resolves.toBe(
+				"/login?error=OidcEmailUnverified",
+			);
+		}
 	});
 
 	describe("trusted-proxy authorize", () => {

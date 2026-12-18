@@ -480,15 +480,13 @@ export const authOptions = (
 					const emailVerified =
 						claims?.email_verified === true ||
 						claims?.email_verified === "true";
-					const emailExplicitlyUnverified =
-						claims?.email_verified === false ||
-						claims?.email_verified === "false";
+					const claimAbsent = claims?.email_verified === undefined;
 					const allowUnknownVerification =
 						serverEnv().OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION;
 					if (
 						!claims?.email ||
 						(!emailVerified &&
-							(emailExplicitlyUnverified || !allowUnknownVerification))
+							!(claimAbsent && allowUnknownVerification))
 					) {
 						return "/login?error=OidcEmailUnverified";
 					}
