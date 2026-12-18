@@ -1331,9 +1331,7 @@ fn crop_cursor_frame(
         .logical_size()
         .ok_or_else(|| anyhow!("Selected Wayland display logical size unavailable"))?;
     match checked_wayland_screenshot_crop(target, frame.width(), frame.height(), logical_size)? {
-        Some((x, y, width, height)) => {
-            Ok(image::imageops::crop_imm(&frame, x, y, width, height).to_image())
-        }
+        Some((x, y, width, height)) => Ok(crop_rgb(&frame, x, y, width, height)),
         None => Ok(frame),
     }
 }
@@ -1458,9 +1456,7 @@ async fn capture_screenshot_wayland(
     }
 
     match crop {
-        Some((x, y, width, height)) => {
-            Ok(image::imageops::crop_imm(&image, x, y, width, height).to_image())
-        }
+        Some((x, y, width, height)) => Ok(crop_rgb(&image, x, y, width, height)),
         None => Ok(image),
     }
 }
@@ -1622,8 +1618,7 @@ struct WaylandLayoutCrop {
 #[cfg(target_os = "linux")]
 impl WaylandLayoutCrop {
     fn apply(self, image: &RgbImage) -> RgbImage {
-        let cropped =
-            image::imageops::crop_imm(image, self.x, self.y, self.width, self.height).to_image();
+        let cropped = crop_rgb(image, self.x, self.y, self.width, self.height);
         if (self.width, self.height) == self.output {
             return cropped;
         }
@@ -2496,6 +2491,25 @@ fn fallback_crop_scale(
     Ok(physical.width() / logical.width())
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn crop_rgb(image: &RgbImage, x: u32, y: u32, width: u32, height: u32) -> RgbImage {
+    let (image_width, image_height) = image.dimensions();
+    let x = x.min(image_width);
+    let y = y.min(image_height);
+    let width = width.min(image_width - x);
+    let height = height.min(image_height - y);
+    let stride = image_width as usize * 3;
+    let row = width as usize * 3;
+    let mut out = Vec::with_capacity(row * height as usize);
+    if row > 0 && height > 0 {
+        let start = y as usize * stride + x as usize * 3;
+        for line in image.as_raw()[start..].chunks(stride).take(height as usize) {
+            out.extend_from_slice(&line[..row]);
+        }
+    }
+    RgbImage::from_raw(width, height, out).expect("the cropped rows fill the image")
+}
+
 #[cfg(target_os = "windows")]
 fn crop_area_if_needed(
     image: RgbImage,
@@ -2542,7 +2556,7 @@ fn crop_area_if_needed(
             return Err(anyhow!("Screenshot area outside the captured image"));
         }
 
-        let cropped = image::imageops::crop_imm(&image, x, y, width, height).to_image();
+        let cropped = crop_rgb(&image, x, y, width, height);
         return Ok(cropped);
     }
 
@@ -4807,5 +4821,77 @@ mod kwin_screenshot_tests {
     fn an_unknown_format_or_a_short_buffer_is_refused() {
         assert!(kwin_raw_to_rgb(&[0; 4], 1, 1, 4, 99).is_err());
         assert!(kwin_raw_to_rgb(&[0; 4], 2, 1, 8, 6).is_err());
+    }
+}
+
+#[cfg(test)]
+mod crop_rgb_tests {
+    use super::crop_rgb;
+    use image::RgbImage;
+
+    fn patterned(width: u32, height: u32) -> RgbImage {
+        let bytes = (0..width as usize * height as usize * 3)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 7) as u8)
+            .collect();
+        RgbImage::from_raw(width, height, bytes).unwrap()
+    }
+
+    fn per_pixel(image: &RgbImage, x: u32, y: u32, width: u32, height: u32) -> RgbImage {
+        image::imageops::crop_imm(image, x, y, width, height).to_image()
+    }
+
+    #[test]
+    fn crops_match_crop_imm_including_out_of_range_rectangles() {
+        let image = patterned(23, 17);
+        for x in [0, 1, 5, 22, 23, 40] {
+            for y in [0, 2, 16, 17, 30] {
+                for width in [0, 1, 7, 23, 100] {
+                    for height in [0, 1, 9, 17, 100] {
+                        let fast = crop_rgb(&image, x, y, width, height);
+                        let slow = per_pixel(&image, x, y, width, height);
+                        assert_eq!(
+                            (fast.dimensions(), fast.as_raw()),
+                            (slow.dimensions(), slow.as_raw()),
+                            "{x},{y} {width}x{height}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual screenshot crop benchmark"]
+    fn benchmark_screenshot_crop() {
+        const PAIRS: usize = 21;
+        for ((image_width, image_height), (x, y, width, height)) in [
+            ((3840, 2160), (0, 0, 3840, 2160)),
+            ((3840, 2160), (640, 360, 2560, 1440)),
+            ((2560, 1440), (400, 300, 1200, 800)),
+            ((1920, 1080), (100, 100, 800, 600)),
+        ] {
+            let image = patterned(image_width, image_height);
+            assert_eq!(
+                crop_rgb(&image, x, y, width, height).as_raw(),
+                per_pixel(&image, x, y, width, height).as_raw()
+            );
+            let mut before = Vec::with_capacity(PAIRS);
+            let mut after = Vec::with_capacity(PAIRS);
+            for _ in 0..PAIRS {
+                let start = std::time::Instant::now();
+                std::hint::black_box(per_pixel(&image, x, y, width, height));
+                before.push(start.elapsed());
+                let start = std::time::Instant::now();
+                std::hint::black_box(crop_rgb(&image, x, y, width, height));
+                after.push(start.elapsed());
+            }
+            before.sort();
+            after.sort();
+            println!(
+                "{width}x{height} from {image_width}x{image_height}: crop_imm median {:?}, row copy median {:?}",
+                before[PAIRS / 2],
+                after[PAIRS / 2]
+            );
+        }
     }
 }
