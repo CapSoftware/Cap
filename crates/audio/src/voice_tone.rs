@@ -327,13 +327,6 @@ impl BlockBuffers {
     }
 }
 
-struct DeclickedTail {
-    start: usize,
-    end: usize,
-    total: usize,
-    channels: Vec<Vec<f64>>,
-}
-
 /// Renders a microphone track through the voice EQ and de-click. Every output
 /// block is computed from a fresh filter state primed over a fixed pre-roll
 /// on an absolute sample grid, so a sample's value never depends on where
@@ -343,7 +336,6 @@ pub struct VoiceTone {
     sections: Vec<Biquad>,
     channels: usize,
     blocks: VecDeque<(usize, usize, Vec<f32>)>,
-    declicked_tail: Option<DeclickedTail>,
     buffers: BlockBuffers,
 }
 
@@ -354,7 +346,6 @@ impl VoiceTone {
             settings,
             channels: usize::from(channels.max(1)),
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
-            declicked_tail: None,
             buffers: BlockBuffers::new(),
         }
     }
@@ -491,17 +482,7 @@ impl VoiceTone {
                                 chunk
                                     .iter()
                                     .map(|&(i, bs, be)| {
-                                        (
-                                            i,
-                                            this.compute_block_serial(
-                                                src,
-                                                bs..be,
-                                                &mut buffers,
-                                                None,
-                                                false,
-                                            )
-                                            .0,
-                                        )
+                                        (i, this.compute_block_serial(src, bs..be, &mut buffers))
                                     })
                                     .collect::<Vec<_>>()
                             })
@@ -580,24 +561,7 @@ impl VoiceTone {
         block_start: usize,
         block_end: usize,
     ) -> Vec<f32> {
-        let total = source.sample_count();
-        let region_start = self.region_start(block_start);
-        let reuse_tail = self
-            .declicked_tail
-            .take()
-            .filter(|tail| {
-                self.settings.declick.is_some()
-                    && region_start < block_start
-                    && tail.start == region_start
-                    && tail.end == block_start
-                    && tail.total == total
-                    && tail.channels.len() == self.channels
-            })
-            .map(|tail| tail.channels);
-        let capture_tail = self.settings.declick.is_some()
-            && !self.sections.is_empty()
-            && block_end - block_start >= EQ_PREROLL_FRAMES;
-        let (data, next_tail) = if self.channels == 1 {
+        if self.channels == 1 {
             let config = ToneConfig {
                 settings: self.settings,
                 sections: &self.sections,
@@ -608,27 +572,10 @@ impl VoiceTone {
                 source,
                 block_start..block_end,
                 &mut self.buffers,
-                reuse_tail.as_deref(),
-                capture_tail,
             )
         } else {
-            self.compute_block_parallel_channels(
-                source,
-                block_start,
-                block_end,
-                reuse_tail.as_deref(),
-                capture_tail,
-            )
-        };
-        if let Some(channels) = next_tail {
-            self.declicked_tail = Some(DeclickedTail {
-                start: block_end - EQ_PREROLL_FRAMES,
-                end: block_end,
-                total,
-                channels,
-            });
+            self.compute_block_parallel_channels(source, block_start, block_end)
         }
-        data
     }
 
     fn compute_block_serial<T: AudioSampleSource>(
@@ -636,9 +583,7 @@ impl VoiceTone {
         source: &T,
         block: Range<usize>,
         buffers: &mut BlockBuffers,
-        preroll_declicked: Option<&[Vec<f64>]>,
-        capture_tail: bool,
-    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+    ) -> Vec<f32> {
         Self::compute_block_serial_parts(
             ToneConfig {
                 settings: self.settings,
@@ -648,8 +593,6 @@ impl VoiceTone {
             source,
             block,
             buffers,
-            preroll_declicked,
-            capture_tail,
         )
     }
 
@@ -658,9 +601,7 @@ impl VoiceTone {
         source: &T,
         block: Range<usize>,
         buffers: &mut BlockBuffers,
-        preroll_declicked: Option<&[Vec<f64>]>,
-        capture_tail: bool,
-    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+    ) -> Vec<f32> {
         let ToneConfig {
             settings,
             sections,
@@ -684,16 +625,10 @@ impl VoiceTone {
         } else {
             0
         };
-        let declick_start = if preroll_declicked.is_some() {
-            block_start
-        } else {
-            region_start
-        };
-        let read_start = declick_start.saturating_sub(context);
+        let read_start = region_start.saturating_sub(context);
         let read_end = block_end.saturating_add(context).min(total);
         let read_len = read_end - read_start;
         let mut output = vec![0.0; (block_end - block_start) * channels];
-        let mut next_tails = capture_tail.then(|| Vec::with_capacity(channels));
         let slice = source.sample_slice(read_start * channels..read_end * channels);
         let flat_ok = slice.filter(|flat| flat.len() == read_len * channels);
 
@@ -728,42 +663,20 @@ impl VoiceTone {
                 }));
             }
             block_repaired.clear();
+            block_repaired
+                .extend_from_slice(&block_input[region_start - read_start..block_end - read_start]);
             if let Some(strength) = settings.declick {
                 let signal = Signal {
                     samples: block_input.as_slice(),
                     offset: read_start,
                     total,
                 };
-                if let Some(prerolls) = preroll_declicked {
-                    block_repaired.extend_from_slice(&prerolls[channel]);
-                    block_repaired.extend_from_slice(
-                        &block_input[block_start - read_start..block_end - read_start],
-                    );
-                    declick(
-                        &signal,
-                        block_start,
-                        &mut block_repaired[block_start - region_start..],
-                        strength,
-                        declick_scratch,
-                    );
-                } else {
-                    block_repaired.extend_from_slice(
-                        &block_input[region_start - read_start..block_end - read_start],
-                    );
-                    declick(
-                        &signal,
-                        region_start,
-                        block_repaired,
-                        strength,
-                        declick_scratch,
-                    );
-                }
-                if let Some(tails) = &mut next_tails {
-                    tails.push(block_repaired[block_repaired.len() - EQ_PREROLL_FRAMES..].to_vec());
-                }
-            } else {
-                block_repaired.extend_from_slice(
-                    &block_input[region_start - read_start..block_end - read_start],
+                declick(
+                    &signal,
+                    region_start,
+                    block_repaired,
+                    strength,
+                    declick_scratch,
                 );
             }
             Biquad::process_cascade(sections, block_repaired);
@@ -783,7 +696,7 @@ impl VoiceTone {
                 }
             }
         }
-        (output, next_tails)
+        output
     }
 
     fn compute_block_parallel_channels<T: AudioSampleSource>(
@@ -791,18 +704,11 @@ impl VoiceTone {
         source: &T,
         block_start: usize,
         block_end: usize,
-        preroll_declicked: Option<&[Vec<f64>]>,
-        capture_tail: bool,
-    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+    ) -> Vec<f32> {
         let total = source.sample_count();
         let channels = self.channels;
         let region_start = self.region_start(block_start);
-        let declick_start = if preroll_declicked.is_some() {
-            block_start
-        } else {
-            region_start
-        };
-        let read_start = declick_start.saturating_sub(self.context());
+        let read_start = region_start.saturating_sub(self.context());
         let read_end = block_end.saturating_add(self.context()).min(total);
         let read_len = read_end - read_start;
         let mut output = vec![0.0; (block_end - block_start) * channels];
@@ -835,48 +741,27 @@ impl VoiceTone {
             }
         }
 
-        let results: Vec<(Vec<f64>, Option<Vec<f64>>)> = std::thread::scope(|scope| {
+        let results: Vec<Vec<f64>> = std::thread::scope(|scope| {
             let handles: Vec<_> = channel_inputs
                 .into_iter()
-                .enumerate()
-                .map(|(channel, mut input)| {
+                .map(|mut input| {
                     scope.spawn(move || {
-                        let (mut region, tail) = if let Some(strength) = self.settings.declick {
+                        let mut region = if let Some(strength) = self.settings.declick {
                             let mut scratch = DeclickScratch::new();
                             let signal = Signal {
                                 samples: &input,
                                 offset: read_start,
                                 total,
                             };
-                            let repaired = if let Some(prerolls) = preroll_declicked {
-                                let mut buf = Vec::with_capacity(block_end - region_start);
-                                buf.extend_from_slice(&prerolls[channel]);
-                                buf.extend_from_slice(
-                                    &input[block_start - read_start..block_end - read_start],
-                                );
-                                declick(
-                                    &signal,
-                                    block_start,
-                                    &mut buf[block_start - region_start..],
-                                    strength,
-                                    &mut scratch,
-                                );
-                                buf
-                            } else {
-                                let mut buf = input
-                                    [region_start - read_start..block_end - read_start]
-                                    .to_vec();
-                                declick(&signal, region_start, &mut buf, strength, &mut scratch);
-                                buf
-                            };
-                            let tail = capture_tail
-                                .then(|| repaired[repaired.len() - EQ_PREROLL_FRAMES..].to_vec());
-                            (repaired, tail)
+                            let mut buf =
+                                input[region_start - read_start..block_end - read_start].to_vec();
+                            declick(&signal, region_start, &mut buf, strength, &mut scratch);
+                            buf
                         } else {
-                            (std::mem::take(&mut input), None)
+                            std::mem::take(&mut input)
                         };
                         Biquad::process_cascade(&self.sections, &mut region);
-                        (region, tail)
+                        region
                     })
                 })
                 .collect();
@@ -886,16 +771,12 @@ impl VoiceTone {
                 .collect()
         });
 
-        let mut next_tails = capture_tail.then(|| Vec::with_capacity(channels));
-        for (channel, (region, tail)) in results.into_iter().enumerate() {
+        for (channel, region) in results.into_iter().enumerate() {
             for (frame, &value) in region[block_start - region_start..].iter().enumerate() {
                 output[frame * channels + channel] = value as f32;
             }
-            if let (Some(tails), Some(tail)) = (&mut next_tails, tail) {
-                tails.push(tail);
-            }
         }
-        (output, next_tails)
+        output
     }
 }
 
