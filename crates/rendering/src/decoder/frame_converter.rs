@@ -947,7 +947,6 @@ mod tests {
                 "buffer overrun past {total} bytes for {width}x{height}"
             );
         }
-        // Non-16-aligned widths fall back to `rgba_frame` cleanly.
         let mut converter = FrameConverter::new();
         for (width, height) in [(1u32, 1u32), (3, 3), (63, 17), (129, 131)] {
             let mut source = frame::Video::new(format::Pixel::BGRA, width, height);
