@@ -2581,6 +2581,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual scrolling capture benchmark"]
+    fn benchmark_scroll_direction() {
+        let page = Page::new(1920, 3000, 30);
+        let viewport = Viewport {
+            page: &page,
+            height: 1080,
+            header: band(1920, 50, [240, 240, 240], 31),
+            footer: Vec::new(),
+        };
+        for (axis, steps) in [
+            (Axis::Vertical, 1),
+            (Axis::Vertical, 8),
+            (Axis::Horizontal, 1),
+        ] {
+            let frames: Vec<_> = (0..=steps)
+                .map(|i| {
+                    let frame = viewport.frame(i * 200);
+                    match axis {
+                        Axis::Vertical => frame,
+                        Axis::Horizontal => frame.transposed(),
+                    }
+                })
+                .collect();
+            let mut expected = viewport.expected(0, steps * 200);
+            if axis == Axis::Horizontal {
+                expected = transpose_rgb(&expected);
+            }
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let input = frames.clone();
+                let start = std::time::Instant::now();
+                let mut capture = AnyDirection::new(LIMIT);
+                for frame in input {
+                    capture.push(frame);
+                }
+                let output = capture.finish().unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert_same(&output, &expected);
+            }
+            samples.sort_unstable();
+            eprintln!("{axis:?} {steps} steps {} us", samples[5]);
+        }
+    }
+
+    #[test]
     fn the_first_movement_picks_the_direction() {
         let page = Page::new(160, 4000, 30);
         let viewport = Viewport {
