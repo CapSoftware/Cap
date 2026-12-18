@@ -501,6 +501,91 @@ describe("timeline editing", () => {
 		).toEqual([{ start: 0, end: 8 }]);
 	});
 
+	it("keeps a clip trimmed to its minimum length after a cut on the timeline", () => {
+		const split = splitTimelineAt(
+			splitTimelineAt(createTimelineState(18), 7),
+			8,
+		);
+		const cut = deleteSelectedTimelineSegment(
+			selectTimelineSegment(split, getTimelineSegments(split)[1]?.id ?? ""),
+		);
+		const lastClip = getTimelineDisplaySegments(cut).at(-1);
+		if (!lastClip) throw new Error("Expected a trailing clip");
+
+		const trimmed = trimTimelineClipEdge(cut, lastClip.id, "end", 0);
+
+		expect(clipRanges(trimmed)).toEqual([
+			{ start: 0, end: 7 },
+			{ start: 8, end: 8.05 },
+		]);
+		expect(getTimelineKeepRanges(trimmed)).toEqual(clipRanges(trimmed));
+	});
+
+	it("shows a clip carved down to its minimum length", () => {
+		const split = splitTimelineAt(
+			splitTimelineAt(createTimelineState(12), 2),
+			7,
+		);
+		const cut = deleteSelectedTimelineSegment(
+			selectTimelineSegment(split, getTimelineSegments(split)[2]?.id ?? ""),
+		);
+		const middleClip = getTimelineDisplaySegments(cut).at(-1);
+		if (!middleClip) throw new Error("Expected a trailing clip");
+
+		const carved = trimTimelineClipEdge(cut, middleClip.id, "end", 0);
+
+		expect(clipRanges(carved)).toEqual([
+			{ start: 0, end: 2 },
+			{ start: 2, end: 2.05 },
+		]);
+		expect(getTimelineKeepRanges(carved)).toEqual([{ start: 0, end: 2.05 }]);
+		expect(getTimelineDisplayDuration(carved)).toBe(2.05);
+	});
+
+	it("exports exactly the clips the timeline shows after minimum-length trims", () => {
+		const mismatches: number[] = [];
+		for (let tenths = 20; tenths <= 600; tenths++) {
+			const at = tenths / 10;
+
+			const afterCut = splitTimelineAt(
+				splitTimelineAt(createTimelineState(at + 10), at),
+				at + 1,
+			);
+			const cut = deleteSelectedTimelineSegment(
+				selectTimelineSegment(
+					afterCut,
+					getTimelineSegments(afterCut)[1]?.id ?? "",
+				),
+			);
+			const trailing = getTimelineDisplaySegments(cut).at(-1)?.id ?? "";
+			const trimmed = trimTimelineClipEdge(cut, trailing, "end", 0);
+
+			const beforeTail = splitTimelineAt(
+				splitTimelineAt(createTimelineState(at + 10), at),
+				at + 5,
+			);
+			const tailCut = deleteSelectedTimelineSegment(
+				selectTimelineSegment(
+					beforeTail,
+					getTimelineSegments(beforeTail)[2]?.id ?? "",
+				),
+			);
+			const inner = getTimelineDisplaySegments(tailCut).at(-1)?.id ?? "";
+			const carved = trimTimelineClipEdge(tailCut, inner, "end", 0);
+
+			for (const state of [trimmed, carved]) {
+				const shown = mergeTouchingRanges(clipRanges(state));
+				if (
+					JSON.stringify(shown) !== JSON.stringify(getTimelineKeepRanges(state))
+				) {
+					mismatches.push(at);
+				}
+			}
+		}
+
+		expect(mismatches).toEqual([]);
+	});
+
 	it("tracks undo and redo state", () => {
 		const initial = createTimelineState(10);
 		const history = createTimelineHistory(initial);
@@ -565,3 +650,23 @@ describe("timeline editing", () => {
 		expect(findPlayableRangeIndex(999, ranges)).toBe(-1);
 	});
 });
+
+function clipRanges(state: Parameters<typeof getTimelineDisplaySegments>[0]) {
+	return getTimelineDisplaySegments(state).map(({ start, end }) => ({
+		start,
+		end,
+	}));
+}
+
+function mergeTouchingRanges(ranges: { start: number; end: number }[]) {
+	const merged: { start: number; end: number }[] = [];
+	for (const range of ranges) {
+		const previous = merged.at(-1);
+		if (previous && previous.end === range.start) {
+			previous.end = range.end;
+		} else {
+			merged.push({ ...range });
+		}
+	}
+	return merged;
+}
