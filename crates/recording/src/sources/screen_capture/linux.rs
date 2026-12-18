@@ -1301,6 +1301,15 @@ pub(crate) struct X11HelperCapture {
     pub(crate) pace: Arc<crate::standby_linux::HelperPace>,
 }
 
+/// Buffers a stream needs before its standby may keep `depth` of them: as
+/// many again for the producer and the active helper, plus two. With a
+/// standby keeping 6 of GNOME's 8, a helper lost in the middle of a frame
+/// could leave Mutter's stream with no free buffer for good; keeping none,
+/// it never did in the same runs.
+fn hold_pool(depth: usize) -> usize {
+    depth * 2 + 2
+}
+
 /// A standby capture helper's newest frames, kept in their PipeWire buffers
 /// instead of copied, and read into the helper's ring when it is promoted.
 pub(crate) struct HeldPipewireFrames {
@@ -1370,11 +1379,12 @@ impl HeldPipewireFrames {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Frames to hold: the standby's ring depth, leaving the producer two
-    /// buffers to fill. A stream with fewer buffers holds none: the standby
-    /// copies its frames instead, so a promotion still has the whole ring.
+    /// Frames to hold: the standby's ring depth, from a pool of at least
+    /// `hold_pool` buffers. A stream with fewer buffers holds none: the
+    /// standby copies its frames instead, so a promotion still has the whole
+    /// ring.
     fn depth(&self) -> usize {
-        if self.list().buffers >= self.ring_depth + 2 {
+        if self.list().buffers >= hold_pool(self.ring_depth) {
             self.ring_depth
         } else {
             0
@@ -2307,9 +2317,9 @@ fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
 }
 
 /// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
-/// whose standby keeps `hold` frames, enough buffers to hold them and leave
-/// the producer two to fill. The range starts at 2 so the request never
-/// fails a negotiation that works without it.
+/// whose standby keeps `hold` frames, the pool `hold_pool` asks for. The
+/// range starts at 2 so the request never fails a negotiation that works
+/// without it.
 fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
     // The data types always come with the request: a Buffers parameter
     // without them would let a shared-memory stream switch to DMA-BUFs,
@@ -2330,7 +2340,7 @@ fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
         ))),
     )];
     if let Some(depth) = hold {
-        let buffers = i32::try_from(depth + 2).unwrap_or(i32::MAX);
+        let buffers = i32::try_from(hold_pool(depth)).unwrap_or(i32::MAX);
         properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_buffers,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
@@ -3098,6 +3108,29 @@ fn damaged_pipewire_frame(
     }
     target.set_held(seq.wrapping_add(1));
     Ok(Some(Some(target.frame)))
+}
+
+#[cfg(test)]
+mod held_frames_tests {
+    use super::HeldPipewireFrames;
+
+    fn frames_with(buffers: usize, ring_depth: usize) -> HeldPipewireFrames {
+        let frames = HeldPipewireFrames::new(Box::new(|_| {}), ring_depth);
+        for _ in 0..buffers {
+            frames.added_buffer();
+        }
+        frames
+    }
+
+    #[test]
+    fn a_standby_never_keeps_most_of_a_small_pool() {
+        // GNOME offers 8 buffers; the smallest ring is 6.
+        assert_eq!(frames_with(8, 6).depth(), 0);
+        assert_eq!(frames_with(13, 6).depth(), 0);
+        assert_eq!(frames_with(14, 6).depth(), 6);
+        // KWin offers 3.
+        assert_eq!(frames_with(3, 6).depth(), 0);
+    }
 }
 
 #[cfg(test)]
