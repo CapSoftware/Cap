@@ -452,7 +452,7 @@ fn probe_copyable_h264(
         )));
     }
 
-    let (width, height, pix_fmt, extradata_size, codec_sar, color_trc, stream_sar) = unsafe {
+    let (width, height, pix_fmt, extradata_size, codec_sar, stream_sar, colours) = unsafe {
         let raw = &*params.as_ptr();
         let raw_stream = &*stream.as_ptr();
         (
@@ -461,8 +461,8 @@ fn probe_copyable_h264(
             raw.format,
             raw.extradata_size,
             raw.sample_aspect_ratio,
-            raw.color_trc,
             raw_stream.sample_aspect_ratio,
+            (raw.color_space, raw.color_primaries, raw.color_trc),
         )
     };
     if width != output_size.0 as i32 || height != output_size.1 as i32 {
@@ -481,13 +481,15 @@ fn probe_copyable_h264(
             "unsupported H.264 pixel format {pix_fmt}"
         )));
     }
-    if matches!(
-        color_trc,
-        ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
-            | ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67
-    ) {
+    if colours
+        != (
+            ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709,
+            ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709,
+            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709,
+        )
+    {
         return Err(StreamCopyError::Fallback(format!(
-            "unsupported HDR transfer characteristic {color_trc:?}"
+            "colours are tagged {colours:?}, not BT.709 like a re-encoded export"
         )));
     }
     for sar in [codec_sar, stream_sar] {
@@ -1528,6 +1530,8 @@ mod tests {
                 "2",
                 "-pix_fmt",
                 "yuv420p",
+                "-vf",
+                "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
                 "-preset",
                 "ultrafast",
             ])
@@ -1672,7 +1676,7 @@ mod tests {
                 "-i",
                 "testsrc2=size=128x128:rate=30:duration=1",
                 "-vf",
-                "setsar=2/1",
+                "setsar=2/1,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
@@ -1692,6 +1696,66 @@ mod tests {
             probe_copyable_h264(&anamorphic_path, (128, 128), 30, 1.0, &|| false),
             Err(StreamCopyError::Fallback(_))
         ));
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg"]
+    fn stream_copy_only_takes_sources_tagged_bt709() {
+        let dir = tempfile::tempdir().unwrap();
+        let tagged = |name: &str, tags: &[&str]| {
+            let path = dir.path().join(name);
+            let encoded = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=128x128:rate=30:duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-preset",
+                    "ultrafast",
+                ])
+                .args(tags)
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                encoded.status.success(),
+                "{}",
+                String::from_utf8_lossy(&encoded.stderr)
+            );
+            probe_copyable_h264(&path, (128, 128), 30, 1.0, &|| false)
+        };
+        let bt709 = [
+            "-vf",
+            "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+        ];
+        let windows_bt601 = [
+            "-vf",
+            "setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m",
+        ];
+        let bt709_matrix_only = ["-vf", "setparams=colorspace=bt709"];
+        let hdr = [
+            "-vf",
+            "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084",
+        ];
+
+        assert!(tagged("bt709.mp4", &bt709).is_ok());
+        for (name, tags) in [
+            ("untagged.mp4", &[][..]),
+            ("bt601.mp4", &windows_bt601[..]),
+            ("bt709-matrix-only.mp4", &bt709_matrix_only[..]),
+            ("hdr.mp4", &hdr[..]),
+        ] {
+            assert!(
+                matches!(tagged(name, tags), Err(StreamCopyError::Fallback(_))),
+                "{name} was stream-copied"
+            );
+        }
     }
 
     fn mp4_moov_precedes_mdat(path: &Path) -> bool {
@@ -1741,6 +1805,8 @@ mod tests {
                 "libx264",
                 "-pix_fmt",
                 "yuv420p",
+                "-vf",
+                "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709",
                 "-preset",
                 "ultrafast",
             ])
