@@ -1213,27 +1213,14 @@ mod tests {
         }));
     }
 
-    #[gpui::test]
-    fn a_channel_change_during_the_update_dialog_skips_the_offered_release(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let directory = tempfile::tempdir().unwrap();
-        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
-        cx.update(|cx| {
-            schedule_startup_check(cx);
-            assert!(!answered_release_is_stale(
-                &cx.global::<UpdateScheduler>().pending
-            ));
-            check_manually(cx);
-            assert!(!answered_release_is_stale(
-                &cx.global::<UpdateScheduler>().pending
-            ));
-            update_channel_changed(UpdateChannel::Nightly, cx);
-            assert!(answered_release_is_stale(
-                &cx.global::<UpdateScheduler>().pending
-            ));
-        });
-        crate::store::set_test_tauri_store_path(None);
+    #[test]
+    fn a_channel_change_during_the_update_dialog_skips_the_offered_release() {
+        let mut pending = PendingUpdateRequests::default();
+        assert!(!answered_release_is_stale(&pending));
+        assert!(pending.request_manual(false));
+        assert!(!answered_release_is_stale(&pending));
+        pending.request_channel(UpdateChannel::Nightly);
+        assert!(answered_release_is_stale(&pending));
     }
 
     #[test]
