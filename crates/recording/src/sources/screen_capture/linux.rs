@@ -1301,6 +1301,119 @@ pub(crate) struct X11HelperCapture {
     pub(crate) pace: Arc<crate::standby_linux::HelperPace>,
 }
 
+/// A capture helper's stream with no frame for `RELINK_AFTER` is unlinked
+/// and linked again; the wait doubles up to `RELINK_MAX` while it stays
+/// silent.
+const RELINK_AFTER: Duration = Duration::from_secs(1);
+const RELINK_MAX: Duration = Duration::from_secs(8);
+/// How long both links stay down, so the producer sees none at all.
+const RELINK_DOWN: Duration = Duration::from_millis(150);
+/// A frame this soon after a relink is the producer's first frame of the
+/// new link, not a sign that frames flow again.
+const RELINK_SETTLE: Duration = Duration::from_millis(500);
+
+/// When a capture helper relinks its silent stream (GNOME only).
+///
+/// Mutter can stop filling a screencast stream for good: it has no free
+/// buffer, so it starts no PipeWire cycle, so no buffer comes back. A link
+/// does not show this apart from a still screen, since Mutter sends frames
+/// only when the screen changes. Both helpers see the same frames, so both
+/// unlink in the same tick; with no link left Mutter drops its buffers, and
+/// the next link gets fresh ones. On a still screen this costs one new frame
+/// per relink.
+struct SilentRelink {
+    wait: Duration,
+    seen: u64,
+    relinked: Option<u64>,
+}
+
+impl SilentRelink {
+    fn for_session() -> Option<Self> {
+        std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|desktop| {
+                desktop
+                    .split(':')
+                    .any(|part| part.eq_ignore_ascii_case("GNOME"))
+            })
+            .then(Self::new)
+    }
+
+    fn new() -> Self {
+        Self {
+            wait: RELINK_AFTER,
+            seen: 0,
+            relinked: None,
+        }
+    }
+
+    /// Whether to relink now, given when the stream last had a buffer
+    /// (`arrived_ns`, 0 for never) and the time (`now_ns`).
+    fn due(&mut self, arrived_ns: u64, now_ns: u64) -> bool {
+        if arrived_ns != self.seen {
+            self.seen = arrived_ns;
+            let after_relink = self
+                .relinked
+                .is_some_and(|at| arrived_ns < at + RELINK_SETTLE.as_nanos() as u64);
+            if !after_relink {
+                self.wait = RELINK_AFTER;
+            }
+        }
+        if arrived_ns == 0 {
+            return false;
+        }
+        let wait = self.wait.as_nanos() as u64;
+        let since = |at: u64| now_ns.saturating_sub(at);
+        if since(arrived_ns) < wait || self.relinked.is_some_and(|at| since(at) < wait) {
+            return false;
+        }
+        self.relinked = Some(now_ns);
+        self.wait = (self.wait * 2).min(RELINK_MAX);
+        true
+    }
+}
+
+/// Unlinks the stream, keeps it unlinked for `RELINK_DOWN`, and links it to
+/// the same node with the same formats.
+fn relink_pipewire_stream(
+    thread_loop: &pw::thread_loop::ThreadLoopBox,
+    stream: &pw::stream::StreamBox,
+    node_id: u32,
+    params: &mut [&spa::pod::Pod],
+) -> anyhow::Result<()> {
+    let lock = || {
+        // SAFETY: the loop runs until this capture ends, after this returns.
+        unsafe { pw::sys::pw_thread_loop_lock(thread_loop.as_raw_ptr()) };
+    };
+    let unlock = || {
+        // SAFETY: locked just before on this thread.
+        unsafe { pw::sys::pw_thread_loop_unlock(thread_loop.as_raw_ptr()) };
+    };
+    lock();
+    let disconnected = stream.disconnect();
+    unlock();
+    disconnected.context("unlink the PipeWire screen capture stream")?;
+    std::thread::sleep(RELINK_DOWN);
+    lock();
+    let connected = stream.connect(
+        spa::utils::Direction::Input,
+        Some(node_id),
+        pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+        params,
+    );
+    unlock();
+    connected.context("link the PipeWire screen capture stream again")?;
+    Ok(())
+}
+
+/// Buffers a stream needs before its standby may keep `depth` of them: as
+/// many again for the producer and the active helper, plus two. With a
+/// standby keeping 6 of GNOME's 8, a helper lost in the middle of a frame
+/// could leave Mutter's stream with no free buffer for good; keeping none,
+/// it never did in the same runs.
+fn hold_pool(depth: usize) -> usize {
+    depth * 2 + 2
+}
+
 /// A standby capture helper's newest frames, kept in their PipeWire buffers
 /// instead of copied, and read into the helper's ring when it is promoted.
 pub(crate) struct HeldPipewireFrames {
@@ -1370,11 +1483,12 @@ impl HeldPipewireFrames {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Frames to hold: the standby's ring depth, leaving the producer two
-    /// buffers to fill. A stream with fewer buffers holds none: the standby
-    /// copies its frames instead, so a promotion still has the whole ring.
+    /// Frames to hold: the standby's ring depth, from a pool of at least
+    /// `hold_pool` buffers. A stream with fewer buffers holds none: the
+    /// standby copies its frames instead, so a promotion still has the whole
+    /// ring.
     fn depth(&self) -> usize {
-        if self.list().buffers >= self.ring_depth + 2 {
+        if self.list().buffers >= hold_pool(self.ring_depth) {
             self.ring_depth
         } else {
             0
@@ -1815,6 +1929,15 @@ fn capture_pipewire_node(
     )
     .context("create PipeWire screen capture stream")?;
 
+    // When the stream last had a buffer for us (monotonic ns).
+    let arrived = Arc::new(AtomicU64::new(0));
+    let arrived_in_process = arrived.clone();
+    let relink = input
+        .liveness
+        .is_some()
+        .then(SilentRelink::for_session)
+        .flatten();
+
     let _listener = stream
         .add_local_listener_with_user_data(state)
         .state_changed(|_, state, _, new| {
@@ -1865,7 +1988,8 @@ fn capture_pipewire_node(
                 hold.removed_buffer(buffer);
             }
         })
-        .process(|stream, state| {
+        .process(move |stream, state| {
+            arrived_in_process.store(crate::standby_linux::mono_now_ns(), Ordering::Release);
             if state.stop_requested.load(Ordering::Relaxed) {
                 return;
             }
@@ -1937,9 +2061,24 @@ fn capture_pipewire_node(
 
     thread_loop.start();
 
+    let mut relink = relink;
     while !stop_token.is_cancelled() && !stop_requested.load(Ordering::Relaxed) {
         if fatal_error.lock().is_some() {
             break;
+        }
+        if let Some(relink) = &mut relink
+            && relink.due(
+                arrived.load(Ordering::Acquire),
+                crate::standby_linux::mono_now_ns(),
+            )
+        {
+            tracing::info!("Capture helper stream had no frame for a while; relinking it");
+            if let Err(error) =
+                relink_pipewire_stream(&thread_loop, &stream, input.node_id, &mut params)
+            {
+                tracing::warn!(%error, "Could not relink the capture helper stream");
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -2311,9 +2450,9 @@ fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
 }
 
 /// The Buffers parameter: DMA-BUF data (`dmabuf`) and, for a capture helper
-/// whose standby keeps `hold` frames, enough buffers to hold them and leave
-/// the producer two to fill. The range starts at 2 so the request never
-/// fails a negotiation that works without it.
+/// whose standby keeps `hold` frames, the pool `hold_pool` asks for. The
+/// range starts at 2 so the request never fails a negotiation that works
+/// without it.
 fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
     // The data types always come with the request: a Buffers parameter
     // without them would let a shared-memory stream switch to DMA-BUFs,
@@ -2334,7 +2473,7 @@ fn buffers_param(dmabuf: bool, hold: Option<usize>) -> anyhow::Result<Vec<u8>> {
         ))),
     )];
     if let Some(depth) = hold {
-        let buffers = i32::try_from(depth + 2).unwrap_or(i32::MAX);
+        let buffers = i32::try_from(hold_pool(depth)).unwrap_or(i32::MAX);
         properties.push(spa::pod::Property::new(
             spa::sys::SPA_PARAM_BUFFERS_buffers,
             spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
@@ -3173,6 +3312,66 @@ fn damaged_pipewire_frame(
     }
     target.set_held(seq.wrapping_add(1));
     Ok(Some(Some(target.frame)))
+}
+
+#[cfg(test)]
+mod silent_relink_tests {
+    use super::{RELINK_AFTER, RELINK_MAX, SilentRelink};
+
+    const MS: u64 = 1_000_000;
+
+    #[test]
+    fn relinks_after_a_silent_second_then_less_often() {
+        let mut relink = SilentRelink::new();
+        assert!(
+            !relink.due(0, 5_000 * MS),
+            "never relinks before a first frame"
+        );
+        assert!(!relink.due(1_000 * MS, 1_900 * MS));
+        assert!(relink.due(1_000 * MS, 2_000 * MS));
+        // The first frame of the new link does not reset the wait.
+        assert!(!relink.due(2_100 * MS, 3_900 * MS));
+        assert!(relink.due(2_100 * MS, 4_100 * MS));
+        assert!(!relink.due(2_100 * MS, 7_000 * MS));
+        assert!(relink.due(2_100 * MS, 8_100 * MS));
+        assert_eq!(relink.wait, RELINK_MAX);
+        assert!(relink.due(2_100 * MS, 16_100 * MS));
+        assert_eq!(relink.wait, RELINK_MAX);
+    }
+
+    #[test]
+    fn frames_that_flow_again_reset_the_wait() {
+        let mut relink = SilentRelink::new();
+        assert!(relink.due(1_000 * MS, 2_000 * MS));
+        assert!(relink.due(1_000 * MS, 4_000 * MS));
+        // A frame well after the relink: frames flow again.
+        assert!(!relink.due(5_000 * MS, 5_000 * MS));
+        assert_eq!(relink.wait, RELINK_AFTER);
+        assert!(relink.due(5_000 * MS, 6_000 * MS));
+    }
+}
+
+#[cfg(test)]
+mod held_frames_tests {
+    use super::HeldPipewireFrames;
+
+    fn frames_with(buffers: usize, ring_depth: usize) -> HeldPipewireFrames {
+        let frames = HeldPipewireFrames::new(Box::new(|_| {}), ring_depth);
+        for _ in 0..buffers {
+            frames.added_buffer();
+        }
+        frames
+    }
+
+    #[test]
+    fn a_standby_never_keeps_most_of_a_small_pool() {
+        // GNOME offers 8 buffers; the smallest ring is 6.
+        assert_eq!(frames_with(8, 6).depth(), 0);
+        assert_eq!(frames_with(13, 6).depth(), 0);
+        assert_eq!(frames_with(14, 6).depth(), 6);
+        // KWin offers 3.
+        assert_eq!(frames_with(3, 6).depth(), 0);
+    }
 }
 
 #[cfg(test)]
