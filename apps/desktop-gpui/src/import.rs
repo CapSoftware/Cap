@@ -3648,7 +3648,9 @@ mod tests {
 
     #[test]
     fn imports_are_in_flight_before_their_first_progress_update() {
-        let _imports = IMPORT_TEST_LOCK.lock().unwrap();
+        let _imports = IMPORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let baseline = ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire);
         let in_flight = InFlightImport::begin();
         assert_eq!(ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire), baseline + 1);
@@ -3670,7 +3672,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn a_panicking_import_worker_leaves_no_import_in_flight(cx: &mut gpui::TestAppContext) {
-        let _imports = IMPORT_TEST_LOCK.lock().unwrap();
+        let _imports = IMPORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let baseline = ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire);
         let root = temp_dir("worker-panic");
         let project_path = root.join("Imported Video.cap");
