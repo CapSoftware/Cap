@@ -442,7 +442,7 @@ pub fn render(
         && (w, h) != image.dimensions()
     {
         let from = image.dimensions();
-        image = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+        image = cap_gpui_kernels::thumbnail::resize_lanczos3(&image, w, h);
         transform = Affine::scale(
             f64::from(w) / f64::from(from.0.max(1)),
             f64::from(h) / f64::from(from.1.max(1)),
@@ -1252,6 +1252,49 @@ mod tests {
         }
         let moved = move_crop(IRect::new(0, 0, 3, 2), (10., 10.), rules);
         assert!(moved.width == 3);
+    }
+
+    #[test]
+    fn canvas_resize_matches_lanczos_in_both_directions() {
+        let mut image = RgbaImage::from_fn(53, 37, |x, y| {
+            Rgba([x as u8, y as u8, (x ^ y) as u8, (x * 7 + y * 5) as u8])
+        });
+        image.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+        for (w, h) in [(1, 1), (21, 37), (37, 79), (106, 74)] {
+            let edit = CanvasEdit {
+                resize: Some((w, h)),
+                ..CanvasEdit::default()
+            };
+            let out = render(image.clone(), &[], &edit, 0).unwrap();
+            let expected = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+            assert_eq!(out.image.color_space(), expected.color_space());
+            assert_eq!(out.image, expected);
+            assert_eq!(out.transform, plan(image.dimensions(), &[], &edit, 0).1);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual screenshot canvas resize benchmark"]
+    fn benchmark_canvas_resize() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png");
+        let image = image::open(path).unwrap().into_rgba8();
+        for (w, h) in [(600, 660), (1500, 1650)] {
+            let edit = CanvasEdit {
+                resize: Some((w, h)),
+                ..CanvasEdit::default()
+            };
+            let expected = imageops::resize(&image, w, h, imageops::FilterType::Lanczos3);
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let input = image.clone();
+                let start = std::time::Instant::now();
+                let out = render(input, &[], &edit, 0).unwrap();
+                samples.push(start.elapsed().as_micros());
+                assert!(out.image == expected);
+            }
+            samples.sort_unstable();
+            eprintln!("canvas {w}x{h} {} us", samples[5]);
+        }
     }
 
     #[test]
