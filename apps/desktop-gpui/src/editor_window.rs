@@ -2264,7 +2264,7 @@ pub struct EditorWindow {
     /// range is kept so a file that never decodes is not retried every frame.
     imported_waveforms_stale: bool,
     imported_waveforms_loading: bool,
-    imported_waveform_requests: HashMap<String, (usize, usize)>,
+    imported_waveform_requests: HashMap<String, Vec<(usize, usize)>>,
 
     // -- Text fields (E5.5) ---------------------------------------------------
     /// `NameEditor` (`Header.tsx:276-330`). The value lives in
@@ -3416,11 +3416,19 @@ impl EditorWindow {
                 .timeline
                 .imported_waveforms
                 .get(path)
-                .is_some_and(|waveform| waveform.covers(range));
+                .is_some_and(|windows| {
+                    range
+                        .iter()
+                        .all(|&r| windows.iter().any(|waveform| waveform.covers(r)))
+                });
             let requested = self
                 .imported_waveform_requests
                 .get(path)
-                .is_some_and(|&(start, end)| start <= range.0 && range.1 <= end);
+                .is_some_and(|requested| {
+                    range
+                        .iter()
+                        .all(|&(a, b)| requested.iter().any(|&(start, end)| start <= a && b <= end))
+                });
             if !drawn && !requested {
                 self.imported_waveform_requests
                     .insert(path.to_string(), range);
@@ -3447,8 +3455,11 @@ impl EditorWindow {
                             let waveforms = missing
                                 .into_iter()
                                 .filter_map(|path| {
-                                    let waveform =
-                                        timeline::ImportedWaveform::from_audio(tracks.get(&path)?);
+                                    let waveform = tracks
+                                        .get(&path)?
+                                        .iter()
+                                        .map(|audio| timeline::ImportedWaveform::from_audio(audio))
+                                        .collect::<Vec<_>>();
                                     Some((path, waveform))
                                 })
                                 .collect::<Vec<_>>();

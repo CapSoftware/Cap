@@ -1325,23 +1325,19 @@ impl EditorInstance {
                 telemetry: None,
                 preview_speed: self.preview_speed.clone(),
             };
-            let playback_handle = if let Some(adoption) = adoption {
-                playback
-                    .start_with_adopted_audio(fps, resolution_base, adoption)
-                    .await?
-            } else {
-                playback
-                    .start_inner(
-                        fps,
-                        resolution_base,
-                        Some(cap_utils::operation_diagnostics::resource_id(
-                            &self.project_path,
-                        )),
-                        None,
-                        audio_enabled,
-                    )
-                    .await?
-            };
+            let resource = adoption
+                .is_none()
+                .then(|| cap_utils::operation_diagnostics::resource_id(&self.project_path));
+            let playback_handle = playback
+                .start_inner(
+                    fps,
+                    resolution_base,
+                    resource,
+                    adoption,
+                    audio_enabled,
+                    Arc::downgrade(self),
+                )
+                .await?;
 
             let epoch = self.playback_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if let Err(e) = self.playback_active.send(true) {
