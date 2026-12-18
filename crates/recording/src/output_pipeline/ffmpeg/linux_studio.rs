@@ -37,6 +37,20 @@ const WRITER_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// on the first and leave longer gaps than recording without protection.
 const ENCODER_QUEUE_WAIT: Duration = Duration::from_secs(1);
 
+/// How long the next frame waits for the encoder: `ENCODER_QUEUE_WAIT`, but
+/// only the in-process writer's stall budget after a frame waited that long
+/// in vain, until one gets through again. An encoder that is only behind
+/// still gets the long wait; one that cannot take a frame in a second (a disk
+/// that barely moves) is treated as without protection, so Stop drains the
+/// queued frames about as fast.
+fn encoder_queue_wait(last_timed_out: bool) -> Duration {
+    if last_timed_out {
+        Duration::from_millis(crate::STALL_BUDGET_MS)
+    } else {
+        ENCODER_QUEUE_WAIT
+    }
+}
+
 /// How long Stop waits for the writer once it makes no progress: no frame
 /// handed to it and no word from cap-muxer. A writer still draining to a slow
 /// disk keeps reporting and is waited for.
@@ -51,6 +65,8 @@ pub struct StudioMuxer {
     progress: WriterProgress,
     pause: SharedPauseState,
     drops: FrameDropTracker,
+    /// The last frame waited `ENCODER_QUEUE_WAIT` and was dropped.
+    timed_out: bool,
     health: SharedHealthSender,
 }
 
@@ -203,6 +219,7 @@ impl Muxer for StudioMuxer {
             progress,
             pause,
             drops: FrameDropTracker::new(),
+            timed_out: false,
             health,
         })
     }
@@ -279,12 +296,14 @@ impl VideoMuxer for StudioMuxer {
                 .frames
                 .as_ref()
                 .context("Linux screen encoder stopped")?;
+            let dropped = self.drops.total_drops;
             send_segmented_frame_with_timeout(
                 frames,
                 (frame.inner, timestamp),
                 &mut self.drops,
-                ENCODER_QUEUE_WAIT,
+                encoder_queue_wait(self.timed_out),
             )?;
+            self.timed_out = self.drops.total_drops > dropped;
         }
         Ok(())
     }
@@ -356,5 +375,48 @@ mod tests {
         assert_eq!(consumer.join().unwrap().unwrap(), 2);
         assert_eq!(drops.total_frames, 1);
         assert_eq!(drops.total_drops, 0);
+    }
+
+    #[test]
+    fn after_a_frame_waits_in_vain_the_next_ones_wait_only_the_stall_budget() {
+        assert_eq!(encoder_queue_wait(false), ENCODER_QUEUE_WAIT);
+        assert_eq!(
+            encoder_queue_wait(true),
+            Duration::from_millis(crate::STALL_BUDGET_MS)
+        );
+        let (sender, receiver) = flume::bounded(1);
+        sender.send(0).unwrap();
+        let mut drops = FrameDropTracker::new();
+        let mut timed_out = false;
+        let mut waits = Vec::new();
+        for frame in 1..=3 {
+            let started = std::time::Instant::now();
+            let dropped = drops.total_drops;
+            send_segmented_frame_with_timeout(
+                &sender,
+                frame,
+                &mut drops,
+                encoder_queue_wait(timed_out),
+            )
+            .unwrap();
+            timed_out = drops.total_drops > dropped;
+            waits.push(started.elapsed());
+        }
+        assert!(
+            waits[0] >= ENCODER_QUEUE_WAIT,
+            "first frame waits the full second"
+        );
+        assert!(
+            waits[1] < Duration::from_millis(500),
+            "then only the stall budget"
+        );
+        assert!(waits[2] < Duration::from_millis(500));
+        assert_eq!(receiver.recv().unwrap(), 0);
+        let started = std::time::Instant::now();
+        send_segmented_frame_with_timeout(&sender, 4, &mut drops, encoder_queue_wait(timed_out))
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(drops.total_drops, 3);
+        assert_eq!(drops.total_frames, 1);
     }
 }

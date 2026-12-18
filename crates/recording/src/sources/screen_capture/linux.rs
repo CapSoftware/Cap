@@ -1793,9 +1793,13 @@ fn capture_pipewire_node(
         imported: Vec::new(),
         slots: input.slots.clone(),
         hold: input.hold.clone(),
+        // Not for a window recording: older KWin reports a window's damage in
+        // unscaled window pixels, and a window's damage is the whole window
+        // anyway, so a partial copy never helps there.
         damage: input
             .slots
             .as_ref()
+            .filter(|_| !input.keep_shape)
             .and_then(|_| DamageJournal::for_session()),
         pace: input.pace.clone(),
     };
@@ -2802,17 +2806,17 @@ struct DamageJournal {
 
 impl DamageJournal {
     /// Only KWin's damage is known to describe each buffer against the one
-    /// before it, so only a KWin session keeps a journal.
+    /// before it, so only a KWin session keeps a journal, and only on a KWin
+    /// release whose damage was proven exact in buffer pixels.
     fn for_session() -> Option<Self> {
-        std::env::var("XDG_CURRENT_DESKTOP")
-            .is_ok_and(|desktop| {
-                desktop
-                    .split(':')
-                    .any(|part| part.eq_ignore_ascii_case("KDE"))
-            })
-            .then(|| Self {
-                entries: Default::default(),
-            })
+        (std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|part| part.eq_ignore_ascii_case("KDE"))
+        }) && kwin_damage_proven())
+        .then(|| Self {
+            entries: Default::default(),
+        })
     }
 
     fn reset(&mut self) {
@@ -2902,6 +2906,74 @@ fn buffer_damage(buffer: &RawPipewireBuffer) -> (Option<u64>, Option<Vec<DamageR
     }
 }
 
+/// The oldest KWin whose screencast damage was proven exact in buffer
+/// pixels at fractional and integer scales. Older KWin scales damage from
+/// logical pixels, which can leave changed pixels outside it, so it gets
+/// whole-frame copies.
+const KWIN_DAMAGE_PROVEN: (u32, u32) = (6, 8);
+
+/// Whether this session's KWin is `KWIN_DAMAGE_PROVEN` or newer, asked once
+/// over D-Bus. No answer within half a second counts as no.
+fn kwin_damage_proven() -> bool {
+    static PROVEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROVEN.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = std::thread::Builder::new()
+            .name("kwin-version".into())
+            .spawn(move || {
+                let info = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            let connection = ashpd::zbus::Connection::session().await.ok()?;
+                            let reply = connection
+                                .call_method(
+                                    Some("org.kde.KWin"),
+                                    "/KWin",
+                                    Some("org.kde.KWin"),
+                                    "supportInformation",
+                                    &(),
+                                )
+                                .await
+                                .ok()?;
+                            reply.body().deserialize::<String>().ok()
+                        })
+                    });
+                let _ = tx.send(info);
+            });
+        let info = asked
+            .ok()
+            .and_then(|_| rx.recv_timeout(Duration::from_millis(500)).ok())
+            .flatten();
+        let proven = info.as_deref().is_some_and(kwin_version_proven);
+        tracing::info!(
+            proven,
+            version = ?info.as_deref().and_then(kwin_version_line),
+            "KWin damage copies"
+        );
+        proven
+    })
+}
+
+fn kwin_version_line(info: &str) -> Option<&str> {
+    info.lines()
+        .find_map(|line| line.trim().strip_prefix("KWin version:"))
+        .map(str::trim)
+}
+
+fn kwin_version_proven(info: &str) -> bool {
+    let Some(version) = kwin_version_line(info) else {
+        return false;
+    };
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= KWIN_DAMAGE_PROVEN,
+        _ => false,
+    }
+}
+
 /// Top row, bottom row (exclusive), and the x ranges covered in between.
 type DamageBand = (usize, usize, Vec<(usize, usize)>);
 
@@ -2916,14 +2988,17 @@ struct DamageBands {
 impl DamageBands {
     fn new(rects: &[DamageRect], width: usize, height: usize) -> Self {
         let clip = |value: i64, limit: usize| value.clamp(0, limit as i64) as usize;
+        // Each rectangle grows by one pixel on every side: older KWin scales
+        // damage to a fractional output scale by rounding its origin and size
+        // apart, which can leave the last changed column and row outside it.
         let clipped: Vec<(usize, usize, usize, usize)> = rects
             .iter()
             .map(|rect| {
                 (
-                    clip(rect.x, width),
-                    clip(rect.x + rect.width, width),
-                    clip(rect.y, height),
-                    clip(rect.y + rect.height, height),
+                    clip(rect.x - 1, width),
+                    clip(rect.x + rect.width + 1, width),
+                    clip(rect.y - 1, height),
+                    clip(rect.y + rect.height + 1, height),
                 )
             })
             .filter(|(left, right, top, bottom)| right > left && bottom > top)
@@ -3104,6 +3179,20 @@ fn damaged_pipewire_frame(
 mod damage_journal_tests {
     use super::{DamageJournal, DamageRect};
 
+    #[test]
+    fn damage_copies_only_on_a_proven_kwin() {
+        let info = |version: &str| {
+            format!("==========\nVersion\n=======\nKWin version: {version}\nQt Version: 6.9.1\n")
+        };
+        assert!(super::kwin_version_proven(&info("6.8.4")));
+        assert!(super::kwin_version_proven(&info("6.10.0")));
+        assert!(super::kwin_version_proven(&info("7.0.1")));
+        assert!(!super::kwin_version_proven(&info("6.4.5")));
+        assert!(!super::kwin_version_proven(&info("6.7.90")));
+        assert!(!super::kwin_version_proven(&info("garbage")));
+        assert!(!super::kwin_version_proven("no version here"));
+    }
+
     fn rect(x: i64) -> DamageRect {
         DamageRect {
             x,
@@ -3150,16 +3239,21 @@ mod damage_journal_tests {
             rect(900, 250, 200, 100),
         ];
         let bands = super::DamageBands::new(&rects, 1000, 1000);
-        assert_eq!(bands.area, 400 * 200 + 100 * 100);
+        // Every rectangle grows by a pixel on each side, clipped to the frame.
+        assert_eq!(bands.area, 402 * 202 + 101 * 102);
         assert_eq!(
             bands.bands,
             vec![
-                (100, 250, vec![(100, 500)]),
-                (250, 300, vec![(100, 500), (900, 1000)]),
-                (300, 350, vec![(900, 1000)]),
+                (99, 249, vec![(99, 501)]),
+                (249, 301, vec![(99, 501), (899, 1000)]),
+                (301, 351, vec![(899, 1000)]),
             ]
         );
         assert_eq!(super::DamageBands::new(&[], 1000, 1000).area, 0);
+        // A change KWin 6.4 reports at 1.5x as x 1, width 3 really ends in
+        // column 4: the grown band covers it.
+        let scaled = super::DamageBands::new(&[rect(1, 1, 3, 3)], 10, 10);
+        assert_eq!(scaled.bands, vec![(0, 5, vec![(0, 5)])]);
     }
 }
 

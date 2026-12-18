@@ -1876,6 +1876,10 @@ struct Link {
     arrived_ns: AtomicU64,
     /// The newest frame (active) or kept frame (standby) that arrived.
     newest_ns: AtomicU64,
+    /// When the last frame arrived (monotonic ns, 0 = none yet). Heartbeats
+    /// do not count: an active helper whose grabs keep failing still sends
+    /// those.
+    last_frame_ns: AtomicU64,
     /// When the recording last activated this helper, and when its first
     /// frame after that arrived (monotonic ns, 0 = not yet).
     activated_ns: AtomicU64,
@@ -1887,6 +1891,8 @@ impl Link {
         self.arrived_ns.store(mono_now_ns(), Ordering::Release);
         match message {
             HelperMessage::Frame { timestamp_ns, .. } => {
+                self.last_frame_ns
+                    .store(self.arrived_ns.load(Ordering::Acquire), Ordering::Release);
                 self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
                 if self.activated_ns.load(Ordering::Acquire) > 0 {
                     let _ = self.first_frame_ns.compare_exchange(
@@ -2152,6 +2158,30 @@ fn stall_end_arrival(now_ns: u64) -> u64 {
     now_ns.saturating_sub((standby::HEARTBEAT_TIMEOUT - STALL_END_GRACE).as_nanos() as u64)
 }
 
+/// Gives a helper that already spoke `STALL_END_GRACE` after a shared stall
+/// by raising its arrival time to `fresh`, and returns the time its watchdog
+/// takes. A helper that has not spoken yet keeps its start budget.
+fn stall_end_grace(spoke: bool, arrived_ns: &AtomicU64, fresh: u64) -> Option<u64> {
+    spoke.then(|| arrived_ns.fetch_max(fresh, Ordering::AcqRel).max(fresh))
+}
+
+/// How long the active has been quiet, for the stall rule. An X11 helper
+/// grabs at a fixed rate, so its silence counts from its last frame (it keeps
+/// heartbeating while its grabs fail). A Wayland stream sends frames only when
+/// the screen changes, so there it counts from its last message.
+fn stall_silence(
+    steady_frames: bool,
+    last_frame_ns: u64,
+    now_ns: u64,
+    message_silence: Duration,
+) -> Duration {
+    if !steady_frames || last_frame_ns == 0 {
+        message_silence
+    } else {
+        Duration::from_nanos(now_ns.saturating_sub(last_frame_ns)).max(message_silence)
+    }
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -2295,6 +2325,7 @@ impl Protected {
             arrived_ns: AtomicU64::new(0),
             activated_ns: AtomicU64::new(0),
             first_frame_ns: AtomicU64::new(0),
+            last_frame_ns: AtomicU64::new(0),
             newest_ns: AtomicU64::new(0),
         });
         {
@@ -2420,6 +2451,7 @@ pub(crate) fn run(
         refilling: Arc::new(AtomicBool::new(false)),
     };
     let copy_depth = standby::ring_depth(protected.source.fps());
+    let steady_frames = matches!(protected.source, HelperSource::X11(_));
     if let HelperSource::Wayland { input, .. } = &protected.source {
         input.finish_close_on_timeout();
     }
@@ -2742,12 +2774,11 @@ pub(crate) fn run(
                 // tick copies into the watchdog.
                 let fresh = stall_end_arrival(mono_now_ns());
                 for helper in active.iter_mut().chain(standby.iter_mut()) {
-                    let arrived = helper
-                        .link
-                        .arrived_ns
-                        .fetch_max(fresh, Ordering::AcqRel)
-                        .max(fresh);
-                    helper.dog.seen(ns_to_instant(arrived));
+                    if let Some(arrived) =
+                        stall_end_grace(helper.spoke, &helper.link.arrived_ns, fresh)
+                    {
+                        helper.dog.seen(ns_to_instant(arrived));
+                    }
                 }
                 last_stall_switch = Some(now);
             }
@@ -2777,7 +2808,12 @@ pub(crate) fn run(
                 active_frozen(
                     protected.gate.last().max(active.link.newest()),
                     helper.link.newest(),
-                    active.dog.silent_for(now),
+                    stall_silence(
+                        steady_frames,
+                        active.link.last_frame_ns.load(Ordering::Acquire),
+                        mono_now_ns(),
+                        active.dog.silent_for(now),
+                    ),
                 )
             })
         {
@@ -3034,6 +3070,7 @@ mod tests {
                 arrived_ns: AtomicU64::new(0),
                 activated_ns: AtomicU64::new(0),
                 first_frame_ns: AtomicU64::new(0),
+                last_frame_ns: AtomicU64::new(0),
                 newest_ns: AtomicU64::new(0),
             });
             let wrapped = view
@@ -3129,6 +3166,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(gone(), "the helper was reaped, not left a zombie");
+    }
+
+    #[test]
+    fn a_helper_that_has_not_spoken_keeps_its_start_budget_after_a_shared_stall() {
+        let fresh = 5_000_000_000;
+        let unspoken = AtomicU64::new(0);
+        assert_eq!(stall_end_grace(false, &unspoken, fresh), None);
+        assert_eq!(unspoken.load(Ordering::Acquire), 0, "no arrival is made up");
+        let spoke = AtomicU64::new(1_000);
+        assert_eq!(stall_end_grace(true, &spoke, fresh), Some(fresh));
+        let newer = AtomicU64::new(fresh + 7);
+        assert_eq!(stall_end_grace(true, &newer, fresh), Some(fresh + 7));
+    }
+
+    #[test]
+    fn an_active_that_only_heartbeats_counts_as_silent_for_the_stall_rule() {
+        let ms = |ms: u64| ms * 1_000_000;
+        // Heartbeats every 20 ms, last frame 300 ms ago.
+        let silent = stall_silence(true, ms(1_000), ms(1_300), Duration::from_millis(20));
+        assert_eq!(silent, Duration::from_millis(300));
+        assert!(active_frozen(Some(ms(1_000)), Some(ms(1_250)), silent));
+        // A frame just now: not silent.
+        let fresh = stall_silence(true, ms(1_290), ms(1_300), Duration::from_millis(5));
+        assert!(!active_frozen(Some(ms(1_290)), Some(ms(1_250)), fresh));
+        // Both failing (a resize): the standby is not newer, so no switch.
+        assert!(!active_frozen(Some(ms(1_000)), Some(ms(1_000)), silent));
+        // No frame yet: the message silence counts.
+        assert_eq!(
+            stall_silence(true, 0, ms(1_300), Duration::from_millis(15)),
+            Duration::from_millis(15)
+        );
+        // Wayland: frames come only on changes, so the message silence counts.
+        assert_eq!(
+            stall_silence(false, ms(1_000), ms(1_300), Duration::from_millis(20)),
+            Duration::from_millis(20)
+        );
     }
 
     #[test]
