@@ -3103,7 +3103,7 @@ mod tests {
         let now = Instant::now();
         let mut dog = Watchdog::new(now);
         dog.seen(ns_to_instant(stall_end_arrival(instant_to_ns(now))));
-        assert!(!dog.expired(now + STALL_END_GRACE - Duration::from_millis(5)));
+        assert!(!dog.expired(now + (STALL_END_GRACE - Duration::from_millis(5))));
         assert!(dog.expired(now + STALL_END_GRACE + Duration::from_millis(5)));
     }
 
@@ -3209,7 +3209,7 @@ mod tests {
             "size overflow"
         );
         let mut bad = good;
-        bad.rows[0] = bad.rows[0] * 4;
+        bad.rows[0] *= 4;
         assert!(
             RingView::open(sealed_ring_with(&bad, len, true)).is_err(),
             "plane past its slot"
