@@ -777,6 +777,17 @@ pub struct SegmentVideoPaths {
 }
 
 impl RecordingSegmentDecoders {
+    // AVAssetReader decodes straight through a jump shorter than its 5 s
+    // reposition threshold, all at once when the screen is asked for again,
+    // so skipped runs of 4-5 s made exports slower there. Media Foundation
+    // was not measured, so it keeps decoding the screen.
+    fn screen_decoded_with_ffmpeg(&self) -> bool {
+        matches!(
+            self.screen.decoder_type(),
+            DecoderType::FFmpegHardware | DecoderType::FFmpegSoftware
+        )
+    }
+
     pub fn has_camera(&self) -> bool {
         self.camera.is_some()
     }
@@ -2160,6 +2171,15 @@ pub async fn render_video_to_channel_nv12(
     let frame_renderer_and_layers_setup_ms = renderer_setup_start.elapsed().as_millis() as u64;
 
     let needs_camera = project.requires_camera();
+    let mut screen_skip = ScreenSkipPlan::new(
+        constants,
+        project,
+        frame_windows.first().unwrap_or(0)..frame_windows.end(),
+        fps,
+        render_segments
+            .iter()
+            .any(|segment| segment.decoders.screen_decoded_with_ffmpeg()),
+    );
 
     let mut last_successful_frame: Option<Nv12RenderedFrame> = None;
     let mut consecutive_failures = 0u32;
@@ -2225,6 +2245,10 @@ pub async fn render_video_to_channel_nv12(
         let this_zoom_pre_ms = zoom_pre_start.elapsed().as_millis() as u64;
 
         let decode_wall_start = Instant::now();
+        let skip_screen = transition_mapping.is_none()
+            && render_segment.decoders.screen_decoded_with_ffmpeg()
+            && render_segment.decoders.has_camera()
+            && screen_skip.skips(current_frame_number);
         let incoming_decode = async {
             let Some(segment) = source_range.as_ref() else {
                 return Ok(Some(DecodedSegmentFrames::timeline_tail(
@@ -2239,7 +2263,7 @@ pub async fn render_video_to_channel_nv12(
                         &render_segment.decoders,
                         segment.start,
                         needs_camera && render_segment.render_display,
-                        render_segment.render_display,
+                        render_segment.render_display && !skip_screen,
                         clip_config.map(|v| v.offsets).unwrap_or_default(),
                         current_frame_number,
                         OfflineFetch::Export {
@@ -2255,7 +2279,7 @@ pub async fn render_video_to_channel_nv12(
                     &render_segment.decoders,
                     segment.start,
                     needs_camera && render_segment.render_display,
-                    render_segment.render_display,
+                    render_segment.render_display && !skip_screen,
                     clip_config.map(|v| v.offsets).unwrap_or_default(),
                     current_frame_number,
                     OfflineFetch::Export {
@@ -2292,25 +2316,64 @@ pub async fn render_video_to_channel_nv12(
         let this_decode_ms = decode_wall_start.elapsed().as_millis() as u64;
         loop_stats::add(&loop_stats::DECODE, decode_wall_start.elapsed());
 
-        if let Some(segment_frames) = segment_frames {
-            consecutive_failures = 0;
-
-            let zoom_timeline = &zoom_timelines[segment_clip_index];
-            let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
-
-            let uniforms = ProjectUniforms::new_with_precomputed_cursor(
+        let zoom_timeline = &zoom_timelines[segment_clip_index];
+        let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
+        let build_uniforms = |frames: &DecodedSegmentFrames| {
+            ProjectUniforms::new_with_precomputed_cursor(
                 constants,
                 project,
                 current_frame_number,
                 fps,
                 resolution_base,
                 &render_segment.cursor,
-                &segment_frames,
+                frames,
                 duration,
                 zoom_timeline,
                 precomputed_cursor,
             )
-            .with_quality(RenderQuality::Export);
+            .with_quality(RenderQuality::Export)
+        };
+        let mut covered_uniforms = None;
+        let segment_frames = match segment_frames {
+            Some(frames)
+                if render_segment.render_display
+                    && frames.screen_frame.is_none()
+                    && !frames.display_placeholder =>
+            {
+                let uniforms = build_uniforms(&frames);
+                if uniforms.screen_covered {
+                    covered_uniforms = Some(uniforms);
+                    Some(frames)
+                } else if let Some(segment) = source_range.as_ref() {
+                    screen_skip.cancel_run_from(current_frame_number);
+                    decode_segment_frames_with_retry(
+                        &render_segment.decoders,
+                        segment.start,
+                        needs_camera,
+                        true,
+                        clip_config.map(|v| v.offsets).unwrap_or_default(),
+                        current_frame_number,
+                        OfflineFetch::Export {
+                            initial: is_initial_frame,
+                            end: segment.end,
+                        },
+                        fps,
+                    )
+                    .await?
+                } else {
+                    Some(frames)
+                }
+            }
+            frames => frames,
+        };
+
+        if let Some(segment_frames) = segment_frames {
+            consecutive_failures = 0;
+
+            let uniforms = match covered_uniforms {
+                Some(uniforms) => uniforms,
+                None => build_uniforms(&segment_frames),
+            };
 
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
             let prefetch_future = if let Some(next_frame_number) = next_frame
@@ -2328,11 +2391,24 @@ pub async fn render_video_to_channel_nv12(
                         .find(|v| v.index == next_segment.recording_clip);
                     let next_is_initial = last_successful_frame.is_none();
 
+                    let next_skip_screen = next_render_segment
+                        .decoders
+                        .screen_decoded_with_ffmpeg()
+                        && next_render_segment.decoders.has_camera()
+                        && screen_skip.skips(next_frame_number)
+                        && !project.timeline.as_ref().is_some_and(|timeline| {
+                            !timeline.transitions.is_empty()
+                                && matches!(
+                                    timeline
+                                        .get_frame_mapping(next_frame_number as f64 / fps as f64),
+                                    Some(TimelineFrameMapping::Transition { .. })
+                                )
+                        });
                     Some(decode_segment_frames_with_retry(
                         &next_render_segment.decoders,
                         next_seg_time,
                         needs_camera && next_render_segment.render_display,
-                        next_render_segment.render_display,
+                        next_render_segment.render_display && !next_skip_screen,
                         next_clip_config.map(|v| v.offsets).unwrap_or_default(),
                         next_frame_number,
                         OfflineFetch::Export {
@@ -3002,6 +3078,129 @@ fn initial_decode_recovery_times(segment_time: f32, fps: u32) -> Vec<f32> {
             (candidate >= 0.0).then_some(candidate)
         })
         .collect()
+}
+
+const SCREEN_DECODE_WARMUP_SECS: f64 = 1.0;
+// FFmpeg decodes a jump of up to `FRAME_CACHE_SIZE` (90) source frames
+// straight through when the screen is next requested, so a shorter skip
+// would only move that work into one burst.
+const MIN_SCREEN_SKIP_SECS: f64 = 4.0;
+
+/// Export frames whose screen need not be decoded: a settled Camera Only
+/// scene covers it at that time and one warm-up second later, so the decoder
+/// has seeked and caught up again before the screen shows. `ProjectUniforms`
+/// still decides from each frame's own uniforms whether the screen is covered.
+struct ScreenSkipPlan {
+    first: u32,
+    frames: Vec<bool>,
+}
+
+impl ScreenSkipPlan {
+    fn new(
+        constants: &RenderVideoConstants,
+        project: &Arc<ProjectConfiguration>,
+        rendered: std::ops::Range<u32>,
+        fps: u32,
+        decodes_with_ffmpeg: bool,
+    ) -> Self {
+        let first = rendered.start;
+        let len = rendered.end.saturating_sub(rendered.start) as usize;
+        let camera_only_ranges = project
+            .timeline
+            .as_ref()
+            .map(|timeline| {
+                timeline
+                    .scene_segments
+                    .iter()
+                    .filter(|segment| matches!(segment.mode, SceneMode::CameraOnly))
+                    .map(|segment| segment.start..segment.end)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !decodes_with_ffmpeg
+            || camera_only_ranges.is_empty()
+            || constants.options.camera_size.is_none()
+            || fps == 0
+        {
+            return Self {
+                first,
+                frames: Vec::new(),
+            };
+        }
+        let warmup = (SCREEN_DECODE_WARMUP_SECS * f64::from(fps)).round() as usize;
+        let covered = (0..len + warmup)
+            .map(|offset| {
+                let time = (u64::from(first) + offset as u64) as f64 / f64::from(fps);
+                camera_only_ranges.iter().any(|range| range.contains(&time))
+                    && camera_only_covers_screen(constants, project, time)
+            })
+            .collect::<Vec<_>>();
+        let mut frames = (0..len)
+            .map(|offset| covered[offset] && covered[offset + warmup])
+            .collect::<Vec<_>>();
+        let min_run = (MIN_SCREEN_SKIP_SECS * f64::from(fps)).ceil() as usize;
+        let mut start = 0;
+        while start < frames.len() {
+            if !frames[start] {
+                start += 1;
+                continue;
+            }
+            let end = frames[start..]
+                .iter()
+                .position(|skip| !skip)
+                .map_or(frames.len(), |offset| start + offset);
+            if end - start < min_run {
+                frames[start..end].fill(false);
+            }
+            start = end;
+        }
+        Self { first, frames }
+    }
+
+    fn skips(&self, frame: u32) -> bool {
+        frame
+            .checked_sub(self.first)
+            .and_then(|offset| self.frames.get(offset as usize))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// The uniforms found a planned frame uncovered (a 3D camera or a text
+    /// takeover, say), so the rest of its run decodes the screen as usual
+    /// instead of decoding every frame twice.
+    fn cancel_run_from(&mut self, frame: u32) {
+        let Some(offset) = frame.checked_sub(self.first) else {
+            return;
+        };
+        for skip in self.frames.iter_mut().skip(offset as usize) {
+            if !*skip {
+                break;
+            }
+            *skip = false;
+        }
+    }
+}
+
+fn camera_only_covers_screen(
+    constants: &RenderVideoConstants,
+    project: &Arc<ProjectConfiguration>,
+    time: f64,
+) -> bool {
+    if project.camera_only_padding_at(time) > 0.0 {
+        return false;
+    }
+    let styled = constants.project_styles.resolve(project, time);
+    if styled.camera.hide {
+        return false;
+    }
+    let segments = styled
+        .timeline
+        .as_ref()
+        .map(|timeline| timeline.scene_segments.as_slice())
+        .unwrap_or(&[]);
+    let scene = InterpolatedScene::new(SceneSegmentsCursor::new(time, segments));
+    matches!(scene.from_mode, SceneMode::CameraOnly)
+        && matches!(scene.to_mode, SceneMode::CameraOnly)
 }
 
 /// Offline export decode. A decode that is merely slow is waited for (see
@@ -3754,6 +3953,8 @@ pub struct ProjectUniforms {
     display: CompositeVideoFrameUniforms,
     camera: Option<CompositeVideoFrameUniforms>,
     camera_only: Option<CompositeVideoFrameUniforms>,
+    /// Nothing drawn beneath the Camera Only card can reach the output.
+    pub(crate) screen_covered: bool,
     /// The camera slot shows the project's still picture: there is nothing
     /// for the per-frame background blur to do.
     camera_is_picture: bool,
@@ -6386,6 +6587,19 @@ impl ProjectUniforms {
             _ => Vec::new(),
         };
 
+        let screen_covered = !timeline_tail
+            && camera_picture.is_none()
+            && camera3d.is_none()
+            && takeover_morph.is_none()
+            && segment_frames.camera_frame.is_some()
+            && camera_only.as_ref().is_some_and(|card| {
+                card.opacity >= 1.0
+                    && card.opaque_canvas_edges > 0.5
+                    && card.preserve_source_alpha == 0.0
+                    && !(card.motion_blur_params[0] >= 0.5 && card.motion_blur_params[1] >= 0.001)
+                    && card.target_bounds == [0.0, 0.0, card.output_size[0], card.output_size[1]]
+            });
+
         Self {
             timeline_tail,
             black_background,
@@ -6396,6 +6610,7 @@ impl ProjectUniforms {
             display,
             camera,
             camera_only,
+            screen_covered,
             camera_is_picture: camera_picture.is_some(),
             frame_chrome,
             notch,
@@ -7670,6 +7885,125 @@ mod style_image_tests {
     }
 
     #[tokio::test]
+    async fn the_screen_is_skipped_only_under_a_settled_unpadded_camera_only_scene() {
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "camera-only-skip",
+            "display": { "path": "display.mp4", "fps": 60 },
+            "camera": { "path": "camera.mp4", "fps": 60 },
+            "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let size = XY::new(160, 90);
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: Some(size),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+        let project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [], "zoomSegments": [],
+                    "sceneSegments": [{
+                        "start": 1.0, "end": 5.0, "mode": "cameraOnly",
+                        "transitionIn": 0.3, "transitionOut": 0.3
+                    }]
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
+        let mut hidden = project.clone();
+        hidden.camera.hide = true;
+        let mut padded = project.clone();
+        padded
+            .timeline
+            .as_mut()
+            .expect("timeline")
+            .style_segments
+            .push(cap_project::StyleSegment {
+                start: 0.0,
+                end: 6.0,
+                overrides: cap_project::StyleOverrides {
+                    camera_only_padding: Some(10.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let skips = |project: &ProjectConfiguration, time| {
+            let shared = Arc::new(project.clone());
+            camera_only_covers_screen(&constants, &shared, time)
+                && camera_only_covers_screen(&constants, &shared, time + SCREEN_DECODE_WARMUP_SECS)
+        };
+        assert!(skips(&project, 2.0));
+        assert!(skips(&project, 3.5));
+        for time in [0.5, 0.8, 3.8, 4.2, 5.5] {
+            assert!(!skips(&project, time), "skipped at {time}");
+        }
+        assert!(!skips(&hidden, 3.0));
+        assert!(!skips(&padded, 3.0));
+
+        let shared = Arc::new(project.clone());
+        let short_plan = ScreenSkipPlan::new(&constants, &shared, 0..360, 60, true);
+        assert!((0..360).all(|frame| !short_plan.skips(frame)));
+        let mut long = project.clone();
+        long.timeline.as_mut().expect("timeline").scene_segments[0].end = 9.0;
+        let long_plan = ScreenSkipPlan::new(&constants, &Arc::new(long.clone()), 0..600, 60, true);
+        assert!(long_plan.skips(120));
+        assert!(long_plan.skips(400));
+        for frame in [30, 50, 500, 599] {
+            assert!(!long_plan.skips(frame), "skipped frame {frame}");
+        }
+        assert!(long_plan.skips(100));
+        let window_plan =
+            ScreenSkipPlan::new(&constants, &Arc::new(long.clone()), 120..600, 60, true);
+        assert!(window_plan.skips(400));
+        assert!(!window_plan.skips(100));
+        let cut_plan = ScreenSkipPlan::new(&constants, &Arc::new(long), 300..600, 60, true);
+        assert!(!cut_plan.skips(400));
+
+        let cursor = CursorEvents::default();
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
+        let covered = |project: &ProjectConfiguration, frame: u32, camera: bool| {
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: None,
+                camera_frame: camera
+                    .then(|| DecodedFrame::new([255, 0, 0, 255].repeat(160 * 90), 160, 90)),
+                segment_time: frame as f32 / 60.0,
+                recording_time: frame as f32 / 60.0,
+                segment_has_camera: true,
+                display_placeholder: false,
+            };
+            ProjectUniforms::new(
+                &constants,
+                &Arc::new(project.clone()),
+                frame,
+                60,
+                size,
+                &cursor,
+                &frames,
+                6.0,
+                &zoom,
+            )
+            .screen_covered
+        };
+        assert!(covered(&project, 180, true));
+        assert!(covered(&project, 66, true));
+        assert!(!covered(&project, 51, true));
+        assert!(!covered(&project, 30, true));
+        assert!(!covered(&project, 180, false));
+        assert!(!covered(&padded, 180, true));
+        assert!(!covered(&hidden, 180, true));
+    }
+
+    #[tokio::test]
     async fn settled_camera_only_covers_every_edge_pixel_whatever_the_screen_shows() {
         let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
             "pretty_name": "camera-only-edges",
@@ -7731,12 +8065,20 @@ mod style_image_tests {
                 6.0,
                 &zoom,
             );
+            assert!(uniforms.screen_covered);
             let mut layers = RendererLayers::new(&constants.device, &constants.queue);
             let mut renderer = FrameRenderer::new(&constants);
+            let mut drawn_beneath = uniforms.clone();
+            drawn_beneath.screen_covered = false;
+            let with_screen = renderer
+                .render_immediate(frames.clone(), drawn_beneath, &cursor, true, &mut layers)
+                .await
+                .expect("frame with the screen drawn");
             let preview = renderer
                 .render_immediate(frames.clone(), uniforms.clone(), &cursor, true, &mut layers)
                 .await
                 .expect("preview");
+            assert_eq!(with_screen.data, preview.data);
             let export = match renderer
                 .render(frames, uniforms, &cursor, true, &mut layers)
                 .await
@@ -10781,7 +11123,7 @@ impl RendererLayers {
         self.background_color_grade
             .prepare(&constants.queue, uniforms);
 
-        if render_display {
+        if render_display && !uniforms.screen_covered {
             self.frame.prepare(constants, uniforms);
             self.notch
                 .prepare(&constants.device, &constants.queue, uniforms.notch);
@@ -10993,7 +11335,7 @@ impl RendererLayers {
         timings.background_blur_prepare_duration = start.elapsed();
 
         let start = Instant::now();
-        if render_display {
+        if render_display && !uniforms.screen_covered {
             self.frame.prepare(constants, uniforms);
             self.notch
                 .prepare(&constants.device, &constants.queue, uniforms.notch);
@@ -11235,7 +11577,7 @@ impl RendererLayers {
         }
 
         if parts.content {
-            if render_display {
+            if render_display && !uniforms.screen_covered {
                 self.display.copy_to_texture(encoder);
                 self.display.encode_enhancement(device, queue, encoder);
             }
@@ -11374,6 +11716,7 @@ impl RendererLayers {
     ) {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let load = wgpu::LoadOp::Load;
+        let render_display = render_display && !uniforms.screen_covered;
 
         let should_render_screen = render_display
             && uniforms.scene.should_render_screen()
