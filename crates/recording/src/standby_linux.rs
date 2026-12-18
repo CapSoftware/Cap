@@ -2066,6 +2066,48 @@ pub(crate) struct Protected {
     /// waits on the portal.
     spare: Arc<Mutex<Vec<OwnedFd>>>,
     refilling: Arc<AtomicBool>,
+    /// When the take started: spares are opened only `SPARE_AFTER` later.
+    started: Instant,
+    calls: Arc<PortalCalls>,
+}
+
+/// A call to the portal for a PipeWire remote slower than this puts the
+/// portal in its stalled state: no further call for `PORTAL_QUIET`.
+const PORTAL_SLOW: Duration = Duration::from_secs(2);
+const PORTAL_QUIET: Duration = Duration::from_secs(10);
+
+/// The take's portal calls for PipeWire remotes: one at a time, never piled
+/// onto a portal that answers slowly.
+#[derive(Default)]
+struct PortalCalls {
+    one: tokio::sync::Mutex<()>,
+    quiet_until: Mutex<Option<Instant>>,
+}
+
+impl PortalCalls {
+    fn quiet(&self) -> bool {
+        self.quiet_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Runs `open` after any earlier call ended; `None` when it took longer
+    /// than `limit`.
+    async fn open(
+        &self,
+        open: impl std::future::Future<Output = anyhow::Result<OwnedFd>>,
+        limit: Duration,
+    ) -> Option<anyhow::Result<OwnedFd>> {
+        let _one = self.one.lock().await;
+        let start = Instant::now();
+        let opened = tokio::time::timeout(limit, open).await.ok();
+        if start.elapsed() > PORTAL_SLOW {
+            *self.quiet_until.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Instant::now() + PORTAL_QUIET);
+        }
+        opened
+    }
 }
 
 /// How long starting a helper may wait on the portal for a PipeWire remote.
@@ -2160,38 +2202,48 @@ const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
 /// captures in the app instead, on the share's own PipeWire remote.
 const COLD_GIVE_UP: Duration = Duration::from_secs(2);
 /// Spare remotes kept open, and the count below which more are opened.
-const SPARE_POOL: usize = 3;
-const SPARE_LOW: usize = 2;
+/// Every remote is a portal call, and xdg-desktop-portal can stall for
+/// about 25 s on one (its per-call PipeWire context waits on a D-Bus reply
+/// while being torn down); its shortcuts wait behind it. So the pool is one
+/// remote, opened only once the take has run `SPARE_AFTER`: a quick Start
+/// and Stop makes no call beyond the helpers it starts.
+const SPARE_POOL: usize = 1;
+const SPARE_LOW: usize = 1;
+const SPARE_AFTER: Duration = Duration::from_secs(10);
 
 /// A helper that never says anything for this long did not start.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Protected {
-    /// Opens a spare remote in the background when there is none.
-    fn refill(&self) {
+    /// Opens a spare remote in the background when there is none: now when
+    /// a helper needs one (`needed`), otherwise once the take has run
+    /// `SPARE_AFTER`.
+    fn refill(&self, needed: bool) {
         let HelperSource::Wayland { input, runtime } = &self.source else {
             return;
         };
+        if (!needed && self.started.elapsed() < SPARE_AFTER) || self.calls.quiet() {
+            return;
+        }
         let have = self.spare.lock().unwrap_or_else(|e| e.into_inner()).len();
         if have >= SPARE_LOW || self.refilling.swap(true, Ordering::AcqRel) {
             return;
         }
-        // Opened together, so a recording with a switch or two asks the
-        // portal nothing after it starts.
         let opens = (have..SPARE_POOL)
             .map(|_| input.remote_opener())
             .collect::<Vec<_>>();
         let spare = self.spare.clone();
         let refilling = self.refilling.clone();
+        let calls = self.calls.clone();
         runtime.spawn(async move {
             for open in opens {
-                match tokio::time::timeout(SPARE_WAIT, open).await {
-                    Ok(Ok(fd)) => spare.lock().unwrap_or_else(|e| e.into_inner()).push(fd),
-                    Ok(Err(error)) => {
+                match calls.open(open, SPARE_WAIT).await {
+                    Some(Ok(fd)) => spare.lock().unwrap_or_else(|e| e.into_inner()).push(fd),
+                    Some(Err(error)) => {
                         tracing::warn!(%error, "Could not open a spare PipeWire remote");
                         break;
                     }
-                    Err(_) => {
+                    None => {
                         tracing::warn!(
                             "The screen-cast portal did not open a spare PipeWire remote in time"
                         );
@@ -2211,19 +2263,27 @@ impl Protected {
         };
         let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
         if let Some(fd) = spare {
-            self.refill();
+            self.refill(false);
             return Ok(fd);
         }
         if !wait {
-            self.refill();
+            self.refill(true);
             bail!("no PipeWire remote ready yet");
+        }
+        if self.calls.quiet() {
+            bail!("the screen-cast portal answers slowly; not asking it now");
         }
         // The timer must be made inside the runtime.
         let open = input.remote_opener();
+        let calls = self.calls.clone();
         let fd = runtime
-            .block_on(async move { tokio::time::timeout(REMOTE_WAIT, open).await })
-            .map_err(|_| anyhow!("the screen-cast portal did not answer in time"))??;
-        self.refill();
+            .block_on(async move {
+                tokio::time::timeout(REMOTE_WAIT, calls.open(open, REMOTE_WAIT)).await
+            })
+            .ok()
+            .flatten()
+            .ok_or_else(|| anyhow!("the screen-cast portal did not answer in time"))??;
+        self.refill(false);
         Ok(fd)
     }
 
@@ -2419,6 +2479,8 @@ pub(crate) fn run(
         dead: Vec::new(),
         spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
+        started: Instant::now(),
+        calls: Arc::default(),
     };
     let copy_depth = standby::ring_depth(protected.source.fps());
     if let HelperSource::Wayland { input, .. } = &protected.source {
@@ -2944,6 +3006,7 @@ pub(crate) fn run(
                 }
             }
         }
+        protected.refill(false);
         protected.reap();
     };
 
