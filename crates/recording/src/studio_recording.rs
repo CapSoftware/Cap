@@ -207,6 +207,23 @@ fn persist_segment_input_events(
     (response.cursors, response.next_cursor_id)
 }
 
+/// Protected takes cut system audio into short fragments: system audio is
+/// written by the process that records, so when a macOS recording host dies
+/// it loses only the fragment it was filling, about as much as the picture.
+/// Every other take keeps the default fragment.
+#[cfg(target_os = "macos")]
+const PROTECTED_SYSTEM_AUDIO_FRAGMENT: Duration = Duration::from_millis(100);
+
+fn protected_system_audio_fragment(protected: bool) -> Option<Duration> {
+    #[cfg(target_os = "macos")]
+    if protected {
+        return Some(PROTECTED_SYSTEM_AUDIO_FRAGMENT);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = protected;
+    None
+}
+
 fn minimum_segment_stop_deadline(
     discard: bool,
     segment_start: Instant,
@@ -253,6 +270,7 @@ struct StudioLifecycleInner {
     terminal_started: std::sync::atomic::AtomicBool,
     runtime: std::sync::Mutex<Option<tokio::runtime::Handle>>,
     recording_lock: crate::recovery::RecordingLockHolder,
+    capture_helpers: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(target_os = "linux")]
@@ -267,6 +285,7 @@ impl StudioLifecycle {
             terminal_started: std::sync::atomic::AtomicBool::new(false),
             runtime: std::sync::Mutex::new(tokio::runtime::Handle::try_current().ok()),
             recording_lock: Default::default(),
+            capture_helpers: Default::default(),
         }))
     }
 
@@ -813,7 +832,10 @@ impl Actor {
         let source = segments_dir.join(format!("segment-{index}"));
         if source.exists() {
             let target_dir = segments_dir.with_file_name("empty-segments");
-            let target = target_dir.join(format!("segment-{index}-{}", self.empty_segments));
+            let target = (self.empty_segments..)
+                .map(|n| target_dir.join(format!("segment-{index}-{n}")))
+                .find(|path| !path.exists())
+                .context("No name for the empty segment")?;
             std::fs::create_dir_all(&target_dir)
                 .and_then(|()| std::fs::rename(&source, &target))
                 .with_context(|| {
@@ -826,7 +848,7 @@ impl Actor {
         );
         self.empty_segments += 1;
         self.segment_factory.index = index;
-        if index == 0 {
+        if index == self.segment_factory.first_index {
             self.segment_factory.base_inputs.start_gate = None;
         }
         self.markers.segment_dropped(index);
@@ -1014,7 +1036,10 @@ impl Actor {
             })
         };
 
-        if self.segments.is_empty() && self.empty_segments > 0 {
+        if self.segment_factory.first_index == 0
+            && self.segments.is_empty()
+            && self.empty_segments > 0
+        {
             let error = anyhow!(known_failure.unwrap_or_else(|| {
                 "Screen capture delivered no frames, so nothing was recorded".to_string()
             }));
@@ -1028,23 +1053,47 @@ impl Actor {
 
         self.update_diagnostic_segment_count();
         self.markers.stopped();
-        let recording = stop_recording(
-            self.recording_dir.clone(),
-            std::mem::take(&mut self.segments),
-            cursors,
-            self.segment_factory.fragmented,
-            RecordingStartDetails {
-                display_notch: self.display_notch,
-                pretty_name: self.pretty_name.as_deref(),
-                audio_only: self
-                    .segment_factory
-                    .base_inputs
-                    .capture_target
-                    .is_audio_only(),
-            },
-            known_failure,
-            self.markers.snapshot(),
-        )
+        let recording = async {
+            #[cfg(target_os = "macos")]
+            if self.segment_factory.first_index > 0 {
+                if let Some(error) = known_failure {
+                    bail!(error);
+                }
+                if self
+                    .segments
+                    .iter()
+                    .any(|segment| !segment.pipeline.track_failures.is_empty())
+                {
+                    bail!("A continued recording track failed");
+                }
+                let markers = self.markers.clone();
+                let project = self.recording_dir.clone();
+                let expected = self.segment_factory.index;
+                return tokio::task::spawn_blocking(move || {
+                    markers.flush()?;
+                    crate::studio_host::recover_continued(&project, expected)
+                })
+                .await?;
+            }
+            stop_recording(
+                self.recording_dir.clone(),
+                std::mem::take(&mut self.segments),
+                cursors,
+                self.segment_factory.fragmented,
+                RecordingStartDetails {
+                    display_notch: self.display_notch,
+                    pretty_name: self.pretty_name.as_deref(),
+                    audio_only: self
+                        .segment_factory
+                        .base_inputs
+                        .capture_target
+                        .is_audio_only(),
+                },
+                known_failure,
+                self.markers.snapshot(),
+            )
+            .await
+        }
         .await;
         let recording = match recording {
             Ok(recording) => recording,
@@ -2788,6 +2837,13 @@ impl ActorHandle {
         self.markers.count()
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn add_persisted_marker(&self, at: Instant) -> anyhow::Result<usize> {
+        let count = self.markers.add(at).context("Recording marker rejected")?;
+        self.markers.flush()?;
+        Ok(count)
+    }
+
     pub async fn pause(&self) -> anyhow::Result<()> {
         #[cfg(any(target_os = "macos", windows))]
         if self.terminal_started() {
@@ -2874,6 +2930,8 @@ impl Actor {
 }
 
 pub struct ActorBuilder {
+    #[cfg(target_os = "macos")]
+    continuation: Option<crate::studio_host::Continuation>,
     #[cfg(target_os = "linux")]
     lifetime: StudioLifetimeOwner,
     output_path: PathBuf,
@@ -2898,6 +2956,8 @@ pub struct ActorBuilder {
     hide_desktop_icons: bool,
     start_gate: Option<RecordingStartGate>,
     pretty_name: Option<String>,
+    #[cfg(windows)]
+    capture_helpers: bool,
 }
 
 impl ActorBuilder {
@@ -2908,6 +2968,8 @@ impl ActorBuilder {
                 lifecycle: StudioLifecycle::new(),
                 armed: true,
             },
+            #[cfg(target_os = "macos")]
+            continuation: None,
             output_path: output,
             capture_target,
             window_only: false,
@@ -2930,7 +2992,22 @@ impl ActorBuilder {
             hide_desktop_icons: false,
             start_gate: None,
             pretty_name: None,
+            #[cfg(windows)]
+            capture_helpers: false,
         }
+    }
+
+    /// Capture the screen in two helper processes with failover.
+    #[cfg(windows)]
+    pub fn with_capture_helpers(mut self, capture_helpers: bool) -> Self {
+        self.capture_helpers = capture_helpers;
+        self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn with_continuation(mut self, continuation: crate::studio_host::Continuation) -> Self {
+        self.continuation = Some(continuation);
+        self
     }
 
     pub fn with_system_audio(mut self, system_audio: bool) -> Self {
@@ -3036,6 +3113,17 @@ impl ActorBuilder {
         self
     }
 
+    /// Capture the screen in helper processes with a live standby.
+    #[cfg(target_os = "linux")]
+    pub fn with_capture_helpers(self, enabled: bool) -> Self {
+        self.lifetime
+            .lifecycle
+            .0
+            .capture_helpers
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
     #[cfg(target_os = "linux")]
     pub fn lifecycle(&self) -> StudioLifecycle {
         self.lifetime.lifecycle.clone()
@@ -3050,6 +3138,8 @@ impl ActorBuilder {
             bail!("{AUDIO_ONLY_NEEDS_A_SOURCE}");
         }
         let recording_dir = self.output_path.clone();
+        #[cfg(windows)]
+        crate::standby_windows::set_requested(self.capture_helpers && !audio_only);
         #[cfg(target_os = "linux")]
         let lifecycle = self.lifetime.lifecycle.clone();
         #[cfg(target_os = "linux")]
@@ -3058,8 +3148,16 @@ impl ActorBuilder {
         }
         #[cfg(target_os = "linux")]
         let recording_lock = lifecycle.0.recording_lock.clone();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let recording_lock = crate::recovery::RecordingLockHolder::default();
+        #[cfg(target_os = "macos")]
+        let recording_lock = match self.continuation.as_ref() {
+            Some(continuation) => {
+                continuation.next_segment(&recording_dir)?;
+                continuation.lock.clone()
+            }
+            None => crate::recovery::RecordingLockHolder::default(),
+        };
         #[cfg(target_os = "linux")]
         let mut metadata_written = false;
         let startup = spawn_studio_recording_actor(
@@ -3067,6 +3165,8 @@ impl ActorBuilder {
             &mut metadata_written,
             #[cfg(target_os = "linux")]
             self.lifetime,
+            #[cfg(target_os = "macos")]
+            self.continuation,
             self.output_path,
             RecordingBaseInputs {
                 capture_target: self.capture_target,
@@ -3146,6 +3246,7 @@ fn preserve_failed_startup<T>(
 async fn spawn_studio_recording_actor(
     #[cfg(target_os = "linux")] metadata_written: &mut bool,
     #[cfg(target_os = "linux")] lifetime: StudioLifetimeOwner,
+    #[cfg(target_os = "macos")] continuation: Option<crate::studio_host::Continuation>,
     recording_dir: PathBuf,
     base_inputs: RecordingBaseInputs,
     custom_cursor_capture: bool,
@@ -3257,8 +3358,36 @@ async fn spawn_studio_recording_actor(
         completion_tx.clone(),
     );
     segment_pipeline_factory.video_encoder = video_encoder;
+    #[cfg(target_os = "linux")]
+    {
+        segment_pipeline_factory.capture_helpers = lifecycle
+            .0
+            .capture_helpers
+            .load(std::sync::atomic::Ordering::Relaxed);
+        segment_pipeline_factory.protected = segment_pipeline_factory.capture_helpers;
+    }
+    // Every segment of this take uses what was decided here, whatever
+    // changes later.
+    #[cfg(target_os = "macos")]
+    {
+        segment_pipeline_factory.protected = crate::standby_macos::protected();
+    }
+    #[cfg(windows)]
+    {
+        segment_pipeline_factory.protected = crate::standby_windows::requested();
+    }
 
-    if fragmented || cfg!(any(target_os = "linux", windows)) {
+    #[cfg(target_os = "macos")]
+    let (index, cursor, markers) = match continuation {
+        Some(resume) => (resume.index, resume.cursor, resume.markers),
+        None => (0, 0, RecordingMarkers::new(Some(&recording_dir))),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (index, cursor, markers) = (0, 0, RecordingMarkers::new(Some(&recording_dir)));
+    segment_pipeline_factory.index = index;
+    segment_pipeline_factory.first_index = index;
+
+    if index == 0 && (fragmented || cfg!(any(target_os = "linux", windows))) {
         write_in_progress_meta_for(
             &recording_dir,
             pretty_name.as_deref(),
@@ -3270,11 +3399,10 @@ async fn spawn_studio_recording_actor(
         }
     }
 
-    let index = 0;
     let pipeline = segment_pipeline_factory
         .create_next(
             Default::default(),
-            0,
+            cursor,
             #[cfg(target_os = "linux")]
             initial_portal,
         )
@@ -3283,7 +3411,6 @@ async fn spawn_studio_recording_actor(
     let done_fut = completion_rx_to_done_fut(completion_rx);
 
     let segment_start_time = current_time_f64();
-    let markers = RecordingMarkers::new(Some(&recording_dir));
     markers.segment_started(index, pipeline.start_time, pipeline.start_gate.clone());
 
     trace!("spawning recording actor");
@@ -4003,6 +4130,7 @@ struct SegmentPipelineFactory {
     video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     index: u32,
+    first_index: u32,
     completion_tx: watch::Sender<Option<Result<(), PipelineDoneError>>>,
     #[cfg(windows)]
     encoder_preferences: crate::capture_pipeline::EncoderPreferences,
@@ -4011,6 +4139,10 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+    #[cfg(target_os = "linux")]
+    capture_helpers: bool,
+    /// Protected recording, decided once when the take starts.
+    protected: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -4048,12 +4180,16 @@ impl SegmentPipelineFactory {
             video_encoder: VideoEncoderChoice::Automatic,
             video_bitrate,
             index: 0,
+            first_index: 0,
             completion_tx,
             #[cfg(windows)]
             encoder_preferences: crate::capture_pipeline::EncoderPreferences::new(),
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
+            #[cfg(target_os = "linux")]
+            capture_helpers: false,
+            protected: false,
         }
     }
 
@@ -4084,7 +4220,7 @@ impl SegmentPipelineFactory {
             return prepare(cursors, next_cursors_id).await;
         }
         let segment_start_time = Timestamps::now();
-        create_segment_pipeline(
+        let pipeline = create_segment_pipeline(
             &self.segments_dir,
             &self.cursors_dir,
             self.index,
@@ -4096,6 +4232,7 @@ impl SegmentPipelineFactory {
             self.keyboard_capture,
             self.fragmented,
             self.use_oop_muxer,
+            self.protected,
             self.max_fps,
             self.quality,
             self.video_encoder,
@@ -4106,8 +4243,8 @@ impl SegmentPipelineFactory {
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
             &self.screen_frames,
-        )
-        .await
+        );
+        crate::standby_linux::scope(self.capture_helpers, pipeline).await
     }
 
     #[cfg(target_os = "linux")]
@@ -4141,6 +4278,7 @@ impl SegmentPipelineFactory {
                 self.keyboard_capture,
                 self.fragmented,
                 self.use_oop_muxer,
+                self.protected,
                 self.max_fps,
                 self.quality,
                 self.video_encoder,
@@ -4206,7 +4344,7 @@ impl SegmentPipelineFactory {
     /// segments record from their own build instant.
     fn segment_base_inputs(&self) -> RecordingBaseInputs {
         let mut inputs = self.base_inputs.clone();
-        if self.index > 0 {
+        if self.index != self.first_index {
             inputs.start_gate = None;
         }
         inputs
@@ -4320,6 +4458,7 @@ async fn create_segment_pipeline(
     keyboard_capture: bool,
     fragmented: bool,
     use_oop_muxer: bool,
+    protected: bool,
     max_fps: u32,
     quality: crate::StudioQuality,
     video_encoder: VideoEncoderChoice,
@@ -4518,6 +4657,15 @@ async fn create_segment_pipeline(
         )
         .await
         .context("screen capture init")?;
+        // Protected recording: capture helpers, the encoder worker and the
+        // separate writer for the screen, whatever the other settings say.
+        #[cfg(target_os = "macos")]
+        let screen_config = screen_config.with_protected(protected);
+        #[cfg(target_os = "macos")]
+        let (screen_fragmented, screen_oop_muxer) =
+            (segment_fragmented || protected, use_oop_muxer || protected);
+        #[cfg(not(target_os = "macos"))]
+        let (screen_fragmented, screen_oop_muxer) = (segment_fragmented, use_oop_muxer);
 
         let screen_info = screen_config.info();
         let output_size = calculate_gpu_compatible_size(
@@ -4537,6 +4685,8 @@ async fn create_segment_pipeline(
         };
         #[cfg(not(target_os = "linux"))]
         let (capture_source, system_audio) = screen_config.to_sources().await?;
+        #[cfg(windows)]
+        let capture_source = capture_source.with_capture_helpers(protected);
         #[cfg(target_os = "linux")]
         {
             start_time = Timestamps::now();
@@ -4555,8 +4705,9 @@ async fn create_segment_pipeline(
             screen_output_path.clone(),
             start_time,
             start_gate.clone(),
-            segment_fragmented,
-            use_oop_muxer,
+            screen_fragmented,
+            screen_oop_muxer,
+            protected,
             shared_pause_state.clone(),
             output_size,
             quality,
@@ -4695,6 +4846,7 @@ async fn create_segment_pipeline(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
                         write_behind: cfg!(target_os = "macos"),
+                        fragment: None,
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
@@ -4737,6 +4889,7 @@ async fn create_segment_pipeline(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
                         write_behind: cfg!(target_os = "macos"),
+                        fragment: protected_system_audio_fragment(protected),
                     },
                     #[cfg(windows)]
                     &encoder_preferences,

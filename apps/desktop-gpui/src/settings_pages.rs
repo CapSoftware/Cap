@@ -3548,6 +3548,23 @@ impl SettingsWindow {
                             )
                             .into_any_element(),
                         ),
+                        self.setting_row(
+                            tr::settings::experimental::protected(),
+                            Some(tr::settings::experimental::protected_description()),
+                            self.toggle(
+                                "protected-recording",
+                                tr::settings::experimental::protected(),
+                                self.settings.protected_recording,
+                                cx,
+                                |this, cx| {
+                                    this.settings.protected_recording =
+                                        !this.settings.protected_recording;
+                                    let value = this.settings.protected_recording;
+                                    this.write_bool("protectedRecording", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
                     ])
                     .into_any_element(),
                 ],

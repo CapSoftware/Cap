@@ -196,6 +196,13 @@ pub struct RecordingLockHolder(std::sync::Arc<std::sync::OnceLock<RecordingLock>
 
 impl RecordingLockHolder {
     #[cfg(target_os = "macos")]
+    pub(crate) fn exclusive(project: &Path) -> io::Result<Self> {
+        Ok(Self(std::sync::Arc::new(std::sync::OnceLock::from(
+            RecordingLock::acquire(project)?,
+        ))))
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn start_instant(&self, project: &Path) -> std::sync::Arc<()> {
         // A concurrent recovery can release the project before the writer registers.
         let startup = std::sync::Arc::new(());

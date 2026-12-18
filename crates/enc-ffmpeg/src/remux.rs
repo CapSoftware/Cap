@@ -88,6 +88,25 @@ pub fn concatenate_video_fragments_on_timeline(
     fragments: &[PathBuf],
     output: &Path,
 ) -> Result<(), RemuxError> {
+    concatenate_on_timeline(fragments, output, false)
+}
+
+/// The same join for protected recording, whose replaced writers replay from
+/// the frame after the last one on disk: a file whose last frame comes before
+/// the next file's start ends at that start, not after the frame duration
+/// FFmpeg may have estimated for its last sample.
+pub fn concatenate_replayed_video_fragments_on_timeline(
+    fragments: &[PathBuf],
+    output: &Path,
+) -> Result<(), RemuxError> {
+    concatenate_on_timeline(fragments, output, true)
+}
+
+fn concatenate_on_timeline(
+    fragments: &[PathBuf],
+    output: &Path,
+    replayed: bool,
+) -> Result<(), RemuxError> {
     if fragments.is_empty() {
         return Err(RemuxError::NoFragments);
     }
@@ -100,7 +119,7 @@ pub fn concatenate_video_fragments_on_timeline(
 
     let spans = fragments
         .iter()
-        .map(|fragment| media_span(fragment))
+        .map(|fragment| media_span(fragment, replayed))
         .collect::<Result<Vec<_>, _>>()?;
     let concat_list_path = output.with_extension("concat.txt");
     let entries = fragments
@@ -127,17 +146,52 @@ pub fn concatenate_video_fragments_on_timeline(
 struct MediaSpan {
     start: i64,
     duration: i64,
+    last_frame: Option<i64>,
 }
 
-fn media_span(path: &Path) -> Result<Option<MediaSpan>, RemuxError> {
+fn media_span(path: &Path, replayed: bool) -> Result<Option<MediaSpan>, RemuxError> {
     let input = ffmpeg::format::input(path)?;
     let (start, duration) = (container_start_time(&input), input.duration());
-    Ok((start != ffmpeg::ffi::AV_NOPTS_VALUE && duration > 0)
-        .then_some(MediaSpan { start, duration }))
+    Ok(
+        (start != ffmpeg::ffi::AV_NOPTS_VALUE && duration > 0).then(|| MediaSpan {
+            start,
+            duration,
+            last_frame: replayed.then(|| last_video_timestamp(&input)).flatten(),
+        }),
+    )
 }
 
 fn container_start_time(input: &avformat::context::Input) -> i64 {
     unsafe { (*input.as_ptr()).start_time }
+}
+
+fn last_video_timestamp(input: &avformat::context::Input) -> Option<i64> {
+    if input.nb_streams() != 1 {
+        return None;
+    }
+    let stream = input.streams().best(ffmpeg::media::Type::Video)?;
+    let frames = i32::try_from(stream.frames()).ok()?;
+    if frames <= 0 {
+        return None;
+    }
+    let timestamp = unsafe {
+        let ptr = stream.as_ptr().cast_mut();
+        if (*(*ptr).codecpar).video_delay != 0
+            || ffmpeg::ffi::avformat_index_get_entries_count(ptr) != frames
+        {
+            return None;
+        }
+        ffmpeg::ffi::avformat_index_get_entry(ptr, frames - 1)
+            .as_ref()?
+            .timestamp
+    };
+    (timestamp != ffmpeg::ffi::AV_NOPTS_VALUE).then(|| {
+        ffmpeg::Rescale::rescale(
+            &timestamp,
+            stream.time_base(),
+            (1, ffmpeg::ffi::AV_TIME_BASE),
+        )
+    })
 }
 
 /// How far into the joined timeline the file after `index` starts, in
@@ -147,6 +201,15 @@ fn container_start_time(input: &avformat::context::Input) -> i64 {
 fn timeline_duration(spans: &[Option<MediaSpan>], index: usize) -> Option<i64> {
     let current = spans.get(index).copied().flatten()?;
     let next = spans.get(index + 1).copied().flatten()?;
+    // Replayed files only: FFmpeg may estimate the last sample's duration from
+    // the nominal frame rate, and the replacement's first timestamp is more
+    // precise when no samples overlap.
+    if current
+        .last_frame
+        .is_some_and(|last| last >= current.start && next.start > last)
+    {
+        return Some(next.start.saturating_sub(current.start));
+    }
     Some((next.start - current.start).max(current.duration))
 }
 
@@ -260,6 +323,43 @@ fn open_input_with_format(
     }
 }
 
+/// An MP4 whose video starts after 0 keeps that start as an edit in the movie
+/// timescale, which FFmpeg sets to milliseconds. A start between two
+/// milliseconds, such as a replaced protected writer's first frame, would move
+/// every frame after it up to 1 ms early, so only such a file is written with
+/// the video's own timescale. Every other output is written as before.
+fn keep_exact_start(ictx: &avformat::context::Input, octx: &mut avformat::context::Output) {
+    let Some(stream) = ictx.streams().best(ffmpeg::media::Type::Video) else {
+        return;
+    };
+    let time_base = stream.time_base();
+    let (numerator, denominator) = (
+        i128::from(time_base.numerator()),
+        i128::from(time_base.denominator()),
+    );
+    let start = i128::from(unsafe { (*stream.as_ptr()).start_time });
+    if start == i128::from(ffmpeg::ffi::AV_NOPTS_VALUE)
+        || start <= 0
+        || numerator <= 0
+        || denominator < 1000
+        || (start * numerator * 1000) % denominator == 0
+    {
+        return;
+    }
+    let (Ok(key), Ok(value)) = (
+        CString::new("movie_timescale"),
+        CString::new(denominator.to_string()),
+    ) else {
+        return;
+    };
+    unsafe {
+        let muxer = (*octx.as_mut_ptr()).priv_data;
+        if !muxer.is_null() {
+            ffmpeg::ffi::av_opt_set(muxer, key.as_ptr(), value.as_ptr(), 0);
+        }
+    }
+}
+
 struct StreamRemuxer {
     stream_mapping: Vec<Option<usize>>,
     last_dts: Vec<i64>,
@@ -299,6 +399,7 @@ impl StreamRemuxer {
             }
         }
 
+        keep_exact_start(ictx, octx);
         octx.write_header()?;
 
         Ok(Self {
@@ -1535,7 +1636,8 @@ mod tests {
         build_seek_probe_positions, capture_fps_from_timestamps, concat_fragment_entry,
         concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
         concatenate_m4s_segments_with_init_validated,
-        concatenate_m4s_segments_with_init_validated_with_reader, concatenate_video_fragments,
+        concatenate_m4s_segments_with_init_validated_with_reader,
+        concatenate_replayed_video_fragments_on_timeline, concatenate_video_fragments,
         concatenate_video_fragments_on_timeline, get_video_capture_fps, get_video_fps,
         probe_video_pts_ladder, write_concat_list,
     };
@@ -2123,6 +2225,110 @@ mod tests {
             packet.write_interleaved(&mut octx).unwrap();
         }
         octx.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn replayed_timeline_concat_uses_the_next_frame_time_inside_an_estimated_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let times = (0..12)
+            .map(|i| Duration::from_millis(i * 33))
+            .collect::<Vec<_>>();
+        let one = encode_test_mp4(&first, &times);
+        let two = second.join("shifted.mp4");
+        shift_test_mp4(&encode_test_mp4(&second, &times), &two, 0.390);
+        let joined = directory.path().join("timeline.mp4");
+        concatenate_replayed_video_fragments_on_timeline(&[one.clone(), two.clone()], &joined)
+            .unwrap();
+        let at = first_video_pts_after(&joined, 12);
+        assert!((at - 0.390).abs() < 0.0001, "second file starts at {at}");
+
+        // Any other take keeps the file's probed duration, as before.
+        let unreplayed = directory.path().join("unreplayed.mp4");
+        concatenate_video_fragments_on_timeline(&[one, two], &unreplayed).unwrap();
+        let at = first_video_pts_after(&unreplayed, 12);
+        assert!(
+            at > 0.391,
+            "second file starts after the first file's duration: {at}"
+        );
+    }
+
+    /// The movie timescale in a file's mvhd box.
+    fn movie_timescale(path: &Path) -> u32 {
+        let bytes = std::fs::read(path).unwrap();
+        let at = bytes.windows(4).position(|w| w == b"mvhd").unwrap() + 4;
+        let offset = if bytes[at] == 1 { 20 } else { 12 };
+        u32::from_be_bytes(bytes[at + offset..at + offset + 4].try_into().unwrap())
+    }
+
+    /// A copy of `input` starting `frames` frames (30 fps) into the timeline,
+    /// written the way a replaced protected writer's file is: its start kept
+    /// to the microsecond.
+    fn starting_at_frame(input: &Path, output: &Path, frames: i64) {
+        let mut ictx = ffmpeg::format::input(input).unwrap();
+        let mut octx = ffmpeg::format::output(output).unwrap();
+        let stream = ictx.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base) = (stream.index(), stream.time_base());
+        let micros = ffmpeg::Rational(1, 1_000_000);
+        let mut output_stream = octx.add_stream(None).unwrap();
+        output_stream.set_parameters(stream.parameters());
+        unsafe {
+            (*output_stream.as_mut_ptr()).time_base = micros.into();
+            (*output_stream.as_mut_ptr())
+                .codecpar
+                .as_mut()
+                .unwrap()
+                .codec_tag = 0;
+        }
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("movie_timescale", "1000000");
+        octx.write_header_with(options).unwrap();
+        let output_time_base = octx.stream(0).unwrap().time_base();
+        assert_eq!(output_time_base, micros);
+        let shift = (frames * 1_000_000 + 15) / 30;
+        for (stream, mut packet) in ictx.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_pts(packet.pts().map(|pts| pts + shift));
+            packet.set_dts(packet.dts().map(|dts| dts + shift));
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.write_interleaved(&mut octx).unwrap();
+        }
+        octx.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn a_remux_keeps_a_start_between_two_milliseconds() {
+        let directory = tempfile::tempdir().unwrap();
+        let times = (0..12)
+            .map(|i| Duration::from_nanos(i * 1_000_000_000 / 30))
+            .collect::<Vec<_>>();
+        let encoded = encode_test_mp4(directory.path(), &times);
+        let start =
+            |path: &Path| super::container_start_time(&ffmpeg::format::input(path).unwrap());
+
+        // Frame 62 is at 2066.667 ms, between two whole milliseconds.
+        let late = directory.path().join("late.mp4");
+        starting_at_frame(&encoded, &late, 62);
+        assert_eq!(start(&late), 2_066_667);
+        let remuxed = directory.path().join("late-remuxed.mp4");
+        super::remux_file(&late, &remuxed).unwrap();
+        assert_eq!(start(&remuxed), 2_066_667);
+        assert_eq!(movie_timescale(&remuxed), 1_000_000);
+
+        // A start on a whole millisecond is written as before.
+        let whole = directory.path().join("whole.mp4");
+        starting_at_frame(&encoded, &whole, 63);
+        let remuxed = directory.path().join("whole-remuxed.mp4");
+        super::remux_file(&whole, &remuxed).unwrap();
+        assert_eq!(start(&remuxed), 2_100_000);
+        assert_eq!(movie_timescale(&remuxed), 1000);
     }
 
     #[test]

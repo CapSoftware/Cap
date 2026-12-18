@@ -688,6 +688,8 @@ title = "Ligne de commande"
 [settings.experimental]
 muxer = "Multiplexeur hors processus"
 muxer_description = "Exécute le multiplexeur MP4 fragmenté dans un sous-processus isolé pour que ses plantages ne fassent pas échouer votre enregistrement. Nécessite le binaire cap-muxer fourni."
+protected = "Protected recording"
+protected_description = "Keeps recording if part of Cap's recorder stops. Uses a little more CPU and memory."
 reliability = "Fiabilité"
 
 [settings.feedback]

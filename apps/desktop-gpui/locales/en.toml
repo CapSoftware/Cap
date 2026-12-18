@@ -690,6 +690,8 @@ title = "Command line"
 [settings.experimental]
 muxer = "Out-of-process muxer"
 muxer_description = "Run the fragmented-MP4 muxer in an isolated subprocess so muxer crashes can't take down your recording. Requires the bundled cap-muxer binary."
+protected = "Protected recording"
+protected_description = "Keeps recording if part of Cap's recorder stops. Uses a little more CPU and memory."
 reliability = "Reliability"
 
 [settings.feedback]

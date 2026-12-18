@@ -46,6 +46,8 @@ async function main() {
 			watchPaths: [
 				path.join(repoRoot, "crates", "cap-muxer"),
 				path.join(repoRoot, "crates", "cap-muxer-protocol"),
+				path.join(repoRoot, "crates", "enc-ffmpeg"),
+				path.join(repoRoot, "crates", "media-info"),
 				path.join(repoRoot, "Cargo.lock"),
 			],
 		},

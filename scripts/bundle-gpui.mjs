@@ -179,9 +179,158 @@ export async function stageMainBinary(target) {
 	return destination;
 }
 
-export async function writePlatformConfig(platform) {
-	const config = gpuiPlatformConfig(platform);
-	if (!config) return null;
+// Protected recording captures the screen in helper processes. They run the
+// app binary from their own bundle inside Cap.app: ScreenCaptureKit treats
+// the processes of one bundle as one client, and a helper sharing Cap.app's
+// bundle never gets a frame while the app connects at recording start.
+export const captureHelperBundle = "Cap Capture Helper.app";
+// Built by the same cargo build as the app: only the capture path.
+export const captureHelperBinary = "cap-capture-helper";
+const captureHelperDestination = `Helpers/${captureHelperBundle}`;
+const appFrameworks = "@executable_path/../Frameworks/";
+const helperFrameworks = "@executable_path/../../../../Frameworks/";
+
+export function captureHelperInfoPlist(version) {
+	const versionKeys = version
+		? `\t<key>CFBundleShortVersionString</key>\n\t<string>${version}</string>\n\t<key>CFBundleVersion</key>\n\t<string>${version}</string>\n`
+		: "";
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>CFBundleExecutable</key>
+\t<string>${captureHelperBinary}</string>
+\t<key>CFBundleIdentifier</key>
+\t<string>so.cap.desktop.capture-helper</string>
+\t<key>CFBundleName</key>
+\t<string>Cap Capture Helper</string>
+\t<key>CFBundlePackageType</key>
+\t<string>APPL</string>
+${versionKeys}\t<key>LSBackgroundOnly</key>
+\t<true/>
+\t<key>LSMinimumSystemVersion</key>
+\t<string>12.3</string>
+</dict>
+</plist>
+`;
+}
+
+// Load commands of the app binary that point at Cap.app's Frameworks, as
+// seen from the helper bundle four levels down.
+export function captureHelperLibraryChanges(otoolOutput) {
+	return otoolOutput
+		.split("\n")
+		.map((line) => line.trim().split(" (compatibility")[0])
+		.filter((library) => library.startsWith(appFrameworks))
+		.map((library) => [
+			library,
+			helperFrameworks + library.slice(appFrameworks.length),
+		]);
+}
+
+export function captureHelperFiles(helper) {
+	return {
+		[captureHelperDestination]: path.relative(gpuiDirectory, helper),
+	};
+}
+
+// Builds `Cap Capture Helper.app` next to the staged main binary and signs
+// it, so the app bundle signs over code that is already signed.
+export async function stageCaptureHelper(target, mainBinary, env = process.env) {
+	const built = path.join(path.dirname(gpuiBinaryPath(target)), captureHelperBinary);
+	const helper = path.join(
+		path.dirname(mainBinary),
+		"capture-helper",
+		captureHelperBundle,
+	);
+	await fs.rm(helper, { recursive: true, force: true });
+	await fs.mkdir(path.join(helper, "Contents", "MacOS"), { recursive: true });
+	const executable = path.join(helper, "Contents", "MacOS", captureHelperBinary);
+	await fs.copyFile(built, executable).catch(() => {
+		throw new Error(`${built} is missing; build the GPUI crate's ${captureHelperBinary} bin`);
+	});
+	await fs.chmod(executable, (await fs.stat(built)).mode & 0o7777);
+	const libraries = spawnSync("otool", ["-L", executable], { encoding: "utf8" });
+	if (libraries.status !== 0) throw new Error(`otool -L ${executable} failed`);
+	for (const [from, to] of captureHelperLibraryChanges(libraries.stdout)) {
+		run("install_name_tool", ["-change", from, to, executable], {
+			stdio: ["ignore", "inherit", "ignore"],
+		});
+	}
+	const cargo = await fs.readFile(path.join(gpuiDirectory, "Cargo.toml"), "utf8");
+	const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+	await fs.writeFile(
+		path.join(helper, "Contents", "Info.plist"),
+		captureHelperInfoPlist(version),
+	);
+	const identity = env.APPLE_SIGNING_IDENTITY || "-";
+	await signCaptureHelper([
+		"--force",
+		"--options",
+		"runtime",
+		...(identity === "-" ? [] : ["--timestamp"]),
+		"--entitlements",
+		path.join(gpuiDirectory, "packaging", "macos", "Entitlements.plist"),
+		"--sign",
+		identity,
+		helper,
+	]);
+	run("codesign", ["--verify", "--strict", helper]);
+	return helper;
+}
+
+// Apple's timestamp service fails often enough that the main bundle's
+// signing retries it; the helper's signing waits and retries the same way.
+const captureHelperSignRetryDelays = [15_000, 30_000];
+
+export function isCodesignTimestampFailure(output) {
+	return output
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.some((line) =>
+			/^\/.+: (?:A timestamp was expected but was not found|The timestamp service is not available)\.$/.test(
+				line,
+			),
+		);
+}
+
+export async function signCaptureHelper(
+	args,
+	{
+		sign = (signArgs) =>
+			spawnSync("codesign", signArgs, {
+				encoding: "utf8",
+				stdio: ["ignore", "inherit", "pipe"],
+			}),
+		wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+		delays = captureHelperSignRetryDelays,
+		log = (line) => process.stderr.write(line),
+	} = {},
+) {
+	for (let attempt = 0; ; attempt++) {
+		const result = sign(args);
+		if (result.error) throw result.error;
+		const stderr = result.stderr ?? "";
+		if (stderr) log(stderr);
+		if (result.status === 0) return;
+		if (attempt >= delays.length || !isCodesignTimestampFailure(stderr)) {
+			throw new Error(
+				`codesign ${args.join(" ")} failed with ${result.signal ?? result.status}`,
+			);
+		}
+		log(
+			`Secure timestamp signing failed; retrying the capture helper in ${delays[attempt] / 1_000}s (${attempt + 1}/${delays.length}).\n`,
+		);
+		await wait(delays[attempt]);
+	}
+}
+
+export async function writePlatformConfig(platform, { files } = {}) {
+	const base = gpuiPlatformConfig(platform);
+	if (!base) return null;
+	const config = files
+		? { bundle: { ...base.bundle, macOS: { files } } }
+		: base;
 	const file = path.join(gpuiDirectory, platformConfigNames[platform]);
 	const contents = `${JSON.stringify(config, null, "\t")}\n`;
 	const current = await fs.readFile(file, "utf8").catch(() => undefined);
@@ -215,7 +364,13 @@ export async function bundleGpui(target, args, { env = process.env } = {}) {
 	const staged = await stageMainBinary(target);
 	console.log(`Staged ${staged}`);
 	if (noBundle) return;
-	await writePlatformConfig(platform);
+	if (platform === "darwin") {
+		const helper = await stageCaptureHelper(target, staged, env);
+		console.log(`Staged ${helper}`);
+		await writePlatformConfig(platform, { files: captureHelperFiles(helper) });
+	} else {
+		await writePlatformConfig(platform);
+	}
 	if (platform === "linux") {
 		await fs
 			.access(path.join(gpuiDirectory, platformConfigNames.linux))

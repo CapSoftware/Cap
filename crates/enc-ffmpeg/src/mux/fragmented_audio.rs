@@ -52,7 +52,13 @@ fn option_result(value: i32) -> Result<(), ffmpeg::Error> {
     }
 }
 
-fn configure_fragmentation(output: &mut format::context::Output) -> Result<(), ffmpeg::Error> {
+/// How much audio goes into each fragment unless the caller asks otherwise.
+const DEFAULT_FRAGMENT: Duration = Duration::from_secs(2);
+
+fn configure_fragmentation(
+    output: &mut format::context::Output,
+    fragment: Duration,
+) -> Result<(), ffmpeg::Error> {
     // Audio-only streams cannot trigger frag_keyframe. Fragment cuts and AVIO
     // flushes are separate requirements for exposing bytes before finalization.
     unsafe {
@@ -66,7 +72,7 @@ fn configure_fragmentation(output: &mut format::context::Output) -> Result<(), f
         option_result(ffmpeg::ffi::av_opt_set_int(
             (*context).priv_data,
             c"frag_duration".as_ptr(),
-            2_000_000,
+            i64::try_from(fragment.as_micros()).unwrap_or(i64::MAX),
             0,
         ))?;
         option_result(ffmpeg::ffi::av_opt_set_int(
@@ -80,7 +86,27 @@ fn configure_fragmentation(output: &mut format::context::Output) -> Result<(), f
 
 impl FragmentedAudioFile {
     pub fn init(output_path: PathBuf, audio_config: AudioInfo) -> Result<Self, InitError> {
-        Self::init_inner(output_path, audio_config, AACEncoder::init_for_recording)
+        Self::init_inner(
+            output_path,
+            audio_config,
+            DEFAULT_FRAGMENT,
+            AACEncoder::init_for_recording,
+        )
+    }
+
+    /// Like [`Self::init`], with each fragment holding about `fragment` of
+    /// audio. A process that dies loses at most the fragment it was filling.
+    pub fn init_with_fragment(
+        output_path: PathBuf,
+        audio_config: AudioInfo,
+        fragment: Duration,
+    ) -> Result<Self, InitError> {
+        Self::init_inner(
+            output_path,
+            audio_config,
+            fragment,
+            AACEncoder::init_for_recording,
+        )
     }
 
     #[doc(hidden)]
@@ -89,14 +115,20 @@ impl FragmentedAudioFile {
         audio_config: AudioInfo,
         prefer_audiotoolbox: bool,
     ) -> Result<Self, InitError> {
-        Self::init_inner(output_path, audio_config, |config, output| {
-            AACEncoder::init_for_recording_with(prefer_audiotoolbox, config, output)
-        })
+        Self::init_inner(
+            output_path,
+            audio_config,
+            DEFAULT_FRAGMENT,
+            |config, output| {
+                AACEncoder::init_for_recording_with(prefer_audiotoolbox, config, output)
+            },
+        )
     }
 
     fn init_inner(
         mut output_path: PathBuf,
         audio_config: AudioInfo,
+        fragment: Duration,
         encoder_init: impl FnOnce(
             AudioInfo,
             &mut format::context::Output,
@@ -110,7 +142,7 @@ impl FragmentedAudioFile {
 
         let mut output = format::output_as(&output_path, "mp4")?;
 
-        configure_fragmentation(&mut output)?;
+        configure_fragmentation(&mut output, fragment)?;
 
         let encoder = encoder_init(audio_config, &mut output)?;
 
@@ -248,8 +280,10 @@ mod publication_tests {
     fn fragmented_audio_sets_both_publication_options() {
         let directory = tempfile::tempdir().unwrap();
         let mut output = format::output_as(&directory.path().join("options.m4a"), "mp4").unwrap();
-        configure_fragmentation(&mut output).unwrap();
+        configure_fragmentation(&mut output, DEFAULT_FRAGMENT).unwrap();
         assert_eq!(value(&mut output, c"frag_duration", true), 2_000_000);
+        configure_fragmentation(&mut output, Duration::from_millis(100)).unwrap();
+        assert_eq!(value(&mut output, c"frag_duration", true), 100_000);
         assert_eq!(value(&mut output, c"flush_packets", false), 1);
         assert_ne!(value(&mut output, c"movflags", true), 0);
     }
@@ -258,7 +292,7 @@ mod publication_tests {
     fn fragmented_audio_rejects_unsupported_mux_options() {
         let directory = tempfile::tempdir().unwrap();
         let mut output = format::output_as(&directory.path().join("wrong.ogg"), "ogg").unwrap();
-        assert!(configure_fragmentation(&mut output).is_err());
+        assert!(configure_fragmentation(&mut output, DEFAULT_FRAGMENT).is_err());
     }
 
     #[test]

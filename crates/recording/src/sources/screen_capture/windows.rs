@@ -22,7 +22,7 @@ use scap_targets::{Display, DisplayId, Window, WindowId, bounds::PhysicalSize};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{self, AtomicBool, AtomicU32},
+        atomic::{self, AtomicBool, AtomicI64, AtomicU32},
     },
     time::Duration,
 };
@@ -98,6 +98,8 @@ impl ScreenCaptureFormat for Direct3DCapture {
 pub enum ScreenFrame {
     Captured(scap_direct3d::Frame),
     Scaled(ScaledScreenFrame),
+    /// A frame a capture helper shared with the pipeline.
+    Shared(crate::standby_windows::SharedFrame),
 }
 
 pub struct ScaledScreenFrame {
@@ -115,6 +117,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.texture(),
             ScreenFrame::Scaled(scaled) => &scaled.texture,
+            ScreenFrame::Shared(shared) => shared.texture(),
         }
     }
 
@@ -122,6 +125,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.width(),
             ScreenFrame::Scaled(scaled) => scaled.width,
+            ScreenFrame::Shared(shared) => shared.width(),
         }
     }
 
@@ -129,6 +133,7 @@ impl ScreenFrame {
         match self {
             ScreenFrame::Captured(frame) => frame.height(),
             ScreenFrame::Scaled(scaled) => scaled.height,
+            ScreenFrame::Shared(shared) => shared.height(),
         }
     }
 
@@ -138,6 +143,7 @@ impl ScreenFrame {
                 use scap_ffmpeg::AsFFmpeg;
                 frame.as_ffmpeg()
             }
+            ScreenFrame::Shared(shared) => shared.as_ffmpeg(),
             ScreenFrame::Scaled(scaled) => {
                 let ffmpeg_pixel = match scaled.pixel_format {
                     scap_direct3d::PixelFormat::R8G8B8A8Unorm => ffmpeg::format::Pixel::RGBA,
@@ -179,7 +185,7 @@ struct FrameScalerState {
 
 unsafe impl Send for FrameScalerState {}
 
-struct WindowsFrameScaler {
+pub(crate) struct WindowsFrameScaler {
     target_width: u32,
     target_height: u32,
     pixel_format: scap_direct3d::PixelFormat,
@@ -188,7 +194,7 @@ struct WindowsFrameScaler {
 }
 
 impl WindowsFrameScaler {
-    fn new(
+    pub(crate) fn new(
         target_width: u32,
         target_height: u32,
         pixel_format: scap_direct3d::PixelFormat,
@@ -208,7 +214,7 @@ impl WindowsFrameScaler {
         self.state = None;
     }
 
-    fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
+    pub(crate) fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
         let src_width = frame.width();
         let src_height = frame.height();
 
@@ -345,6 +351,67 @@ impl WindowsFrameScaler {
             width: self.target_width,
             height: self.target_height,
             pixel_format: self.pixel_format,
+        }))
+    }
+}
+
+/// Frames from tightly packed BGRA pixels, for tests that drive the Windows
+/// writers without Windows Graphics Capture. Writers read them through
+/// `as_ffmpeg`, like scaled capture frames.
+#[doc(hidden)]
+pub struct FramesFromPixels {
+    device: ID3D11Device,
+}
+
+// SAFETY: the D3D11 device is free-threaded.
+unsafe impl Send for FramesFromPixels {}
+
+impl FramesFromPixels {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            device: crate::capture_pipeline::create_d3d_device()?,
+        })
+    }
+
+    pub fn frame(
+        &self,
+        pixel_data: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<ScreenFrame> {
+        anyhow::ensure!(
+            pixel_data.len() >= width as usize * height as usize * 4,
+            "not enough pixels"
+        );
+        let device = &self.device;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixel_data.as_ptr() as *const _,
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))? };
+        Ok(ScreenFrame::Scaled(ScaledScreenFrame {
+            texture: texture.ok_or_else(|| anyhow!("no texture"))?,
+            pixel_data,
+            width,
+            height,
+            pixel_format: scap_direct3d::PixelFormat::B8G8R8A8Unorm,
         }))
     }
 }
@@ -711,6 +778,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
                 settings,
                 d3d_device: self.d3d_device.clone(),
                 refresh_pacing: pacing.is_ok(),
+                capture_helpers: false,
             },
             self.system_audio.then_some(SystemAudioSourceConfig),
         ))
@@ -730,6 +798,19 @@ pub struct VideoSourceConfig {
     settings: scap_direct3d::Settings,
     pub d3d_device: ID3D11Device,
     refresh_pacing: bool,
+    capture_helpers: bool,
+}
+
+impl VideoSourceConfig {
+    /// Capture in two helper processes with failover (protected recording).
+    pub fn with_capture_helpers(mut self, capture_helpers: bool) -> Self {
+        self.capture_helpers = capture_helpers;
+        self
+    }
+
+    pub fn capture_helpers(&self) -> bool {
+        self.capture_helpers
+    }
 }
 pub struct VideoSource {
     video_info: VideoInfo,
@@ -740,10 +821,10 @@ pub struct VideoSource {
 type SharedFirstScreenFrameSender = Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>>;
 
 #[derive(Clone)]
-struct FirstScreenFrame(SharedFirstScreenFrameSender);
+pub(crate) struct FirstScreenFrame(pub(crate) SharedFirstScreenFrameSender);
 
 impl FirstScreenFrame {
-    fn complete(&self, result: Result<(), String>) {
+    pub(crate) fn complete(&self, result: Result<(), String>) {
         if let Ok(mut sender) = self.0.lock()
             && let Some(sender) = sender.take()
         {
@@ -763,11 +844,17 @@ async fn wait_for_first_screen_frame(
         .map_err(anyhow::Error::msg)
 }
 
-enum VideoControl {
+pub(crate) enum VideoControl {
     Start(oneshot::Sender<anyhow::Result<()>>),
     Stop(oneshot::Sender<anyhow::Result<()>>),
     Restart,
     RecreateDevice,
+    /// Protected recording: the capture helpers hold a frame, so stop the
+    /// in-app capture and let them carry on from its last frame.
+    HandOver,
+    /// Protected recording: the capture device was lost after the handover
+    /// and the helpers stopped. Recreate the device and capture in the app.
+    TakeBack,
 }
 
 const MAX_CAPTURE_RESTARTS: u32 = 3;
@@ -780,7 +867,10 @@ const RESTART_DELAY: Duration = Duration::from_secs(1);
 /// wait for it: calls into a removed device have been seen never to return.
 /// The pipeline reads the report once every one of its tasks has ended; an
 /// answer that arrives after that is not shown for this recording.
-fn ask_device_state_at_stop(device: &ID3D11Device, report: impl FnOnce(bool) + Send + 'static) {
+pub(crate) fn ask_device_state_at_stop(
+    device: &ID3D11Device,
+    report: impl FnOnce(bool) + Send + 'static,
+) {
     let device = device.clone();
     let stop_requested = std::time::Instant::now();
     let spawned = std::thread::Builder::new()
@@ -857,6 +947,8 @@ struct CreateCapturerParams<'a> {
     scaled_frame_count: Arc<AtomicU32>,
     stall_health_tx: output_pipeline::HealthSender,
     first_frame: FirstScreenFrame,
+    /// Capture time (100 ns) of the last frame sent on, for a hand-over.
+    last_frame_hns: Arc<AtomicI64>,
 }
 
 fn create_d3d_capturer(
@@ -918,6 +1010,7 @@ fn create_d3d_capturer(
             let scaled_frame_count = params.scaled_frame_count.clone();
             let stall_health_tx = params.stall_health_tx.clone();
             let first_frame = params.first_frame.clone();
+            let last_frame_hns = params.last_frame_hns.clone();
             move |frame| {
                 let result = (|| {
                 let capture_time = frame.inner().SystemRelativeTime()?;
@@ -996,6 +1089,7 @@ fn create_d3d_capturer(
                 ) {
                     output_pipeline::StallSendOutcome::Sent => {
                         video_frame_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                        last_frame_hns.store(capture_time.Duration, atomic::Ordering::Release);
                         first_frame.complete(Ok(()));
                     }
                     output_pipeline::StallSendOutcome::StalledAndDropped { .. }
@@ -1055,6 +1149,7 @@ impl output_pipeline::VideoSource for VideoSource {
             settings,
             d3d_device,
             refresh_pacing,
+            capture_helpers,
         }: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
         ctx: &mut output_pipeline::SetupCtx,
@@ -1068,6 +1163,35 @@ impl output_pipeline::VideoSource for VideoSource {
 
         let (first_tx, first_rx) = oneshot::channel();
         let first_frame = FirstScreenFrame(Arc::new(Mutex::new(Some(first_tx))));
+        // Protected recording: the recording starts with the in-app capture
+        // while two capture helpers start, then hands over to them.
+        let mut helpers = if capture_helpers {
+            let parts = crate::standby_windows::SourceParts {
+                video_info,
+                display_id: display_id.clone(),
+                window_id: window_id.clone(),
+                settings: settings.clone(),
+                d3d_device: d3d_device.clone(),
+                refresh_pacing,
+            };
+            crate::standby_windows::begin(
+                parts,
+                video_tx.clone(),
+                ctx,
+                first_frame.clone(),
+                ctrl_tx.clone(),
+            )
+            .map_err(|error| {
+                warn!(
+                    error = %format!("{error:#}"),
+                    "Capture helpers unavailable; capturing in the app"
+                )
+            })
+            .ok()
+        } else {
+            None
+        };
+        let last_frame_hns = Arc::new(AtomicI64::new(i64::MIN));
         let tokio_rt = tokio::runtime::Handle::current();
         let restart_counter: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
@@ -1111,6 +1235,27 @@ impl output_pipeline::VideoSource for VideoSource {
                 let cancel_token = CancellationToken::new();
                 let mut error_tx = error_tx;
                 let mut d3d_device = d3d_device;
+                let mut display_id = display_id;
+                // Protected recording: which display is recorded. A GPU reset
+                // hands the display a new handle, and the in-app capture that
+                // takes the recording back has to find it again.
+                let display_key = capture_helpers
+                    .then(|| Display::from_id(&display_id))
+                    .flatten()
+                    .as_ref()
+                    .and_then(crate::standby_windows::display_key);
+
+                macro_rules! refind_display {
+                    () => {
+                        if let Some(wanted) = &display_key
+                            && Display::from_id(&display_id).is_none()
+                            && let Some(found) = crate::standby_windows::find_display_by_key(wanted)
+                        {
+                            info!("Found the recorded display again under a new handle");
+                            display_id = found.id();
+                        }
+                    };
+                }
 
                 macro_rules! build_params {
                     ($device:expr) => {
@@ -1132,6 +1277,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             scaled_frame_count: scaled_frame_count.clone(),
                             stall_health_tx: stats_health_tx.clone(),
                             first_frame: first_frame.clone(),
+                            last_frame_hns: last_frame_hns.clone(),
                         }
                     };
                 }
@@ -1223,14 +1369,24 @@ impl output_pipeline::VideoSource for VideoSource {
                 if let Err(ref e) = start_result {
                     error!("Failed to start D3D capturer: {}", e);
                 }
+                let started = start_result.is_ok();
                 if reply.send(start_result).is_err() {
                     error!("Failed to send start result - receiver dropped");
                     return Ok(());
                 }
+                if started && let Some(helpers) = &helpers {
+                    helpers.pipeline_started();
+                }
+                // The capture helpers own the screen capture: the in-app
+                // capturer stays stopped until they give it back.
+                let mut handed_over = false;
 
                 loop {
                     match ctrl_rx.recv() {
                         Ok(VideoControl::Stop(reply)) => {
+                            if let Some(helpers) = helpers.take() {
+                                helpers.finish();
+                            }
                             let at_stop = capture_at_stop.clone();
                             ask_device_state_at_stop(&d3d_device, move |delivering| {
                                 at_stop.report(delivering)
@@ -1242,7 +1398,44 @@ impl output_pipeline::VideoSource for VideoSource {
                             let _ = reply.send(stopped);
                             break;
                         }
-                        Ok(VideoControl::RecreateDevice) => {
+                        Ok(
+                            control @ (VideoControl::RecreateDevice | VideoControl::TakeBack),
+                        ) => {
+                            let take_back = matches!(control, VideoControl::TakeBack);
+                            let from_helpers = handed_over || take_back;
+                            if handed_over {
+                                // A device loss the in-app capture reported
+                                // before the handover: the helpers carry on
+                                // unless the device really is gone.
+                                if !take_back
+                                    && unsafe { d3d_device.GetDeviceRemovedReason() }.is_ok()
+                                {
+                                    info!("Capture helpers own the screen capture; device recreation skipped");
+                                    continue;
+                                }
+                                if let Some(helpers) = helpers.take() {
+                                    helpers.stop();
+                                }
+                                handed_over = false;
+                            } else if take_back {
+                                continue;
+                            }
+                            refind_display!();
+                            // Without protection a device loss leaves the
+                            // capture where it is: the picture stops and the
+                            // take ends cleanly. Do the same when the recorded
+                            // display did not come back.
+                            if from_helpers
+                                && display_key.is_some()
+                                && window_id.is_none()
+                                && Display::from_id(&display_id).is_none()
+                            {
+                                warn!(
+                                    "The recorded display is gone after the device loss; the picture stops here"
+                                );
+                                capture_at_stop.report(false);
+                                continue;
+                            }
                             warn!("Recreating D3D device after device-lost");
                             if let Some(mut old) = capturer.take() {
                                 let _ = old.stop();
@@ -1296,6 +1489,13 @@ impl output_pipeline::VideoSource for VideoSource {
                             }
                         }
                         Ok(VideoControl::Restart) => {
+                            if handed_over {
+                                // Queued by the in-app capture before it
+                                // handed over; the helpers capture now.
+                                info!("Capture helpers own the screen capture; in-app restart skipped");
+                                continue;
+                            }
+                            refind_display!();
                             info!("Restarting Windows screen capture");
                             output_pipeline::emit_health(
                                 &stats_health_tx,
@@ -1336,6 +1536,49 @@ impl output_pipeline::VideoSource for VideoSource {
                                         kind: CaptureClosureKind::Transient,
                                         message: format!("restart_create_failed: {e}"),
                                     });
+                                }
+                            }
+                        }
+                        Ok(VideoControl::HandOver) => {
+                            let Some(handle) = helpers.as_ref() else {
+                                continue;
+                            };
+                            if let Some(mut old) = capturer.take() {
+                                let _ = old.stop();
+                            }
+                            // Let a frame callback that was already running
+                            // finish, so its frame counts as the last one.
+                            std::thread::sleep(Duration::from_millis(30));
+                            let last = last_frame_hns.load(atomic::Ordering::Acquire);
+                            let after_ns = (last != i64::MIN).then(|| last.max(0) as u64 * 100);
+                            match handle.take_over(after_ns) {
+                                Ok(()) => {
+                                    handed_over = true;
+                                    info!("Screen capture handed over to the capture helpers")
+                                }
+                                Err(error) => {
+                                    warn!(
+                                        error = %format!("{error:#}"),
+                                        "Capture helpers could not take over; capturing in the app"
+                                    );
+                                    if let Some(helpers) = helpers.take() {
+                                        helpers.stop();
+                                    }
+                                    let restarted =
+                                        create_d3d_capturer(&build_params!(&d3d_device), &error_tx)
+                                            .and_then(|mut cap| match cap.start() {
+                                                Ok(()) => Ok(cap),
+                                                Err(error) => Err(anyhow!("{error}")),
+                                            });
+                                    match restarted {
+                                        Ok(cap) => capturer = Some(cap),
+                                        Err(error) => {
+                                            let _ = error_tx.try_send(CaptureClosureEvent {
+                                                kind: CaptureClosureKind::Transient,
+                                                message: format!("handover_restart_failed: {error}"),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }

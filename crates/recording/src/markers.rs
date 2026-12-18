@@ -107,6 +107,41 @@ impl RecordingMarkers {
         }))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn continue_from(project: &Path, expected: usize) -> anyhow::Result<Self> {
+        let list = match std::fs::read(project.join(RECORDING_MARKERS_FILE)) {
+            Ok(bytes) => serde_json::from_slice::<MarkerFile>(&bytes)?.markers,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        // A host that died between saving a marker and confirming it leaves
+        // one more than the controls know; the new host carries on from it.
+        anyhow::ensure!(
+            list.len() == expected || list.len() == expected + 1,
+            "Recording markers changed"
+        );
+        let markers = Self::new(Some(project));
+        markers.lock().markers = list;
+        Ok(markers)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn flush(&self) -> std::io::Result<()> {
+        if let Some(path) = &self.0.path {
+            let mut written = self
+                .0
+                .written
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.lock();
+            if *written < state.revision {
+                write_marker_file(path, &state.markers)?;
+                *written = state.revision;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn segment_started(
         &self,
         segment: u32,
@@ -236,6 +271,28 @@ fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result
     })
     .map_err(std::io::Error::other)?;
     crate::cursor::write_atomically(path, &[&bytes])
+}
+
+/// Changes the markers of a take that no recording host is writing, and
+/// returns how many there are.
+#[cfg(target_os = "macos")]
+pub(crate) fn rewrite_recorded_markers(
+    project: &Path,
+    change: impl FnOnce(&mut Vec<RecordedMarker>),
+) -> anyhow::Result<usize> {
+    let path = project.join(RECORDING_MARKERS_FILE);
+    let mut markers = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<MarkerFile>(&bytes)?.markers,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    change(&mut markers);
+    anyhow::ensure!(
+        markers.len() <= MAX_RECORDING_MARKERS,
+        "Too many recording markers"
+    );
+    write_marker_file(&path, &markers)?;
+    Ok(markers.len())
 }
 
 pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {

@@ -3,13 +3,17 @@
 //! the disk fails.
 //!
 //! Synthetic marker frames go through the product's Studio display muxers.
-//! macOS: the in-process `MacOSFragmentedM4SMuxer` and the out-of-process
-//! `OutOfProcessFragmentedM4SMuxer` (a `cap-muxer` child), fed NV12 IOSurface
-//! sample buffers like ScreenCaptureKit delivers. Linux and Windows: the
-//! shared `SegmentedVideoEncoder` writer through `ffmpeg::SegmentedVideoMuxer`
-//! (the Linux Studio display muxer; on Windows the writer behind
-//! `WindowsFragmentedM4SMuxer`, whose Direct3D capture frames cannot be
-//! synthesized, so Windows has no out-of-process case here).
+//! macOS: the in-process `MacOSFragmentedM4SMuxer`, the out-of-process
+//! `OutOfProcessFragmentedM4SMuxer` (a `cap-muxer` child) and protected
+//! recording's `ProtectedFragmentedM4SMuxer` (encoder worker plus guarded,
+//! replayed `cap-muxer`), fed NV12 IOSurface sample buffers like
+//! ScreenCaptureKit delivers. Linux and Windows: the shared
+//! `SegmentedVideoEncoder` writer through `ffmpeg::SegmentedVideoMuxer` (the
+//! Linux Studio display muxer; on Windows the writer behind
+//! `WindowsFragmentedM4SMuxer`), and protected recording's writer: Linux
+//! `linux_studio::StudioMuxer`, Windows `WindowsOOPFragmentedM4SMuxer` with
+//! `protected` on, fed frames made from the same pixels (Direct3D capture
+//! frames cannot be made in a test; the writer reads both the same way).
 //!
 //! Every frame handed to the pipeline is logged (index, capture time) line by
 //! line, so the truth survives a SIGKILL of the recorder. Recovery is judged
@@ -21,6 +25,10 @@
 //! the nominal rate) plus the writer's frames still inside the pipeline.
 
 mod common;
+
+#[cfg(target_os = "macos")]
+#[path = "crash/host.rs"]
+mod host;
 
 use std::{
     collections::BTreeMap,
@@ -105,6 +113,8 @@ enum Arm {
     InProcess,
     /// `out_of_process_muxer` on (macOS only here).
     OutOfProcess,
+    /// Protected recording's writer: guarded, restarted and replayed.
+    Protected,
 }
 
 impl Arm {
@@ -112,6 +122,7 @@ impl Arm {
         match self {
             Arm::InProcess => "inproc",
             Arm::OutOfProcess => "oop",
+            Arm::Protected => "protected",
         }
     }
 
@@ -119,6 +130,7 @@ impl Arm {
         match text {
             "inproc" => Some(Arm::InProcess),
             "oop" => Some(Arm::OutOfProcess),
+            "protected" => Some(Arm::Protected),
             _ => None,
         }
     }
@@ -126,9 +138,9 @@ impl Arm {
 
 fn arms() -> Vec<Arm> {
     if cfg!(target_os = "macos") {
-        vec![Arm::InProcess, Arm::OutOfProcess]
+        vec![Arm::InProcess, Arm::OutOfProcess, Arm::Protected]
     } else {
-        vec![Arm::InProcess]
+        vec![Arm::InProcess, Arm::Protected]
     }
 }
 
@@ -151,7 +163,7 @@ mod source {
     use super::*;
     use cap_recording::{
         MacOSFragmentedM4SMuxer, MacOSFragmentedM4SMuxerConfig, OutOfProcessFragmentedM4SMuxer,
-        OutOfProcessFragmentedM4SMuxerConfig, screen_capture,
+        OutOfProcessFragmentedM4SMuxerConfig, ProtectedFragmentedM4SMuxer, screen_capture,
     };
     use cidre::cm;
 
@@ -231,6 +243,13 @@ mod source {
                     )
                     .await
             }
+            Arm::Protected => {
+                builder
+                    .build::<ObservedMuxer<ProtectedFragmentedM4SMuxer>>(
+                        OutOfProcessFragmentedM4SMuxerConfig::default(),
+                    )
+                    .await
+            }
         }
     }
 }
@@ -276,18 +295,137 @@ mod source {
         rx: flume::Receiver<Frame>,
         timestamps: Timestamps,
     ) -> anyhow::Result<OutputPipeline> {
-        anyhow::ensure!(arm == Arm::InProcess, "no out-of-process muxer here");
-        OutputPipeline::builder(display.to_path_buf())
+        let builder = OutputPipeline::builder(display.to_path_buf())
             .with_video::<ChannelVideoSource<Frame>>(ChannelVideoSourceConfig::new(info(), rx))
-            .with_timestamps(timestamps)
-            // The Studio display config (capture_pipeline.rs, X11Capture):
-            // 2 s segments.
-            .build::<ObservedMuxer<SegmentedVideoMuxer>>(SegmentedVideoMuxerConfig {
-                timed_fragments: true,
-                segment_duration: Duration::from_secs(2),
-                ..Default::default()
-            })
-            .await
+            .with_timestamps(timestamps);
+        // The Studio display config (capture_pipeline.rs): 2 s segments.
+        match arm {
+            Arm::InProcess => {
+                builder
+                    .build::<ObservedMuxer<SegmentedVideoMuxer>>(SegmentedVideoMuxerConfig {
+                        timed_fragments: true,
+                        segment_duration: Duration::from_secs(2),
+                        ..Default::default()
+                    })
+                    .await
+            }
+            #[cfg(target_os = "linux")]
+            Arm::Protected => {
+                let binary = cap_recording::oop_muxer::resolve_muxer_binary()?;
+                builder
+                    .build::<ObservedMuxer<cap_recording::ffmpeg::linux_studio::StudioMuxer>>((
+                        SegmentedVideoMuxerConfig {
+                            timed_fragments: true,
+                            segment_duration: Duration::from_secs(2),
+                            ..Default::default()
+                        },
+                        binary,
+                    ))
+                    .await
+            }
+            #[cfg(windows)]
+            Arm::Protected => {
+                builder
+                    .build::<ObservedMuxer<windows_writer::FromPixels>>(
+                        cap_recording::WindowsOOPFragmentedM4SMuxerConfig {
+                            protected: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            }
+            _ => anyhow::bail!("no {} writer here", arm.label()),
+        }
+    }
+}
+
+/// Feeds the Windows separate writer: every picture becomes a frame from
+/// its pixels, which the writer reads like a captured one (`as_ffmpeg`).
+#[cfg(windows)]
+mod windows_writer {
+    use super::*;
+    use cap_recording::{
+        WindowsOOPFragmentedM4SMuxer, WindowsOOPFragmentedM4SMuxerConfig, ffmpeg::FFmpegVideoFrame,
+        screen_capture,
+    };
+
+    pub struct FromPixels(
+        WindowsOOPFragmentedM4SMuxer,
+        screen_capture::FramesFromPixels,
+    );
+
+    impl cap_recording::Muxer for FromPixels {
+        type Config = WindowsOOPFragmentedM4SMuxerConfig;
+
+        async fn setup(
+            config: Self::Config,
+            output_path: PathBuf,
+            video_config: Option<VideoInfo>,
+            audio_config: Option<cap_media_info::AudioInfo>,
+            pause_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            tasks: &mut cap_recording::TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self(
+                WindowsOOPFragmentedM4SMuxer::setup(
+                    config,
+                    output_path,
+                    video_config,
+                    audio_config,
+                    pause_flag,
+                    tasks,
+                )
+                .await?,
+                screen_capture::FramesFromPixels::new()?,
+            ))
+        }
+
+        fn stop(&mut self) {
+            self.0.stop();
+        }
+
+        fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            self.0.finish(timestamp)
+        }
+
+        fn set_health_sender(&mut self, tx: cap_recording::HealthSender) {
+            self.0.set_health_sender(tx);
+        }
+    }
+
+    impl cap_recording::VideoMuxer for FromPixels {
+        type VideoFrame = FFmpegVideoFrame;
+
+        fn send_video_frame(
+            &mut self,
+            frame: Self::VideoFrame,
+            timestamp: Duration,
+        ) -> anyhow::Result<()> {
+            let (width, height) = (frame.inner.width(), frame.inner.height());
+            let row = width as usize * 4;
+            let stride = frame.inner.stride(0);
+            let mut pixels = Vec::with_capacity(row * height as usize);
+            for line in frame.inner.data(0).chunks(stride).take(height as usize) {
+                pixels.extend_from_slice(&line[..row]);
+            }
+            let screen = self.1.frame(pixels, width, height)?;
+            self.0.send_video_frame(
+                screen_capture::VideoFrame {
+                    frame: screen,
+                    timestamp: frame.timestamp,
+                },
+                timestamp,
+            )
+        }
+    }
+
+    impl cap_recording::AudioMuxer for FromPixels {
+        fn send_audio_frame(
+            &mut self,
+            frame: cap_recording::AudioFrame,
+            timestamp: Duration,
+        ) -> anyhow::Result<()> {
+            self.0.send_audio_frame(frame, timestamp)
+        }
     }
 }
 
@@ -397,6 +535,7 @@ impl TruthLog {
 struct Live {
     /// Called with every handed index (after it was handed).
     on_frame: Option<Box<dyn FnMut(u32) + Send>>,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Records `seconds` of marker frames into `display` and stops like the
@@ -450,6 +589,13 @@ async fn record(
             at = base + Duration::from_secs_f64(f64::from(slot) * period);
         }
         previous_slot = Some(slot);
+        if live
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        {
+            break;
+        }
         let picture = pictures.next().expect("rendered");
         let frame = source::frame(picture, at);
         tx.send_async(frame)
@@ -556,7 +702,7 @@ fn crash_child_recorder() {
         .try_init()
         .expect("capture recorder encoder selection");
     common::init();
-    if arm == Arm::OutOfProcess {
+    if arm != Arm::InProcess {
         cap_recording::oop_muxer::resolve_muxer_binary().expect("child recorder: cap-muxer binary");
     }
     let rt = common::runtime();
@@ -658,10 +804,39 @@ impl Drop for ChildRecorder {
 }
 
 /// `cap-muxer` processes whose parent is `pid`.
+#[cfg(windows)]
 fn muxer_children(pid: u32) -> Vec<u32> {
-    if cfg!(windows) {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return Vec::new();
+    };
+    let mut children = Vec::new();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        let name = String::from_utf16_lossy(&entry.szExeFile);
+        let name = name.trim_end_matches('\0');
+        if entry.th32ParentProcessID == pid && name.eq_ignore_ascii_case("cap-muxer.exe") {
+            children.push(entry.th32ProcessID);
+        }
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
     }
+    let _ = unsafe { CloseHandle(snapshot) };
+    children
+}
+
+/// `cap-muxer` processes whose parent is `pid`.
+#[cfg(not(windows))]
+fn muxer_children(pid: u32) -> Vec<u32> {
     let Ok(out) = Command::new("pgrep")
         .args(["-P", &pid.to_string(), "-x", "cap-muxer"])
         .output()
@@ -674,6 +849,24 @@ fn muxer_children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let mut code = 0u32;
+    let running =
+        unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32;
+    let _ = unsafe { CloseHandle(process) };
+    running
+}
+
+#[cfg(not(windows))]
 fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -682,11 +875,63 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[cfg(unix)]
 fn signal(pid: u32, sig: &str) -> anyhow::Result<()> {
     let status = Command::new("kill")
         .args([&format!("-{sig}"), &pid.to_string()])
         .status()?;
     anyhow::ensure!(status.success(), "kill -{sig} {pid} failed");
+    Ok(())
+}
+
+/// `KILL` terminates the process; `STOP` suspends every thread in it, as a
+/// frozen process would be.
+#[cfg(windows)]
+fn signal(pid: u32, sig: &str) -> anyhow::Result<()> {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{
+                OpenProcess, OpenThread, PROCESS_TERMINATE, SuspendThread, THREAD_SUSPEND_RESUME,
+                TerminateProcess,
+            },
+        },
+    };
+    match sig {
+        "KILL" => unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, false, pid)?;
+            let result = TerminateProcess(process, 1);
+            let _ = CloseHandle(process);
+            result?;
+        },
+        "STOP" => unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?;
+            let mut entry = THREADENTRY32 {
+                dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut suspended = 0;
+            let mut more = Thread32First(snapshot, &mut entry).is_ok();
+            while more {
+                if entry.th32OwnerProcessID == pid
+                    && let Ok(thread) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID)
+                {
+                    if SuspendThread(thread) != u32::MAX {
+                        suspended += 1;
+                    }
+                    let _ = CloseHandle(thread);
+                }
+                more = Thread32Next(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+            anyhow::ensure!(suspended > 0, "no thread of {pid} suspended");
+        },
+        _ => bail!("unsupported signal {sig}"),
+    }
     Ok(())
 }
 
@@ -1041,6 +1286,30 @@ fn finalize(display: &Path, out: &Path) -> anyhow::Result<Vec<(u32, f64)>> {
 /// Checks `frames` (decoded index, pts) against the truth: no duplicates,
 /// increasing indices, each frame at its capture time relative to the first
 /// recovered frame. Returns the recovered index set.
+/// The Windows separate writer paces to a constant frame rate: while its
+/// source is quiet it repeats the last frame. Those repeats carry the marker
+/// of the frame before them; drop them before the order and timing checks.
+fn without_pacer_repeats(case: &mut Case, arm: Arm, frames: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
+    if !cfg!(windows) || arm != Arm::Protected {
+        return frames;
+    }
+    let total = frames.len();
+    let mut kept: Vec<(u32, f64)> = Vec::with_capacity(total);
+    for frame in frames {
+        if kept.last().is_some_and(|last| last.0 == frame.0) {
+            continue;
+        }
+        kept.push(frame);
+    }
+    if kept.len() != total {
+        case.note(format!(
+            "dropped {} pacer repeats of the previous frame",
+            total - kept.len()
+        ));
+    }
+    kept
+}
+
 fn check_timeline(case: &mut Case, label: &str, frames: &[(u32, f64)], handed: &[Handed]) {
     let truth: BTreeMap<u32, f64> = handed.iter().map(|h| (h.index, h.secs)).collect();
     let Some(&(first_index, first_pts)) = frames.first() else {
@@ -1322,6 +1591,8 @@ enum KillPoint {
     Frame(u32),
     /// Some milliseconds after the recorder started stopping.
     Finalize(u64),
+    #[cfg(target_os = "macos")]
+    AfterRestarts,
 }
 
 fn kill_points(seed: u64) -> Vec<(String, KillPoint)> {
@@ -1364,7 +1635,7 @@ fn recorder_kill(
     fresh(&scratch)?;
     let display = scratch.join("display");
     let truth = scratch.join("truth.txt");
-    if matches!(point, KillPoint::Finalize(_)) {
+    if !matches!(point, KillPoint::Frame(_)) {
         std::fs::create_dir_all(&display)?;
         std::fs::write(display.join("hold-finalization"), b"hold")?;
     }
@@ -1374,6 +1645,20 @@ fn recorder_kill(
         KillPoint::Frame(n) => child.wait_until(timeout, |handed, _| {
             handed.last().is_some_and(|h| h.index >= n)
         })?,
+        #[cfg(target_os = "macos")]
+        KillPoint::AfterRestarts => {
+            for (index, worker) in [(45, Worker::Encoder), (95, Worker::Writer)] {
+                child.wait_until(timeout, |handed, _| {
+                    handed.last().is_some_and(|h| h.index >= index)
+                })?;
+                let pid = signal_worker(child.child.id(), worker, "KILL")
+                    .context("worker not running")?;
+                case.note(format!("killed {worker:?} {pid} after frame {index}"));
+            }
+            child.wait_until(timeout, |_, stopped| {
+                stopped && display.join("finalization-entered").exists()
+            })?;
+        }
         KillPoint::Finalize(ms) => {
             child.wait_until(timeout, |_, stopped| {
                 stopped && display.join("finalization-entered").exists()
@@ -1384,7 +1669,7 @@ fn recorder_kill(
     let orphans = child.kill()?;
     wait_for_exit(&orphans, case);
     let (handed, stopped, _) = read_truth(&truth)?;
-    if matches!(point, KillPoint::Finalize(_)) {
+    if !matches!(point, KillPoint::Frame(_)) {
         check_finalize_coverage(case, &display, &truth)?;
     }
     case.note(format!(
@@ -1392,7 +1677,7 @@ fn recorder_kill(
         handed.last().map(|h| h.index),
         if stopped { " while stopping" } else { "" }
     ));
-    if arm == Arm::OutOfProcess {
+    if arm != Arm::InProcess {
         check_open_fragment(case, &display);
     }
     let fragments = fragments_on_disk(&display, &scratch)?;
@@ -1404,7 +1689,7 @@ fn recorder_kill(
     let physical = fragments.concat();
     let pending = pending_fragment_frames(&display, &scratch)?;
     let recovered = match finalize(&display, &scratch.join("recovered.mp4")) {
-        Ok(frames) => frames,
+        Ok(frames) => without_pacer_repeats(case, arm, frames),
         Err(e) if physical.is_empty() => {
             case.note(format!("nothing complete on disk; recovery: {e:#}"));
             Vec::new()
@@ -1421,46 +1706,137 @@ fn recorder_kill(
         IN_FLIGHT
     };
     check_recovery(case, in_flight, &recovered, &physical, &handed, &pending);
+    // Only the protected writer hands frames to an encoder worker. The
+    // separate writer encodes in the recorder as on main, so what dies with
+    // the recorder is bounded by `check_recovery`, as on main.
+    if arm == Arm::Protected {
+        let allowed = if stopped { 0 } else { IN_FLIGHT as usize };
+        if recovered.len() + allowed < handed.len() {
+            case.problem("loss", format!("worker handoff recovered {} of {} frames, at most {allowed} could still be on the recorder side", recovered.len(), handed.len()));
+        }
+    }
     if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&scratch);
     }
     Ok(())
 }
 
-/// Out-of-process only: kill cap-muxer mid-recording. The recording must
-/// continue in a respawned muxer, and recovery must keep every complete
-/// fragment, at its capture time (a muxer crash must not shift later video
-/// against audio).
-#[cfg(unix)]
-fn muxer_kill(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<()> {
-    let scratch = scratch_root().join("muxer-kill");
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Worker {
+    /// The `--encode-video` worker (macOS).
+    Encoder,
+    Writer,
+}
+
+/// The protected writer is the only `cap-muxer` child off macOS.
+#[cfg(not(target_os = "macos"))]
+fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
+    if target != Worker::Writer {
+        return None;
+    }
+    muxer_children(owner)
+        .into_iter()
+        .find(|pid| signal(*pid, sig).is_ok())
+}
+
+#[cfg(target_os = "macos")]
+fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
+    muxer_children(owner).into_iter().find(|pid| {
+        let Ok(output) = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+        else {
+            return false;
+        };
+        let command = String::from_utf8_lossy(&output.stdout);
+        let kind = match command.split_whitespace().next_back() {
+            Some(cap_enc_ffmpeg::h264_packet::worker::ARG) => Worker::Encoder,
+            Some(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG) => Worker::Writer,
+            _ => return false,
+        };
+        output.status.success() && kind == target && signal(*pid, sig).is_ok()
+    })
+}
+
+fn worker_failure(
+    rt: &tokio::runtime::Runtime,
+    case: &mut Case,
+    id: &str,
+    sig: &'static str,
+    step: u32,
+    faults: &'static [(u32, Worker)],
+) -> anyhow::Result<()> {
+    let scratch = scratch_root().join(id);
     fresh(&scratch)?;
     let display = scratch.join("display");
-    let kill_at = GOP + GOP / 2;
+    let truth = scratch.join("truth.txt");
     let me = std::process::id();
-    let killed = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
-    let killed_hook = killed.clone();
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed_hook = observed.clone();
     let live = Live {
+        stop: None,
         on_frame: Some(Box::new(move |index| {
-            if index == kill_at
-                && let Some(&pid) = muxer_children(me).first()
-            {
-                let _ = signal(pid, "KILL");
-                *killed_hook.lock().unwrap() = Some(pid);
+            for &(at, target) in faults {
+                if index != at {
+                    continue;
+                }
+                if let Some(pid) = signal_worker(me, target, sig) {
+                    observed_hook.lock().unwrap().push((index, target, pid));
+                }
             }
         })),
     };
-    let run = rt.block_on(record(&display, Arm::OutOfProcess, SECONDS, 1, None, live))?;
-    let Some(pid) = *killed.lock().unwrap() else {
-        bail!("no cap-muxer child to kill at frame {kill_at}");
-    };
-    case.note(format!("killed cap-muxer {pid} after frame {kill_at}"));
+    let run = rt.block_on(record(
+        &display,
+        Arm::Protected,
+        SECONDS,
+        step,
+        Some(&truth),
+        live,
+    ))?;
+    let observed = observed.lock().unwrap();
+    for &(index, kind, pid) in observed.iter() {
+        case.note(format!("{sig} {kind:?} {pid} after frame {index}"));
+        if alive(pid) {
+            case.problem("orphan", format!("worker {pid} still alive after Stop"));
+        }
+    }
+    if observed.len() != faults.len() {
+        bail!(
+            "observed {} of {} planned workers",
+            observed.len(),
+            faults.len()
+        );
+    }
+    let remaining = muxer_children(me);
+    if !remaining.is_empty() {
+        case.problem(
+            "orphan",
+            format!("surviving recording workers {remaining:?}"),
+        );
+    }
+    let (_, _, health) = read_truth(&truth)?;
+    let rebuilt = health
+        .iter()
+        .filter(|name| name.starts_with("EncoderRebuilt"))
+        .count();
+    let expected = faults
+        .iter()
+        .filter(|(_, kind)| *kind == Worker::Encoder)
+        .count();
     let respawns = writer_dirs(&display).len() - 1;
-    if respawns == 0 {
-        case.problem("respawn", "no respawned muxer after the kill");
+    if rebuilt != expected || respawns != faults.len() - expected {
+        case.problem(
+            "respawn",
+            format!("saw {rebuilt} encoder and {respawns} writer restarts for {faults:?}"),
+        );
     }
     let physical = on_disk(&display, &scratch)?;
-    let recovered = finalize(&display, &scratch.join("recovered.mp4"))?;
+    let recovered = without_pacer_repeats(
+        case,
+        Arm::Protected,
+        finalize(&display, &scratch.join("recovered.mp4"))?,
+    );
     check_timeline(case, "recovered", &recovered, &run.handed);
     let recovered_set: std::collections::BTreeSet<u32> = recovered.iter().map(|f| f.0).collect();
     let dropped: Vec<u32> = physical
@@ -1479,38 +1855,29 @@ fn muxer_kill(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<(
             ),
         );
     }
-    // Loss: from the last frame the dead muxer finished to the first frame
-    // the respawned one kept (the next keyframe): at most the killed
-    // fragment plus one GOP until the encoder's next keyframe.
-    let indices: Vec<u32> = recovered.iter().map(|f| f.0).collect();
-    let gap = indices
-        .windows(2)
-        .map(|w| w[1] - w[0] - 1)
-        .max()
-        .unwrap_or(0);
-    let last = run.handed.last().map(|h| h.index).unwrap_or(0);
-    let tail = last.saturating_sub(*indices.last().unwrap_or(&0));
+    let missing: Vec<_> = run
+        .handed
+        .iter()
+        .map(|frame| frame.index)
+        .filter(|index| !recovered_set.contains(index))
+        .collect();
     case.note(format!(
-        "{respawns} respawn(s); recovered {} of {} frames, largest gap {gap} frames, tail {tail}",
+        "{rebuilt} encoder and {respawns} writer restarts, recovered {} of {} frames",
         recovered.len(),
         run.handed.len()
     ));
-    if gap > 2 * GOP + IN_FLIGHT {
+    if let Some(first) = missing.first() {
         case.problem(
             "loss",
             format!(
-                "a muxer crash lost {gap} consecutive frames ({:.2}s), more than two fragments plus {IN_FLIGHT} in flight",
-                f64::from(gap) / f64::from(FPS)
+                "a recording worker crash lost {} frames, starting at frame {first}",
+                missing.len()
             ),
         );
     }
-    if tail > IN_FLIGHT {
-        case.problem(
-            "loss",
-            format!("the respawned muxer lost the last {tail} frames of a clean stop"),
-        );
+    if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
     }
-    let _ = std::fs::remove_dir_all(&scratch);
     Ok(())
 }
 
@@ -1597,19 +1964,23 @@ fn overhead(rt: &tokio::runtime::Runtime, case: &mut Case) -> anyhow::Result<()>
                         if let Some((_, rss)) = process_usage(me) {
                             peak_self = peak_self.max(rss);
                         }
-                        for pid in muxer_children(me) {
-                            if let Some((cpu, rss)) = process_usage(pid) {
-                                peak_muxer = peak_muxer.max(rss);
-                                muxer_cpu = muxer_cpu.max(cpu);
-                            }
-                        }
-                    }
-                }
-                for pid in muxer_children(me) {
-                    if let Some((cpu, _)) = process_usage(pid) {
+                        let (cpu, rss) = muxer_children(me)
+                            .into_iter()
+                            .filter_map(process_usage)
+                            .fold((0.0, 0), |(time, bytes), (cpu, rss)| {
+                                (time + cpu, bytes + rss)
+                            });
+                        peak_muxer = peak_muxer.max(rss);
                         muxer_cpu = muxer_cpu.max(cpu);
                     }
                 }
+                muxer_cpu = muxer_cpu.max(
+                    muxer_children(me)
+                        .into_iter()
+                        .filter_map(process_usage)
+                        .map(|usage| usage.0)
+                        .sum(),
+                );
                 drop(tx);
                 pipeline.stop().await.map_err(|e| anyhow!("stop: {e:#}"))?;
                 let after = process_usage(me).map(|u| u.0).unwrap_or(0.0);
@@ -1695,13 +2066,133 @@ fn crash_safety() {
         settle(case);
     }
 
-    #[cfg(unix)]
-    if cfg!(target_os = "macos") && report::selected("crash/muxer-kill/oop") {
-        let mut case = Case::new("crash/muxer-kill/oop");
-        if let Err(e) = muxer_kill(&rt, &mut case) {
-            case.problem("error", format!("{e:#}"));
+    #[cfg(target_os = "macos")]
+    {
+        for name in [
+            "rejoin",
+            "unreaped-rejoin",
+            "paused-rejoin",
+            "silent-controller",
+            "no-ack",
+            "stop-race",
+            "retry-limit",
+            "host-kill",
+            "host-stop",
+            "host-pause",
+            "host-paused",
+            "host-clean",
+            "host-twice",
+            "host-early",
+        ] {
+            let id = format!("crash/controls/{name}");
+            if report::selected(&id) {
+                let mut case = Case::new(&id);
+                if let Err(error) = host::run(&mut case, name) {
+                    case.problem("error", format!("{error:#}"));
+                }
+                settle(case);
+            }
         }
-        settle(case);
+    }
+    {
+        use Worker::{Encoder, Writer};
+        for (id, sig, step, faults) in [
+            ("crash/muxer-kill/oop", "KILL", 1, &[(90, Writer)][..]),
+            (
+                "crash/encoder-kill/oop",
+                "KILL",
+                1,
+                &[(45, Encoder), (130, Encoder)],
+            ),
+            (
+                "crash/worker-stop/oop",
+                "KILL",
+                1,
+                &[(15, Encoder), (239, Encoder), (239, Writer)],
+            ),
+            (
+                "crash/worker-kill/oop",
+                "KILL",
+                1,
+                &[(35, Encoder), (90, Writer), (140, Encoder), (140, Writer)],
+            ),
+            (
+                "crash/worker-frozen-encoder/oop",
+                "STOP",
+                1,
+                &[(43, Encoder)],
+            ),
+            ("crash/worker-frozen-writer/oop", "STOP", 1, &[(44, Writer)]),
+            (
+                "crash/worker-frozen-both/oop",
+                "STOP",
+                1,
+                &[(54, Encoder), (54, Writer)],
+            ),
+            (
+                "crash/worker-frozen-at-stop/oop",
+                "STOP",
+                1,
+                &[(239, Writer), (239, Encoder)],
+            ),
+            (
+                "crash/worker-frozen-static/oop",
+                "STOP",
+                15,
+                &[(45, Encoder), (120, Writer)],
+            ),
+            (
+                "crash/worker-frozen-repeat/oop",
+                "STOP",
+                1,
+                &[(10, Encoder), (65, Encoder), (151, Encoder)],
+            ),
+            (
+                "crash/worker-keyframe/oop",
+                "KILL",
+                1,
+                &[(11, Encoder), (24, Writer), (60, Encoder)],
+            ),
+            (
+                "crash/worker-burst/oop",
+                "KILL",
+                1,
+                &[
+                    (35, Writer),
+                    (45, Writer),
+                    (55, Encoder),
+                    (65, Encoder),
+                    (75, Writer),
+                    (75, Encoder),
+                ],
+            ),
+            (
+                "crash/worker-static/oop",
+                "KILL",
+                15,
+                &[(15, Encoder), (90, Writer), (195, Encoder)],
+            ),
+            ("crash/worker-last-writer/oop", "KILL", 1, &[(239, Writer)]),
+            ("crash/worker-first-packet/oop", "KILL", 1, &[(0, Encoder)]),
+        ] {
+            // Off macOS only the writer runs out of process.
+            if !cfg!(target_os = "macos") && faults.iter().any(|(_, kind)| *kind == Encoder) {
+                continue;
+            }
+            if report::selected(id) && oop_ready.is_err() {
+                let mut case = Case::new(id);
+                case.problem("harness", "cap-muxer not found");
+                settle(case);
+                continue;
+            }
+            if report::selected(id) {
+                let mut case = Case::new(id);
+                if let Err(e) = worker_failure(&rt, &mut case, id, sig, step, faults) {
+                    case.problem("error", format!("{e:#}"));
+                }
+                settle(case);
+            }
+        }
     }
 
     let seed: u64 = std::env::var("CAP_VERIFY_CRASH_SEED")
@@ -1709,7 +2200,12 @@ fn crash_safety() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(20261016);
     for arm in arms() {
-        for (name, point) in kill_points(seed) {
+        let points = kill_points(seed);
+        #[cfg(target_os = "macos")]
+        let points = points.into_iter().chain(
+            (arm == Arm::Protected).then(|| ("after-restarts".into(), KillPoint::AfterRestarts)),
+        );
+        for (name, point) in points {
             let id = format!("crash/recorder-kill/{}/{name}", arm.label());
             if !report::selected(&id) || (tier == Tier::Fast && name.starts_with("random1")) {
                 continue;

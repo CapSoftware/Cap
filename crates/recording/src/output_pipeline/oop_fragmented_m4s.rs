@@ -1,3 +1,8 @@
+mod encoder;
+mod protected;
+
+pub use protected::ProtectedFragmentedM4SMuxer;
+
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
     frame_timing_log_threshold_ms, resolve_oop_thread_finish, wait_for_blocking_thread_finish,

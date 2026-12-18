@@ -14,6 +14,10 @@ import test from "node:test";
 import {
 	bundleArguments,
 	bundleEnvironment,
+	captureHelperBundle,
+	captureHelperFiles,
+	captureHelperInfoPlist,
+	captureHelperLibraryChanges,
 	gpuiBinaryPath,
 	gpuiDirectory,
 	gpuiPlatformConfig,
@@ -423,3 +427,75 @@ test(
 		});
 	},
 );
+
+test("the capture helper bundle loads Cap.app's frameworks and has its own identity", () => {
+	const otool = `/x/Cap.app/Contents/MacOS/Cap:
+	@executable_path/../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib (compatibility version 61.0.0, current version 61.19.100)
+	/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (compatibility version 1.0.0, current version 2.0.0)
+`;
+	assert.deepEqual(captureHelperLibraryChanges(otool), [
+		[
+			"@executable_path/../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib",
+			"@executable_path/../../../../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib",
+		],
+	]);
+	const plist = captureHelperInfoPlist("1.2.3");
+	assert.match(plist, /<string>so\.cap\.desktop\.capture-helper<\/string>/);
+	assert.match(plist, /<key>CFBundleExecutable<\/key>\n\t<string>cap-capture-helper<\/string>/);
+	assert.match(plist, /<key>CFBundleVersion<\/key>\n\t<string>1\.2\.3<\/string>/);
+	assert.doesNotMatch(gpuiConfig.identifier, /capture-helper/);
+	const helper = path.join(gpuiDirectory, "target", "t", "release", "capture-helper", captureHelperBundle);
+	assert.deepEqual(captureHelperFiles(helper), {
+		"Helpers/Cap Capture Helper.app": "target/t/release/capture-helper/Cap Capture Helper.app",
+	});
+});
+
+test("the capture helper's signing retries a timestamp failure and nothing else", async () => {
+	const { signCaptureHelper, isCodesignTimestampFailure } = await import(
+		"./bundle-gpui.mjs"
+	);
+	const timestamp =
+		"/tmp/Cap Capture Helper.app: The timestamp service is not available.\n";
+	assert.equal(isCodesignTimestampFailure(timestamp), true);
+	assert.equal(
+		isCodesignTimestampFailure("/tmp/x.app: code object is not signed at all\n"),
+		false,
+	);
+
+	const runs = [];
+	const waits = [];
+	const results = [
+		{ status: 1, stderr: timestamp },
+		{ status: 0, stderr: "" },
+	];
+	await signCaptureHelper(["--sign", "id", "helper.app"], {
+		sign: (args) => {
+			runs.push(args);
+			return results.shift();
+		},
+		wait: async (ms) => waits.push(ms),
+		log: () => {},
+	});
+	assert.equal(runs.length, 2);
+	assert.deepEqual(waits, [15_000]);
+
+	await assert.rejects(
+		signCaptureHelper(["helper.app"], {
+			sign: () => ({ status: 1, stderr: "helper.app: bad entitlements\n" }),
+			wait: async () => assert.fail("must not wait"),
+			log: () => {},
+		}),
+	);
+	let tries = 0;
+	await assert.rejects(
+		signCaptureHelper(["helper.app"], {
+			sign: () => {
+				tries++;
+				return { status: 1, stderr: timestamp };
+			},
+			wait: async () => {},
+			log: () => {},
+		}),
+	);
+	assert.equal(tries, 3);
+});

@@ -1,3 +1,7 @@
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod linux_studio;
+
 use crate::{
     SharedPauseState, TaskPool,
     output_pipeline::{
@@ -204,6 +208,8 @@ pub struct FragmentedAudioMuxerConfig {
     pub shared_pause_state: Option<SharedPauseState>,
     /// See [`OggMuxerConfig::write_behind`].
     pub write_behind: bool,
+    /// Audio per fragment; `None` keeps the encoder's default (2 s).
+    pub fragment: Option<Duration>,
 }
 
 impl Muxer for FragmentedAudioMuxer {
@@ -223,8 +229,13 @@ impl Muxer for FragmentedAudioMuxer {
         let audio_config =
             audio_config.ok_or_else(|| anyhow!("No audio configuration provided"))?;
 
-        let mut encoder = FragmentedAudioFile::init(output_path, audio_config)
-            .map_err(|e| anyhow!("Failed to initialize fragmented audio encoder: {e}"))?;
+        let mut encoder = match config.fragment {
+            Some(fragment) => {
+                FragmentedAudioFile::init_with_fragment(output_path, audio_config, fragment)
+            }
+            None => FragmentedAudioFile::init(output_path, audio_config),
+        }
+        .map_err(|e| anyhow!("Failed to initialize fragmented audio encoder: {e}"))?;
         if config.write_behind {
             warn_inline_fallback(encoder.enable_write_behind());
         }
@@ -332,7 +343,8 @@ impl AudioMuxer for SegmentedAudioMuxer {
     }
 }
 
-fn get_muxer_buffer_size() -> usize {
+/// Frames a segmented writer may queue ahead of its encoder.
+pub(crate) fn get_muxer_buffer_size() -> usize {
     std::env::var("CAP_MUXER_BUFFER_SIZE")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1035,6 +1047,7 @@ mod tests {
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: None,
                         write_behind,
+                        fragment: None,
                     },
                     dir.join("audio.m4a"),
                 )

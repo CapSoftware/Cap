@@ -3,6 +3,20 @@ use std::io::{self, Read, Write};
 
 pub const MAGIC: u32 = 0x434D5850;
 pub const PROTOCOL_VERSION: u16 = 1;
+pub const OUTPUT_READY: &str = "cap-muxer:output-ready";
+/// Set in cap-muxer's environment to have it report `HEARTBEAT` on stderr
+/// every `HEARTBEAT_EVERY_MS` while it has work, so a slow disk is not
+/// mistaken for a frozen writer. The value is `WORK_LIMIT_MS`, or a shorter
+/// limit in tests.
+pub const HEARTBEAT_ENV: &str = "CAP_MUXER_HEARTBEAT";
+pub const HEARTBEAT: &str = "cap-muxer:alive";
+pub const HEARTBEAT_EVERY_MS: u64 = 25;
+/// How long one frame, or the final flush, may keep cap-muxer busy without
+/// its output files growing. A writer stuck on one frame exits after this,
+/// so it is replaced like a crashed one; one writing to a slow disk keeps
+/// reporting. Short enough that a writer stuck just before Stop is replaced
+/// inside the 10 s a Stop waits for its pipelines.
+pub const WORK_LIMIT_MS: u64 = 6_000;
 
 pub const FRAME_KIND_INIT_VIDEO: u8 = 0x10;
 pub const FRAME_KIND_INIT_AUDIO: u8 = 0x11;
