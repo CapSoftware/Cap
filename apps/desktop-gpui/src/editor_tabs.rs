@@ -1905,6 +1905,22 @@ impl EditorWindow {
 
     // -- Camera --------------------------------------------------------------
 
+    fn release_replaced_camera_picture(&self, picture: Option<&str>, cx: &mut gpui::App) {
+        let Some(drawn) = picture.map(|relative| self.project_path.join(relative)) else {
+            return;
+        };
+        let mut kept = self.camera_pictures_drawn.borrow_mut();
+        if kept.last() == Some(&drawn) {
+            return;
+        }
+        kept.retain(|path| *path != drawn);
+        kept.push(drawn);
+        let stale = kept.len().saturating_sub(2);
+        let released: Vec<_> = kept.drain(..stale).collect();
+        drop(kept);
+        crate::screenshot_card::evict_images(released, cx);
+    }
+
     /// `CameraConfig` (`ConfigSidebar.tsx:2978-3330`).
     fn render_camera_picture(&self, picture: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         use gpui::StyledImage as _;
@@ -2097,6 +2113,7 @@ impl EditorWindow {
         let picture = (!recorded)
             .then(|| self.project.camera_picture.clone())
             .flatten();
+        self.release_replaced_camera_picture(picture.as_deref(), cx);
         if !recorded && picture.is_none() {
             return div()
                 .flex()
@@ -6774,5 +6791,56 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_camera_tab_keeps_only_its_last_two_pictures(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("content/images")).unwrap();
+        let pictures = [
+            "content/images/first.png",
+            "content/images/second.png",
+            "content/images/third.png",
+        ];
+        for relative in pictures {
+            image::RgbImage::new(4, 4)
+                .save(project.path().join(relative))
+                .unwrap();
+        }
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            EditorWindow::new(project_path.clone(), window, cx)
+        });
+        cx.run_until_parked();
+        let source = |relative: &str| gpui::Resource::Path(project.path().join(relative).into());
+        let show = |picture: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor.release_replaced_camera_picture(picture, cx);
+            });
+            if let Some(relative) = picture {
+                cx.update(|_, cx| {
+                    cx.fetch_asset::<gpui::ImgResourceLoader>(&source(relative));
+                });
+            }
+            cx.run_until_parked();
+        };
+        let decoded = |relative: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.peek_asset::<gpui::ImgResourceLoader>(&source(relative))
+                    .is_some()
+            })
+        };
+
+        show(Some(pictures[0]), cx);
+        show(Some(pictures[1]), cx);
+        assert!(decoded(pictures[0], cx), "Undo can show it at once");
+        show(None, cx);
+        show(Some(pictures[0]), cx);
+        assert!(decoded(pictures[0], cx));
+        assert!(decoded(pictures[1], cx));
+        show(Some(pictures[2]), cx);
+        assert!(!decoded(pictures[1], cx));
+        assert!(decoded(pictures[0], cx));
+        assert!(decoded(pictures[2], cx));
     }
 }
