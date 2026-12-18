@@ -173,52 +173,41 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub(super) unsafe fn execute(job: &Job) {
         unsafe {
-            let masks = match job.kind {
-                Packed422::Uyvy => Masks {
-                    y: uyvy_y_mask(),
-                    u: uyvy_u_mask(),
-                    v: uyvy_v_mask(),
-                },
-                Packed422::Yuyv => Masks {
-                    y: yuyv_y_mask(),
-                    u: yuyv_u_mask(),
-                    v: yuyv_v_mask(),
-                },
-            };
-            if job.nv12 {
-                convert_frame::<true>(job, &masks);
-            } else {
-                convert_frame::<false>(job, &masks);
+            match (job.nv12, job.kind) {
+                (true, Packed422::Uyvy) => convert_frame::<true, true>(job),
+                (true, Packed422::Yuyv) => convert_frame::<true, false>(job),
+                (false, Packed422::Uyvy) => convert_frame::<false, true>(job),
+                (false, Packed422::Yuyv) => convert_frame::<false, false>(job),
             }
         }
     }
 
-    struct Masks {
-        y: __m256i,
-        u: __m256i,
-        v: __m256i,
-    }
-
     #[target_feature(enable = "avx2")]
-    unsafe fn convert_frame<const NV12: bool>(job: &Job, masks: &Masks) {
+    unsafe fn convert_frame<const NV12: bool, const UYVY: bool>(job: &Job) {
         unsafe {
+            let mask_00ff = _mm256_set1_epi16(0x00ff);
+            let split_uv_mask = _mm256_setr_epi8(
+                0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15, 0, 2, 4, 6, 8, 10, 12, 14, 1,
+                3, 5, 7, 9, 11, 13, 15,
+            );
+            let plane_perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+
             let mut top = 0;
             while top < job.height {
-                let row = Row16 {
+                let row = Row {
                     src0: job.src.add(top * job.src_stride),
                     src1: job.src.add((top + 1) * job.src_stride),
                     y0: job.y.add(top * job.y_stride),
                     y1: job.y.add((top + 1) * job.y_stride),
-                    top,
+                    cy: top / 2,
                 };
                 let mut x = 0;
                 while x + 32 <= job.width {
-                    convert16::<NV12>(job, masks, &row, x);
-                    convert16::<NV12>(job, masks, &row, x + 16);
+                    convert32::<NV12, UYVY>(job, &row, x, mask_00ff, split_uv_mask, plane_perm);
                     x += 32;
                 }
                 while x + 16 <= job.width {
-                    convert16::<NV12>(job, masks, &row, x);
+                    convert16::<NV12, UYVY>(job, &row, x, mask_00ff, split_uv_mask);
                     x += 16;
                 }
                 if x < job.width {
@@ -229,115 +218,122 @@ mod avx2 {
         }
     }
 
-    struct Row16 {
+    struct Row {
         src0: *const u8,
         src1: *const u8,
         y0: *mut u8,
         y1: *mut u8,
-        top: usize,
+        cy: usize,
     }
 
+    #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn convert16<const NV12: bool>(job: &Job, masks: &Masks, row: &Row16, x: usize) {
+    unsafe fn unpack_row32<const UYVY: bool>(
+        src: *const u8,
+        dst_y: *mut u8,
+        mask_00ff: __m256i,
+    ) -> __m256i {
         unsafe {
-            let packed0 = _mm256_loadu_si256(row.src0.add(x * 2).cast());
-            store_luma(packed0, masks.y, row.y0.add(x));
-            let u0 = pack_chroma8(packed0, masks.u);
-            let v0 = pack_chroma8(packed0, masks.v);
-            let packed1 = _mm256_loadu_si256(row.src1.add(x * 2).cast());
-            store_luma(packed1, masks.y, row.y1.add(x));
-            let u1 = pack_chroma8(packed1, masks.u);
-            let v1 = pack_chroma8(packed1, masks.v);
-            let u = _mm_avg_epu8(u0, u1);
-            let v = _mm_avg_epu8(v0, v1);
-            store_chroma8::<NV12>(job, row.top / 2, x / 2, u, v);
+            let p0 = _mm256_loadu_si256(src.cast());
+            let p1 = _mm256_loadu_si256(src.add(32).cast());
+            let (y_lo, y_hi, uv_lo, uv_hi) = if UYVY {
+                (
+                    _mm256_srli_epi16(p0, 8),
+                    _mm256_srli_epi16(p1, 8),
+                    _mm256_and_si256(p0, mask_00ff),
+                    _mm256_and_si256(p1, mask_00ff),
+                )
+            } else {
+                (
+                    _mm256_and_si256(p0, mask_00ff),
+                    _mm256_and_si256(p1, mask_00ff),
+                    _mm256_srli_epi16(p0, 8),
+                    _mm256_srli_epi16(p1, 8),
+                )
+            };
+            let y = _mm256_permute4x64_epi64(_mm256_packus_epi16(y_lo, y_hi), 0xD8);
+            _mm256_storeu_si256(dst_y.cast(), y);
+            _mm256_packus_epi16(uv_lo, uv_hi)
         }
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn store_luma(packed: __m256i, mask: __m256i, dst: *mut u8) {
-        unsafe {
-            let shuffled = _mm256_shuffle_epi8(packed, mask);
-            let lo = _mm256_castsi256_si128(shuffled);
-            let hi = _mm256_extracti128_si256(shuffled, 1);
-            let y = _mm_unpacklo_epi64(lo, hi);
-            _mm_storeu_si128(dst.cast(), y);
-        }
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn pack_chroma8(packed: __m256i, mask: __m256i) -> __m128i {
-        let shuffled = _mm256_shuffle_epi8(packed, mask);
-        let lo = _mm256_castsi256_si128(shuffled);
-        let hi = _mm256_extracti128_si256(shuffled, 1);
-        _mm_unpacklo_epi32(lo, hi)
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn store_chroma8<const NV12: bool>(
+    unsafe fn convert32<const NV12: bool, const UYVY: bool>(
         job: &Job,
-        row: usize,
+        row: &Row,
         x: usize,
-        u: __m128i,
-        v: __m128i,
+        mask_00ff: __m256i,
+        split_uv_mask: __m256i,
+        plane_perm: __m256i,
     ) {
         unsafe {
+            let uv0 = unpack_row32::<UYVY>(row.src0.add(x * 2), row.y0.add(x), mask_00ff);
+            let uv1 = unpack_row32::<UYVY>(row.src1.add(x * 2), row.y1.add(x), mask_00ff);
+            let uv = _mm256_avg_epu8(uv0, uv1);
+            let cx = x / 2;
             if NV12 {
-                let interleaved = _mm_unpacklo_epi8(u, v);
-                _mm_storeu_si128(job.uv.add(row * job.uv_stride + x * 2).cast(), interleaved);
+                let ordered = _mm256_permute4x64_epi64(uv, 0xD8);
+                _mm256_storeu_si256(job.uv.add(row.cy * job.uv_stride + cx * 2).cast(), ordered);
             } else {
-                _mm_storel_epi64(job.u.add(row * job.u_stride + x).cast(), u);
-                _mm_storel_epi64(job.v.add(row * job.v_stride + x).cast(), v);
+                let split = _mm256_shuffle_epi8(uv, split_uv_mask);
+                let planes = _mm256_permutevar8x32_epi32(split, plane_perm);
+                _mm_storeu_si128(
+                    job.u.add(row.cy * job.u_stride + cx).cast(),
+                    _mm256_castsi256_si128(planes),
+                );
+                _mm_storeu_si128(
+                    job.v.add(row.cy * job.v_stride + cx).cast(),
+                    _mm256_extracti128_si256(planes, 1),
+                );
             }
         }
     }
 
+    #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn uyvy_y_mask() -> __m256i {
-        _mm256_setr_epi8(
-            1, 3, 5, 7, 9, 11, 13, 15, -1, -1, -1, -1, -1, -1, -1, -1, 1, 3, 5, 7, 9, 11, 13, 15,
-            -1, -1, -1, -1, -1, -1, -1, -1,
-        )
+    unsafe fn unpack_row16<const UYVY: bool>(
+        src: *const u8,
+        dst_y: *mut u8,
+        mask_00ff: __m256i,
+    ) -> __m128i {
+        unsafe {
+            let p = _mm256_loadu_si256(src.cast());
+            let (y_16, uv_16) = if UYVY {
+                (_mm256_srli_epi16(p, 8), _mm256_and_si256(p, mask_00ff))
+            } else {
+                (_mm256_and_si256(p, mask_00ff), _mm256_srli_epi16(p, 8))
+            };
+            let packed = _mm256_packus_epi16(y_16, uv_16);
+            let ordered = _mm256_permute4x64_epi64(packed, 0xD8);
+            _mm_storeu_si128(dst_y.cast(), _mm256_castsi256_si128(ordered));
+            _mm256_extracti128_si256(ordered, 1)
+        }
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn uyvy_u_mask() -> __m256i {
-        _mm256_setr_epi8(
-            0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 4, 8, 12, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        )
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn uyvy_v_mask() -> __m256i {
-        _mm256_setr_epi8(
-            2, 6, 10, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 2, 6, 10, 14, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        )
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn yuyv_y_mask() -> __m256i {
-        _mm256_setr_epi8(
-            0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1, 0, 2, 4, 6, 8, 10, 12, 14,
-            -1, -1, -1, -1, -1, -1, -1, -1,
-        )
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn yuyv_u_mask() -> __m256i {
-        _mm256_setr_epi8(
-            1, 5, 9, 13, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1, 5, 9, 13, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        )
-    }
-
-    #[target_feature(enable = "avx2")]
-    unsafe fn yuyv_v_mask() -> __m256i {
-        _mm256_setr_epi8(
-            3, 7, 11, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 3, 7, 11, 15, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        )
+    unsafe fn convert16<const NV12: bool, const UYVY: bool>(
+        job: &Job,
+        row: &Row,
+        x: usize,
+        mask_00ff: __m256i,
+        split_uv_mask: __m256i,
+    ) {
+        unsafe {
+            let uv0 = unpack_row16::<UYVY>(row.src0.add(x * 2), row.y0.add(x), mask_00ff);
+            let uv1 = unpack_row16::<UYVY>(row.src1.add(x * 2), row.y1.add(x), mask_00ff);
+            let uv = _mm_avg_epu8(uv0, uv1);
+            let cx = x / 2;
+            if NV12 {
+                _mm_storeu_si128(job.uv.add(row.cy * job.uv_stride + cx * 2).cast(), uv);
+            } else {
+                let split = _mm_shuffle_epi8(uv, _mm256_castsi256_si128(split_uv_mask));
+                _mm_storel_epi64(job.u.add(row.cy * job.u_stride + cx).cast(), split);
+                _mm_storel_epi64(
+                    job.v.add(row.cy * job.v_stride + cx).cast(),
+                    _mm_srli_si128(split, 8),
+                );
+            }
+        }
     }
 
     unsafe fn scalar_tail<const NV12: bool>(job: &Job, top: usize, x_start: usize) {
@@ -643,10 +639,14 @@ mod tests {
         ffmpeg::init().unwrap();
         let sizes = [
             (2u32, 2u32),
+            (14, 2),
             (16, 2),
             (18, 4),
+            (30, 4),
             (32, 8),
+            (34, 6),
             (48, 6),
+            (50, 6),
             (64, 48),
             (66, 40),
             (320, 180),
@@ -662,7 +662,27 @@ mod tests {
     fn even_nv12_matches_where_the_encoder_outputs_nv12() {
         ffmpeg::init().unwrap();
         for format in [Pixel::UYVY422, Pixel::YUYV422] {
-            for (width, height) in [(16u32, 2u32), (18, 4), (64, 48), (66, 40)] {
+            for (width, height) in [(2u32, 2u32), (14, 2)] {
+                let mut src = frame::Video::new(format, width, height);
+                fill_packed(&mut src);
+                let (y, u, v) = reference(&src);
+                let mut kernel = frame::Video::new(Pixel::NV12, width, height);
+                if avx2_ready() {
+                    assert!(try_convert(&src, &mut kernel));
+                    assert_matches_reference(&kernel, &y, &u, &v);
+                }
+            }
+            for (width, height) in [
+                (16u32, 2u32),
+                (18, 4),
+                (30, 4),
+                (32, 6),
+                (34, 6),
+                (48, 6),
+                (50, 6),
+                (64, 48),
+                (66, 40),
+            ] {
                 check_even(format, width, height, Pixel::NV12);
             }
         }
