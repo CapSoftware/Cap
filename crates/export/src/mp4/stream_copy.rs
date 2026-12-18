@@ -707,6 +707,13 @@ where
     })
     .await
     .map_err(|e| StreamCopyError::Fallback(format!("remux task failed: {e}")))?;
+    #[cfg(feature = "test-hooks")]
+    let remux_result = remux_result.and_then(|frames| match base.stream_copy_failure {
+        true => Err(StreamCopyError::Fallback(
+            "injected stream copy failure".into(),
+        )),
+        false => Ok(frames),
+    });
 
     if let Some(task) = audio_validation {
         if remux_result.is_err()
@@ -1797,12 +1804,8 @@ mod tests {
         matches!((moov_pos, mdat_pos), (Some(moov), Some(mdat)) if moov < mdat)
     }
 
-    #[tokio::test]
-    #[ignore = "requires ffmpeg and a wgpu adapter"]
-    async fn end_to_end_stream_copy_with_audio_and_non_h264_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let h264_project = dir.path().join("h264.cap");
+    fn h264_project_with_audio(dir: &Path) -> PathBuf {
+        let h264_project = dir.join("h264.cap");
         std::fs::create_dir_all(&h264_project).unwrap();
         let status = Command::new("ffmpeg")
             .args([
@@ -1852,6 +1855,15 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        h264_project
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn end_to_end_stream_copy_with_audio_and_non_h264_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let h264_project = h264_project_with_audio(dir.path());
 
         let settings = Mp4ExportSettings {
             fps: 30,
@@ -2008,5 +2020,102 @@ mod tests {
                 .id(),
             ffmpeg::codec::Id::AAC
         );
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn late_stream_copy_failure_falls_back_with_streaming_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = h264_project_with_audio(dir.path());
+        let settings = Mp4ExportSettings {
+            fps: 30,
+            resolution_base: XY::new(128, 128),
+            compression: ExportCompression::Maximum,
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: false,
+        };
+        let copied =
+            export_with_streaming_audio(&project, &dir.path().join("copied.mp4"), settings, false)
+                .await;
+        let fallback =
+            export_with_streaming_audio(&project, &dir.path().join("fallback.mp4"), settings, true)
+                .await;
+
+        assert_eq!(framemd5(&copied), framemd5(&project.join("display.mp4")));
+        assert_ne!(framemd5(&fallback), framemd5(&copied));
+        assert_eq!(framemd5(&fallback).len(), 30);
+        let copied_audio = decode_mono_audio(&copied);
+        let fallback_audio = decode_mono_audio(&fallback);
+        assert!(
+            (fallback_audio.len() as f64 / 48_000.0 - 1.0).abs() < 0.05,
+            "fallback audio lasts {} samples",
+            fallback_audio.len()
+        );
+        assert!(
+            (rms(&fallback_audio) - rms(&copied_audio)).abs() < 0.01,
+            "fallback audio rms {} vs copied {}",
+            rms(&fallback_audio),
+            rms(&copied_audio)
+        );
+        assert!(rms(&copied_audio) > 0.05);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    async fn export_with_streaming_audio(
+        project: &Path,
+        out: &Path,
+        settings: Mp4ExportSettings,
+        fail_stream_copy: bool,
+    ) -> PathBuf {
+        let mut base = Box::pin(
+            ExporterBase::builder(project.to_path_buf())
+                .with_config(ProjectConfiguration::default())
+                .with_output_path(out.to_path_buf())
+                .build_for_mp4(Arc::new(AtomicBool::new(false))),
+        )
+        .await
+        .unwrap();
+        assert!(base.uses_streaming_audio());
+        if fail_stream_copy {
+            base.fail_stream_copy();
+        }
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let sink = progress.clone();
+        let written = Box::pin(settings.export_prepared(base, move |frame| {
+            sink.lock().unwrap().push(frame);
+            true
+        }))
+        .await
+        .unwrap();
+        assert!(
+            progress
+                .lock()
+                .unwrap()
+                .ends_with(&(0..30).collect::<Vec<_>>())
+        );
+        written
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn decode_mono_audio(path: &Path) -> Vec<f32> {
+        let decoded = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        decoded
+            .stdout
+            .chunks_exact(4)
+            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn rms(samples: &[f32]) -> f64 {
+        (samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
     }
 }
