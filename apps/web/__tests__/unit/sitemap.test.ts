@@ -43,6 +43,8 @@ const nonIndexablePaths = [
 	"/mcp/authorize",
 	"/docs/introduction",
 	"/home",
+	"/lp/loom",
+	"/lp/teams",
 ];
 
 describe("sitemap", () => {

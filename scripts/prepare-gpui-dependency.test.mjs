@@ -180,6 +180,8 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-wayland-drag.patch");
 	writeFileSync(path.join(upstream, "emoji.rs"), "colour emoji\n");
 	patch("zed-linux-emoji.patch");
+	writeFileSync(path.join(upstream, "mirror.rs"), "mirrored text\n");
+	patch("zed-mirror.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
