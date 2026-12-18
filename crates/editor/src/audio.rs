@@ -3289,6 +3289,8 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             ready_tx,
             #[cfg(test)]
             cache.and_then(|cache| cache.reject_frame_after_ready.clone()),
+            #[cfg(test)]
+            None,
         ) {
             timeline.shut_down();
             let mut slot = lock(&timeline.retain_slot);
@@ -3486,7 +3488,6 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
         self.read_position = sample_position;
 
         if !timeline.retargetable
-            || sample_position >= len
             || timeline.complete.load(Ordering::Acquire)
             || timeline.stop.load(Ordering::Acquire)
         {
@@ -3497,12 +3498,21 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
         } else {
             sample_position
         };
-        if target >= len
+        let clear_pending = || {
+            if timeline.seek_request.load(Ordering::Relaxed) != NO_SEEK_REQUEST {
+                timeline
+                    .seek_request
+                    .store(NO_SEEK_REQUEST, Ordering::Release);
+            }
+        };
+        if sample_position >= len
+            || target >= len
             || timeline.covers(
                 target,
                 target.saturating_add(timeline.chunk_samples).min(len),
             )
         {
+            clear_pending();
             return;
         }
         let min_gap = PROGRESSIVE_SEEK_MIN_GAP_SECS
@@ -3510,11 +3520,11 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             .saturating_mul(self.channels);
         let (active_start, active_pos) =
             unpack_active_span(timeline.active_span.load(Ordering::Relaxed));
-        if target >= active_start && target <= active_pos.saturating_add(min_gap) {
-            return;
-        }
-        if target < active_start && len.saturating_sub(active_pos).saturating_add(target) <= min_gap
+        if (target >= active_start && target <= active_pos.saturating_add(min_gap))
+            || (target < active_start
+                && len.saturating_sub(active_pos).saturating_add(target) <= min_gap)
         {
+            clear_pending();
             return;
         }
         let pending = timeline.seek_request.load(Ordering::Acquire);
@@ -4235,6 +4245,7 @@ fn spawn_progressive_render(
     ready_window_samples: usize,
     ready_tx: std::sync::mpsc::Sender<()>,
     #[cfg(test)] reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
+    #[cfg(test)] on_first_jump_chunk: Option<std::sync::mpsc::SyncSender<()>>,
 ) -> bool {
     let spawn_result = std::thread::Builder::new()
         .name("cap-audio-prerender".into())
@@ -4282,6 +4293,8 @@ fn spawn_progressive_render(
                 && (timeline.primary_start == 0
                     || timeline.primary_start % timeline.chunk_samples == 0);
             let mut interrupted_resampled_chunk = false;
+            #[cfg(test)]
+            let mut jump_hook = on_first_jump_chunk;
 
             let render_gap = |renderer: &mut AudioRenderer,
                               control: &mut RenderControl,
@@ -4295,7 +4308,10 @@ fn spawn_progressive_render(
                               ready_at: Option<usize>,
                               ready_sent: &mut bool,
                               seek_allowed: &mut bool,
-                              interrupted_resampled_chunk: &mut bool|
+                              interrupted_resampled_chunk: &mut bool,
+                              #[cfg(test)] jump_hook: &mut Option<
+                std::sync::mpsc::SyncSender<()>,
+            >|
              -> Result<PassOutcome, MediaError> {
                 let mut out_idx = gap.start;
                 let mut next_chunk = gap.start / timeline.chunk_samples;
@@ -4391,6 +4407,13 @@ fn spawn_progressive_render(
 
                         rendered_source += chunk_size;
                         publish(out_idx, &mut next_chunk);
+                        #[cfg(test)]
+                        if matches!(gap.target, GapTarget::Chunks)
+                            && let Some(hook) = jump_hook.take()
+                        {
+                            let _ = hook.send(());
+                            let _ = hook.send(());
+                        }
                         if timeline.retargetable
                             && !*seek_allowed
                             && gap.in_primary
@@ -4603,6 +4626,8 @@ fn spawn_progressive_render(
                     &mut ready_sent,
                     &mut seek_allowed,
                     &mut interrupted_resampled_chunk,
+                    #[cfg(test)]
+                    &mut jump_hook,
                 ) {
                     Ok(PassOutcome::Completed) => {
                         if timeline.retargetable
@@ -8621,6 +8646,107 @@ mod tests {
             timeline.seek_request.load(Ordering::Acquire),
             output_sample_index(50.0, 48_000, 2, len)
         );
+        buffer.set_playhead(9.5);
+        assert_eq!(
+            timeline.seek_request.load(Ordering::Acquire),
+            NO_SEEK_REQUEST
+        );
+        timeline
+            .primary_end
+            .store(output_sample_index(12.0, 48_000, 2, len), Ordering::Release);
+        buffer.set_playhead(200.0);
+        assert_eq!(
+            timeline.seek_request.load(Ordering::Acquire),
+            output_sample_index(200.0, 48_000, 2, len)
+        );
+        buffer.set_playhead(10.0);
+        assert_eq!(
+            timeline.seek_request.load(Ordering::Acquire),
+            NO_SEEK_REQUEST
+        );
+    }
+
+    #[test]
+    fn progressive_seek_jumps_before_rendering_intervening_region() {
+        ffmpeg::init().unwrap();
+        let duration_secs = 20.0;
+        let frames = duration_secs as usize * 48_000;
+        let samples: Vec<f32> = (0..frames * 2)
+            .map(|i| ((i as f32) * 0.005).sin() * 0.25)
+            .collect();
+        let decoded = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+            AudioData::from_samples(samples, 2),
+        )));
+        let seg = AudioSegment {
+            tracks: vec![AudioSegmentTrack::from_decoded(
+                decoded,
+                |c| c.mic_volume_db,
+                |_| cap_audio::StereoMode::Stereo,
+                |o| o.mic,
+            )],
+        };
+        let mut project = ProjectConfiguration::default();
+        let mut timeline_cfg: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments":[],"zoomSegments":[]})).unwrap();
+        timeline_cfg.segments = vec![segment(0, 0.0, duration_secs, 1.0)];
+        project.timeline = Some(timeline_cfg);
+
+        let info = stereo_48k();
+        let len = progressive_buffer_samples(duration_secs, 48_000, 2);
+        let tl = Arc::new(ProgressiveTimeline::new(len, 0, 2, true).unwrap());
+        let target = output_sample_index(15.0, 48_000, 2, len);
+        let aligned_target = (target / tl.chunk_samples) * tl.chunk_samples;
+        let mid = output_sample_index(7.0, 48_000, 2, len);
+        tl.seek_request.store(target, Ordering::Release);
+
+        let (ready_tx, _ready_rx) = std::sync::mpsc::channel();
+        let (hook_tx, hook_rx) = std::sync::mpsc::sync_channel(0);
+        assert!(spawn_progressive_render(
+            tl.clone(),
+            vec![seg.clone()],
+            MusicTracks::new(),
+            None,
+            project.clone(),
+            info,
+            duration_secs,
+            0.0,
+            ProgressiveAudioBuffer::<f32>::ready_window_samples(info),
+            ProgressiveAudioBuffer::<f32>::ready_window_samples(info),
+            ready_tx,
+            None,
+            Some(hook_tx),
+        ));
+
+        hook_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("worker did not jump to requested target");
+        assert!(tl.has_jumps.load(Ordering::Acquire));
+        assert!(tl.covers(aligned_target, aligned_target + tl.chunk_samples));
+        assert!(!tl.covers(mid, mid + tl.chunk_samples));
+        drop(hook_rx);
+
+        let mut buffer = ProgressiveAudioBuffer::<f32> {
+            render: Arc::new(ProgressiveRender { timeline: tl }),
+            ready_rx: None,
+            shift_from: usize::MAX,
+            shift: 0,
+            read_position: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            _format: std::marker::PhantomData,
+        };
+        buffer.wait_until_fully_rendered();
+        let mut actual = vec![0.0f32; len];
+        buffer.fill(&mut actual);
+        let expected = reference_progressive_render(
+            vec![seg],
+            MusicTracks::new(),
+            &project,
+            info,
+            duration_secs,
+            0.0,
+        );
+        assert_bit_identical(&actual, &expected, "deterministic jump");
     }
 
     #[test]
