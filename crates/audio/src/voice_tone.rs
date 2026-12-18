@@ -310,31 +310,18 @@ pub struct VoiceTone {
     declick_scratch: DeclickScratch,
     block_input: Vec<f64>,
     block_repaired: Vec<f64>,
-    declick_tail: Vec<Vec<f64>>,
-    next_declick_tail: Vec<Vec<f64>>,
-    declick_tail_end: Option<usize>,
-    declick_tail_len: usize,
 }
 
 impl VoiceTone {
     pub fn new(channels: u16, settings: VoiceToneSettings) -> Self {
-        let channels = usize::from(channels.max(1));
         Self {
             sections: settings.sections(),
             settings,
-            channels,
+            channels: usize::from(channels.max(1)),
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
             declick_scratch: DeclickScratch::new(),
             block_input: Vec::new(),
             block_repaired: Vec::new(),
-            declick_tail: (0..channels)
-                .map(|_| Vec::with_capacity(EQ_PREROLL_FRAMES))
-                .collect(),
-            next_declick_tail: (0..channels)
-                .map(|_| Vec::with_capacity(EQ_PREROLL_FRAMES))
-                .collect(),
-            declick_tail_end: None,
-            declick_tail_len: 0,
         }
     }
 
@@ -428,42 +415,17 @@ impl VoiceTone {
         let total = source.sample_count();
         let channels = self.channels;
         let region_start = self.region_start(block_start);
-        let context = self.context();
-        let declick_strength = self.settings.declick;
-        let cache_declick = !self.sections.is_empty() && declick_strength.is_some();
-        let reuse_tail = cache_declick
-            && self.declick_tail_end == Some(block_start)
-            && self.declick_tail_len >= block_start.saturating_sub(region_start);
-        let (read_start, read_end) = if reuse_tail {
-            (
-                block_start.saturating_sub(context),
-                block_end.saturating_add(context).min(total),
-            )
-        } else {
-            (
-                region_start.saturating_sub(context),
-                block_end.saturating_add(context).min(total),
-            )
-        };
-        let region_len = block_end - region_start;
-        let tail_len = region_len.min(EQ_PREROLL_FRAMES);
+        let read_start = region_start.saturating_sub(self.context());
+        let read_end = block_end.saturating_add(self.context()).min(total);
         let mut output = vec![0.0; (block_end - block_start) * channels];
         let Self {
+            settings,
             sections,
             declick_scratch,
             block_input,
             block_repaired,
-            declick_tail,
-            next_declick_tail,
-            declick_tail_end,
-            declick_tail_len,
             ..
         } = self;
-        if cache_declick {
-            for tail in next_declick_tail.iter_mut() {
-                tail.clear();
-            }
-        }
         for channel in 0..channels {
             block_input.clear();
             block_input.extend((read_start..read_end).map(|frame| {
@@ -474,46 +436,26 @@ impl VoiceTone {
                     .map_or(0.0, f64::from)
             }));
             block_repaired.clear();
-            if let Some(strength) = declick_strength {
+            if let Some(strength) = settings.declick {
                 let signal = Signal {
                     samples: block_input.as_slice(),
                     offset: read_start,
                     total,
                 };
-                if reuse_tail {
-                    let preroll_len = block_start - region_start;
-                    let tail_start = declick_tail_len.saturating_sub(preroll_len);
-                    block_repaired.extend_from_slice(&declick_tail[channel][tail_start..]);
-                    block_repaired.extend_from_slice(
-                        &block_input[block_start - read_start..block_end - read_start],
-                    );
-                    declick(
-                        &signal,
-                        block_start,
-                        &mut block_repaired[preroll_len..],
-                        strength,
-                        declick_scratch,
-                    );
-                } else {
-                    block_repaired.extend_from_slice(
-                        &block_input[region_start - read_start..block_end - read_start],
-                    );
-                    declick(
-                        &signal,
-                        region_start,
-                        block_repaired,
-                        strength,
-                        declick_scratch,
-                    );
-                }
+                block_repaired.extend_from_slice(
+                    &block_input[region_start - read_start..block_end - read_start],
+                );
+                declick(
+                    &signal,
+                    region_start,
+                    block_repaired,
+                    strength,
+                    declick_scratch,
+                );
             } else {
                 block_repaired.extend_from_slice(
                     &block_input[region_start - read_start..block_end - read_start],
                 );
-            }
-            if cache_declick {
-                next_declick_tail[channel]
-                    .extend_from_slice(&block_repaired[region_len - tail_len..]);
             }
             Biquad::process_cascade(sections, block_repaired);
             for (frame, value) in block_repaired[block_start - region_start..]
@@ -522,14 +464,6 @@ impl VoiceTone {
             {
                 output[frame * channels + channel] = *value as f32;
             }
-        }
-        if cache_declick {
-            *declick_tail_end = Some(block_end);
-            *declick_tail_len = tail_len;
-            std::mem::swap(declick_tail, next_declick_tail);
-        } else {
-            *declick_tail_end = None;
-            *declick_tail_len = 0;
         }
         output
     }
