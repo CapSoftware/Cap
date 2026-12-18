@@ -105,6 +105,19 @@ enum MuxerError {
     DiskFull(anyhow::Error),
 }
 
+/// A closed segment that could not be made durable fails the writer, as a
+/// failed write does; a full disk keeps its own exit code.
+fn segment_sync_error(error: io::Error) -> MuxerError {
+    let full = error.raw_os_error() == Some(libc::ENOSPC)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)));
+    let error = anyhow!("make a closed segment durable: {error}");
+    if full {
+        MuxerError::DiskFull(error)
+    } else {
+        MuxerError::FFmpeg(error)
+    }
+}
+
 fn classify_io_error(err: &ffmpeg::Error) -> bool {
     let ffmpeg::Error::Other { errno } = err else {
         return false;
@@ -341,8 +354,11 @@ fn run() -> Result<(), MuxerError> {
                 match handle_frame(&mut state, frame) {
                     Ok(Control::Continue) => {
                         Heartbeat::note_slow(&heartbeat, "frame");
-                        if let Some(segments) = segments.as_mut() {
-                            segments.poll(&heartbeat, false);
+                        if let Some(segments) = segments.as_mut()
+                            && let Err(error) = segments.poll(&heartbeat, false)
+                        {
+                            result = Err(segment_sync_error(error));
+                            break;
                         }
                     }
                     Ok(Control::Finish) => {
@@ -374,11 +390,12 @@ fn run() -> Result<(), MuxerError> {
     }
 
     cancel_reader(&queue, reader_handle);
-    let finish_result = state.finish();
+    let mut finish_result = state.finish();
     if finish_result.is_ok()
         && let Some(segments) = segments.as_mut()
+        && let Err(error) = segments.poll(&heartbeat, true)
     {
-        segments.poll(&heartbeat, true);
+        finish_result = Err(segment_sync_error(error));
     }
     Heartbeat::note_slow(&heartbeat, "finish");
 

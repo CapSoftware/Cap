@@ -38,24 +38,31 @@ impl SegmentSync {
     }
 
     /// Makes every newly closed segment durable; `now` skips the wait between
-    /// checks (at finish).
-    pub(crate) fn poll(&mut self, heartbeat: &Option<Arc<Heartbeat>>, now: bool) {
+    /// checks (at finish). A segment that cannot be made durable is an error:
+    /// its data may not be on disk.
+    pub(crate) fn poll(
+        &mut self,
+        heartbeat: &Option<Arc<Heartbeat>>,
+        now: bool,
+    ) -> std::io::Result<()> {
         if !now && self.checked_at.is_some_and(|at| at.elapsed() < CHECK_EVERY) {
-            return;
+            return Ok(());
         }
         self.checked_at = Some(Instant::now());
         while let Some(name) = segment_name(&self.pattern, self.next) {
             let path = self.directory.join(name);
             let Ok(metadata) = std::fs::metadata(&path) else {
-                return;
+                return Ok(());
             };
             let window = Heartbeat::syncing(heartbeat, metadata.len());
-            if let Err(error) = sync_file(&path) {
-                tracing::warn!(path = %path.display(), %error, "Could not make a closed segment durable");
-            }
+            let synced = sync_file(&path);
             drop(window);
+            synced.map_err(|error| {
+                std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })?;
             self.next += 1;
         }
+        Ok(())
     }
 }
 
@@ -118,7 +125,7 @@ mod tests {
         std::fs::write(directory.path().join("segment_001.m4s"), b"moof").unwrap();
         std::fs::write(directory.path().join("segment_002.m4s"), b"moof").unwrap();
         std::fs::write(directory.path().join("segment_003.m4s.tmp"), b"mo").unwrap();
-        sync.poll(&None, true);
+        sync.poll(&None, true).unwrap();
         assert_eq!(sync.next, 3, "the open segment waits");
 
         std::fs::rename(
@@ -126,9 +133,9 @@ mod tests {
             directory.path().join("segment_003.m4s"),
         )
         .unwrap();
-        sync.poll(&None, false);
+        sync.poll(&None, false).unwrap();
         assert_eq!(sync.next, 3, "checks wait between polls");
-        sync.poll(&None, true);
+        sync.poll(&None, true).unwrap();
         assert_eq!(sync.next, 4);
     }
 
