@@ -1,0 +1,22 @@
+{
+	"version": "0.7.1",
+	"description": "Screen recorder and video editor",
+	"homepage": "https://cap.so/",
+	"license": {
+		"identifier": "AGPL-3.0-only",
+		"url": "https://github.com/CapSoftware/Cap/blob/main/LICENSE"
+	},
+	"architecture": {
+		"64bit": {
+			"url": "https://cdn.crabnebula.app/asset/01M9R1RMG862NX0XWE7WR9399X#/dl.7z",
+			"hash": "77f0b5de95efb23d38b27453eb356172469c601aad5d7fa7b9e05cf94813b818"
+		}
+	},
+	"pre_install": "Remove-Item -LiteralPath \"$dir\\`$PLUGINSDIR\", \"$dir\\uninstall.exe.nsis\" -Force -Recurse -ErrorAction SilentlyContinue",
+	"shortcuts": [["Cap.exe", "Cap"]],
+	"bin": "cap-cli.exe",
+	"checkver": {
+		"github": "https://github.com/CapSoftware/Cap",
+		"regex": "releases/tag/cap-v([\\d.]+)"
+	}
+}
