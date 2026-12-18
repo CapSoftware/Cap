@@ -277,7 +277,6 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
-/// The screenshots the overlay's cards draw.
 pub(crate) fn screenshots(cx: &App) -> Vec<PathBuf> {
     existing_model(cx)
         .map(|model| {

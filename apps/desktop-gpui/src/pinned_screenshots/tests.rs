@@ -635,6 +635,30 @@ fn a_closed_pin_lets_go_of_its_file_while_another_file_of_the_capture_is_pinned(
 }
 
 #[gpui::test]
+fn a_pin_opened_after_an_edit_leaves_the_replaced_original_free(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(640, 360).save(&original).unwrap();
+    image::RgbaImage::new(640, 360).save(&edited).unwrap();
+    let first = test_pin(&original, cx);
+    decode(&original, cx);
+    first
+        .update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
+        .unwrap();
+    decode(&edited, cx);
+    let second = test_pin(&edited, cx);
+
+    close_pin(first, cx);
+    assert!(!decoded(&original, cx));
+    assert!(decoded(&edited, cx), "the second pin still draws it");
+    close_pin(second, cx);
+    assert!(!decoded(&edited, cx));
+}
+
+#[gpui::test]
 fn pin_actions_follow_a_replaced_edit(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
     let bundle = dir.path();

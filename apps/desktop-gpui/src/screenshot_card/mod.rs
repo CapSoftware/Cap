@@ -469,7 +469,6 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
     cx.try_global::<StackGlobal>().map(|global| global.0.clone())
 }
 
-/// The captures the open cards stand for.
 pub(crate) fn captures(cx: &App) -> Vec<PathBuf> {
     existing_model(cx)
         .map(|model| model.read(cx).cards.iter().map(|card| card.png.clone()).collect())
