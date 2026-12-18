@@ -847,6 +847,210 @@ mod tests {
         }
     }
 
+    fn solve_cholesky(matrix: &mut [f64], rhs: &mut [f64], size: usize) -> Option<Vec<f64>> {
+        for column in 0..size {
+            let mut diagonal = matrix[column * size + column];
+            for index in 0..column {
+                diagonal -= matrix[column * size + index] * matrix[column * size + index];
+            }
+            if diagonal <= 0.0 || !diagonal.is_finite() {
+                return None;
+            }
+            let diagonal = diagonal.sqrt();
+            matrix[column * size + column] = diagonal;
+            for row in column + 1..size {
+                let mut value = matrix[row * size + column];
+                for index in 0..column {
+                    value -= matrix[row * size + index] * matrix[column * size + index];
+                }
+                matrix[row * size + column] = value / diagonal;
+            }
+        }
+        for row in 0..size {
+            let mut value = rhs[row];
+            for index in 0..row {
+                value -= matrix[row * size + index] * rhs[index];
+            }
+            rhs[row] = value / matrix[row * size + row];
+        }
+        for row in (0..size).rev() {
+            let mut value = rhs[row];
+            for index in row + 1..size {
+                value -= matrix[index * size + row] * rhs[index];
+            }
+            rhs[row] = value / matrix[row * size + row];
+        }
+        Some(rhs.to_vec())
+    }
+
+    fn solve_dense_cholesky(
+        autocorrelation: &[f64; AR_ORDER + 1],
+        gap: usize,
+        rhs: &[f64],
+    ) -> Option<Vec<f64>> {
+        let mut matrix = vec![0.0; gap * gap];
+        let mut rhs = rhs.to_vec();
+        for row in 0..gap {
+            for column in 0..gap {
+                let lag = row.abs_diff(column);
+                if lag <= AR_ORDER {
+                    matrix[row * gap + column] = autocorrelation[lag];
+                }
+            }
+            matrix[row * gap + row] += autocorrelation[0] * 1e-9;
+        }
+        solve_cholesky(&mut matrix, &mut rhs, gap)
+    }
+
+    fn assert_banded_cholesky_matches_dense(
+        autocorrelation: &[f64; AR_ORDER + 1],
+        input_rhs: &[f64],
+        gaps: &[usize],
+        band: &mut [[f64; BAND_WIDTH]; MAX_DECLICK_GAP],
+        rhs: &mut [f64; MAX_DECLICK_GAP],
+        context: &str,
+    ) {
+        for &gap in gaps {
+            rhs[..gap].copy_from_slice(&input_rhs[..gap]);
+            let expected = solve_dense_cholesky(autocorrelation, gap, &input_rhs[..gap]);
+            let solved = solve_banded_cholesky(autocorrelation, gap, band, rhs);
+            match expected {
+                Some(expected) => {
+                    assert!(solved, "{context}: gap {gap} unexpectedly failed");
+                    for (index, (actual, expected)) in rhs[..gap].iter().zip(&expected).enumerate()
+                    {
+                        assert_eq!(
+                            actual.to_bits(),
+                            expected.to_bits(),
+                            "{context}: f64 gap {gap} index {index}"
+                        );
+                        assert_eq!(
+                            (*actual as f32).to_bits(),
+                            (*expected as f32).to_bits(),
+                            "{context}: f32 gap {gap} index {index}"
+                        );
+                    }
+                }
+                None => assert!(!solved, "{context}: gap {gap} should fail"),
+            }
+        }
+    }
+
+    #[test]
+    fn banded_cholesky_matches_dense_reference_bit_for_bit() {
+        let mut band = [[0.0; BAND_WIDTH]; MAX_DECLICK_GAP];
+        let mut rhs = [0.0; MAX_DECLICK_GAP];
+        let mut random = Random(0x51a7_c0de_1234_5678);
+        let random_rhs: [f64; MAX_DECLICK_GAP] = std::array::from_fn(|_| random.noise());
+        let gaps = [
+            1,
+            2,
+            3,
+            5,
+            8,
+            AR_ORDER - 1,
+            AR_ORDER,
+            AR_ORDER + 1,
+            31,
+            32,
+            33,
+            DeclickStrength::Light.max_gap(),
+            64,
+            96,
+            127,
+            MAX_DECLICK_GAP,
+        ];
+        let changing_gaps = [
+            MAX_DECLICK_GAP,
+            3,
+            MAX_DECLICK_GAP - 1,
+            AR_ORDER,
+            DeclickStrength::Light.max_gap(),
+            1,
+            127,
+            AR_ORDER + 1,
+            MAX_DECLICK_GAP,
+            2,
+            64,
+            16,
+            33,
+            MAX_DECLICK_GAP,
+        ];
+        let smooth = std::array::from_fn(|lag| 0.97_f64.powi(lag as i32));
+        assert_banded_cholesky_matches_dense(
+            &smooth,
+            &random_rhs,
+            &gaps,
+            &mut band,
+            &mut rhs,
+            "smooth",
+        );
+        assert_banded_cholesky_matches_dense(
+            &smooth,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "smooth changing gaps",
+        );
+        let alternating = std::array::from_fn(|lag| (-0.9_f64).powi(lag as i32));
+        assert_banded_cholesky_matches_dense(
+            &alternating,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "alternating changing gaps",
+        );
+        let silent = [0.0; AR_ORDER + 1];
+        assert_banded_cholesky_matches_dense(
+            &silent,
+            &random_rhs,
+            &changing_gaps,
+            &mut band,
+            &mut rhs,
+            "silent changing gaps",
+        );
+        for (label, seed) in [("mono", 9), ("stereo-left", 23), ("stereo-right", 47)] {
+            let samples = voice(1.0, seed)
+                .into_iter()
+                .map(f64::from)
+                .collect::<Vec<_>>();
+            let signal = Signal {
+                samples: &samples,
+                offset: 0,
+                total: samples.len(),
+            };
+            for block in [0, 1, 2, 19, 37] {
+                let coefficients = sub_block_coefficients(&signal, block);
+                let autocorrelation = std::array::from_fn(|lag| {
+                    (0..=AR_ORDER - lag)
+                        .map(|index| coefficients[index] * coefficients[index + lag])
+                        .sum()
+                });
+                let mut local = Random(seed ^ ((block as u64) << 32));
+                let input_rhs: [f64; MAX_DECLICK_GAP] = std::array::from_fn(|_| local.noise());
+                let context = format!("{label} block {block}");
+                assert_banded_cholesky_matches_dense(
+                    &autocorrelation,
+                    &input_rhs,
+                    &gaps,
+                    &mut band,
+                    &mut rhs,
+                    &context,
+                );
+                assert_banded_cholesky_matches_dense(
+                    &autocorrelation,
+                    &input_rhs,
+                    &changing_gaps,
+                    &mut band,
+                    &mut rhs,
+                    &format!("{context} changing gaps"),
+                );
+            }
+        }
+    }
+
     struct Samples {
         data: Vec<f32>,
         channels: u16,
