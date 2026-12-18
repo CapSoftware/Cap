@@ -165,10 +165,11 @@ impl Listener {
             .checked_sub(base)
             .and_then(|offset| received.trailer.get(offset + 5 + 5).copied());
         let descriptor = message.surface;
-        // A plain message carries no rights. Any complex message other than
-        // one surface port is released whole, so a name read from arbitrary
-        // bytes is never freed and nothing it carried is leaked.
+        // Anything but a frame is released whole, so a name read from
+        // arbitrary bytes is never freed and nothing it carried is leaked: a
+        // plain message can still hold a reply port or a voucher.
         if header.bits & COMPLEX == 0 {
+            unsafe { mach_msg_destroy(std::ptr::addr_of_mut!(received.message.header)) };
             return Ok(None);
         }
         if size != std::mem::size_of::<FrameMessage>()
