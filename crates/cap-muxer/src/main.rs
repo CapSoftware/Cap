@@ -118,14 +118,23 @@ fn classify_io_error(err: &ffmpeg::Error) -> bool {
 }
 
 const DEFAULT_FRAME_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+/// Protected recording's writer reads only this far ahead of what it has
+/// written. The parent holds the rest, where a disk slower than the recording
+/// drops frames as it does for the in-app writer, instead of queueing them
+/// here for Stop to write out.
+const PROTECTED_FRAME_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 
-fn resolve_queue_capacity() -> usize {
+fn resolve_queue_capacity(protected: bool) -> usize {
     std::env::var("CAP_MUXER_IO_BUF_MB")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&mb| mb > 0 && mb <= 1024)
         .map(|mb| mb * 1024 * 1024)
-        .unwrap_or(DEFAULT_FRAME_QUEUE_BYTES)
+        .unwrap_or(if protected {
+            PROTECTED_FRAME_QUEUE_BYTES
+        } else {
+            DEFAULT_FRAME_QUEUE_BYTES
+        })
 }
 
 struct FrameQueueInner {
@@ -273,7 +282,7 @@ fn run() -> Result<(), MuxerError> {
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
     let read_buffer = if protected { 32 * 1024 } else { 1024 * 1024 };
 
-    let capacity_bytes = resolve_queue_capacity();
+    let capacity_bytes = resolve_queue_capacity(protected);
     let queue = Arc::new(FrameQueue::new(capacity_bytes));
     tracing::info!(
         capacity_mb = capacity_bytes / 1024 / 1024,
