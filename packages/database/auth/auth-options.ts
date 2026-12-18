@@ -184,6 +184,7 @@ export const authOptions = (
 	let _adapter: Adapter | undefined;
 	let _providers: Provider[] | undefined;
 	let validatedSsoIdentity: ValidatedSsoIdentity | null = null;
+	let restrictOidcLinkToNewUser = false;
 
 	return {
 		get adapter() {
@@ -191,6 +192,7 @@ export const authOptions = (
 			_adapter = DrizzleAdapter(db(), {
 				getSsoIdentity: () => validatedSsoIdentity,
 				onUserCreated: hooks?.onUserCreated,
+				isOidcLinkRestrictedToNewUser: () => restrictOidcLinkToNewUser,
 			});
 			return _adapter;
 		},
@@ -485,10 +487,13 @@ export const authOptions = (
 						) {
 							return "/login?error=OidcEmailUnverified";
 						}
+						restrictOidcLinkToNewUser = true;
 
 						// The provider allows email-based linking for verified addresses, so
 						// unknown-verification sign-ins must stop before next-auth can link
-						// them to an existing unlinked account with the same address.
+						// them to an existing unlinked account with the same address. The
+						// adapter repeats this restriction at link time because this lookup
+						// can race a concurrent signup.
 						const [linkedAccount] = await db()
 							.select({ userId: accounts.userId })
 							.from(accounts)

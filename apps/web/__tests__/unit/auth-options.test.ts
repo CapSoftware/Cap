@@ -33,7 +33,10 @@ const mocks = vi.hoisted(() => ({
 	adapter: vi.fn<
 		(
 			client: unknown,
-			options: { getSsoIdentity: () => ValidatedSsoIdentity | null },
+			options: {
+				getSsoIdentity: () => ValidatedSsoIdentity | null;
+				isOidcLinkRestrictedToNewUser?: () => boolean;
+			},
 		) => Adapter
 	>(() => ({})),
 	isCap: undefined as string | undefined,
@@ -309,8 +312,11 @@ describe("authOptions", () => {
 			id: account.providerAccountId,
 			email: profile.email ?? null,
 		});
-		const signInWithProfile = (profile: OidcProfile) => {
-			const { signIn } = callbacksFor(authOptions());
+		const signInWithProfile = (
+			profile: OidcProfile,
+			options = authOptions(),
+		) => {
+			const { signIn } = callbacksFor(options);
 			return signIn({ user: userForProfile(profile), account, profile });
 		};
 
@@ -392,6 +398,39 @@ describe("authOptions", () => {
 					).resolves.toBe(true);
 				},
 			);
+
+			it("enables the adapter's new-user linking restriction after accepting missing verification", async () => {
+				const options = authOptions();
+				void options.adapter;
+				const adapterOptions = mocks.adapter.mock.calls.at(-1)?.[1];
+				if (!adapterOptions?.isOidcLinkRestrictedToNewUser)
+					throw new Error("Missing OIDC link restriction");
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(false);
+				await expect(
+					signInWithProfile({ email: "new@company.example" }, options),
+				).resolves.toBe(true);
+
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(true);
+			});
+
+			it("leaves the adapter linking restriction off for a verified email", async () => {
+				const options = authOptions();
+				void options.adapter;
+				const adapterOptions = mocks.adapter.mock.calls.at(-1)?.[1];
+				if (!adapterOptions?.isOidcLinkRestrictedToNewUser)
+					throw new Error("Missing OIDC link restriction");
+				await expect(
+					signInWithProfile(
+						{
+							email: "new@company.example",
+							email_verified: "true",
+						},
+						options,
+					),
+				).resolves.toBe(true);
+
+				expect(adapterOptions.isOidcLinkRestrictedToNewUser()).toBe(false);
+			});
 
 			it.each([undefined, null])(
 				"does not auto-link missing email_verified (%j) to an existing unlinked user",

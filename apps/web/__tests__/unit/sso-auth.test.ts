@@ -388,6 +388,18 @@ function makeFixture() {
 	};
 }
 
+function mockStripeProvisioning() {
+	mocks.stripe.mockImplementation(() => ({
+		customers: {
+			list: async () => ({ data: [] }),
+			create: async () => ({ id: "cus_test", metadata: {} }),
+		},
+		subscriptions: {
+			list: async () => ({ data: [] }),
+		},
+	}));
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.getOrganization.mockReset();
@@ -1085,6 +1097,113 @@ describe("SSO adapter provisioning", () => {
 			activeOrganizationId: OTHER_ORGANIZATION_ID,
 		});
 		expect(mocks.stripe).not.toHaveBeenCalled();
+	});
+});
+
+describe("OIDC adapter linking", () => {
+	const restrictedOptions = {
+		getSsoIdentity: () => null,
+		isOidcLinkRestrictedToNewUser: () => true,
+	};
+
+	it("allows a restricted OIDC link for a user created in the same flow", async () => {
+		const fixture = makeFixture();
+		mockStripeProvisioning();
+		const adapter = DrizzleAdapter(
+			fixture.client as unknown as MySql2Database,
+			restrictedOptions,
+		);
+		if (!adapter.createUser || !adapter.linkAccount)
+			throw new Error("Missing adapter methods");
+
+		const user = await adapter.createUser({
+			email: "new@oidc.example",
+			name: "New User",
+			emailVerified: null,
+		});
+		await adapter.linkAccount({
+			userId: user.id,
+			provider: "oidc",
+			providerAccountId: "oidc-subject",
+			type: "oauth",
+		});
+
+		expect(fixture.rows(Db.accounts)).toEqual([
+			expect.objectContaining({
+				userId: user.id,
+				provider: "oidc",
+				providerAccountId: "oidc-subject",
+			}),
+		]);
+	});
+
+	it("rejects a restricted OIDC link when createUser reuses an existing email", async () => {
+		const fixture = makeFixture();
+		fixture.user.stripeCustomerId = "cus_existing";
+		const adapter = DrizzleAdapter(
+			fixture.client as unknown as MySql2Database,
+			restrictedOptions,
+		);
+		if (!adapter.createUser || !adapter.linkAccount)
+			throw new Error("Missing adapter methods");
+
+		const user = await adapter.createUser({
+			email: PROFILE.email,
+			name: "Alex",
+			emailVerified: null,
+		});
+		expect(user.id).toBe(USER_ID);
+		await expect(
+			adapter.linkAccount({
+				userId: user.id,
+				provider: "oidc",
+				providerAccountId: "oidc-subject",
+				type: "oauth",
+			}),
+		).rejects.toThrow("does not allow linking");
+
+		expect(fixture.rows(Db.accounts)).toEqual([]);
+	});
+
+	it("rejects a restricted OIDC link directly to an existing user", async () => {
+		const fixture = makeFixture();
+		const adapter = DrizzleAdapter(
+			fixture.client as unknown as MySql2Database,
+			restrictedOptions,
+		);
+		if (!adapter.linkAccount) throw new Error("Missing linkAccount");
+
+		await expect(
+			adapter.linkAccount({
+				userId: USER_ID,
+				provider: "oidc",
+				providerAccountId: "oidc-subject",
+				type: "oauth",
+			}),
+		).rejects.toThrow("does not allow linking");
+
+		expect(fixture.client.insert).not.toHaveBeenCalled();
+		expect(fixture.rows(Db.accounts)).toEqual([]);
+	});
+
+	it("still allows an unrestricted OIDC link to an existing user", async () => {
+		const fixture = makeFixture();
+		const adapter = DrizzleAdapter(fixture.client as unknown as MySql2Database);
+		if (!adapter.linkAccount) throw new Error("Missing linkAccount");
+
+		await adapter.linkAccount({
+			userId: USER_ID,
+			provider: "oidc",
+			providerAccountId: "oidc-subject",
+			type: "oauth",
+		});
+
+		expect(fixture.rows(Db.accounts)).toEqual([
+			expect.objectContaining({
+				userId: USER_ID,
+				provider: "oidc",
+			}),
+		]);
 	});
 });
 

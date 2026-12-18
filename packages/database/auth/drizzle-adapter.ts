@@ -88,8 +88,12 @@ export function DrizzleAdapter(
 	options?: {
 		getSsoIdentity: () => ValidatedSsoIdentity | null;
 		onUserCreated?: () => void;
+		isOidcLinkRestrictedToNewUser?: () => boolean;
 	},
 ): Adapter {
+	// createUser can reuse an existing email after a concurrent signup, so
+	// unknown-verification OIDC links may only target users first inserted here.
+	const createdUserIds = new Set<string>();
 	return {
 		async createUser(userData: CreateUserData) {
 			const normalizedEmail = userData.email.toLowerCase();
@@ -194,6 +198,7 @@ export function DrizzleAdapter(
 			});
 
 			if (userId === newUserId) {
+				createdUserIds.add(userId);
 				try {
 					options?.onUserCreated?.();
 				} catch {}
@@ -276,6 +281,15 @@ export function DrizzleAdapter(
 			await db.delete(users).where(eq(users.id, User.UserId.make(userId)));
 		},
 		async linkAccount(account: LinkAccountData) {
+			if (
+				account.provider === "oidc" &&
+				options?.isOidcLinkRestrictedToNewUser?.() &&
+				!createdUserIds.has(account.userId)
+			) {
+				throw new Error(
+					"The OIDC email verification state does not allow linking to an existing user.",
+				);
+			}
 			if (account.provider === "workos") {
 				const identity = options?.getSsoIdentity();
 				if (!identity || identity.profileId !== account.providerAccountId) {
