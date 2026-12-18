@@ -1,0 +1,237 @@
+//! Protected recording's writer reports that it is alive while it has work:
+//! a frame taken from the queue, or the files being finished. It is silent
+//! while it waits for input, when the parent's writes never block. A frozen
+//! process reports nothing.
+//!
+//! A live process can still be stuck: a write to a volume that stopped
+//! answering, or a muxer that never returns. So it reports only while its
+//! work moves: a frame younger than the work limit, or one whose output files
+//! grew within the work limit (a slow disk). On a frame with neither it says
+//! so and exits, and the parent replaces it as it would a crashed writer,
+//! whether or not its own writes have backed up yet.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// A frame busy this long has its output files checked for growth.
+const PROBE_AFTER: Duration = Duration::from_millis(500);
+const PROBE_EVERY: Duration = Duration::from_millis(250);
+
+pub(crate) struct Heartbeat {
+    epoch: Instant,
+    /// When the current frame was taken, in nanoseconds after `epoch` plus
+    /// one; zero while waiting for input.
+    busy_since: AtomicU64,
+    /// When the output files last grew, in the same units; zero before then.
+    grew_at: AtomicU64,
+    /// The longest the current frame has gone without its output growing,
+    /// in nanoseconds, for the slow write log line.
+    longest_still: AtomicU64,
+    output: Mutex<Option<PathBuf>>,
+    limit: Duration,
+}
+
+impl Heartbeat {
+    /// Starts reporting when the parent asked for it, with the work limit it
+    /// gave.
+    pub(crate) fn start() -> Option<Arc<Self>> {
+        let limit = std::env::var(cap_muxer_protocol::HEARTBEAT_ENV)
+            .ok()?
+            .parse::<u64>()
+            .ok()
+            .filter(|ms| *ms > 0)
+            .unwrap_or(cap_muxer_protocol::WORK_LIMIT_MS);
+        let heartbeat = Arc::new(Self {
+            epoch: Instant::now(),
+            busy_since: AtomicU64::new(1),
+            grew_at: AtomicU64::new(0),
+            longest_still: AtomicU64::new(0),
+            output: Mutex::new(None),
+            limit: Duration::from_millis(limit),
+        });
+        let beat = Arc::clone(&heartbeat);
+        std::thread::Builder::new()
+            .name("cap-muxer-heartbeat".to_string())
+            .spawn(move || beat.beat())
+            .ok()?;
+        // Checking the files can block on a volume that stopped answering;
+        // only this thread waits then, and the beat stops at the work limit.
+        let probe = Arc::clone(&heartbeat);
+        std::thread::Builder::new()
+            .name("cap-muxer-progress".to_string())
+            .spawn(move || probe.probe())
+            .ok()?;
+        Some(heartbeat)
+    }
+
+    fn now(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos())
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1)
+    }
+
+    fn beat(&self) {
+        let every = Duration::from_millis(cap_muxer_protocol::HEARTBEAT_EVERY_MS);
+        loop {
+            std::thread::sleep(every);
+            let since = self.busy_since.load(Ordering::Acquire);
+            let grew_at = self.grew_at.load(Ordering::Acquire);
+            let still = still_for(since, grew_at, self.now());
+            if let Some(still) = still {
+                let nanos = u64::try_from(still.as_nanos()).unwrap_or(u64::MAX);
+                self.longest_still.fetch_max(nanos, Ordering::AcqRel);
+            }
+            match still {
+                Some(still) if still < self.limit => {
+                    crate::report(format_args!("{}", cap_muxer_protocol::HEARTBEAT));
+                }
+                Some(still) => {
+                    crate::report(format_args!(
+                        "cap-muxer stuck on one frame: no output for {} ms; exiting",
+                        still.as_millis()
+                    ));
+                    // The stuck thread may hold locks an orderly exit would
+                    // wait on.
+                    unsafe { libc::_exit(i32::from(crate::EXIT_STUCK)) };
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn probe(&self) {
+        let mut last = None;
+        loop {
+            std::thread::sleep(PROBE_EVERY);
+            let since = self.busy_since.load(Ordering::Acquire);
+            let busy = still_for(since, 0, self.now());
+            if busy.is_none_or(|busy| busy < PROBE_AFTER) {
+                continue;
+            }
+            let Some(directory) = self.output.lock().ok().and_then(|output| output.clone()) else {
+                continue;
+            };
+            let size = output_size(&directory);
+            if last.is_some() && size != last {
+                self.grew_at.store(self.now(), Ordering::Release);
+            }
+            last = size;
+        }
+    }
+
+    pub(crate) fn set_output(heartbeat: &Option<Arc<Self>>, directory: &Path) {
+        if let Some(heartbeat) = heartbeat
+            && let Ok(mut output) = heartbeat.output.lock()
+        {
+            *output = Some(directory.to_path_buf());
+        }
+    }
+
+    pub(crate) fn set_busy(heartbeat: &Option<Arc<Self>>, busy: bool) {
+        if let Some(heartbeat) = heartbeat {
+            let since = if busy { heartbeat.now() } else { 0 };
+            if busy {
+                heartbeat.longest_still.store(0, Ordering::Release);
+            }
+            heartbeat.busy_since.store(since, Ordering::Release);
+        }
+    }
+
+    /// Reports a frame or flush that kept the writer busy for over a second,
+    /// so a slow output disk shows in the log.
+    pub(crate) fn note_slow(heartbeat: &Option<Arc<Self>>, what: &str) {
+        let Some(heartbeat) = heartbeat else {
+            return;
+        };
+        let since = heartbeat.busy_since.load(Ordering::Acquire);
+        if let Some(busy) = still_for(since, 0, heartbeat.now())
+            && busy >= Duration::from_secs(1)
+        {
+            let still = heartbeat.longest_still.load(Ordering::Acquire) / 1_000_000;
+            crate::report(format_args!(
+                "cap-muxer slow {what}: {} ms, at most {still} ms without output",
+                busy.as_millis()
+            ));
+        }
+    }
+}
+
+/// How long the current frame has gone without its output growing: since it
+/// was taken, or since the output last grew while it was being written.
+/// `None` while waiting for input. Times are nanoseconds plus one; zero means
+/// never.
+fn still_for(busy_since: u64, grew_at: u64, now: u64) -> Option<Duration> {
+    if busy_since == 0 {
+        return None;
+    }
+    Some(Duration::from_nanos(
+        now.saturating_sub(busy_since.max(grew_at)),
+    ))
+}
+
+/// The output directory's file count and bytes. Read through each file, as
+/// Windows lists a file still open for writing with its old size.
+fn output_size(directory: &Path) -> Option<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(directory).ok()?.flatten() {
+        let length = std::fs::metadata(entry.path()).map_or(0, |metadata| metadata.len());
+        total = total.saturating_add(length).saturating_add(1);
+    }
+    Some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: u64 = 1_000_000;
+
+    #[test]
+    fn a_waiting_writer_is_never_still() {
+        assert_eq!(still_for(0, 0, 500 * MS), None);
+        assert_eq!(still_for(0, 400 * MS, 500 * MS), None);
+    }
+
+    #[test]
+    fn a_frame_counts_from_when_it_was_taken() {
+        assert_eq!(
+            still_for(100 * MS, 0, 400 * MS),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    #[test]
+    fn output_growth_during_the_frame_restarts_the_count() {
+        assert_eq!(
+            still_for(100 * MS, 350 * MS, 400 * MS),
+            Some(Duration::from_millis(50))
+        );
+    }
+
+    #[test]
+    fn growth_before_the_frame_does_not_count() {
+        assert_eq!(
+            still_for(300 * MS, 100 * MS, 400 * MS),
+            Some(Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn output_size_sees_new_files_and_growth() {
+        let directory = tempfile::tempdir().unwrap();
+        let empty = output_size(directory.path()).unwrap();
+        let path = directory.path().join("segment_001.m4s");
+        std::fs::write(&path, b"").unwrap();
+        let created = output_size(directory.path()).unwrap();
+        assert_ne!(created, empty);
+        std::fs::write(&path, b"moov").unwrap();
+        assert_ne!(output_size(directory.path()).unwrap(), created);
+        assert_eq!(output_size(&directory.path().join("missing")), None);
+    }
+}

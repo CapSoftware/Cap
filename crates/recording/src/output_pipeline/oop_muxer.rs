@@ -299,7 +299,10 @@ impl MuxerSubprocess {
             );
         let liveness = guard.map(|_| Arc::new(Liveness::new()));
         if liveness.is_some() {
-            command.env(cap_muxer_protocol::HEARTBEAT_ENV, "1");
+            command.env(
+                cap_muxer_protocol::HEARTBEAT_ENV,
+                cap_muxer_protocol::WORK_LIMIT_MS.to_string(),
+            );
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let input: Option<Box<dyn Write + Send>> = None;

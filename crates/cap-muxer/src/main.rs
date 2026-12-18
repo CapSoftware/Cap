@@ -7,9 +7,12 @@ use ffmpeg::{codec, format};
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::io::{self, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+mod heartbeat;
+use heartbeat::Heartbeat;
 
 const EXIT_OK: u8 = 0;
 const EXIT_PROTOCOL_ERROR: u8 = 10;
@@ -18,6 +21,8 @@ const EXIT_INIT_ERROR: u8 = 30;
 const EXIT_ABORT: u8 = 40;
 const EXIT_BAD_STATE: u8 = 50;
 pub const EXIT_DISK_FULL: u8 = 60;
+/// Protected recording's writer stuck on one frame (see `heartbeat`).
+const EXIT_STUCK: u8 = 70;
 
 fn main() -> ExitCode {
     init_tracing();
@@ -248,46 +253,6 @@ fn frame_size_hint(frame: &Frame) -> usize {
     }
 }
 
-/// Protected recording's writer reports that it is alive while it has work:
-/// a frame taken from the queue, or the files being finished. A slow disk
-/// keeps it busy and reporting; a frozen process reports nothing. It is
-/// silent while it waits for input, when the parent's writes never block.
-struct Heartbeat {
-    busy: std::sync::atomic::AtomicBool,
-}
-
-impl Heartbeat {
-    fn start() -> Option<Arc<Self>> {
-        std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV)?;
-        let heartbeat = Arc::new(Self {
-            busy: std::sync::atomic::AtomicBool::new(true),
-        });
-        let beat = Arc::clone(&heartbeat);
-        std::thread::Builder::new()
-            .name("cap-muxer-heartbeat".to_string())
-            .spawn(move || {
-                let every =
-                    std::time::Duration::from_millis(cap_muxer_protocol::HEARTBEAT_EVERY_MS);
-                loop {
-                    std::thread::sleep(every);
-                    if beat.busy.load(std::sync::atomic::Ordering::Acquire) {
-                        report(format_args!("{}", cap_muxer_protocol::HEARTBEAT));
-                    }
-                }
-            })
-            .ok()?;
-        Some(heartbeat)
-    }
-
-    fn set_busy(heartbeat: &Option<Arc<Self>>, busy: bool) {
-        if let Some(heartbeat) = heartbeat {
-            heartbeat
-                .busy
-                .store(busy, std::sync::atomic::Ordering::Release);
-        }
-    }
-}
-
 fn cancel_reader(queue: &FrameQueue, reader_handle: std::thread::JoinHandle<()>) {
     queue.cancel();
     drop(reader_handle);
@@ -354,16 +319,21 @@ fn run() -> Result<(), MuxerError> {
         let popped = queue.pop();
         Heartbeat::set_busy(&heartbeat, true);
         match popped {
-            PopResult::Frame(frame) => match handle_frame(&mut state, frame) {
-                Ok(Control::Continue) => {}
-                Ok(Control::Finish) => {
-                    break;
+            PopResult::Frame(frame) => {
+                if let Frame::Start(params) = &frame {
+                    Heartbeat::set_output(&heartbeat, Path::new(&params.output_directory));
                 }
-                Err(e) => {
-                    result = Err(e);
-                    break;
+                match handle_frame(&mut state, frame) {
+                    Ok(Control::Continue) => Heartbeat::note_slow(&heartbeat, "frame"),
+                    Ok(Control::Finish) => {
+                        break;
+                    }
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
                 }
-            },
+            }
             PopResult::Drained => {
                 tracing::warn!("cap-muxer stdin closed without Finish; attempting graceful finish");
                 #[cfg(target_os = "macos")]
@@ -385,6 +355,7 @@ fn run() -> Result<(), MuxerError> {
 
     cancel_reader(&queue, reader_handle);
     let finish_result = state.finish();
+    Heartbeat::note_slow(&heartbeat, "finish");
 
     result?;
     finish_result?;
