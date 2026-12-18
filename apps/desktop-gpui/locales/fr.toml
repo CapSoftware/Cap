@@ -257,6 +257,22 @@ label = "Zoom automatique sur les clics"
 description = "Niveau de zoom des segments de zoom créés manuellement ou automatiquement."
 label = "Niveau de zoom par défaut"
 
+[settings.general.recording.auto_zoom_hold]
+description = "Délai après un clic avant de dézoomer."
+label = "Maintien du zoom après un clic"
+seconds_1 = "1 seconde"
+seconds_1_5 = "1,5 seconde"
+seconds_2_5 = "2,5 secondes"
+seconds_4 = "4 secondes"
+
+[settings.general.recording.auto_zoom_merge]
+description = "Les clics plus rapprochés que ce délai restent dans le même zoom."
+label = "Regrouper les clics proches"
+never = "Jamais"
+seconds_1 = "1 seconde"
+seconds_2_5 = "2,5 secondes"
+seconds_5 = "5 secondes"
+
 [settings.general.recording.capture_keyboard]
 description = "Enregistrer les frappes au clavier pour pouvoir ajouter des incrustations de touches dans l'éditeur."
 label = "Capturer les frappes au clavier"

@@ -17,31 +17,50 @@ const TRAILING_CLICK_IGNORE_MS: f64 = 1000.0;
 const MERGE_GAP_MS: f64 = 2500.0;
 const MIN_SEGMENT_MS: f64 = 100.0;
 
+/// How long a version 1 zoom holds after its click, and how close two zooms
+/// can be before they join into one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoZoomTiming {
+    pub hold_ms: f64,
+    pub merge_gap_ms: f64,
+}
+
+impl Default for AutoZoomTiming {
+    fn default() -> Self {
+        Self {
+            hold_ms: CLICK_POST_PADDING_MS,
+            merge_gap_ms: MERGE_GAP_MS,
+        }
+    }
+}
+
 /// Runs the auto zoom rules a project was created with.
 pub fn auto_zoom_segments(
     version: u32,
     clicks: Vec<CursorClickEvent>,
     max_duration: f64,
     zoom_amount: f64,
+    timing: AutoZoomTiming,
 ) -> Vec<ZoomSegment> {
     if version >= AUTO_ZOOM_VERSION {
-        generate_auto_zoom_segments(&clicks, max_duration, zoom_amount)
+        generate_auto_zoom_segments(&clicks, max_duration, zoom_amount, timing)
     } else {
         generate_zoom_segments_from_clicks(clicks, max_duration, zoom_amount)
     }
 }
 
 /// Version 1, for clicks in timeline order. Every press and release, of any
-/// button, opens a range from 300 ms before it to 2.5 s after it. Clicks in
-/// the final second are ignored and ranges stop 800 ms before the end.
-/// Ranges whose gap is 2.5 s or less join, the later range's end winning,
-/// until nothing joins. Each range is then placed on the track the way a new
-/// zoom is: at least 100 ms long and only in free space. Times are whole
-/// milliseconds, floored.
+/// button, opens a range from 300 ms before it to `timing.hold_ms` after it.
+/// Clicks in the final second are ignored and ranges stop 800 ms before the
+/// end. Ranges whose gap is `timing.merge_gap_ms` or less join, the later
+/// range's end winning, until nothing joins. Each range is then placed on the
+/// track the way a new zoom is: at least 100 ms long and only in free space.
+/// Times are whole milliseconds, floored.
 pub fn generate_auto_zoom_segments(
     clicks: &[CursorClickEvent],
     max_duration: f64,
     zoom_amount: f64,
+    timing: AutoZoomTiming,
 ) -> Vec<ZoomSegment> {
     let duration_ms = max_duration * MS_PER_SECOND;
     if !duration_ms.is_finite() || duration_ms <= 0.0 {
@@ -56,13 +75,13 @@ pub fn generate_auto_zoom_segments(
             let time = time.floor();
             (
                 (time - CLICK_PRE_PADDING_MS).max(START_MIN_MS),
-                (time + CLICK_POST_PADDING_MS).min(duration_ms - CLICK_END_CLAMP_PADDING_MS),
+                (time + timing.hold_ms).min(duration_ms - CLICK_END_CLAMP_PADDING_MS),
             )
         })
         .collect();
 
     let mut placed: Vec<(f64, f64)> = Vec::new();
-    for (start, end) in merge_ranges(ranges) {
+    for (start, end) in merge_ranges(ranges, timing.merge_gap_ms) {
         let (start, end) = (start.floor(), end.floor());
         let length = (end - start).max(MIN_SEGMENT_MS);
         let last_end = placed.last().map_or(0.0, |range| range.1);
@@ -82,11 +101,11 @@ pub fn generate_auto_zoom_segments(
         .collect()
 }
 
-fn merge_ranges(mut ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+fn merge_ranges(mut ranges: Vec<(f64, f64)>, merge_gap_ms: f64) -> Vec<(f64, f64)> {
     loop {
         let count = ranges.len();
         ranges = join_ranges(ranges, |end, start| end + 1.0 == start);
-        ranges = join_ranges(ranges, |end, start| end + MERGE_GAP_MS >= start);
+        ranges = join_ranges(ranges, |end, start| end + merge_gap_ms >= start);
         if ranges.len() == count {
             return ranges;
         }
@@ -238,7 +257,7 @@ mod tests {
     }
 
     fn ranges(clicks: &[CursorClickEvent], duration_ms: f64) -> Vec<(f64, f64)> {
-        generate_auto_zoom_segments(clicks, duration_ms / 1000.0, 2.0)
+        generate_auto_zoom_segments(clicks, duration_ms / 1000.0, 2.0, AutoZoomTiming::default())
             .into_iter()
             .map(|segment| {
                 (
@@ -351,12 +370,15 @@ mod tests {
             .collect();
         assert_eq!(ranges(&clicks, 60000.0), vec![(700.0, 51500.0)]);
         assert_eq!(
-            merge_ranges(vec![
-                (0.0, 10.0),
-                (11.0, 20.0),
-                (2000.0, 3000.0),
-                (9000.0, 9500.0)
-            ]),
+            merge_ranges(
+                vec![
+                    (0.0, 10.0),
+                    (11.0, 20.0),
+                    (2000.0, 3000.0),
+                    (9000.0, 9500.0)
+                ],
+                MERGE_GAP_MS
+            ),
             vec![(0.0, 3000.0), (9000.0, 9500.0)]
         );
     }
@@ -414,12 +436,33 @@ mod tests {
 
     #[test]
     fn generated_zooms_follow_the_pointer_at_the_given_amount() {
-        let segment = &generate_auto_zoom_segments(&[press(5000.0)], 20.0, 2.0)[0];
+        let segment =
+            &generate_auto_zoom_segments(&[press(5000.0)], 20.0, 2.0, AutoZoomTiming::default())[0];
         assert_eq!(segment.amount, 2.0);
         assert_eq!(segment.mode, ZoomMode::Auto);
         assert!(!segment.instant_animation);
         assert_eq!(segment.glide_speed, 0.5);
         assert_eq!(segment.edge_snap_ratio, 0.25);
+    }
+
+    #[test]
+    fn a_shorter_hold_and_no_merge_gap_keep_quick_clicks_apart() {
+        let clicks = [press(1000.0), press(2000.0)];
+        let timed = |timing| {
+            generate_auto_zoom_segments(&clicks, 10.0, 2.0, timing)
+                .into_iter()
+                .map(|segment| (segment.start, segment.end))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(timed(AutoZoomTiming::default()), [(0.7, 4.5)]);
+        assert_eq!(
+            timed(AutoZoomTiming {
+                hold_ms: 500.0,
+                merge_gap_ms: 0.0,
+            }),
+            [(0.7, 1.5), (1.7, 2.5)]
+        );
     }
 
     #[test]
@@ -441,10 +484,19 @@ mod tests {
         };
         let late = vec![press(8000.0), press(9000.6)];
         let original = generate_zoom_segments_from_clicks(late.clone(), 10.0006, 1.5);
-        assert_eq!(auto_zoom_segments(0, late.clone(), 10.0006, 1.5), original);
+        assert_eq!(
+            auto_zoom_segments(0, late.clone(), 10.0006, 1.5, AutoZoomTiming::default()),
+            original
+        );
         assert_eq!(bounds(original), vec![(7.7, 9.201)]);
         assert_eq!(
-            bounds(auto_zoom_segments(AUTO_ZOOM_VERSION, late, 10.0006, 1.5)),
+            bounds(auto_zoom_segments(
+                AUTO_ZOOM_VERSION,
+                late,
+                10.0006,
+                1.5,
+                AutoZoomTiming::default()
+            )),
             vec![(7.7, 9.2)]
         );
     }
