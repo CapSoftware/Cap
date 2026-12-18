@@ -7,12 +7,16 @@ mod test_support;
 pub use test_support::ProgressiveAudioTestProducer;
 
 use crate::{
-    AudioData, AudioSampleSource, AudioStream, ChunkRead, VOICE_PROFILE_SAMPLES, VoiceProfile,
+    AudioData, AudioFileDecoder, AudioSampleSource, AudioStream, ChunkRead, VOICE_PROFILE_SAMPLES,
+    VoiceProfile,
 };
 use std::{
     ops::Range,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::watch;
 
@@ -130,6 +134,7 @@ pub struct DecodedAudio {
 enum AudioStorage {
     Contiguous(Arc<AudioData>),
     Blocks(Vec<Arc<Vec<f32>>>),
+    Windows(Vec<Arc<AudioData>>),
 }
 
 impl DecodedAudio {
@@ -149,21 +154,151 @@ impl DecodedAudio {
 
     pub fn contiguous_frames_from(&self, frame: usize) -> usize {
         let remaining = self.frames.saturating_sub(frame);
-        match self.storage {
+        match &self.storage {
             AudioStorage::Contiguous(_) => remaining,
             AudioStorage::Blocks(_) => remaining.min(BLOCK_FRAMES - frame % BLOCK_FRAMES),
+            AudioStorage::Windows(windows) => windows
+                .iter()
+                .find(|window| {
+                    window.source_start_sample() <= frame
+                        && frame < window.source_start_sample() + window.sample_count()
+                })
+                .map_or(0, |window| {
+                    (window.source_start_sample() + window.sample_count()).saturating_sub(frame)
+                }),
         }
     }
 
     pub fn sample_slices(&self) -> impl Iterator<Item = &[f32]> {
-        let (contiguous, blocks): (Option<&[f32]>, &[Arc<Vec<f32>>]) = match &self.storage {
-            AudioStorage::Contiguous(data) => (Some(data.samples()), &[]),
-            AudioStorage::Blocks(blocks) => (None, blocks),
-        };
+        let (contiguous, blocks, windows): (Option<&[f32]>, &[Arc<Vec<f32>>], &[Arc<AudioData>]) =
+            match &self.storage {
+                AudioStorage::Contiguous(data) => (Some(data.samples()), &[], &[]),
+                AudioStorage::Blocks(blocks) => (None, blocks, &[]),
+                AudioStorage::Windows(windows) => (None, &[], windows),
+            };
         contiguous
             .into_iter()
             .chain(blocks.iter().map(|block| block.as_slice()))
+            .chain(windows.iter().map(|window| window.samples()))
     }
+
+    fn from_windows(windows: Vec<Arc<AudioData>>) -> Result<Self, String> {
+        let Some(channels) = windows.first().map(|window| window.channels()) else {
+            return Err("No decoded audio windows".into());
+        };
+        if windows.iter().any(|window| window.channels() != channels) {
+            return Err("Decoded audio windows have different channel counts".into());
+        }
+        let frames = windows
+            .iter()
+            .map(|window| window.covered_source_end_sample())
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            channels,
+            frames,
+            voice_profile: Arc::default(),
+            storage: AudioStorage::Windows(windows),
+        })
+    }
+}
+
+fn merged_ranges(ranges: &[Range<usize>]) -> Result<Vec<Range<usize>>, String> {
+    if ranges.iter().any(|range| range.start > range.end) {
+        return Err("Invalid audio sample range".into());
+    }
+    let mut ranges = ranges
+        .iter()
+        .filter(|range| range.end > range.start)
+        .cloned()
+        .collect::<Vec<_>>();
+    ranges.sort_by_key(|range| range.start);
+    let mut merged = Vec::<Range<usize>>::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(previous) if range.start <= previous.end => {
+                previous.end = previous.end.max(range.end);
+            }
+            _ => merged.push(range),
+        }
+    }
+    Ok(merged)
+}
+
+fn subtract_range(range: Range<usize>, covered: &Range<usize>) -> Vec<Range<usize>> {
+    if covered.end <= range.start || covered.start >= range.end {
+        return vec![range];
+    }
+    let mut remaining = Vec::new();
+    if covered.start > range.start {
+        remaining.push(range.start..covered.start.min(range.end));
+    }
+    if covered.end < range.end {
+        remaining.push(covered.end.max(range.start)..range.end);
+    }
+    remaining
+}
+
+fn uncovered_ranges(required: &[Range<usize>], covered: &[Range<usize>]) -> Vec<Range<usize>> {
+    required
+        .iter()
+        .flat_map(|range| {
+            covered
+                .iter()
+                .fold(vec![range.clone()], |remaining, covered| {
+                    remaining
+                        .into_iter()
+                        .flat_map(|range| subtract_range(range, covered))
+                        .collect()
+                })
+        })
+        .collect()
+}
+
+pub fn decode_audio_windows(
+    path: impl AsRef<std::path::Path>,
+    ranges: &[Range<usize>],
+    previous: Option<&DecodedAudio>,
+) -> Result<Option<Arc<DecodedAudio>>, String> {
+    let ranges = merged_ranges(ranges)?;
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+
+    let mut windows = previous
+        .map(|audio| match &audio.storage {
+            AudioStorage::Windows(windows) => windows.clone(),
+            AudioStorage::Contiguous(_) | AudioStorage::Blocks(_) => Vec::new(),
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|window| {
+            ranges.iter().any(|range| {
+                window.source_start_sample() < range.end
+                    && range.start < window.covered_source_end_sample()
+            })
+        })
+        .collect::<Vec<_>>();
+    windows.sort_by_key(|window| window.source_start_sample());
+
+    let covered = merged_ranges(
+        &windows
+            .iter()
+            .map(|window| window.source_start_sample()..window.covered_source_end_sample())
+            .collect::<Vec<_>>(),
+    )?;
+    let missing = uncovered_ranges(&ranges, &covered);
+    if !missing.is_empty() {
+        let mut decoder = AudioFileDecoder::open(path.as_ref())?;
+        for range in missing {
+            windows.push(Arc::new(decoder.decode_range(range)?));
+        }
+        windows.sort_by_key(|window| window.source_start_sample());
+    }
+    if windows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(DecodedAudio::from_windows(windows)?)))
 }
 
 impl From<Arc<AudioData>> for DecodedAudio {
@@ -195,6 +330,20 @@ impl AudioSampleSource for DecodedAudio {
                     .get(index / block_samples)?
                     .get(index % block_samples)
             }
+            AudioStorage::Windows(windows) => {
+                let channels = usize::from(self.channels);
+                let frame = index / channels;
+                let channel = index % channels;
+                let window = windows.iter().find(|window| {
+                    window.source_start_sample() <= frame
+                        && frame < window.source_start_sample() + window.sample_count()
+                })?;
+                window.samples().get(
+                    (frame - window.source_start_sample())
+                        .saturating_mul(channels)
+                        .saturating_add(channel),
+                )
+            }
         }
     }
 
@@ -208,6 +357,25 @@ impl AudioSampleSource for DecodedAudio {
                 blocks
                     .get(block)?
                     .get(range.start - base..range.end.checked_sub(base)?)
+            }
+            AudioStorage::Windows(windows) => {
+                let channels = usize::from(self.channels);
+                let first_frame = range.start / channels;
+                let window = windows.iter().find(|window| {
+                    window.source_start_sample() <= first_frame
+                        && first_frame < window.source_start_sample() + window.sample_count()
+                })?;
+                let base = window.source_start_sample().checked_mul(channels)?;
+                let end = window
+                    .source_start_sample()
+                    .checked_add(window.sample_count())?
+                    .checked_mul(channels)?;
+                if range.end > end {
+                    return None;
+                }
+                window
+                    .samples()
+                    .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
             }
         }
     }
@@ -271,6 +439,22 @@ pub struct ProgressiveAudio {
     // Full-track waiters must not wake for each published PCM block.
     complete: watch::Receiver<Option<LoadResult>>,
     pending: Arc<Mutex<PendingBlocks>>,
+    source: Option<Arc<DeferredDecode>>,
+}
+
+struct DeferredDecode {
+    path: PathBuf,
+    started: AtomicBool,
+    start: Mutex<Option<DeferredDecodeStart>>,
+    runtime: tokio::runtime::Handle,
+}
+
+struct DeferredDecodeStart {
+    path: PathBuf,
+    label: String,
+    progress: watch::Sender<LoadState>,
+    complete: watch::Sender<Option<LoadResult>>,
+    pending: Arc<Mutex<PendingBlocks>>,
 }
 
 impl ProgressiveAudio {
@@ -295,6 +479,7 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            source: None,
         }
     }
 
@@ -315,39 +500,108 @@ impl ProgressiveAudio {
             rx,
             complete,
             pending: Arc::default(),
+            source: None,
         }
     }
 
     pub fn spawn(path: PathBuf, label: String) -> Self {
+        let loader = Self::deferred(path, label);
+        loader.ensure_started();
+        loader
+    }
+
+    pub fn deferred(path: PathBuf, label: String) -> Self {
         let (tx, rx) = watch::channel(LoadState::default());
         let (complete_tx, complete) = watch::channel(None);
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
-        let producer = pending.clone();
-        tokio::task::spawn_blocking(move || {
-            let result =
-                Self::decode(path, &producer, &tx).map_err(|error| format!("{label} / {error}"));
-            if result.is_err()
-                && let Ok(mut pending) = producer.lock()
-            {
-                pending.blocks.clear();
-            }
-            let mut state = tx.borrow().clone();
-            state.progress.complete = result.is_ok();
-            state.progress.error = result.as_ref().err().cloned();
-            if let Ok(audio) = &result {
-                state.progress.ready_frames = audio.sample_count();
-                state.progress.channels = Some(audio.channels());
-            }
-            state.result = Some(result.map(Some));
-            let result = state.result.clone();
-            tx.send_replace(state);
-            complete_tx.send_replace(result);
+        let source = Arc::new(DeferredDecode {
+            path: path.clone(),
+            started: AtomicBool::new(false),
+            start: Mutex::new(Some(DeferredDecodeStart {
+                path,
+                label,
+                progress: tx,
+                complete: complete_tx,
+                pending: Arc::clone(&pending),
+            })),
+            runtime: tokio::runtime::Handle::current(),
         });
         Self {
             rx,
             complete,
             pending,
+            source: Some(source),
         }
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|source| source.started.load(Ordering::Acquire))
+    }
+
+    pub fn source_path(&self) -> Option<std::path::PathBuf> {
+        self.source.as_ref().map(|source| source.path.clone())
+    }
+
+    pub fn decode_ranges(
+        &self,
+        ranges: &[Range<usize>],
+        previous: Option<&DecodedAudio>,
+    ) -> Result<Option<Arc<DecodedAudio>>, String> {
+        if let Some(source) = &self.source {
+            return decode_audio_windows(&source.path, ranges, previous);
+        }
+        self.rx
+            .borrow()
+            .result
+            .clone()
+            .unwrap_or_else(|| Err("Audio loader has no decodable source".into()))
+    }
+
+    fn ensure_started(&self) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        if source.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let start = source.start.lock().ok().and_then(|mut start| start.take());
+        let Some(start) = start else {
+            source.started.store(false, Ordering::Release);
+            return;
+        };
+        source.runtime.spawn_blocking(move || {
+            Self::decode_task(start);
+        });
+    }
+
+    fn decode_task(start: DeferredDecodeStart) {
+        let DeferredDecodeStart {
+            path,
+            label,
+            progress,
+            complete,
+            pending,
+        } = start;
+        let result =
+            Self::decode(path, &pending, &progress).map_err(|error| format!("{label} / {error}"));
+        if result.is_err()
+            && let Ok(mut pending) = pending.lock()
+        {
+            pending.blocks.clear();
+        }
+        let mut state = progress.borrow().clone();
+        state.progress.complete = result.is_ok();
+        state.progress.error = result.as_ref().err().cloned();
+        if let Ok(audio) = &result {
+            state.progress.ready_frames = audio.sample_count();
+            state.progress.channels = Some(audio.channels());
+        }
+        state.result = Some(result.map(Some));
+        let result = state.result.clone();
+        progress.send_replace(state);
+        complete.send_replace(result);
     }
 
     fn decode(
@@ -414,6 +668,7 @@ impl ProgressiveAudio {
     }
 
     pub fn try_voice_profile(&self) -> Result<Option<VoiceProfile>, String> {
+        self.ensure_started();
         let result = self.rx.borrow().result.clone();
         if let Some(result) = result {
             return result
@@ -439,6 +694,7 @@ impl ProgressiveAudio {
     }
 
     pub async fn get(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
+        self.ensure_started();
         let mut rx = self.complete.clone();
         loop {
             if let Some(result) = rx.borrow_and_update().clone() {
@@ -451,6 +707,7 @@ impl ProgressiveAudio {
     }
 
     pub fn try_window(&self, range: Range<usize>) -> Result<AudioWindowRead, String> {
+        self.ensure_started();
         if range.start > range.end {
             return Err("Invalid audio sample range".into());
         }
@@ -497,6 +754,7 @@ impl ProgressiveAudio {
     }
 
     pub async fn window(&self, range: Range<usize>) -> Result<Option<AudioSampleWindow>, String> {
+        self.ensure_started();
         let mut rx = self.rx.clone();
         loop {
             drop(rx.borrow_and_update());

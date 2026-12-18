@@ -278,6 +278,7 @@ impl ManagedProgressiveAudio {
                 rx,
                 complete,
                 pending,
+                source: None,
             },
             stop: ManagedAudioStopHandle { control },
         })
