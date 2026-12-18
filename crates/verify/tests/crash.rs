@@ -2023,11 +2023,12 @@ fn crash_safety() {
         return;
     }
     common::init();
-    if cfg!(target_os = "macos") && std::env::var_os("CAP_MUXER_BIN").is_none() {
+    if std::env::var_os("CAP_MUXER_BIN").is_none() {
         // Built next to the test binary by `cargo build -p cap-muxer`.
+        let name = format!("cap-muxer{}", std::env::consts::EXE_SUFFIX);
         if let Some(bin) = std::env::current_exe()
             .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.join("cap-muxer")))
+            .and_then(|exe| Some(exe.parent()?.parent()?.join(&name)))
             .filter(|p| p.exists())
         {
             let _ = cap_recording::oop_muxer::set_muxer_binary_override(bin);
