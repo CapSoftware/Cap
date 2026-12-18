@@ -4734,6 +4734,37 @@ mod tests {
     }
 
     #[test]
+    fn flatten_onto_white_matches_per_pixel_formula_across_blocks_and_tail() {
+        // 55 x 1 = 3 full 16-pixel blocks (opaque, transparent, mixed) + 7-pixel tail.
+        let image = RgbaImage::from_fn(55, 1, |x, _| {
+            let r = (x * 37 + 11) as u8;
+            let g = (x * 73 + 59) as u8;
+            let b = (x * 131 + 193) as u8;
+            let a = match x {
+                0..=15 => 255,
+                16..=31 => 0,
+                32..=47 => match x {
+                    32 => 0,
+                    33 => 255,
+                    _ => ((x - 32) * 17) as u8,
+                },
+                48 => 255,
+                49 => 0,
+                _ => ((x - 49) * 41) as u8,
+            };
+            image::Rgba([r, g, b, a])
+        });
+        let expected: Vec<u8> = image
+            .pixels()
+            .flat_map(|px| {
+                let a = u32::from(px[3]);
+                [px[0], px[1], px[2]].map(|v| ((u32::from(v) * a + 255 * (255 - a)) / 255) as u8)
+            })
+            .collect();
+        assert_eq!(flatten_onto_white(&image).into_raw(), expected);
+    }
+
+    #[test]
     fn edited_jpeg_matches_white_compositing_for_every_alpha() {
         for opaque in [false, true] {
             let image = RgbaImage::from_fn(257, 19, |x, y| {
