@@ -2156,8 +2156,9 @@ fn stall_end_arrival(now_ns: u64) -> u64 {
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
 const STALL_SWITCH_GAP: Duration = Duration::from_secs(1);
-/// How long a recording may go without any capture helper before it fails.
-const COLD_GIVE_UP: Duration = Duration::from_secs(10);
+/// How long a recording may go without any capture helper before it
+/// captures in the app instead, on the share's own PipeWire remote.
+const COLD_GIVE_UP: Duration = Duration::from_secs(2);
 /// Spare remotes kept open, and the count below which more are opened.
 const SPARE_POOL: usize = 3;
 const SPARE_LOW: usize = 2;
@@ -2909,7 +2910,15 @@ pub(crate) fn run(
                 }
                 Err(error) => {
                     if cold_since.is_some_and(|since| now.duration_since(since) > COLD_GIVE_UP) {
-                        break Err(error.context("restart screen capture"));
+                        // The portal gives no PipeWire remote (it can stop
+                        // answering under load): the share's own remote still
+                        // works, so the recording goes on as without helpers.
+                        tracing::warn!(%error, "Capture helpers could not restart; capturing in the app");
+                        for helper in [standby.take(), draining.take()].into_iter().flatten() {
+                            protected.retire(helper);
+                        }
+                        reap_bounded(protected.dead.drain(..));
+                        return fallback(protected.source, video_tx);
                     }
                     cold_retry = Some(now + Duration::from_millis(250));
                 }
