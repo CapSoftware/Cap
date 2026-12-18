@@ -260,29 +260,19 @@ impl ExporterBuilder {
             reserved_encoder_path,
         } = prepare_output(&output_path, self.reserved_output, eligible)?;
 
-        let render_constants = Arc::new(
-            RenderVideoConstants::new(
-                &recordings.segments,
-                recording_meta.clone(),
-                studio_meta.clone(),
-            )
-            .await
-            .map_err(Error::RendererSetup)?,
-        );
-        if studio_meta.is_audio_only()
-            && project_config
-                .audio_visuals
-                .as_ref()
-                .is_some_and(|visuals| visuals.enabled)
-        {
-            let levels = Box::pin(load_audio_levels(
-                recording_meta.clone(),
-                studio_meta.clone(),
-                cancellation.clone().unwrap_or_default(),
-            ))
-            .await?;
-            render_constants.set_audio_levels(Some(Arc::new(levels)));
-        }
+        let render_constants_task = {
+            let segments = recordings.segments.clone();
+            let recording_meta = recording_meta.clone();
+            let studio_meta = studio_meta.clone();
+            let handle = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                handle.block_on(RenderVideoConstants::new(
+                    &segments,
+                    recording_meta,
+                    studio_meta,
+                ))
+            })
+        };
 
         let user_cancellation = cancellation.clone();
         let audio_cancellation = if stream_audio {
@@ -330,6 +320,27 @@ impl ExporterBuilder {
             }
             (segments, None)
         };
+
+        let render_constants = Arc::new(
+            render_constants_task
+                .await
+                .map_err(|error| Error::MediaLoad(format!("Renderer setup task failed: {error}")))?
+                .map_err(Error::RendererSetup)?,
+        );
+        if studio_meta.is_audio_only()
+            && project_config
+                .audio_visuals
+                .as_ref()
+                .is_some_and(|visuals| visuals.enabled)
+        {
+            let levels = Box::pin(load_audio_levels(
+                recording_meta.clone(),
+                studio_meta.clone(),
+                user_cancellation.clone().unwrap_or_default(),
+            ))
+            .await?;
+            render_constants.set_audio_levels(Some(Arc::new(levels)));
+        }
 
         if reads_recordings_forward(&project_config) {
             for segment in &segments {
