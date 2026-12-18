@@ -8,7 +8,7 @@ use super::{
 };
 use crate::standby::{
     Decision, Gate, HelperMessage, PipelineMessage, Supervisor, Watchdog, active_frozen,
-    read_message, write_message,
+    active_stalled, read_message, write_message,
 };
 use cidre::{arc, cm};
 use std::{
@@ -614,6 +614,10 @@ fn supervise(
     let mut failure_run: Option<Instant> = None;
     // The newest frame each standby reports holding.
     let mut standby_latest: HashMap<usize, u64> = HashMap::new();
+    // When each helper last reported a frame, and since when the standby has
+    // been ahead of the active (with the active's id).
+    let mut reported: HashMap<usize, Instant> = HashMap::new();
+    let mut ahead_since: Option<(usize, Instant)> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -691,6 +695,7 @@ fn supervise(
                     }
                     Some(HelperMessage::Latest { timestamp_ns }) => {
                         standby_latest.insert(id, timestamp_ns);
+                        reported.insert(id, at);
                     }
                     Some(HelperMessage::Ended) => lost.push((id, "ended".into())),
                     None => lost.push((id, "exited".into())),
@@ -711,7 +716,7 @@ fn supervise(
             && let Some(active) = links
                 .iter()
                 .find(|l| l.role.load(Ordering::SeqCst) == ACTIVE)
-            && let Some(silent) = dogs.get(&active.id).map(|dog| dog.silent_for(now))
+            && let Some(beats) = dogs.get(&active.id).map(|dog| dog.silent_for(now))
         {
             let latest = links
                 .iter()
@@ -719,6 +724,16 @@ fn supervise(
                 .filter_map(|l| standby_latest.get(&l.id).copied())
                 .max();
             let last = shared.gate.last();
+            ahead_since = active_stalled(last, latest).then(|| match ahead_since {
+                Some((id, since)) if id == active.id => (id, since),
+                _ => (active.id, now),
+            });
+            let silent = stall_silence(
+                now,
+                beats,
+                reported.get(&active.id).copied(),
+                ahead_since.map(|(_, since)| since),
+            );
             if active_frozen(last, latest, silent) {
                 warn!(
                     pid = active.pid,
@@ -750,6 +765,7 @@ fn supervise(
             };
             let role = link.role.swap(DEAD, Ordering::SeqCst);
             standby_latest.remove(&id);
+            reported.remove(&id);
             if role == DEAD {
                 continue;
             }
@@ -920,6 +936,23 @@ fn failure_retry_delay(run: usize, age: Duration) -> Duration {
     }
 }
 
+/// How long the active helper has gone without capture progress. Once it
+/// reports frames, its heartbeats no longer count: its loop can keep beating
+/// while its capture stream has stopped. Counting from when the standby got
+/// ahead keeps both helpers resuming after a still screen from looking stalled.
+fn stall_silence(
+    now: Instant,
+    beats: Duration,
+    reported: Option<Instant>,
+    ahead_since: Option<Instant>,
+) -> Duration {
+    let Some(reported) = reported else {
+        return beats;
+    };
+    let since = ahead_since.map_or(reported, |ahead| reported.max(ahead));
+    now.saturating_duration_since(since)
+}
+
 /// One loss per helper, with the first cause recorded for it. Messages are
 /// read before the polled checks, so a helper that reports a failure and then
 /// exits is handled as the failure, with its backoff and retry rules.
@@ -964,6 +997,26 @@ fn link_reaped(link: &Link) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standby_stall_silence_counts_frames_not_heartbeats() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let ago = |millis| now.checked_sub(ms(millis)).unwrap();
+        // Capture stuck while the loop beats: frames stopped 100 ms ago, the
+        // standby got ahead 90 ms ago.
+        let stuck = stall_silence(now, ms(5), Some(ago(100)), Some(ago(90)));
+        assert!(stuck >= crate::standby::SILENT_AFTER);
+        // Still screen, then motion: the active's last frame is old, but the
+        // standby got ahead only 5 ms ago.
+        let resumed = stall_silence(now, ms(5), Some(ago(5_000)), Some(ago(5)));
+        assert!(resumed < crate::standby::SILENT_AFTER);
+        // The active reported after the standby got ahead.
+        let caught_up = stall_silence(now, ms(5), Some(ago(10)), Some(ago(500)));
+        assert!(caught_up < crate::standby::SILENT_AFTER);
+        // No frame reports yet: heartbeats decide, as before.
+        assert_eq!(stall_silence(now, ms(70), None, Some(ago(500))), ms(70));
+    }
 
     #[test]
     fn standby_loss_keeps_the_first_cause() {
