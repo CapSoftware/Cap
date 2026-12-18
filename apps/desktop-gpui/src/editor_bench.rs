@@ -700,5 +700,30 @@ async fn run_multiselect_bench(handle: WindowHandle<EditorWindow>, cx: &mut Asyn
     let _ = handle.update(cx, |view, _, _| {
         view.pending_save().borrow_mut().discard();
     });
+    assert_eq!(
+        tail_text.as_deref(),
+        Some("⌘S"),
+        "multiselect-bench: scrolled tail card field was not created and synced"
+    );
+    assert!(
+        head_still_focused && row_contains_focused,
+        "multiselect-bench: focused head card was not retained across scroll (head={head_still_focused}, row={row_contains_focused})"
+    );
+    assert_eq!(
+        list_items, 201,
+        "multiselect-bench: expected header plus 200 keyboard items"
+    );
+    assert_eq!(
+        reset_items, 0,
+        "multiselect-bench: selection list did not reset when selection cleared"
+    );
+    assert!(
+        f32::from(vp.size.height) > 0.,
+        "multiselect-bench: selection list viewport collapsed"
+    );
+    assert!(
+        fields_after_scroll < 200 * 3,
+        "multiselect-bench: expected virtualized field count, got {fields_after_scroll}"
+    );
     std::process::exit(0);
 }
