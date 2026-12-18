@@ -333,8 +333,18 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         controller
     };
     if scenario == "silent-controller" {
-        until(|| path.join("saved").is_file())?;
-        ensure!(rt.block_on(controls.position()).is_err());
+        // The app says nothing past the old 8 s silence cutoff. Its controls
+        // keep the host's connection alive, so the take goes on until Stop.
+        std::thread::sleep(Duration::from_secs(10));
+        let before = frames(path);
+        std::thread::sleep(Duration::from_millis(500));
+        ensure!(
+            frames(path) > before,
+            "a quiet app's take stopped recording"
+        );
+        let (stopped, result) = rt.block_on(controls.finish(false));
+        result?;
+        ensure!(stopped);
         return Ok(());
     }
     if scenario == "paused-rejoin" && attempt == 1 {
@@ -639,11 +649,13 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
     let (handed, stopped, _) = read_truth(&path.join("truth.txt"))?;
     ensure!(stopped && !handed.is_empty(), "missing Stop or empty take");
     if scenario == "silent-controller" {
-        // The watchdog starts at Arm, before the fixture renders its frames and opens the encoder.
+        // Stop came from the app after its 10.5 s of quiet, not from the host.
         let elapsed: u64 = std::fs::read_to_string(path.join("stopping"))?.parse()?;
-        case.note(format!("silent controller stopped after {elapsed} ms"));
+        case.note(format!(
+            "quiet controller's take ran until its Stop at {elapsed} ms"
+        ));
         ensure!(
-            (7_500..10_000).contains(&elapsed),
+            (10_000..15_000).contains(&elapsed),
             "unexpected Stop at {elapsed} ms"
         );
     } else {
