@@ -82,6 +82,7 @@ pub fn noise_texture_bgra(width: u32, height: u32, base_frequency: f32) -> image
     image::RgbaImage::from_raw(w, h, out).expect("dimensions match allocated buffer")
 }
 
+#[cfg(test)]
 fn fractal_noise(x: f32, y: f32, seed: u32) -> f32 {
     fractal_noise_octaves(x, y, seed, 4)
 }
