@@ -272,7 +272,7 @@ function mapOutputRangeToNormalizedSourceRanges(
 		const overlapStart = Math.max(outputRange.start, outputStart);
 		const overlapEnd = Math.min(outputRange.end, outputEnd);
 
-		if (overlapEnd - overlapStart >= MIN_RANGE_DURATION) {
+		if (hasMinRangeDuration(overlapStart, overlapEnd)) {
 			sourceRanges.push({
 				start: roundEditTime(sourceRange.start + overlapStart - outputStart),
 				end: roundEditTime(sourceRange.start + overlapEnd - outputStart),

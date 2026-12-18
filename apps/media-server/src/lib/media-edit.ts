@@ -73,7 +73,7 @@ export function normalizeEditRanges(
 				end: roundTime(Math.min(Math.max(0, end), duration)),
 			};
 		})
-		.filter((range) => range.end - range.start >= MIN_RANGE_DURATION)
+		.filter((range) => roundTime(range.end - range.start) >= MIN_RANGE_DURATION)
 		.sort((a, b) => a.start - b.start || a.end - b.end);
 
 	const mergedRanges: EditRange[] = [];

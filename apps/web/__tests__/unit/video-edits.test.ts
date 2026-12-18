@@ -92,6 +92,22 @@ describe("video edit specs", () => {
 		).toBeNull();
 	});
 
+	it("keeps a minimum-length clip when composing onto an earlier edit", () => {
+		const previousSpec = normalizeKeepRanges(
+			[
+				{ start: 0, end: 2 },
+				{ start: 7, end: 10 },
+			],
+			12,
+		);
+		const nextOutputSpec = normalizeKeepRanges([{ start: 0, end: 2.05 }], 5);
+
+		expect(composeEditSpecs(previousSpec, nextOutputSpec).keepRanges).toEqual([
+			{ start: 0, end: 2 },
+			{ start: 7, end: 7.05 },
+		]);
+	});
+
 	it("creates an identity edit spec", () => {
 		expect(createIdentityEditSpec(4.2)).toEqual({
 			version: 1,
