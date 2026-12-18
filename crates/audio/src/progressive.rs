@@ -699,6 +699,8 @@ impl ProgressiveAudio {
         self.source.as_ref().map(|source| source.path.clone())
     }
 
+    /// Decodes only the requested source ranges. Samples outside them are
+    /// absent, which audio renderers read as silence.
     pub fn decode_ranges(
         &self,
         ranges: &[Range<usize>],
