@@ -7691,17 +7691,19 @@ mod style_image_tests {
         )
         .await
         .expect("graphics device");
-        let mut project = ProjectConfiguration::default();
-        project.timeline = Some(
-            serde_json::from_value(serde_json::json!({
-                "segments": [], "zoomSegments": [],
-                "sceneSegments": [{
-                    "start": 1.0, "end": 5.0, "mode": "cameraOnly",
-                    "transitionIn": 0.3, "transitionOut": 0.3
-                }]
-            }))
-            .expect("timeline"),
-        );
+        let project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [], "zoomSegments": [],
+                    "sceneSegments": [{
+                        "start": 1.0, "end": 5.0, "mode": "cameraOnly",
+                        "transitionIn": 0.3, "transitionOut": 0.3
+                    }]
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
         let cursor = CursorEvents::default();
         let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
         let render = async |screen: [u8; 4]| {
