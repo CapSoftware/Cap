@@ -279,8 +279,6 @@ struct DeclickScratch {
     padded: Vec<f64>,
     forward: Vec<f64>,
     backward: Vec<f64>,
-    top_forward: Vec<f64>,
-    top_backward: Vec<f64>,
     thresholds: Vec<(f64, f64)>,
     percentile: Vec<f64>,
     interpolate: InterpolateScratch,
@@ -293,10 +291,8 @@ impl DeclickScratch {
             padded: Vec::new(),
             forward: Vec::new(),
             backward: Vec::new(),
-            top_forward: Vec::new(),
-            top_backward: Vec::new(),
             thresholds: Vec::new(),
-            percentile: Vec::with_capacity(SUB_BLOCK),
+            percentile: Vec::with_capacity(3 * SUB_BLOCK),
             interpolate: InterpolateScratch::new(),
         }
     }
@@ -480,17 +476,6 @@ struct Signal<'a> {
 }
 
 impl Signal<'_> {
-    fn slice(&self, start: isize, len: usize) -> Option<&[f64]> {
-        let start = usize::try_from(start).ok()?;
-        let end = start.checked_add(len)?;
-        if end > self.total {
-            return None;
-        }
-        let local_start = start.checked_sub(self.offset)?;
-        let local_end = local_start.checked_add(len)?;
-        self.samples.get(local_start..local_end)
-    }
-
     fn at(&self, frame: isize) -> f64 {
         usize::try_from(frame)
             .ok()
@@ -519,29 +504,63 @@ static HANN: LazyLock<[f64; WINDOW]> = LazyLock::new(|| {
 fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     let start = (block * SUB_BLOCK) as isize - (SUB_BLOCK / 2) as isize;
     let mut window = [0.0; WINDOW];
-    let hann = &*HANN;
-    if let Some(slice) = signal.slice(start, WINDOW) {
-        for ((value, &sample), &h) in window.iter_mut().zip(slice).zip(hann.iter()) {
-            *value = sample * h;
-        }
-    } else {
-        for (index, (value, &h)) in window.iter_mut().zip(hann.iter()).enumerate() {
-            *value = signal.at(start + index as isize) * h;
-        }
+    for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
+        *value = signal.at(start + index as isize) * hann;
     }
     levinson(&autocorrelation(&window)).unwrap_or(IDENTITY)
 }
 
 fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        return unsafe { autocorrelation_avx2(window) };
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { autocorrelation_avx2(window) };
+        }
     }
-    autocorrelation_portable(window)
+    autocorrelation_scalar(window)
 }
 
-fn autocorrelation_portable(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn autocorrelation_avx2(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    use std::arch::x86_64::{
+        _mm256_add_pd, _mm256_broadcast_sd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
+        _mm256_storeu_pd,
+    };
+
     let mut correlation = [-0.0; AR_ORDER + 1];
+    let (groups, rest) = correlation.as_chunks_mut::<4>();
+    let base_ptr = window.as_ptr();
+    for (group, sums) in groups.iter_mut().enumerate() {
+        let shift = group * 4;
+        let len = WINDOW - shift;
+        let main_len = len - 3;
+        let mut acc = _mm256_set1_pd(-0.0);
+        for (index, value) in window[..main_len].iter().enumerate() {
+            let v = _mm256_broadcast_sd(value);
+            let s = unsafe { _mm256_loadu_pd(base_ptr.add(shift + index)) };
+            acc = _mm256_add_pd(acc, _mm256_mul_pd(s, v));
+        }
+        let mut lanes = [-0.0; 4];
+        unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), acc) };
+        let shifted = &window[shift..];
+        for index in main_len..len {
+            for (sum, sample) in lanes.iter_mut().zip(&shifted[index..]) {
+                *sum += sample * window[index];
+            }
+        }
+        *sums = lanes;
+    }
+    for (index, value) in rest.iter_mut().enumerate() {
+        let lag = groups.len() * 4 + index;
+        *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
+    }
+    correlation
+}
+
+fn autocorrelation_scalar(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    // Accumulate independent lags together without changing the summation order of any lag.
     let (groups, rest) = correlation.as_chunks_mut::<4>();
     for (group, sums) in groups.iter_mut().enumerate() {
         let shifted = &window[group * 4..];
@@ -562,60 +581,6 @@ fn autocorrelation_portable(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
     for (index, value) in rest.iter_mut().enumerate() {
         let lag = groups.len() * 4 + index;
         *value = window[lag..].iter().zip(window).map(|(a, b)| a * b).sum();
-    }
-    correlation
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn autocorrelation_avx2(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
-    use std::arch::x86_64::*;
-
-    let mut correlation = [-0.0; AR_ORDER + 1];
-    let ptr = window.as_ptr();
-    let neg_zero = _mm256_set1_pd(-0.0);
-    let mut group = 0usize;
-    while group < AR_ORDER / 4 {
-        let base_lag = group * 4;
-        let len = WINDOW - base_lag;
-        let main_len = len - 3;
-        let shifted = unsafe { ptr.add(base_lag) };
-        let mut acc = neg_zero;
-        let mut i = 0usize;
-        while i < main_len {
-            unsafe {
-                let v = _mm256_set1_pd(*ptr.add(i));
-                let s = _mm256_loadu_pd(shifted.add(i));
-                acc = _mm256_add_pd(acc, _mm256_mul_pd(s, v));
-            }
-            i += 1;
-        }
-        let mut lanes = [0.0f64; 4];
-        unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), acc) };
-        let mut index = main_len;
-        while index < len {
-            let v = unsafe { *ptr.add(index) };
-            let tail = len - index;
-            let mut k = 0usize;
-            while k < tail {
-                lanes[k] += unsafe { *shifted.add(index + k) } * v;
-                k += 1;
-            }
-            index += 1;
-        }
-        correlation[base_lag..base_lag + 4].copy_from_slice(&lanes);
-        group += 1;
-    }
-    let mut lag = (AR_ORDER / 4) * 4;
-    while lag <= AR_ORDER {
-        let mut sum = -0.0;
-        let mut i = 0usize;
-        while i < WINDOW - lag {
-            sum += unsafe { *ptr.add(lag + i) * *ptr.add(i) };
-            i += 1;
-        }
-        correlation[lag] = sum;
-        lag += 1;
     }
     correlation
 }
@@ -645,132 +610,112 @@ fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
     Some(coefficients)
 }
 
-fn compute_residuals(
-    coefficients: &[Coefficients],
+fn compute_sub_block_residuals(
+    a: &Coefficients,
     padded: &[f64],
-    forward: &mut [f64],
-    backward: &mut [f64],
+    pad_base: usize,
+    forward_slice: &mut [f64],
+    backward_slice: &mut [f64],
 ) {
-    #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
-        unsafe { compute_residuals_avx2(coefficients, padded, forward, backward) };
-        return;
-    }
-    compute_residuals_portable(coefficients, padded, forward, backward);
-}
+    assert_eq!(forward_slice.len(), SUB_BLOCK);
+    assert_eq!(backward_slice.len(), SUB_BLOCK);
+    assert!(pad_base >= AR_ORDER && pad_base + SUB_BLOCK + AR_ORDER <= padded.len());
 
-fn compute_residuals_portable(
-    coefficients: &[Coefficients],
-    padded: &[f64],
-    forward: &mut [f64],
-    backward: &mut [f64],
-) {
-    for (sub_block, a) in coefficients.iter().enumerate() {
-        let start = sub_block * SUB_BLOCK;
-        let end = start + SUB_BLOCK;
-        let forward_slice = &mut forward[start..end];
-        let backward_slice = &mut backward[start..end];
-        for (block_idx, (fwd_chunk, bwd_chunk)) in forward_slice
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(backward_slice.as_chunks_mut::<4>().0.iter_mut())
-            .enumerate()
-        {
-            let center = start + block_idx * 4 + AR_ORDER;
-            let mut behind = [0.0f64; 4];
-            let mut ahead = [0.0f64; 4];
-            for (lag, &coefficient) in a.iter().enumerate() {
-                let b = &padded[center - lag..center - lag + 4];
-                let f = &padded[center + lag..center + lag + 4];
-                for lane in 0..4 {
-                    behind[lane] += coefficient * b[lane];
-                    ahead[lane] += coefficient * f[lane];
-                }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                compute_sub_block_residuals_avx2(
+                    a,
+                    padded,
+                    pad_base,
+                    forward_slice,
+                    backward_slice,
+                );
             }
-            for lane in 0..4 {
-                fwd_chunk[lane] = behind[lane].abs();
-                bwd_chunk[lane] = ahead[lane].abs();
-            }
+            return;
         }
     }
+    compute_sub_block_residuals_scalar(a, padded, pad_base, forward_slice, backward_slice);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn compute_residuals_avx2(
-    coefficients: &[Coefficients],
+unsafe fn compute_sub_block_residuals_avx2(
+    a: &Coefficients,
     padded: &[f64],
-    forward: &mut [f64],
-    backward: &mut [f64],
+    pad_base: usize,
+    forward_slice: &mut [f64],
+    backward_slice: &mut [f64],
 ) {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        _mm256_add_pd, _mm256_andnot_pd, _mm256_broadcast_sd, _mm256_loadu_pd, _mm256_mul_pd,
+        _mm256_set1_pd, _mm256_setzero_pd, _mm256_storeu_pd,
+    };
 
-    let expected_len = coefficients.len() * SUB_BLOCK;
-    assert!(forward.len() >= expected_len);
-    assert!(backward.len() >= expected_len);
-    assert!(padded.len() >= expected_len + 2 * AR_ORDER);
-
+    let sign_mask = _mm256_set1_pd(-0.0);
     let pad_ptr = padded.as_ptr();
-    let fwd_ptr = forward.as_mut_ptr();
-    let bwd_ptr = backward.as_mut_ptr();
-    let abs_mask = _mm256_set1_pd(f64::from_bits(0x7fff_ffff_ffff_ffff));
-    let zero = _mm256_setzero_pd();
+    let fwd_ptr = forward_slice.as_mut_ptr();
+    let bwd_ptr = backward_slice.as_mut_ptr();
 
-    let mut sub_block = 0usize;
-    while sub_block < coefficients.len() {
-        let a = unsafe { coefficients.get_unchecked(sub_block) };
-        let start = sub_block * SUB_BLOCK;
-        let mut offset = 0usize;
-        while offset < SUB_BLOCK {
-            let center = start + offset + AR_ORDER;
-            let mut behind0 = zero;
-            let mut behind1 = zero;
-            let mut ahead0 = zero;
-            let mut ahead1 = zero;
-            let mut lag = 0usize;
-            while lag <= AR_ORDER {
-                unsafe {
-                    let c = _mm256_set1_pd(*a.get_unchecked(lag));
-                    let b0 = _mm256_loadu_pd(pad_ptr.add(center - lag));
-                    let b1 = _mm256_loadu_pd(pad_ptr.add(center - lag + 4));
-                    let a0 = _mm256_loadu_pd(pad_ptr.add(center + lag));
-                    let a1 = _mm256_loadu_pd(pad_ptr.add(center + lag + 4));
-                    behind0 = _mm256_add_pd(behind0, _mm256_mul_pd(c, b0));
-                    behind1 = _mm256_add_pd(behind1, _mm256_mul_pd(c, b1));
-                    ahead0 = _mm256_add_pd(ahead0, _mm256_mul_pd(c, a0));
-                    ahead1 = _mm256_add_pd(ahead1, _mm256_mul_pd(c, a1));
-                }
-                lag += 1;
-            }
-            unsafe {
-                _mm256_storeu_pd(
-                    fwd_ptr.add(start + offset),
-                    _mm256_and_pd(behind0, abs_mask),
-                );
-                _mm256_storeu_pd(
-                    fwd_ptr.add(start + offset + 4),
-                    _mm256_and_pd(behind1, abs_mask),
-                );
-                _mm256_storeu_pd(bwd_ptr.add(start + offset), _mm256_and_pd(ahead0, abs_mask));
-                _mm256_storeu_pd(
-                    bwd_ptr.add(start + offset + 4),
-                    _mm256_and_pd(ahead1, abs_mask),
-                );
-            }
-            offset += 8;
+    for offset in (0..SUB_BLOCK).step_by(4) {
+        let center = pad_base + offset;
+        let mut behind = _mm256_setzero_pd();
+        let mut ahead = _mm256_setzero_pd();
+        for (lag, coefficient) in a.iter().enumerate() {
+            let c = _mm256_broadcast_sd(coefficient);
+            let back = unsafe { _mm256_loadu_pd(pad_ptr.add(center - lag)) };
+            let front = unsafe { _mm256_loadu_pd(pad_ptr.add(center + lag)) };
+            behind = _mm256_add_pd(behind, _mm256_mul_pd(c, back));
+            ahead = _mm256_add_pd(ahead, _mm256_mul_pd(c, front));
         }
-        sub_block += 1;
+        unsafe {
+            _mm256_storeu_pd(fwd_ptr.add(offset), _mm256_andnot_pd(sign_mask, behind));
+            _mm256_storeu_pd(bwd_ptr.add(offset), _mm256_andnot_pd(sign_mask, ahead));
+        }
     }
 }
 
-fn extract_top_k<const K: usize>(values: &[f64], scratch: &mut Vec<f64>, out: &mut [f64]) {
-    scratch.clear();
-    scratch.extend_from_slice(values);
-    let split = scratch.len() - K;
-    let (_, pivot, top) = scratch.select_nth_unstable_by(split, f64::total_cmp);
-    out[0] = *pivot;
-    out[1..].copy_from_slice(top);
+fn compute_sub_block_residuals_scalar(
+    a: &Coefficients,
+    padded: &[f64],
+    pad_base: usize,
+    forward_slice: &mut [f64],
+    backward_slice: &mut [f64],
+) {
+    for offset in (0..SUB_BLOCK).step_by(4) {
+        let c = pad_base + offset;
+        let (mut b0, mut b1, mut b2, mut b3) = (0.0, 0.0, 0.0, 0.0);
+        let (mut f0, mut f1, mut f2, mut f3) = (0.0, 0.0, 0.0, 0.0);
+        for (lag, &coeff) in a.iter().enumerate() {
+            let back = &padded[c - lag..c - lag + 4];
+            let front = &padded[c + lag..c + lag + 4];
+            b0 += coeff * back[0];
+            b1 += coeff * back[1];
+            b2 += coeff * back[2];
+            b3 += coeff * back[3];
+            f0 += coeff * front[0];
+            f1 += coeff * front[1];
+            f2 += coeff * front[2];
+            f3 += coeff * front[3];
+        }
+        forward_slice[offset] = b0.abs();
+        forward_slice[offset + 1] = b1.abs();
+        forward_slice[offset + 2] = b2.abs();
+        forward_slice[offset + 3] = b3.abs();
+        backward_slice[offset] = f0.abs();
+        backward_slice[offset + 1] = f1.abs();
+        backward_slice[offset + 2] = f2.abs();
+        backward_slice[offset + 3] = f3.abs();
+    }
+}
+
+fn percentile_98(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let rank = (values.len() * 98 / 100).min(values.len() - 1);
+    *values.select_nth_unstable_by(rank, f64::total_cmp).1
 }
 
 /// Detection measures the forward and backward prediction error of a local AR
@@ -802,8 +747,6 @@ fn declick(
         padded,
         forward,
         backward,
-        top_forward,
-        top_backward,
         thresholds,
         percentile,
         interpolate: interpolate_scratch,
@@ -811,58 +754,34 @@ fn declick(
     coefficients.clear();
     coefficients
         .extend((residual_first..residual_end).map(|block| sub_block_coefficients(signal, block)));
-    let padded_len = length + 2 * AR_ORDER;
-    padded.resize(padded_len, 0.0);
-    let pad_start = base as isize - AR_ORDER as isize;
-    if let Some(slice) = signal.slice(pad_start, padded_len) {
-        padded.copy_from_slice(slice);
-    } else {
-        for (index, value) in padded.iter_mut().enumerate() {
-            *value = signal.at(pad_start + index as isize);
-        }
+    padded.resize(length + 2 * AR_ORDER, 0.0);
+    for (index, value) in padded.iter_mut().enumerate() {
+        *value = signal.at((base + index) as isize - AR_ORDER as isize);
     }
     forward.resize(length, 0.0);
     backward.resize(length, 0.0);
-    compute_residuals(coefficients, padded, forward, backward);
-    let threshold = strength.threshold();
-    thresholds.clear();
-    const TOP_K: usize = 3 * SUB_BLOCK - (3 * SUB_BLOCK * 98 / 100);
-    let num_sub_blocks = residual_end - residual_first;
-    top_forward.resize(num_sub_blocks * TOP_K, 0.0);
-    top_backward.resize(num_sub_blocks * TOP_K, 0.0);
-    for sb in 0..num_sub_blocks {
-        let start = sb * SUB_BLOCK;
+    for (sub_block, a) in coefficients.iter().enumerate() {
+        let start = sub_block * SUB_BLOCK;
         let end = start + SUB_BLOCK;
-        extract_top_k::<TOP_K>(
-            &forward[start..end],
-            percentile,
-            &mut top_forward[sb * TOP_K..(sb + 1) * TOP_K],
-        );
-        extract_top_k::<TOP_K>(
-            &backward[start..end],
-            percentile,
-            &mut top_backward[sb * TOP_K..(sb + 1) * TOP_K],
+        compute_sub_block_residuals(
+            a,
+            padded,
+            start + AR_ORDER,
+            &mut forward[start..end],
+            &mut backward[start..end],
         );
     }
+    let threshold = strength.threshold();
+    thresholds.clear();
     for block in first_block..=last_block {
-        let sb_from = block.saturating_sub(1) - residual_first;
-        let sb_to = block + 2 - residual_first;
-        let window_len = (sb_to - sb_from) * SUB_BLOCK;
-        let k = window_len - (window_len * 98 / 100).min(window_len - 1);
+        let from = block.saturating_sub(1) * SUB_BLOCK - base;
+        let to = (block + 2) * SUB_BLOCK - base;
         percentile.clear();
-        percentile.extend_from_slice(&top_forward[sb_from * TOP_K..sb_to * TOP_K]);
-        let fwd_rank = percentile.len() - k;
-        let forward_limit = *percentile
-            .select_nth_unstable_by(fwd_rank, f64::total_cmp)
-            .1
-            * threshold;
+        percentile.extend_from_slice(&forward[from..to]);
+        let forward_limit = percentile_98(percentile) * threshold;
         percentile.clear();
-        percentile.extend_from_slice(&top_backward[sb_from * TOP_K..sb_to * TOP_K]);
-        let bwd_rank = percentile.len() - k;
-        let backward_limit = *percentile
-            .select_nth_unstable_by(bwd_rank, f64::total_cmp)
-            .1
-            * threshold;
+        percentile.extend_from_slice(&backward[from..to]);
+        let backward_limit = percentile_98(percentile) * threshold;
         thresholds.push((forward_limit, backward_limit));
     }
     let outliers = |frame: usize| {
@@ -1896,101 +1815,55 @@ mod tests {
     }
 
     #[test]
-    fn vectorized_residuals_and_top_k_percentiles_match_reference_bit_for_bit() {
+    fn avx2_residuals_and_autocorrelation_match_scalar_bit_for_bit() {
         let mut random = Random(0xdead_beef_cafe_1234);
-        let num_sub_blocks = 5usize;
-        let length = num_sub_blocks * SUB_BLOCK;
-        let padded: Vec<f64> = (0..length + 2 * AR_ORDER)
+        let mut window = [0.0; WINDOW];
+        for slot in &mut window {
+            *slot = random.next() * 2.0 - 1.0;
+        }
+        let dispatched_ac = autocorrelation(&window);
+        let scalar_ac = autocorrelation_scalar(&window);
+        assert!(
+            dispatched_ac
+                .iter()
+                .zip(&scalar_ac)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+
+        let padded: Vec<f64> = (0..SUB_BLOCK + 2 * AR_ORDER)
             .map(|_| random.next() * 2.0 - 1.0)
             .collect();
-        let coefficients: Vec<Coefficients> = (0..num_sub_blocks)
-            .map(|_| {
-                let mut c = [0.0; AR_ORDER + 1];
-                c[0] = 1.0;
-                for slot in c.iter_mut().skip(1) {
-                    *slot = (random.next() - 0.5) * 0.25;
-                }
-                c
-            })
-            .collect();
-
-        let mut expected_fwd = vec![0.0; length];
-        let mut expected_bwd = vec![0.0; length];
-        for (sub_block, a) in coefficients.iter().enumerate() {
-            let start = sub_block * SUB_BLOCK;
-            for offset in 0..SUB_BLOCK {
-                let center = start + offset + AR_ORDER;
-                let (mut ahead, mut behind) = (0.0, 0.0);
-                for (lag, &coefficient) in a.iter().enumerate() {
-                    behind += coefficient * padded[center - lag];
-                    ahead += coefficient * padded[center + lag];
-                }
-                expected_fwd[start + offset] = behind.abs();
-                expected_bwd[start + offset] = ahead.abs();
-            }
+        let mut a = [0.0; AR_ORDER + 1];
+        a[0] = 1.0;
+        for slot in a.iter_mut().skip(1) {
+            *slot = (random.next() - 0.5) * 0.25;
         }
 
-        let mut dispatched_fwd = vec![0.0; length];
-        let mut dispatched_bwd = vec![0.0; length];
-        compute_residuals(
-            &coefficients,
+        let mut dispatched_fwd = [0.0; SUB_BLOCK];
+        let mut dispatched_bwd = [0.0; SUB_BLOCK];
+        compute_sub_block_residuals(
+            &a,
             &padded,
+            AR_ORDER,
             &mut dispatched_fwd,
             &mut dispatched_bwd,
         );
+
+        let mut scalar_fwd = [0.0; SUB_BLOCK];
+        let mut scalar_bwd = [0.0; SUB_BLOCK];
+        compute_sub_block_residuals_scalar(&a, &padded, AR_ORDER, &mut scalar_fwd, &mut scalar_bwd);
+
         assert!(
             dispatched_fwd
                 .iter()
-                .zip(&expected_fwd)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
+                .zip(&scalar_fwd)
+                .all(|(x, y)| x.to_bits() == y.to_bits())
         );
         assert!(
             dispatched_bwd
                 .iter()
-                .zip(&expected_bwd)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
+                .zip(&scalar_bwd)
+                .all(|(x, y)| x.to_bits() == y.to_bits())
         );
-
-        let mut portable_fwd = vec![0.0; length];
-        let mut portable_bwd = vec![0.0; length];
-        compute_residuals_portable(&coefficients, &padded, &mut portable_fwd, &mut portable_bwd);
-        assert!(
-            portable_fwd
-                .iter()
-                .zip(&expected_fwd)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        );
-        assert!(
-            portable_bwd
-                .iter()
-                .zip(&expected_bwd)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        );
-
-        const TOP_K: usize = 3 * SUB_BLOCK - (3 * SUB_BLOCK * 98 / 100);
-        let mut top = vec![0.0; num_sub_blocks * TOP_K];
-        let mut scratch = Vec::with_capacity(SUB_BLOCK);
-        for sb in 0..num_sub_blocks {
-            extract_top_k::<TOP_K>(
-                &expected_fwd[sb * SUB_BLOCK..(sb + 1) * SUB_BLOCK],
-                &mut scratch,
-                &mut top[sb * TOP_K..(sb + 1) * TOP_K],
-            );
-        }
-        for (sb_from, sb_to) in [(0usize, 2usize), (0, 3), (1, 4), (2, 5)] {
-            let mut full = expected_fwd[sb_from * SUB_BLOCK..sb_to * SUB_BLOCK].to_vec();
-            let rank = (full.len() * 98 / 100).min(full.len() - 1);
-            let expected = *full.select_nth_unstable_by(rank, f64::total_cmp).1;
-
-            let window_len = (sb_to - sb_from) * SUB_BLOCK;
-            let k = window_len - (window_len * 98 / 100).min(window_len - 1);
-            scratch.clear();
-            scratch.extend_from_slice(&top[sb_from * TOP_K..sb_to * TOP_K]);
-            let merged_rank = scratch.len() - k;
-            let actual = *scratch
-                .select_nth_unstable_by(merged_rank, f64::total_cmp)
-                .1;
-            assert_eq!(actual.to_bits(), expected.to_bits(), "{sb_from}..{sb_to}");
-        }
     }
 }
