@@ -1137,6 +1137,7 @@ impl Playback {
             let mut pending_frame: Option<PrefetchedFrame> = None;
             let mut prewarm_task: Option<tokio_util::task::AbortOnDropHandle<()>> = None;
             let mut last_prewarmed_cut: Option<PrewarmKey> = None;
+            let mut startup_runway_buffered = false;
 
             loop {
                 if *prefetch_stop_rx.borrow() {
@@ -1202,6 +1203,7 @@ impl Playback {
                         if generation_changed || is_backward_seek || seek_distance > reset_distance
                         {
                             in_flight = FuturesUnordered::new();
+                            startup_runway_buffered = false;
                         }
                         if generation_changed {
                             pending_frame = None;
@@ -1256,15 +1258,17 @@ impl Playback {
                 let max_prefetch_frame = current_playback_frame
                     + (f64::from(max_prefetch_ahead) * speed.as_f64().max(1.0)).ceil() as u32;
 
-                if let Some(cut) = next_seeking_cut(
-                    &cached_project,
-                    current_playback_frame as f64 / fps_f64,
-                    fps,
-                    CUT_PREWARM_LEAD_SECS * speed.as_f64().max(1.0),
-                ) && cut.kind == UpcomingCutKind::CrossClip
+                startup_runway_buffered |=
+                    in_flight.is_empty() && next_prefetch_frame > max_prefetch_frame;
+                if startup_runway_buffered
+                    && let Some(cut) = next_seeking_cut(
+                        &cached_project,
+                        current_playback_frame as f64 / fps_f64,
+                        fps,
+                        CUT_PREWARM_LEAD_SECS * speed.as_f64().max(1.0),
+                    )
+                    && cut.kind == UpcomingCutKind::CrossClip
                     && next_prefetch_frame < cut.timeline_frame
-                    && in_flight.is_empty()
-                    && next_prefetch_frame > max_prefetch_frame
                 {
                     let key = prewarm_key(seek_generation, cut, &cached_project);
                     if last_prewarmed_cut != Some(key)
