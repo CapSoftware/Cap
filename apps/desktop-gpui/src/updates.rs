@@ -713,7 +713,7 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
             )
             .await;
             cx.update(|cx| finish_manual_check(cx, manual));
-            if cx.update(|cx| cx.global::<UpdateScheduler>().pending.channel.is_some()) {
+            if cx.update(|cx| answered_release_is_stale(&cx.global::<UpdateScheduler>().pending)) {
                 continue;
             }
             if accepted {
@@ -724,6 +724,13 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A channel change while the "update available" dialog was open makes the
+/// release it offered stale, so Cap checks the new channel instead of
+/// downloading it.
+fn answered_release_is_stale(pending: &PendingUpdateRequests) -> bool {
+    pending.channel.is_some()
 }
 
 pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &mut App) {
@@ -1204,6 +1211,29 @@ mod tests {
             channel: Some(UpdateChannel::Nightly),
             ..PendingUpdateRequests::default()
         }));
+    }
+
+    #[gpui::test]
+    fn a_channel_change_during_the_update_dialog_skips_the_offered_release(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            schedule_startup_check(cx);
+            assert!(!answered_release_is_stale(
+                &cx.global::<UpdateScheduler>().pending
+            ));
+            check_manually(cx);
+            assert!(!answered_release_is_stale(
+                &cx.global::<UpdateScheduler>().pending
+            ));
+            update_channel_changed(UpdateChannel::Nightly, cx);
+            assert!(answered_release_is_stale(
+                &cx.global::<UpdateScheduler>().pending
+            ));
+        });
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]

@@ -689,7 +689,11 @@ mod tests {
         crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
         cx.update(|cx| {
             super::super::schedule_startup_check(cx);
-            let _capture = crate::screenshot::CaptureActivity::begin(cx);
+            // Busy, so the restart prompt waits instead of opening a dialog.
+            let session = crate::session::RecordingSession::init(cx);
+            session.update(cx, |session, _| {
+                session.phase = crate::session::Phase::Recording { paused: false }
+            });
             for policy in [
                 UpdateDownloadPolicy::Never,
                 UpdateDownloadPolicy::AutoInstall,
