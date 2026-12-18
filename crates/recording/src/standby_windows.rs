@@ -459,19 +459,28 @@ fn find_display(config: &HelperConfig) -> Option<Display> {
 pub(crate) fn find_display_by_key(wanted: &DisplayKey) -> Option<Display> {
     let displays = Display::list();
     let keys = displays.iter().map(display_key).collect::<Vec<_>>();
-    let index = keys
-        .iter()
+    let index = pick_display(wanted, &keys)?;
+    displays.into_iter().nth(index)
+}
+
+/// Which of `keys` is the recorded display: the same monitor first. The GDI
+/// name and size decide only when one side has no monitor name, since a
+/// different monitor can come back under the recorded one's GDI name.
+fn pick_display(wanted: &DisplayKey, keys: &[Option<DisplayKey>]) -> Option<usize> {
+    keys.iter()
         .position(|key| {
             key.as_ref()
                 .is_some_and(|key| wanted.monitor.is_some() && key.monitor == wanted.monitor)
         })
         .or_else(|| {
             keys.iter().position(|key| {
-                key.as_ref()
-                    .is_some_and(|key| key.device == wanted.device && key.size == wanted.size)
+                key.as_ref().is_some_and(|key| {
+                    key.device == wanted.device
+                        && key.size == wanted.size
+                        && (wanted.monitor.is_none() || key.monitor.is_none())
+                })
             })
-        })?;
-    displays.into_iter().nth(index)
+        })
 }
 
 fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
@@ -1867,4 +1876,50 @@ pub(crate) fn begin(
         }
     });
     Ok(HelperHandle { events: events_tx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(monitor: Option<&str>, device: &str, size: (u32, u32)) -> DisplayKey {
+        DisplayKey {
+            monitor: monitor.map(str::to_owned),
+            device: device.to_owned(),
+            size,
+        }
+    }
+
+    #[test]
+    fn a_different_monitor_under_the_recorded_name_is_not_the_recorded_display() {
+        let wanted = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let keys = [Some(key(
+            Some("monitor-b"),
+            "\\\\.\\DISPLAY1",
+            (1920, 1080),
+        ))];
+        assert_eq!(pick_display(&wanted, &keys), None);
+    }
+
+    #[test]
+    fn the_recorded_monitor_wins_under_any_name_and_size() {
+        let wanted = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let keys = [
+            Some(key(Some("monitor-b"), "\\\\.\\DISPLAY1", (1920, 1080))),
+            Some(key(Some("monitor-a"), "\\\\.\\DISPLAY6", (1280, 1024))),
+        ];
+        assert_eq!(pick_display(&wanted, &keys), Some(1));
+    }
+
+    #[test]
+    fn name_and_size_decide_only_without_a_monitor_name() {
+        let named = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let unnamed = key(None, "\\\\.\\DISPLAY1", (1920, 1080));
+        assert_eq!(pick_display(&named, &[Some(unnamed.clone())]), Some(0));
+        assert_eq!(pick_display(&unnamed, &[Some(named)]), Some(0));
+        assert_eq!(
+            pick_display(&unnamed, &[Some(key(None, "\\\\.\\DISPLAY1", (1280, 720)))]),
+            None
+        );
+    }
 }
