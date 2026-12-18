@@ -389,6 +389,7 @@ pub struct BackgroundLayer {
     /// Bumped whenever `inner` is replaced, so consumers can cache anything
     /// derived from a static background (e.g. its blurred copy).
     generation: u64,
+    pub repeated_grain: bool,
     resolved_image_path: ResolvedImagePath,
     image_pipeline: ImageBackgroundPipeline,
     color_pipeline: GradientOrColorPipeline,
@@ -399,6 +400,7 @@ impl BackgroundLayer {
         Self {
             inner: None,
             generation: 0,
+            repeated_grain: false,
             resolved_image_path: ResolvedImagePath::default(),
             image_pipeline: ImageBackgroundPipeline::new(device),
             color_pipeline: GradientOrColorPipeline::new(device),
@@ -423,6 +425,7 @@ impl BackgroundLayer {
         let device = &constants.device;
         let queue = &constants.queue;
 
+        self.repeated_grain = false;
         match background {
             Background::AnimatedGradient(config) => match &mut self.inner {
                 Some(Inner::AnimatedGradient(layer)) => {
@@ -539,7 +542,9 @@ impl BackgroundLayer {
                     value: ColorOrGradient::Gradient(current_gradient),
                     output_size,
                     ..
-                }) if &gradient == current_gradient && *output_size == uniforms.output_size => {}
+                }) if &gradient == current_gradient && *output_size == uniforms.output_size => {
+                    self.repeated_grain = gradient.noise_intensity > 0.0;
+                }
                 _ => {
                     let buffer = GradientOrColorUniforms::from(background)
                         .to_buffer(device, uniforms.output_size);
