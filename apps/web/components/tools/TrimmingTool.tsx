@@ -621,9 +621,12 @@ export const TrimmingTool = () => {
 					if (settled) return;
 
 					activeRecorder.start(100);
-					safetyTimeout = setTimeout(() => {
-						stopTrimCapture();
-					}, duration * 1000 + 10000);
+					safetyTimeout = setTimeout(
+						() => {
+							stopTrimCapture();
+						},
+						duration * 1000 + 10000,
+					);
 
 					video.onended = () => {
 						stopTrimCapture();

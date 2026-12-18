@@ -48,9 +48,7 @@ function mimeTypeSupportsAudio(
 		return true;
 	}
 	if (mimeType.includes("codecs=")) {
-		const audioCodec = mimeType.startsWith("video/mp4")
-			? "mp4a.40.2"
-			: "opus";
+		const audioCodec = mimeType.startsWith("video/mp4") ? "mp4a.40.2" : "opus";
 		return isTypeSupported(`${mimeType},${audioCodec}`);
 	}
 	if (mimeType.startsWith("video/mp4")) {
