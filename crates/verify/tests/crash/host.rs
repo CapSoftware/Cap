@@ -63,6 +63,8 @@ impl Capture for Synthetic {
         }
         let initial = self.continuation.is_none();
         let second = self.segment == 1;
+        // host-rejoin: the first host dies only once the app has reattached.
+        let reattached = self.project.join("attached-1");
         // host-early dies on its first frame, before the writer has a fragment.
         let kill_at = if scenario == "host-early" { 0 } else { 88 };
         let kill_workers = matches!(scenario.as_str(), "rejoin" | "unreaped-rejoin");
@@ -76,7 +78,12 @@ impl Capture for Synthetic {
             let live = Live {
                 stop: Some(stop),
                 on_frame: Some(Box::new(move |index| {
-                    if kill_host && ((initial && index == kill_at) || (!initial && index == 0)) {
+                    let due = if scenario == "host-rejoin" {
+                        index >= kill_at && reattached.is_file()
+                    } else {
+                        index == kill_at
+                    };
+                    if kill_host && ((initial && due) || (!initial && index == 0)) {
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap();
@@ -139,7 +146,10 @@ impl Capture for Synthetic {
 
     fn marker(&self, _: Instant) -> Result<usize> {
         let count = self.markers.fetch_add(1, Ordering::Relaxed) + 1;
-        if std::env::var(SCENARIO).as_deref() == Ok("host-kill") {
+        if matches!(
+            std::env::var(SCENARIO).as_deref(),
+            Ok("host-kill" | "host-rejoin")
+        ) {
             let mut list = cap_recording::markers::read_recorded_markers(&self.project);
             list.push(cap_recording::markers::RecordedMarker {
                 segment: u32::from(self.continuation.is_some()),
@@ -230,6 +240,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                         matches!(
                             scenario,
                             "host-kill"
+                                | "host-rejoin"
                                 | "host-stop"
                                 | "host-pause"
                                 | "host-twice"
@@ -291,6 +302,12 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
     }
     let rt = common::runtime();
     let attempt: usize = role.parse()?;
+    // A hosted (host-*) take writes its frames into segment folders.
+    let log = if scenario == "host-rejoin" {
+        segment(path, 0)
+    } else {
+        path.to_owned()
+    };
     let controls = if attempt == 0 {
         let controller = Controller::start(
             host_command,
@@ -309,7 +326,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         controller.arm()?;
         controller
     } else {
-        let before = frames(path);
+        let before = frames(&log);
         std::thread::sleep(Duration::from_millis(600));
         if scenario == "no-ack" {
             return Ok(());
@@ -319,12 +336,12 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
             take.project == path && position.markers == attempt,
             "session mismatch"
         );
-        let after = frames(path);
+        let after = frames(&log);
         let state = rt.block_on(controller.position())?;
         if scenario == "paused-rejoin" {
             ensure!(position.paused && state.paused && state.elapsed == position.elapsed);
             ensure!(
-                before == after && after == frames(path),
+                before == after && after == frames(&log),
                 "paused take admitted frames"
             );
         } else {
@@ -439,6 +456,24 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         std::fs::write(path.join("resumed-at"), resumed.to_string())?;
         return Ok(());
     }
+    if scenario == "host-rejoin" && attempt == 1 {
+        // The host this controller reattached to dies next: it must be
+        // replaced, not reported lost.
+        let started = Instant::now();
+        while !rt.block_on(controls.position())?.continued {
+            ensure!(
+                started.elapsed() < Duration::from_secs(15),
+                "no replacement host"
+            );
+            std::thread::sleep(studio_host::HEARTBEAT);
+        }
+        until(|| frames(&segment(path, 1)) >= 16)?;
+        let (stopped, result) = rt.block_on(controls.finish(false));
+        result?;
+        ensure!(stopped);
+        std::fs::write(path.join("stop-confirmed"), b"")?;
+        return Ok(());
+    }
     if scenario == "host-kill" {
         until(|| frames(&segment(path, 0)) >= 16)?;
         ensure!(rt.block_on(controls.add_marker(Instant::now()))? == 1);
@@ -463,7 +498,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
         return Ok(());
     }
     let threshold = [30, 90, 165][attempt];
-    until(|| frames(path) >= threshold)?;
+    until(|| frames(&log) >= threshold)?;
     ensure!(rt.block_on(controls.add_marker(Instant::now()))? == attempt + 1);
     let position = rt.block_on(controls.position())?;
     ensure!(position.markers == attempt + 1);
@@ -522,6 +557,29 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    if scenario == "host-rejoin" {
+        ensure!(
+            status.signal() == Some(9),
+            "first controller failed: {status}"
+        );
+        until(|| path.join("stop-confirmed").exists())?;
+        ensure!(path.join("launch-1").is_file(), "controls not relaunched");
+        ensure!(path.join("attached-1").is_file(), "controls not reattached");
+        ensure!(!path.join("launch-2").exists(), "extra relaunch");
+        ensure!(
+            segment(&path, 0).join("boundary").is_file(),
+            "first host did not die"
+        );
+        ensure!(path.join("replacing").is_file(), "no replacement host");
+        ensure!(frames(&segment(&path, 1)) >= 16, "take did not continue");
+        ensure!(!segment(&path, 2).exists(), "second replacement launched");
+        ensure!(path.join("saved").is_file(), "continued take not saved");
+        case.note("host died after the app reattached; the take continued in segment 1 and saved");
+        if std::env::var_os("CAP_VERIFY_KEEP").is_none() {
+            std::fs::remove_dir_all(path)?;
+        }
+        return Ok(());
+    }
     if scenario.starts_with("host-") {
         ensure!(status.success(), "controller lost the take: {status}");
         if scenario == "host-kill" {
