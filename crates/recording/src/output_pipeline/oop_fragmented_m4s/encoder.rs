@@ -57,7 +57,16 @@ impl Encoder {
             .then(|| Frames::create(&config))
             .transpose()?;
         let startup = Instant::now();
+        // The worker starts while the take already records, so one that dies
+        // during its handshake is replaced like a later crash: same transport
+        // first, reported as a rebuild. Only a second failure changes it.
+        let mut replaced = false;
         let (worker, stream) = Worker::spawn(&binary, &config, &tail, frames.as_ref())
+            .or_else(|error| {
+                tracing::warn!(%error, "Restarting the recording encoder during startup");
+                replaced = true;
+                Worker::spawn(&binary, &config, &tail, frames.as_ref())
+            })
             .or_else(|error| {
                 if !config.uses_surfaces() {
                     return Err(error);
@@ -74,6 +83,12 @@ impl Encoder {
             })?;
         if stream.codec == "libx264" {
             config.use_software();
+        }
+        if replaced {
+            health.emit(PipelineHealthEvent::EncoderRebuilt {
+                backend: stream.codec.clone(),
+                attempt: 1,
+            });
         }
         Ok(Self {
             binary,
