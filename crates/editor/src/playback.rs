@@ -332,9 +332,6 @@ fn start_cursor_timeline_build(
     }
 }
 
-/// A value rebuilt away from the thread that uses it. The user asks for the
-/// newest key and carries on with the value it has: one build runs at a time,
-/// and a key replaced before its turn is never built.
 #[derive(Clone)]
 struct RecordingAudioRebuild {
     revision: u64,
@@ -348,6 +345,9 @@ impl PartialEq for RecordingAudioRebuild {
     }
 }
 
+/// A value rebuilt away from the thread that uses it. The user asks for the
+/// newest key and carries on with the value it has: one build runs at a time,
+/// and a key replaced before its turn is never built.
 struct BackgroundRebuild<K, T> {
     wanted: Option<K>,
     in_flight: Option<(K, std_mpsc::Receiver<T>)>,
