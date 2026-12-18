@@ -1,0 +1,55 @@
+name: Update WinGet
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: winget
+
+jobs:
+  update:
+    if: github.repository == 'CapSoftware/Cap'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check for a published Windows release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ secrets.WINGET_ACC_TOKEN != '' }}
+        shell: bash
+        run: |
+          [[ "$ENABLED" == true ]] || exit 0
+          tag=$(gh api repos/CapSoftware/Cap/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^cap-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || exit 0
+          version=${BASH_REMATCH[1]}
+          versions=$(gh api repos/microsoft/winget-pkgs/contents/manifests/c/CapSoftware/Cap --jq '.[].name')
+          if grep -Fxq "$version" <<< "$versions"; then exit 0; fi
+          pending=$(gh api search/issues -X GET -f q="repo:microsoft/winget-pkgs is:pr is:open in:title CapSoftware.Cap $version" --jq .total_count)
+          [[ "$pending" == 0 ]] || exit 0
+          url=$(curl -fsSI -o /dev/null -w '%{redirect_url}' https://cdn.crabnebula.app/download/cap/cap/latest/platform/nsis-x86_64)
+          url=${url%%\?*}
+          [[ "$url" =~ ^https://cdn\.crabnebula\.app/asset/[A-Z0-9]{26}$ ]]
+          headers=$(curl -fsSI "$url")
+          grep -Fiq "filename=\"Cap_${version}_x64-setup.exe\"" <<< "$headers" || exit 0
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Install Komac
+        if: steps.release.outputs.url
+        run: |
+          curl -fsSL https://github.com/russellbanks/Komac/releases/download/v2.17.2/komac-2.17.2-x86_64-unknown-linux-gnu.tar.gz -o komac.tar.gz
+          echo "b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966  komac.tar.gz" | sha256sum -c -
+          tar -xzf komac.tar.gz komac
+
+      - name: Submit package update
+        if: steps.release.outputs.url
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_ACC_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          URL: ${{ steps.release.outputs.url }}
+        run: ./komac update CapSoftware.Cap --version "$VERSION" --urls "$URL" --submit
