@@ -2165,10 +2165,17 @@ fn stall_end_grace(spoke: bool, arrived_ns: &AtomicU64, fresh: u64) -> Option<u6
     spoke.then(|| arrived_ns.fetch_max(fresh, Ordering::AcqRel).max(fresh))
 }
 
-/// How long the active has sent no frame, for the stall rule: since its last
-/// frame, or since its last message before it sent any.
-fn frame_silence(last_frame_ns: u64, now_ns: u64, message_silence: Duration) -> Duration {
-    if last_frame_ns == 0 {
+/// How long the active has been quiet, for the stall rule. An X11 helper
+/// grabs at a fixed rate, so its silence counts from its last frame (it keeps
+/// heartbeating while its grabs fail). A Wayland stream sends frames only when
+/// the screen changes, so there it counts from its last message.
+fn stall_silence(
+    steady_frames: bool,
+    last_frame_ns: u64,
+    now_ns: u64,
+    message_silence: Duration,
+) -> Duration {
+    if !steady_frames || last_frame_ns == 0 {
         message_silence
     } else {
         Duration::from_nanos(now_ns.saturating_sub(last_frame_ns)).max(message_silence)
@@ -2444,6 +2451,7 @@ pub(crate) fn run(
         refilling: Arc::new(AtomicBool::new(false)),
     };
     let copy_depth = standby::ring_depth(protected.source.fps());
+    let steady_frames = matches!(protected.source, HelperSource::X11(_));
     if let HelperSource::Wayland { input, .. } = &protected.source {
         input.finish_close_on_timeout();
     }
@@ -2800,7 +2808,8 @@ pub(crate) fn run(
                 active_frozen(
                     protected.gate.last().max(active.link.newest()),
                     helper.link.newest(),
-                    frame_silence(
+                    stall_silence(
+                        steady_frames,
                         active.link.last_frame_ns.load(Ordering::Acquire),
                         mono_now_ns(),
                         active.dog.silent_for(now),
@@ -3175,18 +3184,23 @@ mod tests {
     fn an_active_that_only_heartbeats_counts_as_silent_for_the_stall_rule() {
         let ms = |ms: u64| ms * 1_000_000;
         // Heartbeats every 20 ms, last frame 300 ms ago.
-        let silent = frame_silence(ms(1_000), ms(1_300), Duration::from_millis(20));
+        let silent = stall_silence(true, ms(1_000), ms(1_300), Duration::from_millis(20));
         assert_eq!(silent, Duration::from_millis(300));
         assert!(active_frozen(Some(ms(1_000)), Some(ms(1_250)), silent));
         // A frame just now: not silent.
-        let fresh = frame_silence(ms(1_290), ms(1_300), Duration::from_millis(5));
+        let fresh = stall_silence(true, ms(1_290), ms(1_300), Duration::from_millis(5));
         assert!(!active_frozen(Some(ms(1_290)), Some(ms(1_250)), fresh));
         // Both failing (a resize): the standby is not newer, so no switch.
         assert!(!active_frozen(Some(ms(1_000)), Some(ms(1_000)), silent));
         // No frame yet: the message silence counts.
         assert_eq!(
-            frame_silence(0, ms(1_300), Duration::from_millis(15)),
+            stall_silence(true, 0, ms(1_300), Duration::from_millis(15)),
             Duration::from_millis(15)
+        );
+        // Wayland: frames come only on changes, so the message silence counts.
+        assert_eq!(
+            stall_silence(false, ms(1_000), ms(1_300), Duration::from_millis(20)),
+            Duration::from_millis(20)
         );
     }
 
