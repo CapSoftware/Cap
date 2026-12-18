@@ -61,15 +61,22 @@ const MAX_HELD: usize = SLOTS - RING_MAX - 1;
 /// protection (the pipeline's video source channel): the copies also wait in
 /// the separate writer's own queue, and both helpers' rings hold frames, so
 /// those come off. Past it a frame is dropped.
-fn copy_budget_frames() -> usize {
+fn copy_budget_frames(ring_depth: usize) -> usize {
     crate::output_pipeline::get_video_source_channel_capacity()
         .saturating_sub(crate::output_pipeline::get_muxer_buffer_size())
-        .saturating_sub(2 * SLOTS)
+        .saturating_sub(2 * slots_in_use(ring_depth))
         .max(2 * standby::RING_MIN)
 }
 
-fn copy_budget_bytes(slot_size: u64) -> usize {
-    (slot_size as usize).saturating_mul(copy_budget_frames())
+/// Ring slots one helper can have in use at once: the standby's kept frames
+/// at the take's frame rate, the slots the recording holds, and the one being
+/// filled. Slots are taken lowest first, so the rest are never touched.
+fn slots_in_use(ring_depth: usize) -> usize {
+    ring_depth + MAX_HELD + 1
+}
+
+fn copy_budget_bytes(slot_size: u64, ring_depth: usize) -> usize {
+    (slot_size as usize).saturating_mul(copy_budget_frames(ring_depth))
 }
 const _: () = assert!(
     SLOTS > RING_MAX + 2,
@@ -423,6 +430,10 @@ struct RingWriter {
     map: Mapping,
     fd: OwnedFd,
     states: [AtomicU32; SLOTS],
+    /// What each slot holds, as the capture code tagged it (0: unknown).
+    /// Taking a slot clears its tag, so a tag is only ever set by the code
+    /// that wrote the slot's pixels.
+    contents: [AtomicU64; SLOTS],
 }
 
 impl RingWriter {
@@ -462,12 +473,14 @@ impl RingWriter {
             map,
             fd,
             states: std::array::from_fn(|_| AtomicU32::new(SLOT_FREE)),
+            contents: std::array::from_fn(|_| AtomicU64::new(0)),
         })
     }
 
-    /// Takes a free slot for filling: its index and the word that marks this
-    /// use of it.
-    fn acquire(&self) -> Option<(usize, u32)> {
+    /// Takes a free slot for filling: its index, the word that marks this
+    /// use of it, and the tag of what it held (cleared: the slot is about to
+    /// be written).
+    fn acquire(&self) -> Option<(usize, u32, u64)> {
         for (index, state) in self.states.iter().enumerate() {
             let word = state.load(Ordering::Acquire);
             if word & SLOT_STATE != SLOT_FREE {
@@ -478,7 +491,8 @@ impl RingWriter {
                 .compare_exchange(word, filling, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                return Some((index, filling));
+                let held = self.contents[index].swap(0, Ordering::AcqRel);
+                return Some((index, filling, held));
             }
         }
         None
@@ -855,6 +869,14 @@ impl HelperPace {
         let tick = self.ticks.fetch_add(1, Ordering::AcqRel);
         every > 1 && tick % every != 0
     }
+
+    /// Like [`skip`](Self::skip), but never for a standby that holds its
+    /// buffers. Holding costs the producer nothing, and a damage-driven
+    /// stream (GNOME) may send a change only once, so a skipped frame could
+    /// leave the old screen in the recording after a promotion.
+    pub(crate) fn skip_unless_holding(&self, holding: bool) -> bool {
+        !holding && self.skip()
+    }
 }
 
 /// A frame copied out of a ring: its memory and its share of the budget.
@@ -935,6 +957,9 @@ pub(crate) struct RingTarget {
     /// Where the first plane starts in the ring's memfd.
     pub(crate) offset: u32,
     pub(crate) linesize: usize,
+    /// The tag of what the slot held before it was taken (0: unknown).
+    pub(crate) held: u64,
+    index: usize,
     ring: Arc<RingWriter>,
 }
 
@@ -942,6 +967,11 @@ impl RingTarget {
     /// The ring's memfd, to share.
     pub(crate) fn fd(&self) -> io::Result<OwnedFd> {
         self.ring.fd.try_clone()
+    }
+
+    /// Tags what the slot now holds, once its pixels are written.
+    pub(crate) fn set_held(&self, tag: u64) {
+        self.ring.contents[self.index].store(tag, Ordering::Release);
     }
 }
 
@@ -978,7 +1008,7 @@ impl SlotFrames {
             return None;
         }
         let offset = u32::try_from(header.offset[0] as usize).ok()?;
-        let (index, filling) = ring.acquire()?;
+        let (index, filling, held) = ring.acquire()?;
         let frame = ring.wrap_for_filling(index, filling)?;
         Some(RingTarget {
             frame,
@@ -987,6 +1017,8 @@ impl SlotFrames {
                 .ok()?
                 .checked_add(offset)?,
             linesize: header.linesize[0] as usize,
+            held,
+            index,
             ring: ring.clone(),
         })
     }
@@ -1685,7 +1717,7 @@ impl HelperLoop<'_> {
                 index
             }
             _ => {
-                let Some((index, _)) = ring.acquire() else {
+                let Some((index, _, _)) = ring.acquire() else {
                     self.no_slot += 1;
                     return Ok(());
                 };
@@ -1947,6 +1979,13 @@ pub(crate) enum HelperSource {
 }
 
 impl HelperSource {
+    fn fps(&self) -> u32 {
+        match self {
+            Self::X11(input) => input.fps,
+            Self::Wayland { input, .. } => input.fps,
+        }
+    }
+
     fn spec(&self, video: &VideoSpec) -> HelperSpec {
         let source = match self {
             Self::X11(input) => SourceSpec::X11 {
@@ -2054,13 +2093,31 @@ fn wait_bounded(child: &mut Child, until: Instant) -> bool {
 
 /// Reaps killed helpers, waiting at most `REAP_LIMIT` in all.
 fn reap_bounded(children: impl IntoIterator<Item = Child>) {
-    let until = Instant::now() + REAP_LIMIT;
+    reap_within(children, REAP_LIMIT);
+}
+
+/// Reaps killed helpers, waiting at most `limit` in all. A helper still there
+/// is reaped on its own thread once it ends, so it does not stay a zombie for
+/// the life of the app.
+fn reap_within(children: impl IntoIterator<Item = Child>, limit: Duration) {
+    let until = Instant::now() + limit;
     for mut child in children {
-        if !wait_bounded(&mut child, until) {
-            tracing::warn!(
-                pid = child.id(),
-                "Capture helper did not end after it was killed; leaving it behind"
-            );
+        if wait_bounded(&mut child, until) {
+            continue;
+        }
+        let pid = child.id();
+        tracing::warn!(
+            pid,
+            "Capture helper did not end after it was killed; leaving it behind"
+        );
+        let reaper = std::thread::Builder::new()
+            .name("capture-helper-reap".into())
+            .spawn(move || {
+                let status = child.wait();
+                tracing::info!(pid, ?status, "Capture helper left behind has ended");
+            });
+        if let Err(error) = reaper {
+            tracing::warn!(pid, %error, "Capture helper reaper did not start");
         }
     }
 }
@@ -2082,6 +2139,17 @@ fn shared_stall(active_silent_for: Option<Duration>, standby_silent_for: Option<
         return false;
     };
     first.max(second) >= standby::HEARTBEAT_TIMEOUT && first.min(second) >= standby::SILENT_AFTER
+}
+
+/// When a shared stall ends, the helper that has not spoken yet gets this
+/// long to speak before it counts as frozen. Short, so a helper that really
+/// froze during the stall is still caught soon.
+const STALL_END_GRACE: Duration = Duration::from_millis(300);
+
+/// The arrival time that leaves a helper `STALL_END_GRACE` before its
+/// watchdog runs out.
+fn stall_end_arrival(now_ns: u64) -> u64 {
+    now_ns.saturating_sub((standby::HEARTBEAT_TIMEOUT - STALL_END_GRACE).as_nanos() as u64)
 }
 
 /// A draining helper that sends nothing for this long is stopped.
@@ -2351,6 +2419,7 @@ pub(crate) fn run(
         spare: Arc::new(Mutex::new(Vec::new())),
         refilling: Arc::new(AtomicBool::new(false)),
     };
+    let copy_depth = standby::ring_depth(protected.source.fps());
     if let HelperSource::Wayland { input, .. } = &protected.source {
         input.finish_close_on_timeout();
     }
@@ -2483,7 +2552,7 @@ pub(crate) fn run(
                             continue;
                         };
                         let frame = if link.held.load(Ordering::Acquire) > MAX_HELD {
-                            let limit = copy_budget_bytes(view.header.slot_size);
+                            let limit = copy_budget_bytes(view.header.slot_size, copy_depth);
                             let copy = view.copy_counted(index, &protected.copies, limit);
                             link.release(slot);
                             let Some(frame) = copy else {
@@ -2667,10 +2736,18 @@ pub(crate) fn run(
                 );
                 stalled_together = None;
                 // Both waited on the same source. The one that has not spoken
-                // yet gets a fresh watchdog window instead of being lost now,
-                // and neither counts as stalled behind the other just yet.
+                // yet gets `STALL_END_GRACE` to speak instead of being lost
+                // now, and neither counts as stalled behind the other just
+                // yet. The window goes into the arrival time, which every
+                // tick copies into the watchdog.
+                let fresh = stall_end_arrival(mono_now_ns());
                 for helper in active.iter_mut().chain(standby.iter_mut()) {
-                    helper.dog.seen(now);
+                    let arrived = helper
+                        .link
+                        .arrived_ns
+                        .fetch_max(fresh, Ordering::AcqRel)
+                        .max(fresh);
+                    helper.dog.seen(ns_to_instant(arrived));
                 }
                 last_stall_switch = Some(now);
             }
@@ -2976,6 +3053,36 @@ mod tests {
     }
 
     #[test]
+    fn taking_a_slot_clears_what_it_held() {
+        ffmpeg::init().ok();
+        let format = ffmpeg::format::Pixel::BGRZ;
+        let source = test_frame(format, 98, 54);
+        let ring = Arc::new(RingWriter::new(RingHeader::for_frame(&source, 1).unwrap()).unwrap());
+        let slots = SlotFrames::default();
+        slots.set_current(ring.clone());
+
+        let target = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(target.held, 0, "a new ring holds nothing known");
+        target.set_held(7);
+        let index = ring.slot_of(&target.frame).unwrap();
+        drop(target);
+
+        // The slot comes back with its tag, and taking it clears the tag.
+        let again = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(ring.slot_of(&again.frame), Some(index));
+        assert_eq!(again.held, 7);
+        drop(again);
+        let other = slots.frame(format, 98, 54).unwrap();
+        assert_eq!(ring.slot_of(&other), Some(index));
+        drop(other);
+        let last = slots.frame_in_ring(format, 98, 54).unwrap();
+        assert_eq!(
+            last.held, 0,
+            "a slot taken by other code holds nothing known"
+        );
+    }
+
+    #[test]
     fn helpers_quiet_together_are_one_shared_stall() {
         let expired = Some(standby::HEARTBEAT_TIMEOUT);
         let quiet = Some(standby::SILENT_AFTER);
@@ -2989,6 +3096,39 @@ mod tests {
         assert!(!shared_stall(talking, expired), "active still talking");
         assert!(!shared_stall(expired, None), "no standby to compare with");
         assert!(!shared_stall(quiet, quiet), "neither past its watchdog");
+    }
+
+    #[test]
+    fn a_shared_stall_end_leaves_a_short_grace() {
+        let now = Instant::now();
+        let mut dog = Watchdog::new(now);
+        dog.seen(ns_to_instant(stall_end_arrival(instant_to_ns(now))));
+        assert!(!dog.expired(now + STALL_END_GRACE - Duration::from_millis(5)));
+        assert!(dog.expired(now + STALL_END_GRACE + Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_standby_holding_its_buffers_is_never_paced() {
+        let pace = HelperPace::new(Arc::new(AtomicBool::new(false)));
+        pace.set(3);
+        assert!((0..6).all(|_| !pace.skip_unless_holding(true)));
+        let skipped = (0..6).filter(|_| pace.skip_unless_holding(false)).count();
+        assert_eq!(skipped, 4);
+    }
+
+    #[test]
+    fn a_helper_left_behind_is_reaped_when_it_ends() {
+        let child = Command::new("sleep").arg("0.3").spawn().unwrap();
+        let pid = child.id();
+        let started = Instant::now();
+        reap_within([child], Duration::from_millis(20));
+        assert!(started.elapsed() < Duration::from_millis(250));
+        let gone = || !std::path::Path::new(&format!("/proc/{pid}")).exists();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(), "the helper was reaped, not left a zombie");
     }
 
     #[test]
@@ -3196,14 +3336,22 @@ mod tests {
             view.copy_counted(0, &budget, limit).is_some(),
             "a freed copy gives its bytes back"
         );
+        let capacity = crate::output_pipeline::get_video_source_channel_capacity();
+        let muxer = crate::output_pipeline::get_muxer_buffer_size();
+        let depth = standby::ring_depth(60);
         assert_eq!(
-            copy_budget_bytes(header.slot_size),
-            per_copy * copy_budget_frames()
+            copy_budget_bytes(header.slot_size, depth),
+            per_copy * copy_budget_frames(depth)
         );
+        for depth in standby::RING_MIN..=RING_MAX {
+            assert!(
+                copy_budget_frames(depth) + muxer + 2 * slots_in_use(depth)
+                    <= capacity.max(copy_budget_frames(depth))
+            );
+        }
         assert!(
-            copy_budget_frames() + crate::output_pipeline::get_muxer_buffer_size() + 2 * SLOTS
-                <= crate::output_pipeline::get_video_source_channel_capacity()
-                    .max(copy_budget_frames())
+            copy_budget_frames(depth) > capacity.saturating_sub(muxer + 2 * SLOTS),
+            "only the slots a take can use come off"
         );
         drop(copies);
         assert!(budget.0.load(Ordering::Acquire) <= per_copy);

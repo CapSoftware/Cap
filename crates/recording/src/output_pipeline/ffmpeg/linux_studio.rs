@@ -1,7 +1,7 @@
 use super::super::core::{BlockingThreadFinish, wait_for_writer_thread_finish};
 use super::{
     FFmpegVideoFrame, FrameDropTracker, SegmentedVideoMuxerConfig, get_muxer_buffer_size,
-    send_segmented_frame,
+    send_segmented_frame_with_timeout,
 };
 use crate::{
     AudioFrame, AudioMuxer, DiskSpaceMonitor, HealthSender, Muxer, PipelineBuildScope,
@@ -30,6 +30,12 @@ type Picture = (ffmpeg::frame::Video, Duration);
 /// How long the first frame waits for the writer to open its encoder and
 /// start cap-muxer.
 const WRITER_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a frame waits for room in the encoder's queue before it is
+/// dropped. Longer than the in-process writer's stall budget: the frames here
+/// already count against the protected recording's copy budget, which drops
+/// on its own while the encoder is behind, so a second drop here would stack
+/// on the first and leave longer gaps than recording without protection.
+const ENCODER_QUEUE_WAIT: Duration = Duration::from_secs(1);
 
 /// How long Stop waits for the writer once it makes no progress: no frame
 /// handed to it and no word from cap-muxer. A writer still draining to a slow
@@ -273,7 +279,12 @@ impl VideoMuxer for StudioMuxer {
                 .frames
                 .as_ref()
                 .context("Linux screen encoder stopped")?;
-            send_segmented_frame(frames, (frame.inner, timestamp), &mut self.drops)?;
+            send_segmented_frame_with_timeout(
+                frames,
+                (frame.inner, timestamp),
+                &mut self.drops,
+                ENCODER_QUEUE_WAIT,
+            )?;
         }
         Ok(())
     }
@@ -328,5 +339,22 @@ mod tests {
         let error =
             join_writer(worker, &WriterProgress::default(), Duration::from_secs(10)).unwrap_err();
         assert!(format!("{error:#}").contains("disk gone"));
+    }
+
+    #[test]
+    fn a_frame_waits_past_the_in_process_stall_budget_instead_of_dropping() {
+        assert!(ENCODER_QUEUE_WAIT > Duration::from_millis(crate::STALL_BUDGET_MS));
+        let (sender, receiver) = flume::bounded(1);
+        sender.send(1).unwrap();
+        let consumer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(receiver.recv().unwrap(), 1);
+            receiver.recv_timeout(Duration::from_secs(5))
+        });
+        let mut drops = FrameDropTracker::new();
+        send_segmented_frame_with_timeout(&sender, 2, &mut drops, ENCODER_QUEUE_WAIT).unwrap();
+        assert_eq!(consumer.join().unwrap().unwrap(), 2);
+        assert_eq!(drops.total_frames, 1);
+        assert_eq!(drops.total_drops, 0);
     }
 }
