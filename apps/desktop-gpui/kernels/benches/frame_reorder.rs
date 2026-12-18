@@ -132,7 +132,7 @@ fn main() {
                         black_box(order),
                     );
                     let elapsed = start.elapsed().as_nanos();
-                    black_box(out);
+                    drop(black_box(out));
                     elapsed
                 },
                 || {
@@ -145,7 +145,7 @@ fn main() {
                         black_box(order),
                     );
                     let elapsed = start.elapsed().as_nanos();
-                    black_box(out);
+                    drop(black_box(out));
                     elapsed
                 },
             );
