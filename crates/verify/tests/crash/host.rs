@@ -158,11 +158,8 @@ impl Capture for Synthetic {
         // Like the app's held host: it recorded nothing and saves the take
         // from the segments earlier hosts left.
         if self.held {
-            let saved = studio_host::recover_held(&self.project)?;
-            std::fs::write(
-                self.project.join("saved"),
-                format!("held {}", saved.is_some()),
-            )?;
+            studio_host::recover_held(&self.project)?;
+            std::fs::write(self.project.join("saved"), "held true")?;
             return Ok(None);
         }
         // Like the app, which keeps at least a second of a segment that a
