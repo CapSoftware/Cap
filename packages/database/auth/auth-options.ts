@@ -240,7 +240,7 @@ export const authOptions = (
 								idToken: true,
 								checks: ["state" as const, "pkce" as const],
 								authorization: { params: { scope: "openid email profile" } },
-								// Linking is gated on a verified email in the signIn callback,
+								// Email-based linking is gated in the signIn callback and adapter
 								// because a generic issuer is not known to verify addresses.
 								allowDangerousEmailAccountLinking: true,
 								profile(profile: OidcClaims) {
