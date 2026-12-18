@@ -14,6 +14,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useReducer,
 	useRef,
 	useState,
 } from "react";
@@ -26,6 +27,10 @@ import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import { untilLoaded } from "@/lib/until-loaded";
 import CommentStamp from "./CommentStamp";
 import { bindCaptionTrackCueText } from "./caption-tracks";
+import {
+	createHoverFramePreview,
+	type HoverFramePreview,
+} from "./hover-frame-preview";
 import { resolveInitialPlaybackUrl } from "./initial-playback-url";
 import { EnteringDiv, entering, PLAY_BUTTON_ENTRANCE } from "./MotionFeatures";
 import {
@@ -81,7 +86,6 @@ import {
 	MediaPlayerVolumeIndicator,
 } from "./video/media-player";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./video/tooltip";
-import { captureVideoFrameDataUrl } from "./video-frame-thumbnail";
 
 // Mounted only mid-upload; its RPC client drags the Effect runtime along, so
 // keeping it behind a dynamic import keeps that chunk off finished videos.
@@ -865,27 +869,33 @@ export function CapVideoPlayer({
 			startAtSpeed(video, videoId, startSpeed);
 	}, [hasVideo, startSpeed, videoId, videoRef]);
 
-	// The seek tooltip asks for a thumbnail on every render while the pointer is
-	// over the bar (per animation frame). The capture snapshots the *displayed*
-	// frame, so re-encoding is pure waste until the video has actually moved;
-	// caching by currentTime (with a small tolerance while playing) bounds the
-	// canvas + JPEG work to a few captures per second at most.
-	const thumbnailCacheRef = useRef<{ time: number; url: string } | null>(null);
+	// The seek tooltip asks for the frame under the pointer, which is rarely the
+	// frame the player is showing: the preview seeks its own video of the same
+	// source, so the tooltip shows what the pointer is over and the player's
+	// element is left where it is. The call stays synchronous: a frame that has
+	// been captured is returned, and a new time starts a capture and answers on
+	// the next render, once [onReady] has run.
+	const hoverPreviewRef = useRef<HoverFramePreview | null>(null);
+	const [, bumpHoverPreview] = useReducer((count: number) => count + 1, 0);
+	const playbackSource = resolvedSrc.data?.url;
+
+	useEffect(() => {
+		if (!playbackSource) return;
+		const preview = createHoverFramePreview({
+			source: () => videoRef.current?.src || playbackSource,
+			onReady: bumpHoverPreview,
+		});
+		hoverPreviewRef.current = preview;
+		return () => {
+			hoverPreviewRef.current = null;
+			preview.dispose();
+		};
+	}, [playbackSource, videoRef]);
+
 	const generateVideoFrameThumbnail = useCallback(
-		(_time: number): string | undefined => {
-			const video = videoRef.current;
-			if (!video) return undefined;
-			const cached = thumbnailCacheRef.current;
-			if (cached && Math.abs(cached.time - video.currentTime) < 0.25) {
-				return cached.url;
-			}
-			const url = captureVideoFrameDataUrl({ video });
-			if (url) {
-				thumbnailCacheRef.current = { time: video.currentTime, url };
-			}
-			return url;
-		},
-		[videoRef],
+		(time: number): string | undefined =>
+			hoverPreviewRef.current?.frameAt(time),
+		[],
 	);
 
 	const isUploadFailed = uploadProgress?.status === "failed";
@@ -1419,4 +1429,4 @@ export function CapVideoPlayer({
 			)} */}
 		</MediaPlayer>
 	);
-}
+						}
