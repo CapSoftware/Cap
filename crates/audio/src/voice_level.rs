@@ -35,6 +35,76 @@ impl AudioSampleSource for ProfileSource<'_> {
     }
 }
 
+struct ProfileWindow {
+    index: usize,
+    samples: Vec<f32>,
+    preroll: usize,
+}
+
+fn copy_source_range(
+    source: &impl AudioSampleSource,
+    channels: usize,
+    start: usize,
+    end: usize,
+) -> Vec<f32> {
+    let chunk_samples = 32_768 * channels;
+    let mut samples = Vec::with_capacity((end - start) * channels);
+    let mut offset = start * channels;
+    let total = end * channels;
+    while offset < total {
+        let chunk_end = (offset + chunk_samples).min(total);
+        if let Some(slice) = source.sample_slice(offset..chunk_end)
+            && slice.len() == chunk_end - offset
+        {
+            samples.extend_from_slice(slice);
+        } else {
+            for index in offset..chunk_end {
+                samples.push(source.sample(index).copied().unwrap_or(0.0));
+            }
+        }
+        offset = chunk_end;
+    }
+    samples
+}
+
+fn prepare_window(
+    source: &impl AudioSampleSource,
+    channels: u16,
+    frames: usize,
+    start: usize,
+    window: usize,
+    index: usize,
+) -> ProfileWindow {
+    let range = VoiceEnhancer::initial_source_range(start, window);
+    let first = range.start;
+    ProfileWindow {
+        index,
+        samples: copy_source_range(source, usize::from(channels), first, range.end.min(frames)),
+        preroll: start - first,
+    }
+}
+
+fn render_window(
+    prepared: ProfileWindow,
+    channels: u16,
+    window: usize,
+) -> (usize, Vec<f32>, usize) {
+    let ProfileWindow {
+        index,
+        samples,
+        preroll,
+    } = prepared;
+    let local = ProfileSource {
+        samples: &samples,
+        frames: preroll + window,
+        channels,
+    };
+    let mut enhancer = VoiceEnhancer::new(channels);
+    let mut audio = enhancer.render(&local, 0, preroll + window);
+    audio.samples.drain(..preroll * usize::from(channels));
+    (index, audio.samples, enhancer.speech_frames())
+}
+
 impl VoiceProfile {
     pub fn analyze(source: &impl AudioSampleSource) -> Self {
         Self::try_analyze(source).unwrap_or_else(|error| {
@@ -51,28 +121,6 @@ impl VoiceProfile {
             return Ok(Self::default());
         }
         let windows = (frames / window).clamp(1, 8);
-        let total_samples = frames * usize::from(channels);
-        let mut owned = Vec::with_capacity(total_samples);
-        let chunk_samples = 32_768 * usize::from(channels);
-        let mut offset = 0;
-        while offset < total_samples {
-            let end = (offset + chunk_samples).min(total_samples);
-            if let Some(slice) = source.sample_slice(offset..end)
-                && slice.len() == end - offset
-            {
-                owned.extend_from_slice(slice);
-            } else {
-                for index in offset..end {
-                    owned.push(source.sample(index).copied().unwrap_or(0.0));
-                }
-            }
-            offset = end;
-        }
-        let source = ProfileSource {
-            samples: &owned,
-            frames,
-            channels,
-        };
         let starts = (0..windows)
             .map(|index| {
                 if windows == 1 {
@@ -83,26 +131,36 @@ impl VoiceProfile {
             })
             .collect::<Vec<_>>();
         let mut results = if windows == 1 {
-            let mut enhancer = VoiceEnhancer::new(channels);
-            let audio = enhancer.render(&source, 0, window);
-            vec![(0, audio.samples, enhancer.speech_frames())]
+            vec![render_window(
+                prepare_window(source, channels, frames, starts[0], window, 0),
+                channels,
+                window,
+            )]
         } else {
             let workers = windows
                 .min(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get));
-            let source = &source;
             let starts = &starts;
             std::thread::scope(|scope| {
                 let handles = (0..workers)
                     .map(|worker| {
                         let first = windows * worker / workers;
                         let last = windows * (worker + 1) / workers;
+                        let worker_windows = (first..last)
+                            .map(|index| {
+                                prepare_window(
+                                    source,
+                                    channels,
+                                    frames,
+                                    starts[index],
+                                    window,
+                                    index,
+                                )
+                            })
+                            .collect::<Vec<_>>();
                         scope.spawn(move || {
-                            (first..last)
-                                .map(|index| {
-                                    let mut enhancer = VoiceEnhancer::new(channels);
-                                    let audio = enhancer.render(source, starts[index], window);
-                                    (index, audio.samples, enhancer.speech_frames())
-                                })
+                            worker_windows
+                                .into_iter()
+                                .map(|prepared| render_window(prepared, channels, window))
                                 .collect::<Vec<_>>()
                         })
                     })
