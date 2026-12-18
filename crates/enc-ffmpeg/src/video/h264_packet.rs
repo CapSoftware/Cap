@@ -7,12 +7,12 @@ use ffmpeg::{
     frame,
 };
 
-use crate::video::HwUpload;
 use crate::video::h264::OpenedVideoEncoder;
+use crate::video::{HwUpload, VideoScaler};
 
 pub struct H264PacketEncoder {
     encoder: encoder::Video,
-    converter: Option<ffmpeg::software::scaling::Context>,
+    converter: Option<VideoScaler>,
     converted_frame_pool: Option<frame::Video>,
     hw_upload: HwUpload,
     output_format: format::Pixel,
