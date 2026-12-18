@@ -335,6 +335,19 @@ fn start_cursor_timeline_build(
 /// A value rebuilt away from the thread that uses it. The user asks for the
 /// newest key and carries on with the value it has: one build runs at a time,
 /// and a key replaced before its turn is never built.
+#[derive(Clone)]
+struct RecordingAudioRebuild {
+    revision: u64,
+    project: Arc<ProjectConfiguration>,
+    ranges: Vec<crate::segments::RecordingAudioRanges>,
+}
+
+impl PartialEq for RecordingAudioRebuild {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
+}
+
 struct BackgroundRebuild<K, T> {
     wanted: Option<K>,
     in_flight: Option<(K, std_mpsc::Receiver<T>)>,
@@ -1538,6 +1551,9 @@ impl Playback {
             let mut cursor_rebuild = BackgroundRebuild::new();
             let mut music_rebuild = BackgroundRebuild::new();
             let mut music_revision = 0u64;
+            let mut recording_rebuild = BackgroundRebuild::new();
+            let mut recording_revision = 0u64;
+            let mut requested_audio_ranges = audio_ranges.clone();
             let refresh_music = audio_enabled && editor.strong_count() > 0;
             if refresh_music
                 && crate::music_track_ranges(&sounds_project)
@@ -1808,8 +1824,9 @@ impl Playback {
                             &project,
                             Some(&audio_segments),
                         ));
-                        audio_ranges = required_ranges;
+                        audio_ranges = required_ranges.clone();
                     }
+                    requested_audio_ranges = required_ranges;
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
@@ -1929,13 +1946,14 @@ impl Playback {
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
                     if audio_enabled && adopted.is_none() && audio_changed {
-                        if required_ranges != audio_ranges {
-                            audio_segments = runtime.block_on(get_audio_segments_for_project(
-                                &self.segment_medias,
-                                &cached_project,
-                                Some(&audio_segments),
-                            ));
-                            audio_ranges = required_ranges;
+                        if required_ranges != requested_audio_ranges {
+                            requested_audio_ranges = required_ranges.clone();
+                            recording_revision += 1;
+                            recording_rebuild.request(RecordingAudioRebuild {
+                                revision: recording_revision,
+                                project: Arc::clone(&cached_project),
+                                ranges: required_ranges,
+                            });
                         }
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
@@ -1977,6 +1995,50 @@ impl Playback {
                         outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
                     }
                 }
+                if let Some((request, rebuilt)) = recording_rebuild.poll(|request, done| {
+                    let request = request.clone();
+                    let segment_medias = self.segment_medias.clone();
+                    let previous = audio_segments.clone();
+                    runtime.spawn(async move {
+                        let rebuilt = get_audio_segments_for_project(
+                            &segment_medias,
+                            &request.project,
+                            Some(&previous),
+                        )
+                        .await;
+                        let _ = done.send((request, rebuilt));
+                    });
+                }) && request.revision == recording_revision
+                {
+                    audio_ranges = request.ranges;
+                    audio_segments = rebuilt;
+                    if audio_enabled && adopted.is_none() {
+                        let input_sounds =
+                            InputSounds::for_segments(&cached_project, &self.segment_medias);
+                        let spec = PlaySpec {
+                            segments: audio_segments.clone(),
+                            music: self.music.clone(),
+                            input_sounds,
+                            project: (*cached_project).clone(),
+                            duration_secs: duration,
+                            start_playhead_secs: frame_number as f64 / fps_f64,
+                            playhead_rx: audio_playhead_rx.clone(),
+                            preview_speed: self.preview_speed.clone(),
+                        };
+                        if let Some(generation) = audio_generation {
+                            self.audio_output.refresh_playback(spec, generation);
+                        } else if has_playback_audio(
+                            &audio_segments,
+                            !self.music.is_empty() || spec.input_sounds.is_some(),
+                        ) {
+                            let ticket = self.audio_output.join_playback(spec);
+                            audio_generation = Some(ticket.generation());
+                            transitioned_audio = Some(ticket);
+                            has_audio = true;
+                        }
+                    }
+                }
+
                 if hover_generation() != cursor_hover_generation {
                     cursor_hover_generation = hover_generation();
                     cursor_rebuild.request((
