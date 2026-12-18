@@ -1230,7 +1230,11 @@ impl ExportAudioWorker {
                                     .render_frame(samples, &project)
                                     .unwrap_or_else(|| silent_audio_frame(samples));
                                 frame.set_pts(Some(pts));
-                                let _ = encoder.send_frame_to(frame, Duration::MAX, &mut queue);
+                                if let Some(frames) = &mut mixed_frames {
+                                    frames.push(frame);
+                                } else {
+                                    let _ = encoder.send_frame_to(frame, Duration::MAX, &mut queue);
+                                }
                             }
                         }
                         ExportAudioSource::Streaming(audio) => {
@@ -1253,9 +1257,6 @@ impl ExportAudioWorker {
                                             })
                                     })
                                     .map_err(Mp4PipelineError::from)?;
-                                if let Some(frames) = &mut mixed_frames {
-                                    send_mixed_frames(&mut encoder, &mut queue, frames)?;
-                                }
                                 if rendered.is_none() {
                                     let mut offset = 0;
                                     while offset < samples {
@@ -1273,6 +1274,9 @@ impl ExportAudioWorker {
                                 }
                             }
                         }
+                    }
+                    if let Some(frames) = &mut mixed_frames {
+                        send_mixed_frames(&mut encoder, &mut queue, frames)?;
                     }
                     last_timeline_frame = Some(job.timeline_frame);
                     if packet_tx.send(queue.take()).is_err() {
