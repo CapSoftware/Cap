@@ -614,6 +614,25 @@ fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn a_closed_pin_keeps_an_image_while_its_capture_is_still_pinned(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let original = dir.path().join("original.png");
+    let edited = dir.path().join("edited.png");
+    image::RgbaImage::new(8, 8).save(&original).unwrap();
+    image::RgbaImage::new(8, 8).save(&edited).unwrap();
+    let of_original = test_pin(&original, cx);
+    let of_edit = test_pin(&edited, cx);
+    decode(&original, cx);
+
+    close_pin(of_original, cx);
+    assert!(decoded(&original, cx), "the capture is still pinned");
+    close_pin(of_edit, cx);
+    assert!(!decoded(&edited, cx));
+}
+
+#[gpui::test]
 fn pin_actions_follow_a_replaced_edit(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
     let bundle = dir.path();
