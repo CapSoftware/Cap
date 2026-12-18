@@ -36,12 +36,15 @@ impl PostRecordingSyncAnalysis {
     }
 
     pub fn process_video_frame(&mut self, frame_data: &[u8], time_secs: f64) {
-        if let Some(prev) = &self.previous_frame {
+        if let Some(prev) = &mut self.previous_frame {
             let motion =
                 calculate_frame_motion_score(frame_data, prev, self.frame_width, self.frame_height);
             self.analyzer.add_video_frame_motion(time_secs, motion);
+            prev.clear();
+            prev.extend_from_slice(frame_data);
+        } else {
+            self.previous_frame = Some(frame_data.to_vec());
         }
-        self.previous_frame = Some(frame_data.to_vec());
     }
 
     pub fn process_audio_samples(&mut self, samples: &[f32], start_time_secs: f64) {
@@ -151,4 +154,27 @@ pub fn analyze_recording_for_sync(
     }
 
     analyzer.finalize_and_save()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_video_frame_reuses_previous_frame_buffer() {
+        let mut analysis =
+            PostRecordingSyncAnalysis::new(48_000, 30.0, None, None, PathBuf::new(), 16, 16);
+        let frame_a = vec![10u8; 16 * 16 * 4];
+        let frame_b = vec![200u8; 16 * 16 * 4];
+
+        analysis.process_video_frame(&frame_a, 0.0);
+        let initial_ptr = analysis.previous_frame.as_ref().unwrap().as_ptr();
+        let initial_cap = analysis.previous_frame.as_ref().unwrap().capacity();
+
+        analysis.process_video_frame(&frame_b, 1.0 / 30.0);
+        let reused = analysis.previous_frame.as_ref().unwrap();
+        assert_eq!(reused.as_ptr(), initial_ptr);
+        assert_eq!(reused.capacity(), initial_cap);
+        assert_eq!(reused.as_slice(), frame_b.as_slice());
+    }
 }
