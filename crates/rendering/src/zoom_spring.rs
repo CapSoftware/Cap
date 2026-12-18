@@ -29,6 +29,11 @@ use cap_project::{
     Crop, CursorEvents, ProjectConfiguration, ScreenMovementSpring, TextLayout,
     TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomSide,
 };
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    sync::{Arc, LazyLock, Mutex, Weak},
+};
 
 use crate::{
     CAMERA_PADDING, ProjectUniforms, RenderOptions, camera_bubble_size, compute_camera_position,
@@ -160,6 +165,71 @@ struct TimedCursorCropMap {
     crop: Option<CursorCropMap>,
 }
 
+const MAX_ZOOM_SNAPSHOT_CACHE_ENTRIES: usize = 128;
+
+struct ZoomSnapshotCacheEntry<V> {
+    source: Weak<ProjectConfiguration>,
+    value: V,
+    generation: u64,
+}
+
+struct ZoomSnapshotCache<K, V> {
+    next_generation: u64,
+    entries: HashMap<(usize, K), ZoomSnapshotCacheEntry<V>>,
+}
+
+impl<K, V> Default for ZoomSnapshotCache<K, V> {
+    fn default() -> Self {
+        Self {
+            next_generation: 0,
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Copy + Eq + Hash, V: Clone> ZoomSnapshotCache<K, V> {
+    fn get(&self, source: &Arc<ProjectConfiguration>, key: K) -> Option<V> {
+        let entry = self.entries.get(&(Arc::as_ptr(source) as usize, key))?;
+        let matches = entry
+            .source
+            .upgrade()
+            .is_some_and(|cached| Arc::ptr_eq(&cached, source));
+        if matches {
+            Some(entry.value.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, source: &Arc<ProjectConfiguration>, key: K, value: V) {
+        if self.entries.len() >= MAX_ZOOM_SNAPSHOT_CACHE_ENTRIES {
+            self.entries
+                .retain(|_, entry| entry.source.strong_count() > 0);
+            while self.entries.len() >= MAX_ZOOM_SNAPSHOT_CACHE_ENTRIES {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.generation)
+                    .map(|(key, _)| *key)
+                else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
+        self.entries.insert(
+            (Arc::as_ptr(source) as usize, key),
+            ZoomSnapshotCacheEntry {
+                source: Arc::downgrade(source),
+                value,
+                generation,
+            },
+        );
+    }
+}
+
 #[derive(PartialEq)]
 struct CursorCropMaps {
     base: Option<CursorCropMap>,
@@ -222,6 +292,27 @@ impl CursorCropMaps {
             .collect();
         maps
     }
+
+    fn from_project_cached(project: &ProjectConfiguration, screen_size: XY<u32>) -> Arc<Self> {
+        type CropCache = ZoomSnapshotCache<(u32, u32), Arc<CursorCropMaps>>;
+        static CACHE: LazyLock<Mutex<CropCache>> =
+            LazyLock::new(|| Mutex::new(ZoomSnapshotCache::default()));
+        let source = cap_project::project_snapshot(project);
+        let key = (screen_size.x, screen_size.y);
+        if let Some(source) = source.as_ref()
+            && let Some(cached) = CACHE.lock().unwrap().get(source, key)
+        {
+            return cached;
+        }
+        let crops = Arc::new(Self::from_project(project, screen_size));
+        if let Some(source) = source.as_ref() {
+            CACHE
+                .lock()
+                .unwrap()
+                .insert(source, key, Arc::clone(&crops));
+        }
+        crops
+    }
 }
 
 /// The part of the screen an auto zoom keeps its focus in so the camera
@@ -258,6 +349,7 @@ impl CameraClearance {
         {
             return None;
         }
+        let style_index = project.style_index();
 
         let mut breaks = vec![0.0];
         for scene in &timeline.scene_segments {
@@ -288,13 +380,15 @@ impl CameraClearance {
             preserve_screen_alpha: false,
         };
         let mut clearance = Self::default();
+        let mut recycled_free = HashMap::new();
         for (index, &start) in breaks.iter().enumerate() {
             // A fade's later state wins its whole span, so the focus starts
             // moving aside as the bubble appears and returns as it leaves.
             let probe = breaks
                 .get(index + 1)
                 .map_or(start + 1.0, |&end| start + (end - start) * 0.75);
-            let free = camera_free_rect_at(project, &options, probe);
+            let free =
+                camera_free_rect_at(project, &options, probe, &style_index, &mut recycled_free);
             if clearance.free.last() != Some(&free) {
                 clearance.starts.push(start);
                 clearance.free.push(free);
@@ -335,16 +429,47 @@ impl CameraClearance {
     }
 }
 
+type FreeRectCacheKey = (Option<usize>, Option<usize>, u64, u64, u64);
+
+fn camera_clearance_from_project_cached(
+    project: &ProjectConfiguration,
+    screen_size: XY<u32>,
+    camera_size: Option<XY<u32>>,
+) -> Option<Arc<CameraClearance>> {
+    type ClearanceKey = (u32, u32, Option<(u32, u32)>);
+    type ClearanceCache = ZoomSnapshotCache<ClearanceKey, Option<Arc<CameraClearance>>>;
+    static CACHE: LazyLock<Mutex<ClearanceCache>> =
+        LazyLock::new(|| Mutex::new(ZoomSnapshotCache::default()));
+    let key = (
+        screen_size.x,
+        screen_size.y,
+        camera_size.map(|size| (size.x, size.y)),
+    );
+    let source = cap_project::project_snapshot(project);
+    if let Some(source) = source.as_ref()
+        && let Some(cached) = CACHE.lock().unwrap().get(source, key)
+    {
+        return cached;
+    }
+    let clearance = CameraClearance::from_project(project, screen_size, camera_size).map(Arc::new);
+    if let Some(source) = source.as_ref() {
+        CACHE.lock().unwrap().insert(source, key, clearance.clone());
+    }
+    clearance
+}
+
 /// The free rect at `time`: the whole screen unless the camera bubble sits
 /// over the screen then.
 fn camera_free_rect_at(
     project: &ProjectConfiguration,
     options: &RenderOptions,
     time: f64,
+    style_index: &cap_project::StyleIndex,
+    recycled_free: &mut HashMap<FreeRectCacheKey, [f64; 4]>,
 ) -> [f64; 4] {
     let none = WHOLE_SCREEN;
-    let styled = project.style_at(time);
-    if styled.camera.hide {
+    let styled = project.style_view_at_with_index(time, style_index);
+    if styled.camera().hide {
         return none;
     }
     let timeline = project.timeline.as_ref();
@@ -363,6 +488,16 @@ fn camera_free_rect_at(
     let Some(camera_size) = options.camera_size else {
         return none;
     };
+    let key: FreeRectCacheKey = (
+        styled.selection().background,
+        styled.selection().camera,
+        scene.camera_scale.to_bits(),
+        scene.regular_camera_transition_opacity().to_bits(),
+        scene.split_factor.to_bits(),
+    );
+    if let Some(free) = recycled_free.get(&key) {
+        return *free;
+    }
 
     let (base_w, base_h) = ProjectUniforms::get_base_size(options, project);
     let resolution_base = XY::new(base_w, base_h);
@@ -370,23 +505,23 @@ fn camera_free_rect_at(
     let layout = ProjectUniforms::styled_or_base_display_layout(
         options,
         project,
-        styled.as_ref(),
+        &styled,
         output_size,
         resolution_base,
         options.screen_size,
     );
     let output = [output_size.0 as f32, output_size.1 as f32];
     let camera_padding = CAMERA_PADDING * output[1] / 1080.0;
-    let scale =
-        styled.camera.size / 100.0 * styled.camera.scale_during_zoom * scene.camera_scale as f32;
+    let camera = styled.camera();
+    let scale = camera.size / 100.0 * camera.scale_during_zoom * scene.camera_scale as f32;
     let size = camera_bubble_size(
-        styled.camera.shape,
+        camera.shape,
         [camera_size.x as f32, camera_size.y as f32],
         output[0].min(output[1]),
         scale,
         camera_padding,
     );
-    let position = compute_camera_position(&styled.camera, output, size, camera_padding);
+    let position = compute_camera_position(camera, output, size, camera_padding);
 
     let area = [
         layout.content_offset.x.max(0.0),
@@ -409,7 +544,7 @@ fn camera_free_rect_at(
     );
     let offset = layout.content_offset;
     let frees_x = free[0] != area[0] || free[2] != area[2];
-    if frees_x {
+    let result = if frees_x {
         [
             (free[0] - offset.x) / size.x,
             0.0,
@@ -423,7 +558,9 @@ fn camera_free_rect_at(
             1.0,
             (free[3] - offset.y) / size.y,
         ]
-    }
+    };
+    recycled_free.insert(key, result);
+    result
 }
 
 /// The largest strip of `area` left of, right of, above or below `camera`
@@ -1427,7 +1564,7 @@ pub struct ZoomTransformTimeline {
     prefer_outgoing: bool,
     lead_in_secs: f64,
     follow: FollowRule,
-    camera_clearance: Option<CameraClearance>,
+    camera_clearance: Option<Arc<CameraClearance>>,
     /// Total number of samples covering [0, duration] plus one lerp partner.
     total_samples: usize,
 }
@@ -1452,10 +1589,10 @@ impl ZoomTransformTimeline {
             cursor_events,
             spring,
             duration_secs,
-            CursorCropMaps {
+            Arc::new(CursorCropMaps {
                 base: crop,
                 styles: Vec::new(),
-            },
+            }),
             RecordingClipSelection {
                 recording_clip: None,
                 prefer_outgoing: false,
@@ -1472,10 +1609,10 @@ impl ZoomTransformTimeline {
         cursor_events: &CursorEvents,
         spring: ScreenMovementSpring,
         duration_secs: f64,
-        crops: CursorCropMaps,
+        crops: Arc<CursorCropMaps>,
         selection: RecordingClipSelection,
         follow: FollowRule,
-        camera_clearance: Option<CameraClearance>,
+        camera_clearance: Option<Arc<CameraClearance>>,
     ) -> Self {
         let RecordingClipSelection {
             recording_clip,
@@ -1654,6 +1791,9 @@ impl ZoomTransformTimeline {
         screen_size: XY<u32>,
         camera_size: Option<XY<u32>>,
     ) -> bool {
+        if std::ptr::eq(before, after) {
+            return true;
+        }
         let before_timeline = before.timeline.as_ref();
         let after_timeline = after.timeline.as_ref();
         let before_zooms = before_timeline
@@ -1672,16 +1812,28 @@ impl ZoomTransformTimeline {
             return true;
         }
 
-        before.screen_movement_spring == after.screen_movement_spring
-            && FollowRule::for_version(before.screen_motion_version)
-                == FollowRule::for_version(after.screen_motion_version)
-            && before_timeline.map(TimelineConfiguration::duration)
-                == after_timeline.map(TimelineConfiguration::duration)
-            && build_time_map(before_timeline) == build_time_map(after_timeline)
-            && CursorCropMaps::from_project(before, screen_size)
-                == CursorCropMaps::from_project(after, screen_size)
-            && CameraClearance::from_project(before, screen_size, camera_size)
-                == CameraClearance::from_project(after, screen_size, camera_size)
+        if before.screen_movement_spring != after.screen_movement_spring
+            || FollowRule::for_version(before.screen_motion_version)
+                != FollowRule::for_version(after.screen_motion_version)
+            || before_timeline.map(TimelineConfiguration::duration)
+                != after_timeline.map(TimelineConfiguration::duration)
+            || build_time_map(before_timeline) != build_time_map(after_timeline)
+        {
+            return false;
+        }
+        let before_crops = CursorCropMaps::from_project_cached(before, screen_size);
+        let after_crops = CursorCropMaps::from_project_cached(after, screen_size);
+        if !Arc::ptr_eq(&before_crops, &after_crops) && *before_crops != *after_crops {
+            return false;
+        }
+        let before_clearance =
+            camera_clearance_from_project_cached(before, screen_size, camera_size);
+        let after_clearance = camera_clearance_from_project_cached(after, screen_size, camera_size);
+        match (&before_clearance, &after_clearance) {
+            (None, None) => true,
+            (Some(before), Some(after)) => Arc::ptr_eq(before, after) || **before == **after,
+            _ => false,
+        }
     }
 
     /// Convenience constructor pulling zoom segments, edit mapping, spring
@@ -1766,13 +1918,13 @@ impl ZoomTransformTimeline {
             cursor_events,
             project.screen_movement_spring,
             duration_secs,
-            CursorCropMaps::from_project(project, screen_size),
+            CursorCropMaps::from_project_cached(project, screen_size),
             RecordingClipSelection {
                 recording_clip,
                 prefer_outgoing,
             },
             FollowRule::for_version(project.screen_motion_version),
-            CameraClearance::from_project(project, screen_size, camera_size),
+            camera_clearance_from_project_cached(project, screen_size, camera_size),
         )
     }
 
@@ -2526,10 +2678,10 @@ mod tests {
             cursor,
             spring,
             duration,
-            CursorCropMaps {
+            Arc::new(CursorCropMaps {
                 base: None,
                 styles: Vec::new(),
-            },
+            }),
             RecordingClipSelection {
                 recording_clip: None,
                 prefer_outgoing: false,
@@ -6212,6 +6364,686 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    fn baseline_camera_free_rect_at(
+        project: &ProjectConfiguration,
+        options: &RenderOptions,
+        time: f64,
+    ) -> [f64; 4] {
+        let none = WHOLE_SCREEN;
+        let styled = project.style_at(time);
+        if styled.camera.hide {
+            return none;
+        }
+        let timeline = project.timeline.as_ref();
+        let scene = InterpolatedScene::new(SceneSegmentsCursor::new(
+            time,
+            timeline.map_or(&[], |timeline| timeline.scene_segments.as_slice()),
+        ));
+        if scene.regular_camera_transition_opacity() < 0.5 || scene.split_factor >= 0.5 {
+            return none;
+        }
+        if timeline.is_some_and(|timeline| {
+            crate::takeover::InterpolatedTakeover::sample(time, &timeline.text_segments).is_some()
+        }) {
+            return none;
+        }
+        let Some(camera_size) = options.camera_size else {
+            return none;
+        };
+
+        let (base_w, base_h) = ProjectUniforms::get_base_size(options, project);
+        let resolution_base = XY::new(base_w, base_h);
+        let output_size = ProjectUniforms::get_output_size(options, project, resolution_base);
+        let layout = ProjectUniforms::styled_or_base_display_layout(
+            options,
+            project,
+            styled.as_ref(),
+            output_size,
+            resolution_base,
+            options.screen_size,
+        );
+        let output = [output_size.0 as f32, output_size.1 as f32];
+        let camera_padding = CAMERA_PADDING * output[1] / 1080.0;
+        let scale = styled.camera.size / 100.0
+            * styled.camera.scale_during_zoom
+            * scene.camera_scale as f32;
+        let size = camera_bubble_size(
+            styled.camera.shape,
+            [camera_size.x as f32, camera_size.y as f32],
+            output[0].min(output[1]),
+            scale,
+            camera_padding,
+        );
+        let position = compute_camera_position(&styled.camera, output, size, camera_padding);
+        let area = [
+            layout.content_offset.x.max(0.0),
+            layout.content_offset.y.max(0.0),
+            (layout.content_offset.x + layout.content_size.x).min(f64::from(output[0])),
+            (layout.content_offset.y + layout.content_size.y).min(f64::from(output[1])),
+        ];
+        let camera = [
+            f64::from(position[0]),
+            f64::from(position[1]),
+            f64::from(position[0] + size[0]),
+            f64::from(position[1] + size[1]),
+        ];
+        let Some(free) = free_strip(area, camera, f64::from(camera_padding)) else {
+            return none;
+        };
+        let size = XY::new(
+            layout.content_size.x.max(1.0),
+            layout.content_size.y.max(1.0),
+        );
+        let offset = layout.content_offset;
+        let frees_x = free[0] != area[0] || free[2] != area[2];
+        if frees_x {
+            [
+                (free[0] - offset.x) / size.x,
+                0.0,
+                (free[2] - offset.x) / size.x,
+                1.0,
+            ]
+        } else {
+            [
+                0.0,
+                (free[1] - offset.y) / size.y,
+                1.0,
+                (free[3] - offset.y) / size.y,
+            ]
+        }
+    }
+
+    fn baseline_camera_clearance(
+        project: &ProjectConfiguration,
+        screen_size: XY<u32>,
+        camera_size: Option<XY<u32>>,
+    ) -> Option<CameraClearance> {
+        let camera_size = camera_size.filter(|size| size.x > 0 && size.y > 0)?;
+        if screen_size.x == 0
+            || screen_size.y == 0
+            || FollowRule::for_version(project.screen_motion_version) != FollowRule::TimeWeighted
+        {
+            return None;
+        }
+        let timeline = project.timeline.as_ref()?;
+        if !timeline
+            .zoom_segments
+            .iter()
+            .any(|segment| matches!(segment.mode, ZoomMode::Auto))
+        {
+            return None;
+        }
+        let mut breaks = vec![0.0];
+        for scene in &timeline.scene_segments {
+            breaks.extend([
+                scene.start - scene.transition_in.max(0.0),
+                scene.start,
+                scene.end - scene.transition_out.max(0.0),
+                scene.end,
+            ]);
+        }
+        for style in &timeline.style_segments {
+            if style.overrides.camera.is_some() || style.overrides.background.is_some() {
+                breaks.extend([style.start, style.end]);
+            }
+        }
+        for text in &timeline.text_segments {
+            if text.enabled && text.layout != TextLayout::Overlay {
+                breaks.extend([text.start, text.end]);
+            }
+        }
+        breaks.retain(|time| time.is_finite() && *time >= 0.0);
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup();
+        let options = RenderOptions {
+            camera_size: Some(camera_size),
+            screen_size,
+            preserve_screen_alpha: false,
+        };
+        let mut clearance = CameraClearance::default();
+        for (index, &start) in breaks.iter().enumerate() {
+            let probe = breaks
+                .get(index + 1)
+                .map_or(start + 1.0, |&end| start + (end - start) * 0.75);
+            let free = baseline_camera_free_rect_at(project, &options, probe);
+            if clearance.free.last() != Some(&free) {
+                clearance.starts.push(start);
+                clearance.free.push(free);
+            }
+        }
+        clearance
+            .free
+            .iter()
+            .any(|free| *free != WHOLE_SCREEN)
+            .then_some(clearance)
+    }
+
+    fn random_style_camera_project(seed: u64, count: usize) -> ProjectConfiguration {
+        let mut state = seed
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(0x1234_5678);
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut project = camera_project(vec![
+            auto_segment(0.0, 30.0, 2.0),
+            auto_segment(12.0, 26.0, 1.6),
+        ]);
+        let timeline = project.timeline.as_mut().unwrap();
+        for index in 0..count {
+            let start = (next() % 300) as f64 * 0.1;
+            let end = start + 0.5 + (next() % 80) as f64 * 0.1;
+            let track = (next() % 4) as u32;
+            let enabled = next() % 7 != 0;
+            let background = (next() % 3 != 0).then(|| BackgroundConfiguration {
+                padding: (next() % 70) as f64,
+                ..Default::default()
+            });
+            let camera = (next() % 3 != 0).then(|| cap_project::Camera {
+                hide: next() % 5 == 0,
+                size: 15.0 + (next() % 80) as f32,
+                mirror: next() % 4 == 0,
+                ..Default::default()
+            });
+            let cursor = if next() % 4 == 0 {
+                Some(
+                    cap_project::CursorConfiguration::default()
+                        .with_size(80 + (next() % 100) as u32),
+                )
+            } else {
+                None
+            };
+            timeline.style_segments.push(StyleSegment {
+                start,
+                end,
+                track,
+                enabled,
+                name: format!("style-{index}"),
+                overrides: StyleOverrides {
+                    background,
+                    camera,
+                    cursor,
+                    camera_only_padding: Some((next() % 45) as f64),
+                },
+            });
+        }
+        match next() % 3 {
+            0 => timeline
+                .scene_segments
+                .push(scene(4.0, 9.0, cap_project::SceneMode::HideCamera)),
+            1 => {
+                timeline
+                    .scene_segments
+                    .push(scene(18.0, 22.0, cap_project::SceneMode::CameraOnly))
+            }
+            _ => {
+                timeline
+                    .scene_segments
+                    .push(scene(2.0, 6.0, cap_project::SceneMode::HideCamera));
+                timeline
+                    .scene_segments
+                    .push(scene(16.0, 20.0, cap_project::SceneMode::CameraOnly));
+            }
+        }
+        timeline.text_segments.push(
+            serde_json::from_value(serde_json::json!({
+                "start": 8.0, "end": 10.0, "layout": "fullscreen"
+            }))
+            .unwrap(),
+        );
+        project
+    }
+
+    #[test]
+    fn indexed_camera_clearance_matches_baseline_across_random_styles() {
+        for seed in 1..=18u64 {
+            let count = 1 + (seed as usize * 23) % 90;
+            let project = random_style_camera_project(seed, count);
+            let snapshot = Arc::new(project.clone());
+            cap_project::register_project_snapshot(&snapshot);
+            for camera_size in [CAMERA_FRAME, None, Some(XY::new(0, 0))] {
+                let expected = baseline_camera_clearance(&project, CAMERA_SCREEN, camera_size);
+                let actual = CameraClearance::from_project(&project, CAMERA_SCREEN, camera_size);
+                assert_eq!(actual, expected, "seed={seed} count={count}");
+                let cached =
+                    camera_clearance_from_project_cached(&snapshot, CAMERA_SCREEN, camera_size);
+                match (&expected, &cached) {
+                    (None, None) => {}
+                    (Some(expected), Some(actual)) => assert_eq!(**actual, *expected),
+                    _ => panic!("seed={seed} cached clearance mismatch"),
+                }
+                if let Some(expected) = &expected {
+                    for step in 0..120 {
+                        let time = step as f64 * 0.25;
+                        let before = expected.free_at(time);
+                        if let Some(actual) = &actual {
+                            assert_eq!(actual.free_at(time), before);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cache_hits_follow_project_identity_and_sizes() {
+        let project = camera_project(vec![auto_segment(1.0, 9.0, 2.0)]);
+        let mut edited = project.clone();
+        edited.camera.mirror = true;
+        let a = Arc::new(project);
+        let b = Arc::new(edited);
+        cap_project::register_project_snapshot(&a);
+        cap_project::register_project_snapshot(&b);
+        let a_clearance = camera_clearance_from_project_cached(&a, CAMERA_SCREEN, CAMERA_FRAME);
+        let b_clearance = camera_clearance_from_project_cached(&b, CAMERA_SCREEN, CAMERA_FRAME);
+        assert!(a_clearance.is_some());
+        assert!(b_clearance.is_some());
+        assert!(!Arc::ptr_eq(
+            a_clearance.as_ref().unwrap(),
+            b_clearance.as_ref().unwrap()
+        ));
+        let a_other_size =
+            camera_clearance_from_project_cached(&a, CAMERA_SCREEN, Some(XY::new(640, 360)));
+        assert!(!Arc::ptr_eq(
+            a_clearance.as_ref().unwrap(),
+            a_other_size.as_ref().unwrap()
+        ));
+        assert!(ZoomTransformTimeline::project_inputs_match(
+            &project_color_edit(&a),
+            &a,
+            CAMERA_SCREEN,
+            CAMERA_FRAME
+        ));
+    }
+
+    fn project_color_edit(project: &ProjectConfiguration) -> ProjectConfiguration {
+        let mut edited = project.clone();
+        edited.color_correction.screen.exposure += 0.25;
+        edited
+    }
+
+    struct CountingAllocator;
+
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    static COUNT_ALLOCS: AtomicBool = AtomicBool::new(false);
+    static ALLOCATION_COUNT: AtomicU64 = AtomicU64::new(0);
+
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if COUNT_ALLOCS.load(std::sync::atomic::Ordering::Relaxed) {
+                ALLOCATION_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            if COUNT_ALLOCS.load(std::sync::atomic::Ordering::Relaxed) {
+                ALLOCATION_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAllocator = CountingAllocator;
+
+    fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, u64) {
+        ALLOCATION_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
+        COUNT_ALLOCS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = f();
+        COUNT_ALLOCS.store(false, std::sync::atomic::Ordering::Relaxed);
+        (
+            result,
+            ALLOCATION_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    fn heavy_project(style_count: usize) -> ProjectConfiguration {
+        let caption_count = 10_000usize;
+        let caption_segments: Vec<cap_project::CaptionTrackSegment> = (0..caption_count)
+            .map(|index| {
+                let start = index as f64 * 0.36;
+                cap_project::CaptionTrackSegment {
+                    id: format!("caption-{index}"),
+                    start,
+                    end: start + 0.35,
+                    text: "the quick brown fox jumps over the lazy dog".to_string(),
+                    words: (0..8)
+                        .map(|word| cap_project::CaptionWord {
+                            text: format!("word{word}"),
+                            start: (start + word as f64 * 0.04) as f32,
+                            end: (start + word as f64 * 0.04 + 0.03) as f32,
+                        })
+                        .collect(),
+                    fade_duration_override: None,
+                    linger_duration_override: None,
+                    position_override: None,
+                    color_override: None,
+                    background_color_override: None,
+                    font_size_override: None,
+                }
+            })
+            .collect();
+        let captions = cap_project::CaptionsData {
+            segments: caption_segments
+                .iter()
+                .map(|segment| cap_project::CaptionSegment {
+                    id: segment.id.clone(),
+                    start: segment.start as f32,
+                    end: segment.end as f32,
+                    text: segment.text.clone(),
+                    words: segment.words.clone(),
+                    recording_clip: None,
+                })
+                .collect(),
+            source_timed: true,
+            ..Default::default()
+        };
+        let mut project = ProjectConfiguration {
+            captions: Some(captions),
+            ..Default::default()
+        };
+        let timeline = project.timeline.get_or_insert_with(|| {
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"start": 0.0, "end": 3600.0, "timescale": 1.0}],
+                "zoomSegments": []
+            }))
+            .unwrap()
+        });
+        timeline.caption_segments = caption_segments;
+        timeline.zoom_segments = (0..30)
+            .map(|index| auto_segment(index as f64 * 120.0, index as f64 * 120.0 + 100.0, 2.0))
+            .collect();
+        timeline.style_segments = (0..style_count)
+            .map(|index| {
+                let start = index as f64 * 0.25;
+                StyleSegment {
+                    start,
+                    end: start + 300.0,
+                    track: (index % 4) as u32,
+                    enabled: true,
+                    name: format!("style-{index}"),
+                    overrides: StyleOverrides {
+                        background: Some(BackgroundConfiguration {
+                            padding: (index % 60) as f64,
+                            ..Default::default()
+                        }),
+                        camera: Some(cap_project::Camera {
+                            size: 20.0 + (index % 50) as f32,
+                            ..Default::default()
+                        }),
+                        cursor: Some(
+                            cap_project::CursorConfiguration::default()
+                                .with_size(90 + (index % 80) as u32),
+                        ),
+                        camera_only_padding: Some((index % 30) as f64),
+                    },
+                }
+            })
+            .collect();
+        project.camera.hide = false;
+        project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION;
+        project
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_style_zoom_pipeline() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let cursor = resting_cursor(0.5, 0.5);
+        for style_count in [10usize, 100, 1000] {
+            let base = heavy_project(style_count);
+            let time = 100.25;
+            let snapshot = Arc::new(base.clone());
+            cap_project::register_project_snapshot(&snapshot);
+            let after = Arc::new(base.clone());
+            cap_project::register_project_snapshot(&after);
+            let cache = cap_project::ProjectStyleCache::default();
+            cache.style_index(&snapshot);
+            let cached_clearance =
+                camera_clearance_from_project_cached(&snapshot, CAMERA_SCREEN, CAMERA_FRAME);
+            assert!(cached_clearance.is_some());
+            let _ = CursorCropMaps::from_project_cached(&snapshot, CAMERA_SCREEN);
+            let _ = ZoomTransformTimeline::project_inputs_match(
+                &snapshot,
+                &after,
+                CAMERA_SCREEN,
+                CAMERA_FRAME,
+            );
+
+            let time_call = |name: &str,
+                             iterations: usize,
+                             samples: usize,
+                             mut f: Box<dyn FnMut() -> u64 + '_>| {
+                let mut warmup_sink = 0u64;
+                for _ in 0..3 {
+                    warmup_sink = warmup_sink.wrapping_add(f());
+                }
+                let mut results = Vec::with_capacity(samples);
+                let mut sink = warmup_sink;
+                for _ in 0..samples {
+                    let started = Instant::now();
+                    let mut sample_sink = 0u64;
+                    for _ in 0..iterations {
+                        sample_sink = sample_sink.wrapping_add(f());
+                    }
+                    sink = sink.wrapping_add(sample_sink);
+                    results.push(started.elapsed().as_nanos() as f64 / iterations as f64);
+                }
+                results.sort_by(f64::total_cmp);
+                let median = results[results.len() / 2];
+                println!(
+                    "BENCH {name} st={style_count} min_ns={:.1} median_ns={median:.1} sink={sink}",
+                    results[0]
+                );
+                median
+            };
+            let (_, view_allocs) = measure_allocs(|| {
+                let mut output = 0u64;
+                for _ in 0..100 {
+                    let view = black_box(&snapshot).style_view_at(black_box(time));
+                    output = output.wrapping_add(view.background().padding.to_bits());
+                    output = output.wrapping_add(view.camera().size.to_bits() as u64);
+                    output = output.wrapping_add(view.cursor().size as u64);
+                }
+                output
+            });
+            let (_, resolve_view_allocs) = measure_allocs(|| {
+                let mut output = 0u64;
+                for _ in 0..100 {
+                    let view = cache.resolve_view(black_box(&snapshot), black_box(time));
+                    output = output.wrapping_add(view.background().padding.to_bits());
+                }
+                output
+            });
+            let (_, cached_clearance_allocs) = measure_allocs(|| {
+                let mut output = 0u64;
+                for _ in 0..100 {
+                    output = output.wrapping_add(
+                        camera_clearance_from_project_cached(
+                            black_box(&snapshot),
+                            CAMERA_SCREEN,
+                            CAMERA_FRAME,
+                        )
+                        .map_or(0, |clearance| clearance.starts.len() as u64),
+                    );
+                }
+                output
+            });
+
+            let legacy_style_ns = time_call(
+                "legacy_style_at",
+                if style_count >= 1000 { 1 } else { 5 },
+                3,
+                Box::new(|| {
+                    black_box(black_box(&base).style_at(black_box(time)))
+                        .background
+                        .padding
+                        .to_bits()
+                }),
+            );
+            let legacy_resolve_ns = time_call(
+                "legacy_resolve",
+                if style_count >= 1000 { 1 } else { 5 },
+                3,
+                Box::new(|| {
+                    black_box(
+                        cap_project::ProjectStyleCache::default()
+                            .resolve(black_box(&snapshot), black_box(time)),
+                    )
+                    .background
+                    .padding
+                    .to_bits()
+                }),
+            );
+            let view_ns = time_call(
+                "style_view_at",
+                10_000,
+                7,
+                Box::new(|| {
+                    black_box(&snapshot)
+                        .style_view_at(black_box(time))
+                        .background()
+                        .padding
+                        .to_bits()
+                }),
+            );
+            let resolve_view_ns = time_call(
+                "resolve_view",
+                10_000,
+                7,
+                Box::new(|| {
+                    black_box(cache.resolve_view(black_box(&snapshot), black_box(time)))
+                        .background()
+                        .padding
+                        .to_bits()
+                }),
+            );
+            let cursor_ns = time_call(
+                "cursor_at",
+                10_000,
+                7,
+                Box::new(|| black_box(&snapshot).cursor_at(black_box(time)).size as u64),
+            );
+            let padding_ns = time_call(
+                "camera_only_padding_at",
+                10_000,
+                7,
+                Box::new(|| {
+                    black_box(&snapshot)
+                        .camera_only_padding_at(black_box(time))
+                        .to_bits()
+                }),
+            );
+            let requires_ns = time_call(
+                "requires_camera",
+                10_000,
+                7,
+                Box::new(|| u64::from(black_box(&snapshot).requires_camera())),
+            );
+            let clearance_plain_ns = time_call(
+                "camera_clearance_plain",
+                if style_count >= 1000 { 1 } else { 5 },
+                3,
+                Box::new(|| {
+                    let clearance =
+                        CameraClearance::from_project(&base, CAMERA_SCREEN, CAMERA_FRAME);
+                    clearance.map_or(0, |clearance| clearance.starts.len() as u64)
+                }),
+            );
+            let clearance_cached_ns = time_call(
+                "camera_clearance_cached",
+                10_000,
+                7,
+                Box::new(|| {
+                    camera_clearance_from_project_cached(&snapshot, CAMERA_SCREEN, CAMERA_FRAME)
+                        .map_or(0, |clearance| clearance.starts.len() as u64)
+                }),
+            );
+            let inputs_match_ns = time_call(
+                "project_inputs_match",
+                if style_count >= 1000 { 100 } else { 1000 },
+                5,
+                Box::new(|| {
+                    u64::from(ZoomTransformTimeline::project_inputs_match(
+                        &snapshot,
+                        &after,
+                        CAMERA_SCREEN,
+                        CAMERA_FRAME,
+                    ))
+                }),
+            );
+            let from_clip_plain_ns = time_call(
+                "from_project_for_clip_plain",
+                if style_count >= 1000 { 1 } else { 3 },
+                3,
+                Box::new(|| {
+                    let timeline = ZoomTransformTimeline::from_project_for_clip(
+                        &base,
+                        &cursor,
+                        3600.0,
+                        CAMERA_SCREEN,
+                        CAMERA_FRAME,
+                        0,
+                    );
+                    timeline
+                        .camera_clearance
+                        .as_ref()
+                        .map_or(0, |clearance| clearance.starts.len() as u64)
+                }),
+            );
+            let from_clip_cached_ns = time_call(
+                "from_project_for_clip_cached",
+                if style_count >= 1000 { 10 } else { 50 },
+                5,
+                Box::new(|| {
+                    let timeline = ZoomTransformTimeline::from_project_for_clip(
+                        &snapshot,
+                        &cursor,
+                        3600.0,
+                        CAMERA_SCREEN,
+                        CAMERA_FRAME,
+                        0,
+                    );
+                    timeline
+                        .camera_clearance
+                        .as_ref()
+                        .map_or(0, |clearance| clearance.starts.len() as u64)
+                }),
+            );
+            println!(
+                "BENCH_SUMMARY {}",
+                serde_json::json!({
+                    "st": style_count,
+                    "legacy_style_at_ns": legacy_style_ns,
+                    "legacy_resolve_ns": legacy_resolve_ns,
+                    "style_view_at_ns": view_ns,
+                    "resolve_view_ns": resolve_view_ns,
+                    "cursor_at_ns": cursor_ns,
+                    "camera_only_padding_at_ns": padding_ns,
+                    "requires_camera_ns": requires_ns,
+                    "camera_clearance_plain_ns": clearance_plain_ns,
+                    "camera_clearance_cached_ns": clearance_cached_ns,
+                    "project_inputs_match_ns": inputs_match_ns,
+                    "from_project_for_clip_plain_ns": from_clip_plain_ns,
+                    "from_project_for_clip_cached_ns": from_clip_cached_ns,
+                    "style_view_at_allocs_per_call": view_allocs as f64 / 100.0,
+                    "resolve_view_allocs_per_call": resolve_view_allocs as f64 / 100.0,
+                    "camera_clearance_cached_allocs_per_call": cached_clearance_allocs as f64 / 100.0,
+                })
+            );
         }
     }
 }

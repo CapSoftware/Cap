@@ -2280,12 +2280,12 @@ mod gpu_tests {
             &zoom,
         );
         uniforms.output_size = (size.x, size.y);
-        std::sync::Arc::make_mut(&mut uniforms.project).captions = Some(CaptionsData {
+        uniforms.project.config_mut().captions = Some(CaptionsData {
             segments: vec![],
             settings,
             source_timed: false,
         });
-        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(TimelineConfiguration {
+        uniforms.project.config_mut().timeline = Some(TimelineConfiguration {
             segments: vec![],
             transitions: vec![],
             zoom_segments: vec![],
