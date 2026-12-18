@@ -65,7 +65,9 @@ fn source_secs_moved((frame, fps): (u32, u32), frame_time: f64, timescale: f64) 
 }
 
 /// The request that cuts a decode short stays queued, so the playhead still
-/// settles on the exact frame.
+/// settles on the exact frame. `cut_short` is set when the frame may be an
+/// earlier one.
+#[allow(clippy::too_many_arguments)]
 async fn scrub_frames(
     decoders: &RecordingSegmentDecoders,
     segment_time: f32,
@@ -74,6 +76,7 @@ async fn scrub_frames(
     frame_time: f64,
     timescale: f64,
     mut preview_rx: watch::Receiver<PreviewRequest>,
+    cut_short: &mut bool,
 ) -> Option<DecodedSegmentFrames> {
     let cutoff = ScrubCutoff::default();
     tokio::select! {
@@ -81,7 +84,9 @@ async fn scrub_frames(
         _ = async {
             while preview_rx.changed().await.is_ok() {
                 if let Some((frame, fps, _)) = *preview_rx.borrow_and_update() {
-                    cutoff.raise(source_secs_moved((frame, fps), frame_time, timescale));
+                    let moved_secs = source_secs_moved((frame, fps), frame_time, timescale);
+                    cutoff.raise(moved_secs);
+                    *cut_short |= moved_secs != 0.0;
                 }
             }
             std::future::pending::<()>().await;
@@ -1463,6 +1468,7 @@ impl EditorInstance {
         tokio::spawn(async move {
             let mut prefetch_cancel_token: Option<CancellationToken> = None;
             let mut last_presented: Option<Instant> = None;
+            let mut shown_cut_short = false;
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
@@ -1615,6 +1621,7 @@ impl EditorInstance {
 
                     let new_cancel_token = CancellationToken::new();
                     prefetch_cancel_token = Some(new_cancel_token.clone());
+                    let mut cut_short = false;
 
                     tokio::select! {
                         biased;
@@ -1656,6 +1663,7 @@ impl EditorInstance {
                                         .get_segment_time(frame_time)
                                         .map_or(1.0, |(_, segment)| segment.timescale),
                                     preview_rx.clone(),
+                                    &mut cut_short,
                                 ).await
                             }
                         } => {
@@ -1755,6 +1763,7 @@ impl EditorInstance {
                                                     frame_time,
                                                     outgoing.segment.timescale,
                                                     preview_rx.clone(),
+                                                    &mut cut_short,
                                                 )
                                                 .await
                                         }
@@ -1891,7 +1900,9 @@ impl EditorInstance {
                                 }
                                 .with_quality(RenderQuality::PausedPreview);
 
-                                if still_now {
+                                // The renderer skips a picture it already has for this
+                                // time, which may have been an earlier frame.
+                                if still_now || shown_cut_short {
                                     self.renderer.forget_last_frame().await;
                                 }
                                 let render_confirmed = if let Some((
@@ -1930,6 +1941,7 @@ impl EditorInstance {
                                 if render_confirmed {
                                     rendered = true;
                                     last_presented = Some(Instant::now());
+                                    shown_cut_short = cut_short;
                                     break;
                                 }
 

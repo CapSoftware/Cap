@@ -871,21 +871,22 @@ impl FrameRequest {
 pub struct ScrubCutoff(Arc<std::sync::Mutex<Option<f32>>>);
 
 impl ScrubCutoff {
+    /// A playhead back at the requested position still needs the exact frame.
     pub fn raise(&self, moved_secs: f32) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(moved_secs);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(moved_secs).filter(|moved| *moved != 0.0);
     }
 
-    /// Whether `frame` may answer for `requested`: it is within half a second
-    /// of it, or nearer to the playhead than `on_screen`. Anything further
-    /// would make a slow drag jump back to the keyframe.
+    /// Only a frame between the one on screen and the playhead: any other
+    /// makes the picture jump against the drag.
     fn accepts(&self, frame: u32, requested: u32, on_screen: Option<u32>, fps: u32) -> bool {
         let Some(moved_secs) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) else {
             return false;
         };
-        let playhead = requested as f32 + moved_secs * fps as f32;
-        let distance = |frame: u32| (frame as f32 - playhead).abs();
-        requested.abs_diff(frame) <= fps / 2
-            || on_screen.is_none_or(|shown| distance(frame) < distance(shown))
+        let playhead = (requested as f32 + moved_secs * fps as f32).max(0.0) as u32;
+        on_screen.is_none_or(|shown| {
+            frame != shown && (shown.min(playhead)..=shown.max(playhead)).contains(&frame)
+        })
     }
 }
 
@@ -4631,33 +4632,35 @@ mod managed_worker_tests {
     }
 
     #[tokio::test]
-    async fn ffmpeg_scrub_stops_at_a_decoded_frame_once_cut_short_and_exact_reads_still_follow() {
+    async fn ffmpeg_scrub_stops_between_the_shown_frame_and_the_playhead() {
         let registration = cap_video_decode::scripted::register(keyframe_every_61());
         let (handle, join) =
             ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, false, 30).await;
         let time = |sample: u32| (sample as f32 + 0.25) / 30.0;
-        for (target, keyframe) in [(110, 61), (170, 122), (50, 0), (175, 122), (100, 61)] {
-            let cutoff = ScrubCutoff::default();
+        let cutoff = ScrubCutoff::default();
+        for (shown, target, moved_secs, expected) in [
+            (1, 110, 0.5, 61),
+            (170, 110, -1.0, 80),
+            (170, 110, -2.0, 61),
+            (1, 110, 0.0, 110),
+            (170, 110, 0.0, 110),
+        ] {
+            // Back to the start first, which empties the cache.
+            handle.get_frame_initial(time(1)).await.unwrap();
+            handle.get_frame_initial(time(shown)).await.unwrap();
+            cutoff.raise(moved_secs);
             let frame = handle.get_frame_scrub(time(target), &cutoff).await.unwrap();
-            assert_eq!(scripted_sample(&frame), Some(target));
-
-            let away = if target < 90 { 179 } else { 1 };
-            handle.get_frame_initial(time(away)).await.unwrap();
-
-            cutoff.raise(0.0);
-            let frame = handle.get_frame_scrub(time(target), &cutoff).await.unwrap();
-            let sample = scripted_sample(&frame).unwrap();
-            assert!(
-                (keyframe..target).contains(&sample),
-                "{target} answered with {sample}"
+            assert_eq!(
+                scripted_sample(&frame),
+                Some(expected),
+                "{shown} to {target}, moved {moved_secs}"
             );
-
             let frame = handle.get_frame_initial(time(target)).await.unwrap();
             assert_eq!(scripted_sample(&frame), Some(target));
         }
 
         // 171 is still on screen after an abandoned request resets the decoder,
-        // so the keyframe at 122 would be a visible step back from 170.
+        // so the keyframe at 122 would be a step past the playhead.
         handle.get_frame_initial(time(171)).await.unwrap();
         registration.set_vend_delay(Duration::from_millis(10));
         tokio::time::timeout(
@@ -4666,24 +4669,9 @@ mod managed_worker_tests {
         )
         .await
         .unwrap_err();
-        let cutoff = ScrubCutoff::default();
-        cutoff.raise(0.0);
+        cutoff.raise(-0.5);
         let frame = handle.get_frame_scrub(time(170), &cutoff).await.unwrap();
         assert_eq!(scripted_sample(&frame), Some(155));
-
-        // Once the playhead is two seconds further back, the keyframe is the
-        // nearer of the two.
-        handle.get_frame_initial(time(1)).await.unwrap();
-        handle.get_frame_initial(time(171)).await.unwrap();
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            handle.get_frame_initial(time(50)),
-        )
-        .await
-        .unwrap_err();
-        cutoff.raise(-2.0);
-        let frame = handle.get_frame_scrub(time(170), &cutoff).await.unwrap();
-        assert_eq!(scripted_sample(&frame), Some(122));
         drop(handle);
         join.join().unwrap();
     }
