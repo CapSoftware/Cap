@@ -42,7 +42,6 @@ const MAX_PREFETCH_BUFFER_BYTES: usize = 128 * 1024 * 1024;
 // memory is unchanged; the boost only spends memory while it is earning
 // smoothness back.
 const BOOSTED_PREFETCH_BUFFER_BYTES: usize = 192 * 1024 * 1024;
-const CUT_PREFETCH_BUFFER_BYTES: usize = 320 * 1024 * 1024;
 const BOOST_CLEAN_WINDOW: Duration = Duration::from_secs(6);
 const CUT_PREWARM_LEAD_SECS: f64 = 1.0;
 const SAME_CLIP_CUT_BOOST_LEAD_SECS: f64 = 0.75;
@@ -576,26 +575,11 @@ fn effective_prefetch_limit(
     boosted: bool,
     approaching_same_clip_cut: bool,
 ) -> usize {
-    let steady = if boosted {
+    if boosted || approaching_same_clip_cut {
         boosted_prefetch_frame_limit(frame_bytes)
     } else {
         prefetch_frame_limit(frame_bytes)
-    };
-    if approaching_same_clip_cut {
-        steady.max(cut_prefetch_frame_limit(frame_bytes))
-    } else {
-        steady
     }
-}
-
-fn cut_prefetch_frame_limit(frame_bytes: usize) -> usize {
-    let base = prefetch_frame_limit(frame_bytes);
-    if frame_bytes == 0 {
-        return base;
-    }
-    (base * 3)
-        .min(CUT_PREFETCH_BUFFER_BYTES / frame_bytes)
-        .clamp(base, MAX_PREFETCH_BUFFER_SIZE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3771,30 +3755,16 @@ mod tests {
     }
 
     #[test]
-    fn cut_prefetch_limit_widens_for_4k_and_respects_bounds() {
-        let nv12_4k = 3840 * 2160 * 3 / 2;
-        let base = prefetch_frame_limit(nv12_4k);
-        let boosted = boosted_prefetch_frame_limit(nv12_4k);
-        let cut = cut_prefetch_frame_limit(nv12_4k);
-        assert!(cut > boosted);
-        assert!(cut <= base * 3);
-        assert!(cut <= MAX_PREFETCH_BUFFER_SIZE);
-
-        let huge_frame = 64 * 1024 * 1024;
-        assert_eq!(
-            cut_prefetch_frame_limit(huge_frame),
-            prefetch_frame_limit(huge_frame)
-        );
-        assert_eq!(
-            effective_prefetch_limit(huge_frame, false, true),
-            prefetch_frame_limit(huge_frame)
-        );
-        assert_eq!(
-            effective_prefetch_limit(huge_frame, true, true),
-            boosted_prefetch_frame_limit(huge_frame)
-        );
-        assert_eq!(effective_prefetch_limit(nv12_4k, false, false), base);
-        assert_eq!(effective_prefetch_limit(nv12_4k, true, false), boosted);
-        assert_eq!(effective_prefetch_limit(nv12_4k, false, true), cut);
+    fn same_clip_cut_runway_never_exceeds_the_starvation_boost() {
+        for frame_bytes in [1920 * 1080 * 3 / 2, 3840 * 2160 * 3 / 2, 64 * 1024 * 1024] {
+            let boosted = boosted_prefetch_frame_limit(frame_bytes);
+            assert_eq!(effective_prefetch_limit(frame_bytes, false, true), boosted);
+            assert_eq!(effective_prefetch_limit(frame_bytes, true, true), boosted);
+            assert_eq!(effective_prefetch_limit(frame_bytes, true, false), boosted);
+            assert_eq!(
+                effective_prefetch_limit(frame_bytes, false, false),
+                prefetch_frame_limit(frame_bytes)
+            );
+        }
     }
 }
