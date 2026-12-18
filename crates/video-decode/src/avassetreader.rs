@@ -176,7 +176,7 @@ fn parsed_container_keyframes(
     let edit_offset = track_edit_offset(track)?;
     let mut scan = KeyframeScan::new(time_base, fps);
     if let Some(mvex) = child_box(moov, b"mvex") {
-        if edit_offset != 0 {
+        if edit_offset != 0 || track_has_moov_samples(track)? {
             return None;
         }
         let defaults = fragment_defaults(mvex, track_id)?;
@@ -185,6 +185,31 @@ fn parsed_container_keyframes(
     }
     parse_stbl(track_stbl(track)?, edit_offset, &mut scan)?;
     scan.finish(duration_secs)
+}
+
+fn track_has_moov_samples(track: &[u8]) -> Option<bool> {
+    let stbl = track_stbl(track)?;
+    if let Some(stts) = child_box(stbl, b"stts") {
+        let entries = read_be_u32(stts, 4)? as usize;
+        for entry in 0..entries {
+            if read_be_u32(stts, 8 + entry * 8)? > 0 {
+                return Some(true);
+            }
+        }
+    }
+    if let Some(stsz) = child_box(stbl, b"stsz")
+        && read_be_u32(stsz, 8)? > 0
+    {
+        return Some(true);
+    }
+    for kind in [b"stco", b"co64", b"stsc", b"stss", b"ctts"] {
+        if let Some(table) = child_box(stbl, kind)
+            && read_be_u32(table, 4)? > 0
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn find_track(moov: &[u8], track_id: i32) -> Option<&[u8]> {
@@ -1324,6 +1349,27 @@ mod tests {
 
     type Keyframes = Vec<(u32, f64)>;
 
+    fn box_bytes(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32 + 8).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn zero_count_ctts_falls_back_to_the_packet_scan() {
+        let mut stts = vec![0u8; 4];
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stts.extend_from_slice(&1u32.to_be_bytes());
+        stts.extend_from_slice(&512u32.to_be_bytes());
+        let mut stbl = box_bytes(b"stts", &stts);
+        let mut ctts = vec![0u8; 4];
+        ctts.extend_from_slice(&0u32.to_be_bytes());
+        stbl.extend(box_bytes(b"ctts", &ctts));
+        let mut scan = KeyframeScan::new(ffmpeg::Rational::new(1, 600), 2.0);
+        assert!(parse_stbl(&stbl, 0, &mut scan).is_none());
+    }
+
     fn seek_index(keyframes: Keyframes) -> Arc<KeyframeIndex> {
         Arc::new(KeyframeIndex {
             sample_times: Vec::new(),
@@ -1458,6 +1504,19 @@ mod tests {
             assert_eq!(source, ContainerIndexSource::ParsedMetadata, "{name}");
             assert_eq!(indexed, scanned, "{name}");
         }
+    }
+
+    #[test]
+    fn fragmented_fixtures_with_moov_samples_fall_back_to_the_packet_scan() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/h264-fragmented-with-moov-samples.mp4");
+        let (indexed, scanned) = both_indexes(&fixture).unwrap();
+        assert!(
+            indexed.is_none(),
+            "fragmented tracks with initial moov samples require the packet scan"
+        );
+        assert_eq!(scanned.first().map(|(_, secs)| *secs), Some(0.0));
+        assert_eq!(KeyframeIndex::build(&fixture).unwrap().keyframes(), scanned);
     }
 
     #[test]
