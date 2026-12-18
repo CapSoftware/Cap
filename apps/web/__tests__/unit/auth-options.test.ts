@@ -405,6 +405,24 @@ describe("authOptions", () => {
 				},
 			);
 
+			it("does not auto-link missing verification through a unicode stored email alias", async () => {
+				mocks.users.push({
+					id: "unicode-user",
+					email: "person@exámple.com",
+					name: "Person",
+					lastName: null,
+					image: null,
+					authSessionVersion: 1,
+				});
+
+				await expect(
+					signInWithProfile({
+						email: "person@xn--exmple-qta.com",
+						email_verified: undefined,
+					}),
+				).resolves.toBe("/login?error=OAuthAccountNotLinked");
+			});
+
 			it.each([undefined, null])(
 				"accepts missing email_verified (%j) for an already-linked OIDC account",
 				async (emailVerified) => {

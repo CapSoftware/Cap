@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { buildEnv, serverEnv } from "@cap/env";
 import { User } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { NextAuthOptions } from "next-auth";
 import { getServerSession as _getServerSession } from "next-auth";
 import type { Adapter } from "next-auth/adapters";
@@ -21,7 +21,7 @@ import {
 	parseDubClickId,
 	trackReferralLead,
 } from "../referrals.ts";
-import { users } from "../schema.ts";
+import { accounts, users } from "../schema.ts";
 import { isDisposableEmailSignup } from "./disposable-signup.ts";
 import {
 	isBlockedAccountEmail,
@@ -33,6 +33,7 @@ import {
 import { DrizzleAdapter } from "./drizzle-adapter.ts";
 import { signInTimestamp } from "./fresh-sign-in.ts";
 import { GoogleOneTapProvider } from "./google-one-tap.ts";
+import { oidcEmailVerification } from "./oidc-email-verification.ts";
 import { verifyPasskeySignIn } from "./passkeys.ts";
 import { recordProvenEmail } from "./proven-email.ts";
 import {
@@ -42,6 +43,7 @@ import {
 	validateSsoSignIn,
 } from "./sso.ts";
 import { ssoLoginErrorPath } from "./sso-state.ts";
+import { findUserByStoredEmail } from "./stored-email.ts";
 
 export const maxDuration = 120;
 
@@ -167,7 +169,7 @@ const OIDC_PROVIDER_ID = "oidc";
 type OidcClaims = {
 	sub: string;
 	email?: string;
-	email_verified?: boolean;
+	email_verified?: unknown;
 	name?: string;
 	preferred_username?: string;
 	picture?: string;
@@ -472,8 +474,35 @@ export const authOptions = (
 			async signIn({ user, email, credentials, account, profile }) {
 				if (account?.provider === OIDC_PROVIDER_ID) {
 					const claims = profile as OidcClaims | undefined;
-					if (!claims?.email || claims.email_verified !== true) {
-						return "/login?error=OidcEmailUnverified";
+					if (!claims?.email) return "/login?error=OidcEmailUnverified";
+					const emailVerification = oidcEmailVerification(
+						claims.email_verified,
+					);
+					if (emailVerification !== "verified") {
+						if (
+							emailVerification !== "unknown" ||
+							!serverEnv().OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION
+						) {
+							return "/login?error=OidcEmailUnverified";
+						}
+
+						const [linkedAccount] = await db()
+							.select({ userId: accounts.userId })
+							.from(accounts)
+							.where(
+								and(
+									eq(accounts.provider, OIDC_PROVIDER_ID),
+									eq(accounts.providerAccountId, account.providerAccountId),
+								),
+							)
+							.limit(1);
+						if (!linkedAccount) {
+							const existingUser = await findUserByStoredEmail(
+								db(),
+								claims.email.trim().toLowerCase(),
+							);
+							if (existingUser) return "/login?error=OAuthAccountNotLinked";
+						}
 					}
 				}
 				if (account?.provider === "workos") {
