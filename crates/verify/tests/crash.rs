@@ -1706,7 +1706,10 @@ fn recorder_kill(
         IN_FLIGHT
     };
     check_recovery(case, in_flight, &recovered, &physical, &handed, &pending);
-    if arm != Arm::InProcess {
+    // Only the protected writer hands frames to an encoder worker. The
+    // separate writer encodes in the recorder as on main, so what dies with
+    // the recorder is bounded by `check_recovery`, as on main.
+    if arm == Arm::Protected {
         let allowed = if stopped { 0 } else { IN_FLIGHT as usize };
         if recovered.len() + allowed < handed.len() {
             case.problem("loss", format!("worker handoff recovered {} of {} frames, at most {allowed} could still be on the recorder side", recovered.len(), handed.len()));

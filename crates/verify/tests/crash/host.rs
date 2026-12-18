@@ -26,6 +26,11 @@ fn command(role: &str) -> Result<Command> {
         .args(["--exact", "host::peer", "--test-threads=1", "--nocapture"])
         .env(ROLE, role)
         .stdout(Stdio::null());
+    // Peers run from deps/, where cap-muxer is not, and the stand-in host
+    // records with the protected writer: hand down the binary found here.
+    if let Ok(muxer) = cap_recording::oop_muxer::resolve_muxer_binary() {
+        command.env(cap_recording::oop_muxer::ENV_BIN_PATH, muxer);
+    }
     Ok(command)
 }
 
