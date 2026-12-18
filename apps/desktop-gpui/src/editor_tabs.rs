@@ -2090,6 +2090,7 @@ impl EditorWindow {
             None => true,
         };
         if no_camera {
+            self.release_replaced_camera_picture(None, cx);
             return crate::editor_side_panel::panel_empty_state(
                 &theme,
                 "icons/camera.svg",
@@ -6786,7 +6787,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_camera_tab_lets_go_of_a_replaced_or_removed_picture(cx: &mut gpui::TestAppContext) {
+    fn a_replaced_or_removed_camera_picture_is_let_go_of(cx: &mut gpui::TestAppContext) {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join("content/images")).unwrap();
         let pictures = ["content/images/first.png", "content/images/second.png"];
@@ -6803,8 +6804,7 @@ mod tests {
         let source = |relative: &str| gpui::Resource::Path(project.path().join(relative).into());
         let show = |picture: Option<&str>, cx: &mut gpui::VisualTestContext| {
             editor.update(cx, |editor, cx| {
-                editor.project.camera_picture = picture.map(str::to_string);
-                let _ = editor.render_camera_tab(cx);
+                editor.release_replaced_camera_picture(picture, cx);
             });
             if let Some(relative) = picture {
                 cx.update(|_, cx| {
