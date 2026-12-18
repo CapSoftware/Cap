@@ -23,6 +23,9 @@ use std::{
 const PROBE_AFTER: Duration = Duration::from_millis(500);
 const PROBE_EVERY: Duration = Duration::from_millis(250);
 
+/// Starts a named thread running the work; false if it could not.
+type SpawnThread<'a> = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + 'a;
+
 pub(crate) struct Heartbeat {
     epoch: Instant,
     /// When the current frame was taken, in nanoseconds after `epoch` plus
@@ -47,26 +50,37 @@ impl Heartbeat {
             .ok()
             .filter(|ms| *ms > 0)
             .unwrap_or(cap_muxer_protocol::WORK_LIMIT_MS);
+        Self::start_with(Duration::from_millis(limit), &|name, work| {
+            std::thread::Builder::new()
+                .name(name.to_string())
+                .spawn(work)
+                .is_ok()
+        })
+    }
+
+    fn start_with(limit: Duration, spawn: &SpawnThread<'_>) -> Option<Arc<Self>> {
         let heartbeat = Arc::new(Self {
             epoch: Instant::now(),
             busy_since: AtomicU64::new(1),
             grew_at: AtomicU64::new(0),
             longest_still: AtomicU64::new(0),
             output: Mutex::new(None),
-            limit: Duration::from_millis(limit),
+            limit,
         });
         let beat = Arc::clone(&heartbeat);
-        std::thread::Builder::new()
-            .name("cap-muxer-heartbeat".to_string())
-            .spawn(move || beat.beat())
-            .ok()?;
+        if !spawn("cap-muxer-heartbeat", Box::new(move || beat.beat())) {
+            return None;
+        }
         // Checking the files can block on a volume that stopped answering;
         // only this thread waits then, and the beat stops at the work limit.
+        // Without it the beat stays truthful, and a slow write just gets no
+        // credit for growing output.
         let probe = Arc::clone(&heartbeat);
-        std::thread::Builder::new()
-            .name("cap-muxer-progress".to_string())
-            .spawn(move || probe.probe())
-            .ok()?;
+        if !spawn("cap-muxer-progress", Box::new(move || probe.probe())) {
+            crate::report(format_args!(
+                "cap-muxer could not start its progress check; slow writes get no credit"
+            ));
+        }
         Some(heartbeat)
     }
 
@@ -259,5 +273,27 @@ mod tests {
         let before = output_size(directory.path()).unwrap();
         std::fs::write(&closed, b"moof and more").unwrap();
         assert_eq!(output_size(directory.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_progress_check_leaves_a_truthful_heartbeat() {
+        let spawned = Mutex::new(Vec::new());
+        let heartbeat = Heartbeat::start_with(Duration::from_secs(6), &|name, _work| {
+            spawned.lock().unwrap().push(name.to_string());
+            name != "cap-muxer-progress"
+        });
+        let heartbeat = Some(heartbeat.expect("the writer keeps its heartbeat"));
+        Heartbeat::set_busy(&heartbeat, false);
+        let beat = heartbeat.as_ref().unwrap();
+        assert_eq!(beat.busy_since.load(Ordering::Acquire), 0);
+        assert_eq!(
+            *spawned.lock().unwrap(),
+            ["cap-muxer-heartbeat", "cap-muxer-progress"]
+        );
+    }
+
+    #[test]
+    fn a_writer_without_a_beat_has_no_heartbeat() {
+        assert!(Heartbeat::start_with(Duration::from_secs(6), &|_, _| false).is_none());
     }
 }
