@@ -236,8 +236,15 @@ export function captureHelperFiles(helper) {
 
 // Builds `Cap Capture Helper.app` next to the staged main binary and signs
 // it, so the app bundle signs over code that is already signed.
-export async function stageCaptureHelper(target, mainBinary, env = process.env) {
-	const built = path.join(path.dirname(gpuiBinaryPath(target)), captureHelperBinary);
+export async function stageCaptureHelper(
+	target,
+	mainBinary,
+	env = process.env,
+) {
+	const built = path.join(
+		path.dirname(gpuiBinaryPath(target)),
+		captureHelperBinary,
+	);
 	const helper = path.join(
 		path.dirname(mainBinary),
 		"capture-helper",
@@ -245,19 +252,31 @@ export async function stageCaptureHelper(target, mainBinary, env = process.env) 
 	);
 	await fs.rm(helper, { recursive: true, force: true });
 	await fs.mkdir(path.join(helper, "Contents", "MacOS"), { recursive: true });
-	const executable = path.join(helper, "Contents", "MacOS", captureHelperBinary);
+	const executable = path.join(
+		helper,
+		"Contents",
+		"MacOS",
+		captureHelperBinary,
+	);
 	await fs.copyFile(built, executable).catch(() => {
-		throw new Error(`${built} is missing; build the GPUI crate's ${captureHelperBinary} bin`);
+		throw new Error(
+			`${built} is missing; build the GPUI crate's ${captureHelperBinary} bin`,
+		);
 	});
 	await fs.chmod(executable, (await fs.stat(built)).mode & 0o7777);
-	const libraries = spawnSync("otool", ["-L", executable], { encoding: "utf8" });
+	const libraries = spawnSync("otool", ["-L", executable], {
+		encoding: "utf8",
+	});
 	if (libraries.status !== 0) throw new Error(`otool -L ${executable} failed`);
 	for (const [from, to] of captureHelperLibraryChanges(libraries.stdout)) {
 		run("install_name_tool", ["-change", from, to, executable], {
 			stdio: ["ignore", "inherit", "ignore"],
 		});
 	}
-	const cargo = await fs.readFile(path.join(gpuiDirectory, "Cargo.toml"), "utf8");
+	const cargo = await fs.readFile(
+		path.join(gpuiDirectory, "Cargo.toml"),
+		"utf8",
+	);
 	const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 	await fs.writeFile(
 		path.join(helper, "Contents", "Info.plist"),

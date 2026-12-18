@@ -441,12 +441,31 @@ test("the capture helper bundle loads Cap.app's frameworks and has its own ident
 	]);
 	const plist = captureHelperInfoPlist("1.2.3");
 	assert.match(plist, /<string>so\.cap\.desktop\.capture-helper<\/string>/);
-	assert.match(plist, /<key>CFBundleExecutable<\/key>\n\t<string>cap-capture-helper<\/string>/);
-	assert.match(plist, /<key>CFBundleVersion<\/key>\n\t<string>1\.2\.3<\/string>/);
+	assert.match(
+		plist,
+		/<key>CFBundleExecutable<\/key>\n\t<string>cap-capture-helper<\/string>/,
+	);
+	assert.match(
+		plist,
+		/<key>CFBundleVersion<\/key>\n\t<string>1\.2\.3<\/string>/,
+	);
 	assert.doesNotMatch(gpuiConfig.identifier, /capture-helper/);
-	const helper = path.join(gpuiDirectory, "target", "t", "release", "capture-helper", captureHelperBundle);
+	const helper = path.join(
+		gpuiDirectory,
+		"target",
+		"t",
+		"release",
+		"capture-helper",
+		captureHelperBundle,
+	);
 	assert.deepEqual(captureHelperFiles(helper), {
-		"Helpers/Cap Capture Helper.app": "target/t/release/capture-helper/Cap Capture Helper.app",
+		"Helpers/Cap Capture Helper.app": path.join(
+			"target",
+			"t",
+			"release",
+			"capture-helper",
+			captureHelperBundle,
+		),
 	});
 });
 
@@ -458,7 +477,9 @@ test("the capture helper's signing retries a timestamp failure and nothing else"
 		"/tmp/Cap Capture Helper.app: The timestamp service is not available.\n";
 	assert.equal(isCodesignTimestampFailure(timestamp), true);
 	assert.equal(
-		isCodesignTimestampFailure("/tmp/x.app: code object is not signed at all\n"),
+		isCodesignTimestampFailure(
+			"/tmp/x.app: code object is not signed at all\n",
+		),
 		false,
 	);
 
