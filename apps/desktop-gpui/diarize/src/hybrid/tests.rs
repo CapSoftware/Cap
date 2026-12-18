@@ -388,3 +388,14 @@ fn near_tied_model_output_never_moves_an_established_speaker() {
     assert_eq!(stats.relabelled_ms, 0);
     assert_eq!(p.segments[2].spans, spans);
 }
+
+#[test]
+fn leading_short_voice_run_is_absorbed_instead_of_emitting_a_short_piece() {
+    let tv = voices(3_000, &[(0, 100, 1), (100, 1_500, 0), (1_500, 2_500, 1)]);
+    assert_eq!(
+        cut(&tv, 0, 2_500),
+        vec![(0, 1_500, Some(0)), (1_500, 2_500, Some(1))]
+    );
+    let single = voices(2_000, &[(0, 100, 1), (100, 1_500, 0)]);
+    assert!(cut(&single, 0, 1_500).is_empty());
+}
