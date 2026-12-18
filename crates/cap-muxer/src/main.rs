@@ -520,6 +520,23 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
     }
 }
 
+/// Options for the MP4 files inside the DASH output. A replaced protected
+/// writer starts mid-take, and FFmpeg keeps that start as an empty edit in the
+/// movie timescale, which is milliseconds by default and moves every frame
+/// after it up to 1 ms early. The video's own timescale keeps the start exact.
+fn mp4_options(video: Option<&InitVideo>) -> String {
+    let options = "movflags=+negative_cts_offsets+skip_trailer";
+    match video {
+        Some(video)
+            if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some()
+                && video.time_base_den >= 1000 =>
+        {
+            format!("{options}:movie_timescale={}", video.time_base_den)
+        }
+        _ => options.to_string(),
+    }
+}
+
 fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, MuxerError> {
     let base_path = PathBuf::from(&params.output_directory);
     std::fs::create_dir_all(&base_path)
@@ -558,10 +575,7 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
         set_opt("use_template", "1")?;
         set_opt("single_file", "0")?;
         set_opt("hls_playlist", "1")?;
-        set_opt(
-            "format_options",
-            "movflags=+negative_cts_offsets+skip_trailer",
-        )?;
+        set_opt("format_options", &mp4_options(state.init_video.as_ref()))?;
         // Protected recording on Windows writes every frame as its own
         // fragment, so a disk that fills mid-segment keeps what came before.
         #[cfg(windows)]
