@@ -891,7 +891,7 @@ mod tests {
             previous_frame: Vec<u8>,
             frame_difference: Vec<u8>,
             row_motion: Vec<u8>,
-            motion_history: Vec<u8>,
+            pub(super) motion_history: Vec<u8>,
             labels: Vec<usize>,
             queue: Vec<usize>,
             regions: Vec<(usize, usize)>,
@@ -1205,9 +1205,102 @@ mod tests {
 
                 assert_eq!(bits(&expected), bits(&actual), "case {case} step {step}");
                 assert_eq!(expected_frame, actual_frame);
+                assert_eq!(
+                    expected_refiner.motion_history, actual_refiner.motion_history,
+                    "history case {case} step {step}"
+                );
                 previous = actual;
             }
         }
+    }
+
+    #[test]
+    fn low_motion_wide_rows_and_decaying_history_match_reference_bit_for_bit() {
+        let (width, height) = (27, 5);
+        let n = width * height;
+        let mut expected_refiner = reference::Reference::new(width, height);
+        let mut actual_refiner = MaskRefiner::new(width, height);
+
+        let base_frame = vec![120u8; n * 4];
+        let mut prev_mask = vec![0.85_f32; n];
+        let mut init_expected = base_frame.clone();
+        let mut init_actual = base_frame.clone();
+        let mut expected_init_mask = prev_mask.clone();
+        expected_refiner.refine(&mut expected_init_mask, &[], &mut init_expected, false);
+        actual_refiner.refine(&mut prev_mask, &[], &mut init_actual, false);
+        assert_eq!(bits(&expected_init_mask), bits(&prev_mask));
+
+        // Step 1: small frame changes spanning 0..=18 across wide (>8 px) rows
+        // so every low-motion LUT entry in the ramp is exercised by the 8-wide path.
+        // Subsequent steps hold the image still (and then apply tiny 1..=4 nudges)
+        // so motion_history decays through (h * 3) / 4 all the way down.
+        let mut current_frame = base_frame;
+        for step in 0..14 {
+            if step == 0 {
+                for y in 0..height {
+                    for x in 0..width {
+                        let delta = ((x + y * 3) % 19) as u8;
+                        let px = (y * width + x) * 4;
+                        current_frame[px] = 120u8.wrapping_add(delta);
+                        current_frame[px + 1] = 120u8.wrapping_sub(delta / 2);
+                        current_frame[px + 2] = 120;
+                    }
+                }
+            } else if step == 7 {
+                for (i, px) in current_frame.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    px[2] = px[2].wrapping_add((i % 5) as u8);
+                }
+            }
+
+            let mask: Vec<f32> = (0..n)
+                .map(|i| if (i + step) % 3 == 0 { 0.95 } else { 0.25 })
+                .collect();
+            let (mut expected, mut expected_frame) = (mask.clone(), current_frame.clone());
+            let (mut actual, mut actual_frame) = (mask, current_frame.clone());
+            expected_refiner.refine(&mut expected, &prev_mask, &mut expected_frame, true);
+            actual_refiner.refine(&mut actual, &prev_mask, &mut actual_frame, true);
+
+            assert_eq!(
+                bits(&expected),
+                bits(&actual),
+                "low-motion mask step {step}"
+            );
+            assert_eq!(
+                expected_refiner.motion_history, actual_refiner.motion_history,
+                "low-motion history step {step}"
+            );
+            prev_mask = actual;
+        }
+
+        // Direct exhaustive check of all 256 motion and decaying-history byte values
+        // through smooth_row_with_motion (32 full 8-pixel AVX2 chunks).
+        let above: Vec<u8> = (0..=255u8).collect();
+        let current = vec![0u8; 256];
+        let below = vec![0u8; 256];
+        let mut expected_history: Vec<u8> = (0..=255u8).rev().collect();
+        let mut actual_history = expected_history.clone();
+        let previous: Vec<f32> = (0..256).map(|i| i as f32 / 255.0).collect();
+        let mut expected_mask: Vec<f32> = (0..256).map(|i| 1.0 - i as f32 / 255.0).collect();
+        let mut actual_mask = expected_mask.clone();
+
+        for i in 0..256 {
+            let decayed = (u16::from(expected_history[i]) * 3 / 4) as u8;
+            let motion = decayed.max(above[i]).max(current[i]).max(below[i]);
+            expected_history[i] = motion;
+            expected_mask[i] =
+                smooth_mask_value(previous[i], expected_mask[i], f32::from(motion) / 255.0);
+        }
+        smooth_row_with_motion(
+            &above,
+            &current,
+            &below,
+            &mut actual_history,
+            &mut actual_mask,
+            &previous,
+            &ALPHA_LUT,
+        );
+        assert_eq!(expected_history, actual_history);
+        assert_eq!(bits(&expected_mask), bits(&actual_mask));
     }
 
     #[test]
