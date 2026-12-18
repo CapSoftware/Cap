@@ -189,7 +189,6 @@ fn run_source_jobs<T: Send, R: Send>(
 pub struct ExportAudioRenderer {
     renderer: AudioRenderer,
     sources: ExportAudioSources,
-    output: Vec<f32>,
     failure: Option<ExportAudioError>,
 }
 
@@ -283,7 +282,6 @@ impl ExportAudioPreparation {
         Ok(ExportAudioRenderer {
             renderer: AudioRenderer::new(Vec::new()),
             sources: self.sources,
-            output: Vec::new(),
             failure: None,
         })
     }
@@ -507,15 +505,9 @@ impl ExportAudioRenderer {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
-        self.output
-            .resize(samples.min(EXPORT_AUDIO_BLOCK_SAMPLES) * 2, 0.0);
-        let result = self.renderer.render_export_chunks(
-            &mut self.sources,
-            &mut self.output,
-            samples,
-            project,
-            emit,
-        );
+        let result = self
+            .renderer
+            .render_export_chunks(&mut self.sources, samples, project, emit);
         if let Err(error) = &result {
             self.failure = Some(error.clone());
         }
@@ -1386,7 +1378,6 @@ mod tests {
                     abort: cancellation.clone(),
                     cancellation,
                 },
-                output: Vec::new(),
                 failure: None,
             },
         )
@@ -2266,7 +2257,6 @@ mod tests {
                 cancellation: Arc::new(AtomicBool::new(false)),
                 abort: Arc::new(AtomicBool::new(false)),
             },
-            output: Vec::new(),
             failure: None,
         };
         renderer
@@ -2899,7 +2889,6 @@ mod tests {
                 cancellation: cancellation.clone(),
                 abort: cancellation.clone(),
             },
-            output: Vec::new(),
             failure: None,
         };
         let error = candidate
