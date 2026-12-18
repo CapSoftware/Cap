@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use cap_enc_ffmpeg::remux::{
     get_media_duration, get_video_capture_fps, get_video_fps, probe_video_pts_ladder,
-    rescale_video_timestamps,
+    rescale_video_timestamps, video_matches_average_fps,
 };
 use cap_project::{ProjectConfiguration, RecordingMeta, RecordingMetaInner, StudioRecordingMeta};
 use tracing::{info, warn};
@@ -66,7 +66,7 @@ pub fn heal_average_display_fps(project_path: &Path) -> anyhow::Result<bool> {
     for (segment_index, segment) in inner.segments.iter_mut().enumerate() {
         let display_path = segment.display.path.to_path(project_path);
         let stored = segment.display.fps;
-        if get_video_fps(&display_path) != Some(stored) {
+        if !video_matches_average_fps(&display_path, stored) {
             continue;
         }
         let Some(capture) = get_video_capture_fps(&display_path) else {
