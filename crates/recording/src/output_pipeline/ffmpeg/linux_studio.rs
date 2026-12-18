@@ -1,11 +1,15 @@
+use super::super::core::{BlockingThreadFinish, wait_for_writer_thread_finish};
 use super::{
     FFmpegVideoFrame, FrameDropTracker, SegmentedVideoMuxerConfig, get_muxer_buffer_size,
-    join_segmented_encoder, send_segmented_frame,
+    send_segmented_frame,
 };
 use crate::{
     AudioFrame, AudioMuxer, DiskSpaceMonitor, HealthSender, Muxer, PipelineBuildScope,
     SharedHealthSender, SharedPauseState, TaskPool, VideoMuxer,
-    oop_muxer::{MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard},
+    oop_muxer::{
+        MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard,
+        WriterProgress,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use cap_enc_ffmpeg::{fragment_manifest::FragmentManifestTracker, h264::H264EncoderBuilder};
@@ -27,12 +31,18 @@ type Picture = (ffmpeg::frame::Video, Duration);
 /// start cap-muxer.
 const WRITER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long Stop waits for the writer once it makes no progress: no frame
+/// handed to it and no word from cap-muxer. A writer still draining to a slow
+/// disk keeps reporting and is waited for.
+const STOP_SILENT_LIMIT: Duration = Duration::from_secs(10);
+
 pub struct StudioMuxer {
     frames: Option<flume::Sender<Picture>>,
     /// Until the writer is ready: the recording starts at once, like the
     /// in-process writer, and frames wait upstream for it.
     started: Option<Receiver<()>>,
     worker: Option<JoinHandle<Result<()>>>,
+    progress: WriterProgress,
     pause: SharedPauseState,
     drops: FrameDropTracker,
     health: SharedHealthSender,
@@ -44,6 +54,7 @@ struct Recording {
     video: VideoInfo,
     config: SegmentedVideoMuxerConfig,
     health: SharedHealthSender,
+    progress: WriterProgress,
 }
 
 impl Recording {
@@ -98,6 +109,7 @@ impl Recording {
                 startup_timeout: Duration::from_secs(2),
             }),
         )?;
+        self.progress.follow(&writer);
         tracker.write_initial_manifest();
         // The receiver is gone when the recording stopped before its first
         // frame; frames still in the channel are written either way.
@@ -115,10 +127,12 @@ impl Recording {
                     "Insufficient disk space to continue recording"
                 );
                 encoder.encode_frame(frame, timestamp, |packet| writer.dispatch_video(packet))?;
+                self.progress.advanced();
                 tracker.on_frame(timestamp);
                 last = timestamp;
             }
             encoder.flush(|packet| writer.dispatch_video(packet))?;
+            self.progress.advanced();
             Ok(())
         })();
         writer.finish()?;
@@ -144,12 +158,14 @@ impl Muxer for StudioMuxer {
             .take()
             .unwrap_or_else(|| SharedPauseState::new(pause_flag));
         let health = SharedHealthSender::new();
+        let progress = WriterProgress::default();
         let recording = Recording {
             directory,
             binary,
             video: video.context("Missing Linux screen format")?,
             config,
             health: health.clone(),
+            progress: progress.clone(),
         };
         std::fs::create_dir_all(&recording.directory)?;
         let mut disk = DiskSpaceMonitor::new();
@@ -178,6 +194,7 @@ impl Muxer for StudioMuxer {
             frames: Some(frames),
             started: Some(started),
             worker: Some(worker),
+            progress,
             pause,
             drops: FrameDropTracker::new(),
             health,
@@ -195,7 +212,23 @@ impl Muxer for StudioMuxer {
     fn finish(&mut self, _timestamp: Duration) -> Result<Result<()>> {
         self.stop();
         self.drops.report_final_stats();
-        Ok(join_segmented_encoder(self.worker.take()))
+        Ok(match self.worker.take() {
+            Some(worker) => join_writer(worker, &self.progress, STOP_SILENT_LIMIT),
+            None => Ok(()),
+        })
+    }
+}
+
+/// Waits for the writer thread while it makes progress; one that makes none
+/// for `silent_limit` is left to finish on its own, so Stop always returns.
+fn join_writer(
+    worker: JoinHandle<Result<()>>,
+    progress: &WriterProgress,
+    silent_limit: Duration,
+) -> Result<()> {
+    match wait_for_writer_thread_finish(worker, progress, silent_limit, "Linux screen writer") {
+        BlockingThreadFinish::Clean => Ok(()),
+        BlockingThreadFinish::Failed(error) | BlockingThreadFinish::TimedOut(error) => Err(error),
     }
 }
 
@@ -249,5 +282,51 @@ impl VideoMuxer for StudioMuxer {
 impl AudioMuxer for StudioMuxer {
     fn send_audio_frame(&mut self, _frame: AudioFrame, _timestamp: Duration) -> Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn stop_waits_for_a_writer_that_keeps_making_progress() {
+        let progress = WriterProgress::started();
+        let feeding = progress.clone();
+        let worker = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < until {
+                feeding.advanced();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        });
+        let started = Instant::now();
+        join_writer(worker, &progress, Duration::from_millis(200)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(550));
+    }
+
+    #[test]
+    fn stop_gives_up_on_a_writer_that_makes_no_progress() {
+        let progress = WriterProgress::started();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = held.recv();
+            Ok(())
+        });
+        let started = Instant::now();
+        let error = join_writer(worker, &progress, Duration::from_millis(200)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(format!("{error:#}").contains("made no progress"));
+        drop(release);
+    }
+
+    #[test]
+    fn stop_returns_a_writer_failure() {
+        let worker = std::thread::spawn(|| anyhow::bail!("disk gone"));
+        let error =
+            join_writer(worker, &WriterProgress::default(), Duration::from_secs(10)).unwrap_err();
+        assert!(format!("{error:#}").contains("disk gone"));
     }
 }

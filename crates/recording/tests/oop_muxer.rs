@@ -34,6 +34,30 @@ fn setup_muxer_binary() -> PathBuf {
     panic!("cap-muxer binary not found; run `cargo build -p cap-muxer` before the OOP muxer tests");
 }
 
+/// Writes an executable stand-in script through a child shell. A file this
+/// process wrote itself could still be open in another test's child between
+/// its fork and exec, and the system refuses to run a file open for writing
+/// ("text file busy").
+#[cfg(unix)]
+fn write_script(path: &Path, contents: &str) {
+    use std::io::Write;
+    let mut shell = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\" && chmod 700 \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(shell.wait().unwrap().success());
+}
+
 fn minimal_video_config(output_dir: &std::path::Path, extradata: Vec<u8>) -> MuxerSubprocessConfig {
     MuxerSubprocessConfig {
         output_directory: output_dir.to_path_buf(),
@@ -222,13 +246,11 @@ fn subprocess_exits_after_finish_or_abort_without_waiting_for_stdin_eof() {
 fn finish_waits_for_a_muxer_that_takes_more_than_five_seconds_to_exit() {
     use cap_muxer_protocol::{Frame, read_frame};
     use std::io::Cursor;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("slow-exit-muxer");
-    std::fs::write(&binary, "#!/bin/sh\ncat > \"$0.received\"\nsleep 6\n").unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&binary, "#!/bin/sh\ncat > \"$0.received\"\nsleep 6\n");
     let config = minimal_video_config(&directory.path().join("video"), Vec::new());
     let mut subprocess = MuxerSubprocess::spawn(binary, config, None).unwrap();
     let payload = vec![42; 128 * 1024];
@@ -259,13 +281,11 @@ fn finish_waits_for_a_muxer_that_takes_more_than_five_seconds_to_exit() {
 fn finish_preserves_packets_when_a_slow_muxer_takes_more_than_five_seconds() {
     use cap_muxer_protocol::{Frame, read_frame};
     use std::io::Cursor;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("slow-muxer");
-    std::fs::write(&binary, "#!/bin/sh\nsleep 6\ncat > \"$0.received\"\n").unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&binary, "#!/bin/sh\nsleep 6\ncat > \"$0.received\"\n");
     let config = minimal_video_config(&directory.path().join("video"), Vec::new());
     let mut subprocess = MuxerSubprocess::spawn(binary, config, None).unwrap();
     let payload = vec![42; 128 * 1024];
@@ -342,8 +362,10 @@ fn subprocess_survives_kill_and_parent_reports_crashed() {
     );
 }
 
+/// The override is process wide, so both of its cases run in one test: two
+/// tests setting it at once would race.
 #[test]
-fn resolve_muxer_binary_respects_env_override() {
+fn resolve_muxer_binary_follows_the_env_override() {
     let temp = TempDir::new().unwrap();
     let fake = temp.path().join("fake-muxer");
     std::fs::write(&fake, b"").unwrap();
@@ -352,13 +374,7 @@ fn resolve_muxer_binary_respects_env_override() {
     }
     let resolved = resolve_muxer_binary().expect("resolve with override");
     assert_eq!(resolved, fake);
-    unsafe {
-        std::env::remove_var(cap_recording::oop_muxer::ENV_BIN_PATH);
-    }
-}
 
-#[test]
-fn resolve_muxer_binary_fails_with_invalid_env() {
     unsafe {
         std::env::set_var(
             cap_recording::oop_muxer::ENV_BIN_PATH,
@@ -716,7 +732,8 @@ fn killed_writers_preserve_every_decoded_frame_and_timestamp() {
                 .unwrap();
             if crashes.contains(&(index + 1)) {
                 if index + 1 == 89 {
-                    let deadline = Instant::now() + Duration::from_secs(5);
+                    // Generous: other tests load the machine when run in parallel.
+                    let deadline = Instant::now() + Duration::from_secs(30);
                     let first = directory.join("segment_001.m4s");
                     while !first.exists() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(5));
@@ -729,7 +746,10 @@ fn killed_writers_preserve_every_decoded_frame_and_timestamp() {
         let report = writer.finish().unwrap();
         assert_eq!(report.packets_written, packets.len() as u64);
         for attempt in 1..=crashes.len() {
-            assert!(directory.join(format!("respawn-{attempt}")).is_dir());
+            let respawn = directory.join(format!("respawn-{attempt}"));
+            assert!(respawn.is_dir());
+            // Recovery joins a protected writer's replacements as replayed files.
+            assert!(respawn.join("replayed-writer").is_file());
         }
         let output = temp.path().join(format!("{name}.mp4"));
         RecoveryManager::finalize_to_progressive_mp4(&directory, &output).unwrap();
@@ -806,6 +826,8 @@ fn the_unprotected_writer_restarts_without_replay() {
     assert_eq!(report.packets_written, packets.len() as u64 - 20);
     assert!(directory.join("respawn-1").is_dir());
     assert!(!directory.join("respawn-2").exists());
+    // Joined as on main.
+    assert!(!directory.join("respawn-1/replayed-writer").exists());
 }
 
 #[test]
@@ -825,18 +847,15 @@ fn replay_refuses_to_count_media_from_an_existing_recording() {
 #[test]
 fn a_successful_exit_cannot_hide_a_missing_tail() {
     use cap_recording::oop_muxer::{MuxerSubprocessError, MuxerSubprocessFinishError};
-    use std::os::unix::fs::PermissionsExt;
     let directory = TempDir::new().unwrap();
     let binary = directory.path().join("silent-writer");
-    std::fs::write(
+    write_script(
         &binary,
-        format!(
+        &format!(
             "#!/bin/sh\necho '{}' >&2\nexec cat >/dev/null\n",
             cap_muxer_protocol::OUTPUT_READY
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let config = minimal_video_config(directory.path(), Vec::new());
     let mut writer = RespawningMuxerSubprocess::protected_for_testing(binary, config, 2).unwrap();
     writer
@@ -940,7 +959,7 @@ fn failed_encoder_startup_does_not_block_the_next_attempt() {
     };
     use cap_media_info::{Pixel, VideoInfo};
     use std::{
-        os::unix::{fs::PermissionsExt, net::UnixStream},
+        os::unix::net::UnixStream,
         time::{Duration, Instant},
     };
 
@@ -952,8 +971,7 @@ fn failed_encoder_startup_does_not_block_the_next_attempt() {
     let dir = TempDir::new().unwrap();
     let binary = dir.path().join("encoder");
     for (script, replacing) in [("exit 23", false), ("kill -STOP $$", true)] {
-        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&binary, &format!("#!/bin/sh\n{script}\n"));
         let start = Instant::now();
         let result = if replacing {
             Worker::spawn_with_timeout(

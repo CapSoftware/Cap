@@ -88,6 +88,25 @@ pub fn concatenate_video_fragments_on_timeline(
     fragments: &[PathBuf],
     output: &Path,
 ) -> Result<(), RemuxError> {
+    concatenate_on_timeline(fragments, output, false)
+}
+
+/// The same join for protected recording, whose replaced writers replay from
+/// the frame after the last one on disk: a file whose last frame comes before
+/// the next file's start ends at that start, not after the frame duration
+/// FFmpeg may have estimated for its last sample.
+pub fn concatenate_replayed_video_fragments_on_timeline(
+    fragments: &[PathBuf],
+    output: &Path,
+) -> Result<(), RemuxError> {
+    concatenate_on_timeline(fragments, output, true)
+}
+
+fn concatenate_on_timeline(
+    fragments: &[PathBuf],
+    output: &Path,
+    replayed: bool,
+) -> Result<(), RemuxError> {
     if fragments.is_empty() {
         return Err(RemuxError::NoFragments);
     }
@@ -100,7 +119,7 @@ pub fn concatenate_video_fragments_on_timeline(
 
     let spans = fragments
         .iter()
-        .map(|fragment| media_span(fragment))
+        .map(|fragment| media_span(fragment, replayed))
         .collect::<Result<Vec<_>, _>>()?;
     let concat_list_path = output.with_extension("concat.txt");
     let entries = fragments
@@ -130,14 +149,14 @@ struct MediaSpan {
     last_frame: Option<i64>,
 }
 
-fn media_span(path: &Path) -> Result<Option<MediaSpan>, RemuxError> {
+fn media_span(path: &Path, replayed: bool) -> Result<Option<MediaSpan>, RemuxError> {
     let input = ffmpeg::format::input(path)?;
     let (start, duration) = (container_start_time(&input), input.duration());
     Ok(
         (start != ffmpeg::ffi::AV_NOPTS_VALUE && duration > 0).then(|| MediaSpan {
             start,
             duration,
-            last_frame: last_video_timestamp(&input),
+            last_frame: replayed.then(|| last_video_timestamp(&input)).flatten(),
         }),
     )
 }
@@ -175,20 +194,23 @@ fn last_video_timestamp(input: &avformat::context::Input) -> Option<i64> {
     })
 }
 
+/// How far into the joined timeline the file after `index` starts, in
+/// microseconds: the gap between the two start times, but never less than the
+/// file's own duration, so overlapping files still play end to end. `None`
+/// leaves the concat demuxer to use the file's probed duration.
 fn timeline_duration(spans: &[Option<MediaSpan>], index: usize) -> Option<i64> {
     let current = spans.get(index).copied().flatten()?;
     let next = spans.get(index + 1).copied().flatten()?;
-    let offset = next.start.saturating_sub(current.start);
-    // FFmpeg may estimate the last sample's duration from the nominal frame rate.
-    // A replacement's first timestamp is more precise when no samples overlap.
+    // Replayed files only: FFmpeg may estimate the last sample's duration from
+    // the nominal frame rate, and the replacement's first timestamp is more
+    // precise when no samples overlap.
     if current
         .last_frame
         .is_some_and(|last| last >= current.start && next.start > last)
     {
-        Some(offset)
-    } else {
-        Some(offset.max(current.duration))
+        return Some(next.start.saturating_sub(current.start));
     }
+    Some((next.start - current.start).max(current.duration))
 }
 
 fn concat_fragment_entry(fragment: &Path, concat_list: &Path) -> Result<String, RemuxError> {
@@ -1574,7 +1596,8 @@ mod tests {
         build_seek_probe_positions, capture_fps_from_timestamps, concat_fragment_entry,
         concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
         concatenate_m4s_segments_with_init_validated,
-        concatenate_m4s_segments_with_init_validated_with_reader, concatenate_video_fragments,
+        concatenate_m4s_segments_with_init_validated_with_reader,
+        concatenate_replayed_video_fragments_on_timeline, concatenate_video_fragments,
         concatenate_video_fragments_on_timeline, get_video_capture_fps, get_video_fps,
         probe_video_pts_ladder, write_concat_list,
     };
@@ -2165,7 +2188,7 @@ mod tests {
     }
 
     #[test]
-    fn timeline_concat_uses_the_next_frame_time_inside_an_estimated_tail() {
+    fn replayed_timeline_concat_uses_the_next_frame_time_inside_an_estimated_tail() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("first");
         let second = directory.path().join("second");
@@ -2178,9 +2201,19 @@ mod tests {
         let two = second.join("shifted.mp4");
         shift_test_mp4(&encode_test_mp4(&second, &times), &two, 0.390);
         let joined = directory.path().join("timeline.mp4");
-        concatenate_video_fragments_on_timeline(&[one, two], &joined).unwrap();
+        concatenate_replayed_video_fragments_on_timeline(&[one.clone(), two.clone()], &joined)
+            .unwrap();
         let at = first_video_pts_after(&joined, 12);
         assert!((at - 0.390).abs() < 0.0001, "second file starts at {at}");
+
+        // Any other take keeps the file's probed duration, as before.
+        let unreplayed = directory.path().join("unreplayed.mp4");
+        concatenate_video_fragments_on_timeline(&[one, two], &unreplayed).unwrap();
+        let at = first_video_pts_after(&unreplayed, 12);
+        assert!(
+            at > 0.391,
+            "second file starts after the first file's duration: {at}"
+        );
     }
 
     #[test]

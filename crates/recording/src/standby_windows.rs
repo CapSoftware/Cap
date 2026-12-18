@@ -62,6 +62,10 @@ pub const HELPER_ARG: &str = "--capture-helper";
 /// promotion, plus room for the next frame while the encoder reads that
 /// burst. Measured: never more than the ring in flight.
 const SPARE_SLOTS: u32 = 2;
+/// The fewest shared textures a helper runs with: the shortest ring and its
+/// spares. A GPU that cannot give a helper all it asks for gets a shorter
+/// ring, down to this, rather than no protection.
+const MIN_SLOTS: u32 = standby::RING_MIN as u32 + SPARE_SLOTS;
 const KEY: u64 = 0;
 const STOP_GRACE: Duration = Duration::from_millis(800);
 const TARGET_LOST: &str = "target-lost: ";
@@ -492,20 +496,32 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
     }
     protect(&device);
     let context = unsafe { device.GetImmediateContext()? };
-    let slots = (0..config.slots)
-        .map(|slot| {
-            create_slot(
-                &device,
-                &slot_name(&config.name_prefix, slot),
-                config.width,
-                config.height,
-            )
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut slots = Vec::with_capacity(config.slots as usize);
+    for slot in 0..config.slots {
+        match create_slot(
+            &device,
+            &slot_name(&config.name_prefix, slot),
+            config.width,
+            config.height,
+        ) {
+            Ok(created) => slots.push(created),
+            Err(error) if slot >= MIN_SLOTS => {
+                warn!(
+                    error = %format!("{error:#}"),
+                    kept = slot,
+                    wanted = config.slots,
+                    "Capture helper runs with fewer shared textures and a shorter ring"
+                );
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let kept = slots.len() as u32;
 
     let state = Arc::new(Mutex::new(HelperState {
         slots,
-        ring: Ring::with_depth(config.slots.saturating_sub(SPARE_SLOTS) as usize),
+        ring: Ring::with_depth(kept.saturating_sub(SPARE_SLOTS) as usize),
         active: false,
         ready: false,
         stopping: false,
@@ -1106,21 +1122,44 @@ impl Helpers {
         self.helpers.iter().position(|helper| helper.role == role)
     }
 
+    /// Opens the helper's shared textures. A helper the GPU could not give
+    /// every texture made fewer (never under `MIN_SLOTS`), all in order.
     fn open_slots(&self, id: usize) -> anyhow::Result<Vec<Arc<OpenedSlot>>> {
         let prefix = format!("CapCapture-{}-{id}", self.token);
-        (0..self.template.slots)
-            .map(|slot| {
-                let texture: ID3D11Texture2D = unsafe {
-                    self.device.OpenSharedResourceByName(
-                        PCWSTR(slot_name(&prefix, slot).as_ptr()),
-                        DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
-                    )
+        let mut slots = Vec::with_capacity(self.template.slots as usize);
+        for slot in 0..self.template.slots {
+            let texture: anyhow::Result<ID3D11Texture2D> = unsafe {
+                self.device.OpenSharedResourceByName(
+                    PCWSTR(slot_name(&prefix, slot).as_ptr()),
+                    DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
+                )
+            }
+            .with_context(|| format!("open shared texture {slot}"));
+            let texture = match texture {
+                Ok(texture) => texture,
+                Err(error) if slot >= MIN_SLOTS => {
+                    warn!(
+                        helper = id,
+                        error = %format!("{error:#}"),
+                        slots = slot,
+                        "Capture helper shares fewer textures"
+                    );
+                    break;
                 }
-                .with_context(|| format!("open shared texture {slot}"))?;
-                let mutex: IDXGIKeyedMutex = texture.cast()?;
-                Ok(Arc::new(OpenedSlot { texture, mutex }))
-            })
-            .collect()
+                Err(error) => return Err(error),
+            };
+            let mutex: IDXGIKeyedMutex = texture.cast()?;
+            slots.push(Arc::new(OpenedSlot { texture, mutex }));
+        }
+        Ok(slots)
+    }
+
+    /// Shared textures of the helper at `index`, once it has said hello.
+    fn slot_count(&self, index: usize) -> usize {
+        match self.helpers[index].slots.len() {
+            0 => self.template.slots as usize,
+            slots => slots,
+        }
     }
 
     fn fail(&mut self, error: anyhow::Error) {
@@ -1413,7 +1452,7 @@ impl Helpers {
         // With every shared texture of the active still held by the encoder
         // the active has nowhere to put a frame: that is backpressure, not a
         // frozen helper.
-        if self.in_flight.load(Ordering::Relaxed) + 1 >= self.template.slots as usize {
+        if self.in_flight.load(Ordering::Relaxed) + 1 >= self.slot_count(active) {
             return;
         }
         if standby::active_frozen(self.gate.last(), helper.latest_ns, silent_for) {
@@ -1456,13 +1495,14 @@ impl Helpers {
             width: self.template.width,
             height: self.template.height,
         };
+        let slots = self.slot_count(index);
         let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
         self.max_in_flight = self.max_in_flight.max(in_flight);
         // An encoder that has stopped draining (a frozen writer) would
         // otherwise hold every shared texture and leave the active helper
         // nowhere to write. Past this point frames wait in copies, up to
         // `COPY_BUDGET_BYTES`; past that they are dropped.
-        if in_flight + 1 >= self.template.slots as usize {
+        if in_flight + 1 >= slots {
             match frame.copy_out(&self.copies) {
                 CopyOut::Copied => self.copied += 1,
                 CopyOut::OverBudget => {

@@ -2,12 +2,12 @@ mod protected;
 
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    resolve_oop_thread_finish, wait_for_blocking_thread_finish,
+    resolve_oop_thread_finish, wait_for_blocking_thread_finish, wait_for_writer_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::oop_muxer::{
     MuxerSubprocessConfig, MuxerSubprocessError, RespawningMuxerSubprocess, VideoStreamInit,
-    resolve_muxer_binary,
+    WriterProgress, resolve_muxer_binary,
 };
 use super::win::reference_video_frame;
 use crate::{
@@ -116,6 +116,8 @@ type ScreenFrameItem = Option<(screen_capture::ScreenFrame, Duration)>;
 struct EncoderState {
     video_tx: SyncSender<ScreenFrameItem>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
+    /// Protected recording only: Stop waits while the writer makes progress.
+    progress: Option<WriterProgress>,
 }
 
 pub struct WindowsOOPFragmentedM4SMuxerConfig {
@@ -255,8 +257,18 @@ fn finish_oop_encoder(
     let thread_result = state
         .encoder_handle
         .take()
-        .map(|handle| {
-            wait_for_blocking_thread_finish(handle, Duration::from_secs(10), "Windows OOP encoder")
+        .map(|handle| match &state.progress {
+            Some(progress) => wait_for_writer_thread_finish(
+                handle,
+                progress,
+                Duration::from_secs(10),
+                "Windows OOP encoder",
+            ),
+            None => wait_for_blocking_thread_finish(
+                handle,
+                Duration::from_secs(10),
+                "Windows OOP encoder",
+            ),
         })
         .unwrap_or(BlockingThreadFinish::Clean);
 
@@ -629,6 +641,7 @@ impl WindowsOOPFragmentedM4SMuxer {
         self.state = Some(EncoderState {
             video_tx,
             encoder_handle: Some(encoder_handle),
+            progress: None,
         });
 
         info!(

@@ -5,11 +5,11 @@
 
 use super::super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, SharedHealthSender,
-    frame_timing_log_threshold_ms, resolve_oop_thread_finish, wait_for_blocking_thread_finish,
+    frame_timing_log_threshold_ms, resolve_oop_thread_finish, wait_for_writer_thread_finish,
 };
 use super::super::macos_frame_convert::fill_frame_from_sample_buf;
 use super::super::oop_muxer::{
-    MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard,
+    MuxerSubprocessConfig, RespawningMuxerSubprocess, VideoStreamInit, WriterGuard, WriterProgress,
     resolve_muxer_binary,
 };
 use super::encoder::{Encoder, Input};
@@ -113,6 +113,7 @@ struct EncoderState {
     /// there have been.
     queued: Arc<std::sync::atomic::AtomicUsize>,
     peak: Arc<std::sync::atomic::AtomicUsize>,
+    progress: WriterProgress,
 }
 
 impl EncoderState {
@@ -258,7 +259,12 @@ fn finish_oop_encoder(
         .encoder_handle
         .take()
         .map(|handle| {
-            wait_for_blocking_thread_finish(handle, Duration::from_secs(10), "OOP encoder")
+            wait_for_writer_thread_finish(
+                handle,
+                &state.progress,
+                Duration::from_secs(10),
+                "OOP encoder",
+            )
         })
         .unwrap_or(BlockingThreadFinish::Clean);
 
@@ -302,6 +308,8 @@ impl ProtectedFragmentedM4SMuxer {
         let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let thread_queued = queued.clone();
         let thread_peak = peak.clone();
+        let progress = WriterProgress::default();
+        let thread_progress = progress.clone();
         let encoder_handle = std::thread::Builder::new()
             .name("oop-m4s-segment-encoder".to_string())
             .spawn(move || {
@@ -373,6 +381,7 @@ impl ProtectedFragmentedM4SMuxer {
                     }),
                 )
                 .context("Failed to spawn cap-muxer subprocess")?;
+                thread_progress.follow(&subprocess);
 
                 let mut disk_monitor = DiskSpaceMonitor::new();
                 let _ = disk_space_callback;
@@ -457,6 +466,7 @@ impl ProtectedFragmentedM4SMuxer {
                     }
 
                     total_frames += 1;
+                    thread_progress.advanced();
                 }
 
                 let final_ts = last_timestamp.unwrap_or(Duration::ZERO);
@@ -509,6 +519,7 @@ impl ProtectedFragmentedM4SMuxer {
             ready: Some(ready_rx),
             queued,
             peak,
+            progress,
         });
 
         info!(
@@ -594,6 +605,7 @@ mod tests {
             ready: Some(ready),
             queued: Default::default(),
             peak: Default::default(),
+            progress: Default::default(),
         };
 
         let (tx, rx) = tokio::sync::oneshot::channel();

@@ -184,7 +184,7 @@ async fn serve(
     let mut state = State {
         sender,
         active: false,
-        ring: Ring::for_fps(fps),
+        ring: Ring::with_depth(super::keep::ring_depth(fps)),
         copies: Copies::default(),
         held: BTreeMap::new(),
         next_slot: 0,
