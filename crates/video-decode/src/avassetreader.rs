@@ -337,6 +337,9 @@ fn parse_stbl(stbl: &[u8], edit_offset: i64, scan: &mut KeyframeScan) -> Option<
                         return None;
                     }
                     ctts_remaining = read_be_u32(ctts, 8 + ctts_entry * 8)?;
+                    if ctts_remaining == 0 {
+                        return None;
+                    }
                     ctts_offset = match ctts_version {
                         0 => i64::from(read_be_u32(ctts, 12 + ctts_entry * 8)?),
                         _ => i64::from(read_be_i32(ctts, 12 + ctts_entry * 8)?),
@@ -1364,6 +1367,8 @@ mod tests {
         stts.extend_from_slice(&512u32.to_be_bytes());
         let mut stbl = box_bytes(b"stts", &stts);
         let mut ctts = vec![0u8; 4];
+        ctts.extend_from_slice(&1u32.to_be_bytes());
+        ctts.extend_from_slice(&0u32.to_be_bytes());
         ctts.extend_from_slice(&0u32.to_be_bytes());
         stbl.extend(box_bytes(b"ctts", &ctts));
         let mut scan = KeyframeScan::new(ffmpeg::Rational::new(1, 600), 2.0);
