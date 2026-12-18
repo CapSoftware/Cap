@@ -1,7 +1,7 @@
 //! `CAP_GPUI_AUTO_LATENCY_BENCH=1` (with `CAP_GPUI_AUTO_EDITOR`): input to
 //! paint latency of the editor preview, per interaction, from the marks
 //! [`crate::editor_latency`] records. `CAP_GPUI_AUTO_LATENCY_SCENARIOS` picks a
-//! comma list of `playback,scrub-fast,scrub-fine,zoom-drag,preset,slider,resize,pause`
+//! comma list of `playback,scrub-fast,scrub-fine,zoom-drag,preset,preset-idle,slider,resize,pause`
 //! (default all). Pointer scenarios post moves at 120 Hz through the timeline's
 //! own handlers, like `CAP_GPUI_AUTO_HOVER_BENCH`.
 //!
@@ -30,6 +30,10 @@ const PLAYBACK_WARMUP: Duration = Duration::from_secs(1);
 const DRAG: Duration = Duration::from_secs(4);
 const PRESET_CLICKS: usize = 40;
 const PRESET_GAP: Duration = Duration::from_millis(150);
+// Long enough for the paused preview's prefetch to finish between edits, as it
+// does when someone looks at the frame before changing a setting.
+const PRESET_IDLE_CLICKS: usize = 12;
+const PRESET_IDLE_GAP: Duration = Duration::from_secs(1);
 const RESIZE_STEPS: usize = 120;
 const PAUSE_ROUNDS: usize = 5;
 const PAUSE_PLAY: Duration = Duration::from_millis(1500);
@@ -42,7 +46,7 @@ pub(crate) async fn run(handle: Handle, cx: &mut AsyncApp) {
         return;
     }
     let scenarios = std::env::var("CAP_GPUI_AUTO_LATENCY_SCENARIOS").unwrap_or_else(|_| {
-        "playback,scrub-fast,scrub-fine,zoom-drag,preset,slider,resize,pause".into()
+        "playback,scrub-fast,scrub-fine,zoom-drag,preset,preset-idle,slider,resize,pause".into()
     });
 
     let started = Instant::now();
@@ -92,7 +96,17 @@ pub(crate) async fn run(handle: Handle, cx: &mut AsyncApp) {
             "scrub-fast" => scrub(handle, cx, "scrub-fast", 0.1, 0.6).await,
             "scrub-fine" => scrub(handle, cx, "scrub-fine", 0.3, 0.302).await,
             "zoom-drag" => zoom_drag(handle, cx).await,
-            "preset" => preset(handle, cx).await,
+            "preset" => preset(handle, cx, "preset", PRESET_CLICKS, PRESET_GAP).await,
+            "preset-idle" => {
+                preset(
+                    handle,
+                    cx,
+                    "preset-idle",
+                    PRESET_IDLE_CLICKS,
+                    PRESET_IDLE_GAP,
+                )
+                .await
+            }
             "slider" => slider(handle, cx).await,
             "resize" => resize(handle, cx).await,
             "pause" => pause(handle, cx).await,
@@ -306,7 +320,7 @@ async fn zoom_drag(handle: Handle, cx: &mut AsyncApp) {
     interaction_report("zoom-drag", &editor_latency::take());
 }
 
-async fn preset(handle: Handle, cx: &mut AsyncApp) {
+async fn preset(handle: Handle, cx: &mut AsyncApp, label: &str, clicks: usize, gap: Duration) {
     pause_at(handle, cx, 0.4).await;
     let (original, alternate) = update(handle, cx, |view, _, _| {
         (
@@ -315,7 +329,7 @@ async fn preset(handle: Handle, cx: &mut AsyncApp) {
         )
     });
     editor_latency::take();
-    for click in 0..PRESET_CLICKS {
+    for click in 0..clicks {
         let next = if click % 2 == 0 {
             alternate.clone()
         } else {
@@ -325,13 +339,13 @@ async fn preset(handle: Handle, cx: &mut AsyncApp) {
         update(handle, cx, |view, window, cx| {
             view.apply_project_preset(next, window, cx)
         });
-        wait(cx, PRESET_GAP).await;
+        wait(cx, gap).await;
     }
     update(handle, cx, |view, window, cx| {
         view.apply_project_preset(original, window, cx)
     });
     wait(cx, SETTLE).await;
-    interaction_report("preset", &editor_latency::take());
+    interaction_report(label, &editor_latency::take());
 }
 
 async fn slider(handle: Handle, cx: &mut AsyncApp) {
