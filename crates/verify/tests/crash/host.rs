@@ -103,7 +103,9 @@ impl Capture for Synthetic {
             };
             common::runtime().block_on(record(
                 &path.join("display"),
-                Arm::OutOfProcess,
+                // A hosted take is always a protected one: the encoder runs in
+                // its worker process and the writer is guarded and replayed.
+                Arm::Protected,
                 seconds,
                 1,
                 Some(&path.join("truth.txt")),
