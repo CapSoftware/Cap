@@ -1191,6 +1191,13 @@ impl ExportAudioWorker {
                 let fps_u64 = u64::from(fps);
                 let mut cursor = 0u64;
                 let mut last_timeline_frame: Option<u32> = None;
+                let mut mixed_frames = project
+                    .timeline
+                    .as_ref()
+                    .filter(|timeline| {
+                        cfg!(target_os = "macos") && !timeline.audio_segments.is_empty()
+                    })
+                    .map(|_| Vec::new());
                 for (rendered_frames, job) in job_rx.into_iter().enumerate() {
                     if is_cancelled() {
                         return Err(Mp4PipelineError::Interrupted);
@@ -1235,6 +1242,10 @@ impl ExportAudioWorker {
                                     .render_chunks(samples, &project, |offset, data| {
                                         let mut frame = packed_audio_frame(data);
                                         frame.set_pts(Some(pts + offset as i64));
+                                        if let Some(frames) = &mut mixed_frames {
+                                            frames.push(frame);
+                                            return Ok(());
+                                        }
                                         encoder
                                             .send_frame_to(frame, Duration::MAX, &mut queue)
                                             .map_err(|error| {
@@ -1242,6 +1253,9 @@ impl ExportAudioWorker {
                                             })
                                     })
                                     .map_err(Mp4PipelineError::from)?;
+                                if let Some(frames) = &mut mixed_frames {
+                                    send_mixed_frames(&mut encoder, &mut queue, frames)?;
+                                }
                                 if rendered.is_none() {
                                     let mut offset = 0;
                                     while offset < samples {
@@ -1717,6 +1731,22 @@ pub(crate) fn temporary_export_output(
         #[cfg(unix)]
         final_permissions,
     })
+}
+
+// AudioToolbox can return different AAC packets for identical PCM when the
+// caller's stack alignment changes. Keep the music encode outside the mixer.
+#[inline(never)]
+fn send_mixed_frames(
+    encoder: &mut AACEncoder,
+    queue: &mut PacketQueue,
+    frames: &mut Vec<ffmpeg::frame::Audio>,
+) -> Result<(), Mp4PipelineError> {
+    for frame in frames.drain(..) {
+        encoder
+            .send_frame_to(frame, Duration::MAX, queue)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn packed_audio_frame(data: &[f32]) -> ffmpeg::frame::Audio {
