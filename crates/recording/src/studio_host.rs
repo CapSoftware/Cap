@@ -221,6 +221,15 @@ fn timed_out(error: &anyhow::Error) -> bool {
     })
 }
 
+/// A marker's age counts from its press at each send, so the time it waited
+/// in the queue or for a new host does not move it later.
+fn marker_age(request: Request, pressed: Option<Instant>) -> Request {
+    match (request, pressed) {
+        (Request::Marker(_), Some(at)) => Request::Marker(at.elapsed()),
+        (request, _) => request,
+    }
+}
+
 fn exited(pid: i32) -> bool {
     wait_for_exit(|| {
         (unsafe { libc::kill(pid, 0) }) < 0
@@ -412,6 +421,8 @@ struct Connection {
     pause_requested: Arc<AtomicBool>,
     continuations: Vec<Instant>,
     closing: bool,
+    /// The press time of the marker being sent, if it is one.
+    pressed: Option<Instant>,
 }
 
 impl Connection {
@@ -422,6 +433,7 @@ impl Connection {
         let check = Message {
             request: Request::Check,
             reply: None,
+            pressed: None,
         };
         let heartbeat = self.heartbeats && !self.stopping.load(Ordering::Acquire);
         let rx = &self.requests;
@@ -454,6 +466,7 @@ impl Connection {
                 (!rx.is_disconnected()).then_some(Message {
                     request: Request::Check,
                     reply: None,
+                    pressed: None,
                 })
             }
         }
@@ -505,6 +518,7 @@ impl Connection {
     }
 
     fn send(&mut self, request: Request) -> Result<Reply> {
+        let request = marker_age(request, self.pressed);
         self.peer
             .stream
             .set_read_timeout(Some(if matches!(request, Request::Finish { .. }) {
@@ -598,6 +612,9 @@ impl Connection {
 struct Message {
     request: Request,
     reply: Option<flume::Sender<Reply>>,
+    /// When a marker was pressed. Its age is taken when it is sent, so time
+    /// in the queue or a host restart does not move it later.
+    pressed: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -653,6 +670,7 @@ impl Controller {
             pause_requested: pause_requested.clone(),
             continuations: Vec::new(),
             closing: false,
+            pressed: None,
         };
         let (report, ended) = flume::bounded(1);
         std::thread::Builder::new()
@@ -661,6 +679,7 @@ impl Controller {
                 let _live = live;
                 while let Some(message) = connection.next() {
                     let terminal = matches!(message.request, Request::Finish { .. });
+                    connection.pressed = message.pressed;
                     let response = match connection.exchange(message.request) {
                         Ok(reply) => reply,
                         Err(error) => {
@@ -718,6 +737,7 @@ impl Controller {
             .try_send(Message {
                 request,
                 reply: None,
+                pressed: None,
             })
             .map_err(|_| anyhow!("Recording controls unavailable"))
     }
@@ -728,6 +748,7 @@ impl Controller {
             .send_async(Message {
                 request,
                 reply: Some(tx),
+                pressed: None,
             })
             .await
             .map_err(|_| anyhow!("Recording host unavailable"))?;
@@ -765,6 +786,7 @@ impl Controller {
         let queued = self.tx.try_send(Message {
             request: Request::Marker(at.elapsed()),
             reply: Some(tx),
+            pressed: Some(at),
         });
         async move {
             queued.map_err(|_| anyhow!("Recording controls unavailable"))?;
@@ -856,6 +878,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marker_age_counts_from_the_press_when_sent() {
+        let pressed = Instant::now()
+            .checked_sub(Duration::from_millis(300))
+            .unwrap();
+        let Request::Marker(age) = marker_age(Request::Marker(Duration::ZERO), Some(pressed))
+        else {
+            panic!("not a marker");
+        };
+        assert!(age >= Duration::from_millis(300));
+        assert!(matches!(
+            marker_age(Request::Check, Some(pressed)),
+            Request::Check
+        ));
+        let Request::Marker(age) = marker_age(Request::Marker(Duration::from_millis(5)), None)
+        else {
+            panic!("not a marker");
+        };
+        assert_eq!(age, Duration::from_millis(5));
+    }
+
+    #[test]
     fn no_relaunch_until_acknowledged_and_no_crash_loop() {
         let mut session = Session::default();
         assert!(!session.replace());
@@ -917,6 +960,7 @@ mod tests {
             pause_requested: Arc::default(),
             continuations: Vec::new(),
             closing: false,
+            pressed: None,
         };
         assert!(!connection.can_continue());
         connection.armed = true;
