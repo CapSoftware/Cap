@@ -22,6 +22,7 @@ impl ProgressiveAudioTestProducer {
                 rx,
                 complete: complete_rx,
                 pending: pending.clone(),
+                source: None,
             },
             Self {
                 pending,

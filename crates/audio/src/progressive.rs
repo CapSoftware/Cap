@@ -906,6 +906,7 @@ mod tests {
                 rx,
                 complete,
                 pending: Arc::default(),
+                source: None,
             },
             TestProducer {
                 progress: tx,
@@ -960,6 +961,60 @@ mod tests {
             assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 7), 0);
             assert_eq!(source.contiguous_frames_from(usize::MAX), 0);
         }
+    }
+
+    #[test]
+    fn ranged_decode_resident_samples_scale_with_edit_not_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let full = AudioData::from_file(&path).unwrap();
+        let audio = decode_audio_windows(&path, &[rate..rate + rate / 10], None)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            audio
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            rate / 10
+        );
+        assert!(audio.sample(0).is_none());
+        assert!(audio.sample((rate - 1).max(0)).is_none());
+        for offset in [0, 1, 2_399, 4_799] {
+            assert_eq!(
+                audio.sample(rate + offset),
+                full.sample(rate + offset),
+                "sample offset {offset}"
+            );
+        }
+        assert!(audio.sample(rate + rate / 10).is_none());
+    }
+
+    #[test]
+    fn ranged_decode_reuses_covered_windows_when_the_edit_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let first = decode_audio_windows(&path, &[rate..rate + rate / 10], None)
+            .unwrap()
+            .unwrap();
+        let extended = decode_audio_windows(&path, &[rate..rate + rate / 5], Some(first.as_ref()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(first.sample_slices().count(), 1);
+        assert_eq!(extended.sample_slices().count(), 2);
+        assert_eq!(
+            extended
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            rate / 5
+        );
     }
 
     #[test]

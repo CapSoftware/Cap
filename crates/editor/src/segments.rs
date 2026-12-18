@@ -499,6 +499,91 @@ mod music_track_range_tests {
 }
 
 #[cfg(test)]
+mod recording_track_range_tests {
+    use super::*;
+
+    fn make_project(segment: serde_json::Value) -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [segment],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ranges_cover_only_the_edited_source_span() {
+        let project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 2.0,
+            "start": 120.0,
+            "end": 120.5
+        }));
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        assert_eq!(ranges[0].mic, [(120 * rate, 120 * rate + rate / 2)]);
+        assert_eq!(
+            ranges[0].system_audio,
+            [(120 * rate, 120 * rate + rate / 2)]
+        );
+    }
+
+    #[test]
+    fn ranges_follow_track_offsets_and_enhancement_context() {
+        let mut project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 120.0,
+            "end": 120.5
+        }));
+        project.clips = serde_json::from_value(serde_json::json!([
+            { "index": 0, "offsets": { "mic": 0.5, "system_audio": -0.25 } }
+        ]))
+        .unwrap();
+        project.audio.improve = true;
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let margin = VOICE_PREROLL_SAMPLES;
+        assert_eq!(
+            ranges[0].mic,
+            [
+                (0, VOICE_PROFILE_SAMPLES),
+                (120 * rate + rate / 2 - margin, 120 * rate + rate + margin)
+            ]
+        );
+        assert_eq!(
+            ranges[0].system_audio,
+            [(120 * rate - rate / 4, 120 * rate + rate / 4)]
+        );
+    }
+
+    #[test]
+    fn muted_audio_and_muted_speed_segments_decode_nothing() {
+        let segment = serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 0.0,
+            "end": 10.0
+        });
+        let mut project = make_project(segment.clone());
+        project.audio.mute = true;
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
+        );
+
+        let mut segment = segment;
+        segment["speedAudioMode"] = serde_json::json!("mute");
+        let project = make_project(segment);
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
+        );
+    }
+}
+
+#[cfg(test)]
 mod completed_audio_tests {
     use super::*;
     use cap_project::{AudioConfiguration, ClipOffsets};
