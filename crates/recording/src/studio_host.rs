@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{DoneFut, PipelineDoneError, screen_capture::ScreenCaptureTarget};
 
 mod continuation;
-pub use continuation::{Continuation, add_held_marker, recover_continued, recover_held};
+pub use continuation::{
+    Continuation, add_held_marker, held_marker_count, recover_continued, recover_held,
+};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(1);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -55,6 +57,17 @@ pub struct Take {
     /// continues the take while it still finds the same one.
     pub identity: Option<[u32; 4]>,
     pub excluded_windows: Vec<scap_targets::WindowId>,
+    /// The recording settings the take started with. Every host that records
+    /// the take uses these, whatever the settings say by then.
+    #[serde(default)]
+    pub settings: Option<TakeSettings>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TakeSettings {
+    pub defaults: crate::RecordingDefaults,
+    pub window_only: bool,
+    pub excluded_windows: Vec<scap_targets::WindowId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -72,6 +85,11 @@ pub trait Capture {
     fn marker(&self, at: Instant) -> Result<usize>;
     fn ended(&self) -> Option<Result<(), String>>;
     fn finish(self, discard: bool) -> Result<Option<Duration>>;
+    /// The markers a continued take has on disk, when that can differ from
+    /// the count the controls sent (a marker saved by the host that died).
+    fn marker_count(&self) -> Option<usize> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -307,6 +325,9 @@ pub fn serve<C: Capture>(
         session.markers = position.markers;
         session.paused = position.paused;
         session.continued = true;
+        if let Some(count) = capture.marker_count() {
+            session.markers = count;
+        }
     }
     peer.stream.set_read_timeout(Some(START_TIMEOUT))?;
     let mut armed = false;
@@ -445,6 +466,7 @@ impl Connection {
                     return Err(error);
                 }
                 tracing::warn!(%error, "Studio host exited. Continuing in a fresh segment");
+                let markers = self.position.markers;
                 let reply = self.replace()?;
                 // The new host answers what the old one could not. Stop always
                 // goes to it, since only it can save the take.
@@ -452,6 +474,9 @@ impl Connection {
                     (_, Request::Check) | (Err(_), _) => reply,
                     (Ok(_), Request::Finish { .. }) => self.send(request)?,
                     (Ok(status), _) if status.ended.is_some() => reply,
+                    // The host that died saved this marker before it could
+                    // confirm it: the new host already has it.
+                    (Ok(status), Request::Marker(_)) if status.position.markers > markers => reply,
                     _ => self.send(request)?,
                 }
             }
@@ -871,6 +896,7 @@ mod tests {
                 system_audio: true,
                 identity: Some([1, 2, 3, 4]),
                 excluded_windows: Vec::new(),
+                settings: None,
             },
             command: || panic!("a refused replacement cannot launch capture"),
             armed: false,

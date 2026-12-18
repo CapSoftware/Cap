@@ -3469,6 +3469,8 @@ async fn start_with_inputs(
         pre_created_video.clone(),
         #[cfg(target_os = "macos")]
         None,
+        #[cfg(target_os = "macos")]
+        None,
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
@@ -3552,11 +3554,64 @@ fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
     anyhow!(MICROPHONE_UNAVAILABLE)
 }
 
+/// The user's persisted settings as recording defaults. Protected recording
+/// turns on crash recovery and the separate writer for the take, whatever
+/// those settings say.
+fn recording_defaults(
+    settings: &crate::store::GeneralSettings,
+    protected: bool,
+) -> cap_recording::RecordingDefaults {
+    cap_recording::RecordingDefaults {
+        custom_cursor_capture: settings.custom_cursor_capture,
+        capture_keyboard_events: settings.capture_keyboard_events,
+        crash_recovery_recording: settings.crash_recovery_recording || protected,
+        max_fps: settings.max_fps,
+        studio_recording_quality: settings.studio_recording_quality.into(),
+        studio_video_bitrate: settings.studio_video_bitrate(),
+        out_of_process_muxer: settings.out_of_process_muxer || protected,
+        instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
+    }
+}
+
+/// The take's own windows plus the windows the user's exclusion rules match now.
+#[cfg(target_os = "macos")]
+fn excluded_window_ids(
+    config: &StartConfig,
+    settings: &crate::store::GeneralSettings,
+) -> Vec<scap_targets::WindowId> {
+    let mut excluded = config.excluded_windows.clone();
+    let mut rules = settings.excluded_windows.clone();
+    if config.mode == RecordingMode::Instant {
+        // `filter_for_instant_mode`: instant has no compositing step,
+        // so the camera bubble stays in the picture there.
+        rules.retain(|rule| rule.window_title.as_deref() != Some("Cap Camera"));
+    }
+    for id in resolve_excluded_window_ids(&rules) {
+        if !excluded.contains(&id) {
+            excluded.push(id);
+        }
+    }
+    excluded
+}
+
+/// The settings a hosted take starts with, read once in the app.
+#[cfg(target_os = "macos")]
+fn take_settings(config: &StartConfig) -> cap_recording::studio_host::TakeSettings {
+    let settings = crate::store::GeneralSettings::load();
+    let protected = capture_helper_macos::protected(config, &settings);
+    cap_recording::studio_host::TakeSettings {
+        defaults: recording_defaults(&settings, protected),
+        window_only: config.window_only(&settings),
+        excluded_windows: excluded_window_ids(config, &settings),
+    }
+}
+
 async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
     #[cfg(target_os = "macos")] continuation: Option<cap_recording::studio_host::Continuation>,
+    #[cfg(target_os = "macos")] pinned: Option<cap_recording::studio_host::TakeSettings>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
     // The selected camera stays selected for the next video recording, but an
@@ -3721,39 +3776,23 @@ async fn start_attempt_with_upload(
     let protected = false;
     #[cfg(target_os = "macos")]
     cap_recording::standby_macos::set_protected(protected);
-    let defaults = cap_recording::RecordingDefaults {
-        custom_cursor_capture: settings.custom_cursor_capture,
-        capture_keyboard_events: settings.capture_keyboard_events,
-        crash_recovery_recording: settings.crash_recovery_recording || protected,
-        max_fps: settings.max_fps,
-        studio_recording_quality: settings.studio_recording_quality.into(),
-        studio_video_bitrate: settings.studio_video_bitrate(),
-        out_of_process_muxer: settings.out_of_process_muxer || protected,
-        instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
-    };
+    let defaults = recording_defaults(&settings, protected);
 
     #[cfg(target_os = "macos")]
-    let excluded_windows = {
-        let mut excluded = config.excluded_windows.clone();
-        let mut rules = settings.excluded_windows.clone();
-        if config.mode == RecordingMode::Instant {
-            // `filter_for_instant_mode`: instant has no compositing step,
-            // so the camera bubble stays in the picture there.
-            rules.retain(|rule| rule.window_title.as_deref() != Some("Cap Camera"));
-        }
-        for id in resolve_excluded_window_ids(&rules) {
-            if !excluded.contains(&id) {
-                excluded.push(id);
-            }
-        }
-        excluded
-    };
+    let excluded_windows = excluded_window_ids(&config, &settings);
     let mut instant_upload = None;
     // Focus in the picker and the window capture style setting are the same
     // stored choice; recording reads it here, as it starts.
     // Instant draws a picture the way it draws a camera, by recording the
     // bubble on screen, so like a camera it keeps the screen region.
     let window_only = config.window_only(&settings);
+    // A hosted take records every segment with the settings it started with,
+    // whichever host records it and whatever the settings say by then.
+    #[cfg(target_os = "macos")]
+    let (defaults, excluded_windows, window_only) = match pinned {
+        Some(take) => (take.defaults, take.excluded_windows, take.window_only),
+        None => (defaults, excluded_windows, window_only),
+    };
     #[cfg(windows)]
     let hidden_icons = (settings.hide_desktop_icons
         && records_desktop(

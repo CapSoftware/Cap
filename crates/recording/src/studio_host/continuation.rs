@@ -64,6 +64,12 @@ impl Continuation {
         })
     }
 
+    /// Markers the take has, counting one the host that died may have saved
+    /// without confirming it.
+    pub fn marker_count(&self) -> usize {
+        self.markers.count()
+    }
+
     pub fn next_segment(&self, project: &Path) -> Result<u32> {
         ensure!(project == self.project, "Recording project changed");
         Ok(self.index)
@@ -136,9 +142,17 @@ fn set_aside_unrecoverable_tail(project: &Path) -> Result<()> {
     };
     let content = project.join("content");
     let unrecoverable = if last == 0 {
-        // Recovery finds nothing in a take whose first host died before any
-        // fragment, so look at the files: no screen fragment, nothing to keep.
+        // No screen fragment at all, or only pieces recovery cannot use (a
+        // torn fragment the writer never finished): nothing to keep. The meta
+        // is an interrupted Studio take here, so recovery finding nothing
+        // means nothing in it can be saved.
         !holds_screen_media(&content.join("segments/segment-0"))
+            || RecoveryManager::find_incomplete_single(project).is_none_or(|incomplete| {
+                !incomplete
+                    .recoverable_segments
+                    .iter()
+                    .any(|segment| segment.index == 0)
+            })
     } else {
         RecoveryManager::find_incomplete_single(project).is_some_and(|incomplete| {
             incomplete
@@ -205,21 +219,37 @@ fn free_aside_name(content: &Path, stem: &str) -> Result<PathBuf> {
 }
 
 /// Saves a take whose current host recorded nothing (it took over while the
-/// take was paused or stopping): every segment came from earlier hosts.
-/// `None` when an earlier host already saved the take before it died.
-pub fn recover_held(project: &Path) -> Result<Option<CompletedRecording>> {
+/// take was paused or stopping): every segment came from earlier hosts. A take
+/// an earlier host already saved comes back as it is, so the caller still
+/// applies the project defaults that host may not have reached.
+pub fn recover_held(project: &Path) -> Result<CompletedRecording> {
     let _lock = RecordingLockHolder::exclusive(project)?;
     let meta = RecordingMeta::load_for_project(project).map_err(|error| anyhow!("{error:?}"))?;
-    if matches!(meta.studio_meta(), Some(StudioRecordingMeta::MultipleSegments { inner })
-        if matches!(inner.status, Some(StudioRecordingStatus::Complete)))
+    if let Some(studio) = meta.studio_meta()
+        && matches!(studio, StudioRecordingMeta::MultipleSegments { inner }
+            if matches!(inner.status, Some(StudioRecordingStatus::Complete)))
     {
-        return Ok(None);
+        return Ok(CompletedRecording {
+            project_path: project.to_owned(),
+            meta: studio.clone(),
+            cursor_data: Default::default(),
+            clean_stopped: None,
+            screen_frames: None,
+            screen_stopped_updating_at: None,
+        });
     }
     validate_recovery_paths(project)?;
     set_aside_unrecoverable_tail(project)?;
     let count = segment_count(project)?;
     ensure!(count > 0, "Nothing was recorded");
-    recover_continued(project, count).map(Some)
+    recover_continued(project, count)
+}
+
+/// How many markers a held take has: the count the controls know, or one
+/// more when the host that died had saved a marker it never confirmed.
+pub fn held_marker_count(project: &Path, known: usize) -> usize {
+    let saved = crate::markers::read_recorded_markers(project).len();
+    if saved == known + 1 { saved } else { known }
 }
 
 /// A marker pressed while a held host has the take: it belongs at the end of
@@ -311,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_preserves_existing_segments_cursors_and_markers() {
+    fn restart_keeps_cursors_and_markers_and_moves_a_torn_first_segment_aside() {
         let root = project();
         let path = root.path();
         let original = path.join("content/segments/segment-0/display/segment_0.m4s");
@@ -322,14 +352,37 @@ mod tests {
             br#"{"markers":[{"segment":0,"offset":0.5}]}"#,
         )
         .unwrap();
-        assert!(Continuation::reserve(path, 0).is_err());
+        assert!(Continuation::reserve(path, 2).is_err());
         let next = Continuation::reserve(path, 1).unwrap();
-        assert_eq!(next.index, 1);
+        // The fixture's fragment is not media recovery can use.
+        assert_eq!(next.index, 0);
         assert_eq!(next.cursor, 8);
         assert_eq!(next.markers.count(), 1);
         assert!(Continuation::reserve(path, 1).is_err());
-        assert!(!path.join("content/segments/segment-2").exists());
-        assert_eq!(std::fs::read(original).unwrap(), b"original");
+        assert!(!path.join("content/segments/segment-1").exists());
+        assert_eq!(
+            std::fs::read(
+                path.join("content/empty-segments/segment-0-unfinished-0/display/segment_0.m4s")
+            )
+            .unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn a_marker_the_dying_host_saved_is_kept_and_counted() {
+        let root = project();
+        let path = root.path();
+        std::fs::write(
+            path.join("content/markers.json"),
+            br#"{"markers":[{"segment":0,"offset":0.5},{"segment":0,"offset":0.9}]}"#,
+        )
+        .unwrap();
+        assert_eq!(held_marker_count(path, 1), 2);
+        assert_eq!(held_marker_count(path, 2), 2);
+        assert_eq!(held_marker_count(path, 0), 0);
+        let next = Continuation::reserve(path, 1).unwrap();
+        assert_eq!(next.marker_count(), 2);
     }
 
     #[test]
@@ -359,7 +412,7 @@ mod tests {
         )
         .unwrap();
         let next = Continuation::reserve(path, 0).unwrap();
-        assert_eq!(next.index, 1);
+        assert_eq!(next.index, 0);
         assert!(path.join("content/segments/._segment-0").exists());
     }
 
@@ -399,7 +452,12 @@ mod tests {
             inner.status = Some(StudioRecordingStatus::Complete);
         }
         meta.save_for_project().unwrap();
-        assert!(recover_held(path).unwrap().is_none());
+        let saved = recover_held(path).unwrap();
+        assert_eq!(saved.project_path, path);
+        assert!(matches!(
+            saved.meta.status(),
+            StudioRecordingStatus::Complete
+        ));
 
         let empty = project();
         let path = empty.path();
@@ -420,7 +478,9 @@ mod tests {
     fn an_audio_file_without_sound_in_the_last_segment_is_set_aside() {
         let root = project();
         let path = root.path();
-        let segment = path.join("content/segments/segment-0");
+        // A second segment, so the check reaches the audio of the last one.
+        let segment = path.join("content/segments/segment-1");
+        std::fs::create_dir_all(&segment).unwrap();
         // A header the decoder cannot read is not "no sound", so it stays.
         std::fs::write(segment.join("system_audio.m4a"), b"not audio").unwrap();
         set_aside_unrecoverable_tail(path).unwrap();

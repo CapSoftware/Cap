@@ -19,7 +19,7 @@ const COMPATIBILITY_MEMORY_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// The studio/instant recording defaults shared by the desktop app and the `cap` CLI, so both
 /// surfaces build recordings identically (fragmentation, fps cap, cursor capture, quality) instead
 /// of each maintaining its own copy. The desktop overlays the user's persisted settings on top.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecordingDefaults {
     pub custom_cursor_capture: bool,
     pub capture_keyboard_events: bool,
