@@ -463,6 +463,9 @@ pub struct LibraryWindow {
     visuals: HashMap<ItemKey, visuals::Visual>,
     visuals_task: Option<Task<()>>,
     wave_images: std::cell::RefCell<visuals::WaveImages>,
+    /// Imports still running, by bundle path: their progress rides on the
+    /// bundle's details line.
+    imports: HashMap<PathBuf, (crate::import::ImportStage, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1047,6 +1050,9 @@ impl LibraryWindow {
                 sidebar::SidebarEvent::NewSmartFolder => this.open_editor(None, window, cx),
             },
         ));
+        subscriptions.push(cx.observe_global::<crate::import::ActiveImports>(
+            |this: &mut Self, cx| this.imports_changed(cx),
+        ));
         if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
             subscriptions.push(cx.subscribe(
                 &meetings,
@@ -1114,6 +1120,7 @@ impl LibraryWindow {
             visuals: HashMap::new(),
             visuals_task: None,
             wave_images: Default::default(),
+            imports: running_imports(&crate::import::imports_snapshot(cx)),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -1125,6 +1132,22 @@ impl LibraryWindow {
         if self.theme.refresh(window, cx, true) {
             self.palette = Palette::new(&self.theme);
         }
+    }
+
+    /// An import started, moved on or ended. Its bundle is on disk from the
+    /// conversion on and its status changes when it ends, so those two steps
+    /// rescan; every step repaints the progress on its details line.
+    fn imports_changed(&mut self, cx: &mut Context<Self>) {
+        let imports = running_imports(&crate::import::imports_snapshot(cx));
+        if imports == self.imports {
+            return;
+        }
+        let rescan = imports_need_rescan(&self.imports, &imports);
+        self.imports = imports;
+        if rescan {
+            self.reload(cx);
+        }
+        cx.notify();
     }
 
     /// Rescans everything off the main thread. Calls while a scan runs fold
@@ -1630,6 +1653,8 @@ impl LibraryWindow {
                 let id = id.clone();
                 cx.defer(move |cx| crate::meetings_ui::documents::open(Some(id), cx));
             }
+            // The editor cannot open a video that is still being written.
+            items::ItemKey::Path(path) if self.imports.contains_key(path) => {}
             items::ItemKey::Path(path) => {
                 let path = path.clone();
                 let screenshot = item.kind == ItemKind::Screenshot;
@@ -1685,8 +1710,11 @@ impl LibraryWindow {
                     return;
                 }
                 let active = crate::session::RecordingSession::active_project_dir_in(cx);
+                let importing =
+                    matches!(&key, items::ItemKey::Path(path) if this.imports.contains_key(path));
                 let entries = actions::entries(&target, active.as_deref())
                     .into_iter()
+                    .filter(|entry| !(importing && entry.action == Some(actions::Action::Edit)))
                     .map(|entry| Entry {
                         label: entry.label,
                         action: entry.action.map(Pick::Item),
@@ -1766,6 +1794,11 @@ impl LibraryWindow {
     /// library cards, except once it has uploaded.
     fn meta(&self, item: &Item) -> String {
         let meta = meta_line(item);
+        if let ItemKey::Path(path) = &item.key
+            && let Some((_, progress)) = self.imports.get(path)
+        {
+            return format!("{meta}  ·  {progress}");
+        }
         if self.scan.uploads.is_empty() || item.kind != ItemKind::Recording {
             return meta;
         }
@@ -2364,6 +2397,34 @@ fn first_name(name: &str) -> String {
     } else {
         name.split(' ').next().unwrap_or(name).to_string()
     }
+}
+
+fn running_imports(
+    imports: &[crate::import::ImportProgress],
+) -> HashMap<PathBuf, (crate::import::ImportStage, String)> {
+    imports
+        .iter()
+        .map(|entry| {
+            (
+                entry.project_path.clone(),
+                (entry.stage, entry.message.clone()),
+            )
+        })
+        .collect()
+}
+
+/// A bundle is written before its conversion starts, so an import that
+/// leaves probing has something new to list, and one that ends has a new
+/// status. Progress within a stage changes nothing on disk.
+fn imports_need_rescan(
+    before: &HashMap<PathBuf, (crate::import::ImportStage, String)>,
+    after: &HashMap<PathBuf, (crate::import::ImportStage, String)>,
+) -> bool {
+    use crate::import::ImportStage;
+    let written = |stage: ImportStage| stage != ImportStage::Probing;
+    after.iter().any(|(path, (stage, _))| {
+        written(*stage) && !before.get(path).is_some_and(|(stage, _)| written(*stage))
+    }) || before.keys().any(|path| !after.contains_key(path))
 }
 
 fn meta_line(item: &Item) -> String {
@@ -5432,5 +5493,87 @@ mod save_tests {
             empty_state(&recordings, RecordingModeFilter::All, true),
             (tr::library::no_matches(), tr::library::no_matches_body())
         );
+    }
+}
+
+#[cfg(test)]
+mod import_progress_tests {
+    use super::*;
+    use crate::import::{ImportKind, ImportProgress, ImportStage};
+
+    fn progress(path: &str, stage: ImportStage, message: &str) -> ImportProgress {
+        ImportProgress {
+            kind: ImportKind::Video,
+            project_path: PathBuf::from(path),
+            pretty_name: path.to_string(),
+            stage,
+            progress: 0.0,
+            message: message.to_string(),
+        }
+    }
+
+    fn running(entries: &[(&str, ImportStage, &str)]) -> HashMap<PathBuf, (ImportStage, String)> {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(path, stage, message)| progress(path, *stage, message))
+            .collect();
+        running_imports(&entries)
+    }
+
+    #[test]
+    fn running_imports_keep_each_bundles_stage_and_message() {
+        let imports = running(&[
+            ("/r/a.cap", ImportStage::Converting, "Converting 42%"),
+            ("/r/b.cap", ImportStage::Probing, "Analyzing video file..."),
+        ]);
+        assert_eq!(imports.len(), 2);
+        assert_eq!(
+            imports[&PathBuf::from("/r/a.cap")],
+            (ImportStage::Converting, "Converting 42%".to_string())
+        );
+    }
+
+    #[test]
+    fn a_probing_import_has_nothing_on_disk_to_list() {
+        let before = running(&[]);
+        let after = running(&[("/r/a.cap", ImportStage::Probing, "Analyzing")]);
+        assert!(!imports_need_rescan(&before, &after));
+    }
+
+    #[test]
+    fn an_import_that_starts_converting_rescans_once() {
+        let probing = running(&[("/r/a.cap", ImportStage::Probing, "Analyzing")]);
+        let started = running(&[("/r/a.cap", ImportStage::Converting, "Starting")]);
+        let later = running(&[("/r/a.cap", ImportStage::Converting, "Converting 42%")]);
+        let finalizing = running(&[("/r/a.cap", ImportStage::Finalizing, "Metadata")]);
+        assert!(imports_need_rescan(&probing, &started));
+        assert!(!imports_need_rescan(&started, &later));
+        assert!(!imports_need_rescan(&later, &finalizing));
+    }
+
+    #[test]
+    fn an_import_first_seen_converting_rescans() {
+        let before = running(&[]);
+        let after = running(&[("/r/a.cap", ImportStage::Converting, "Converting 10%")]);
+        assert!(imports_need_rescan(&before, &after));
+    }
+
+    #[test]
+    fn an_import_that_fails_while_probing_or_finalizing_rescans() {
+        let probing = running(&[("/r/a.cap", ImportStage::Probing, "Analyzing")]);
+        let finalizing = running(&[("/r/a.cap", ImportStage::Finalizing, "Metadata")]);
+        assert!(imports_need_rescan(&probing, &running(&[])));
+        assert!(imports_need_rescan(&finalizing, &running(&[])));
+    }
+
+    #[test]
+    fn an_import_that_ends_rescans() {
+        let converting = running(&[
+            ("/r/a.cap", ImportStage::Converting, "Converting 99%"),
+            ("/r/b.cap", ImportStage::Converting, "Converting 5%"),
+        ]);
+        let one_left = running(&[("/r/b.cap", ImportStage::Converting, "Converting 6%")]);
+        assert!(imports_need_rescan(&converting, &one_left));
+        assert!(imports_need_rescan(&one_left, &running(&[])));
     }
 }
