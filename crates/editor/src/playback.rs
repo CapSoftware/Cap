@@ -190,10 +190,6 @@ struct WindowsWaitableTimer(windows::Win32::Foundation::HANDLE);
 
 #[cfg(target_os = "windows")]
 impl WindowsWaitableTimer {
-    /// How long before the deadline the timer wait ends and spinning starts.
-    /// The timer fires up to about 0.5 ms late.
-    const SPIN: Duration = Duration::from_micros(500);
-
     /// `None` before Windows 10 1803, which rejects the high-resolution flag.
     fn high_resolution() -> Option<Self> {
         use windows::Win32::System::Threading::{
@@ -250,15 +246,11 @@ fn precision_sleep_sync(deadline: Instant) {
             static WAITABLE_TIMER: Option<WindowsWaitableTimer> =
                 WindowsWaitableTimer::high_resolution();
         }
-        // A high-resolution timer wakes within a fraction of a millisecond,
-        // so only the last 500 us are spun. Without one, `thread::sleep` can
-        // wake a full 1 ms timer period late and the last 2 ms are spun.
-        let timed = WAITABLE_TIMER.with(|timer| {
-            timer.as_ref().is_some_and(|timer| {
-                remaining <= WindowsWaitableTimer::SPIN
-                    || timer.sleep(remaining.saturating_sub(WindowsWaitableTimer::SPIN))
-            })
-        });
+        // A high-resolution timer wakes within about 0.3-0.6 ms without busy
+        // spinning. Without one, `thread::sleep` can wake a full 1 ms timer
+        // period late and the last 2 ms are spun.
+        let timed =
+            WAITABLE_TIMER.with(|timer| timer.as_ref().is_some_and(|timer| timer.sleep(remaining)));
         if !timed {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let spin_threshold = Duration::from_millis(2);
