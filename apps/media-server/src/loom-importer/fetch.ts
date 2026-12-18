@@ -17,13 +17,29 @@ export class Semaphore {
 		this.available = Math.max(1, size);
 	}
 
-	async run<T>(work: () => Promise<T>, priority = false): Promise<T> {
+	async run<T>(
+		work: () => Promise<T>,
+		priority = false,
+		signal?: AbortSignal,
+	): Promise<T> {
+		signal?.throwIfAborted();
 		if (this.available > 0) {
 			this.available--;
 		} else {
-			await new Promise<void>((resolve) =>
-				(priority ? this.priorityWaiters : this.waiters).push(resolve),
-			);
+			await new Promise<void>((resolve, reject) => {
+				const list = priority ? this.priorityWaiters : this.waiters;
+				const onAbort = () => {
+					const index = list.indexOf(wake);
+					if (index !== -1) list.splice(index, 1);
+					reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+				};
+				const wake = () => {
+					signal?.removeEventListener("abort", onAbort);
+					resolve();
+				};
+				list.push(wake);
+				signal?.addEventListener("abort", onAbort, { once: true });
+			});
 		}
 		try {
 			return await work();

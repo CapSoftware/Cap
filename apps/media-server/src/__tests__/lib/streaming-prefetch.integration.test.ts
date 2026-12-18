@@ -12,7 +12,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { downloadVideoToTemp } from "../../lib/media-video";
-import { downloadToFile } from "../../loom-importer/fetch";
+import { downloadToFile, Semaphore } from "../../loom-importer/fetch";
 
 const previousStreamingHosts = process.env.MEDIA_SERVER_STREAMING_HOSTS;
 const previousInternalHosts = process.env.MEDIA_SERVER_INTERNAL_MEDIA_HOSTS;
@@ -249,5 +249,85 @@ describe("downloadStreamingVideoToTemp prefetch", () => {
 			server.close();
 			await rm(outDir, { recursive: true, force: true });
 		}
+	});
+
+	test("falls back to FFmpeg when a master playlist references an extensionless child playlist", async () => {
+		process.env.MEDIA_SERVER_STREAMING_HOSTS = "127.0.0.1";
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const url = new URL(request.url);
+				if (url.pathname === "/master.m3u8") {
+					const master = [
+						"#EXTM3U",
+						"#EXT-X-VERSION:3",
+						"#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=64x64",
+						`${server.url}video/playlist?id=123`,
+					].join("\n");
+					return new Response(master);
+				}
+				if (url.pathname === "/video/playlist") {
+					return Bun.file(join(fixtureDir, "index.m3u8"))
+						.text()
+						.then(
+							(content) =>
+								new Response(
+									content.replace(/^(segment\d+\.ts)$/gm, `${server.url}$1`),
+								),
+						);
+				}
+				const name = url.pathname.slice(1);
+				if (/^segment\d+\.ts$/.test(name)) {
+					return new Response(Bun.file(join(fixtureDir, name)));
+				}
+				return new Response(null, { status: 404 });
+			},
+		});
+
+		try {
+			const handle = await downloadVideoToTemp(
+				`${server.url}master.m3u8`,
+				".m3u8",
+			);
+			try {
+				const directMkv = join(fixtureDir, "direct-extless.mkv");
+				execFileSync("ffmpeg", [
+					"-v",
+					"error",
+					"-y",
+					"-i",
+					join(fixtureDir, "index.m3u8"),
+					"-map",
+					"0",
+					"-c",
+					"copy",
+					directMkv,
+				]);
+				expect(streamHash(handle.path)).toBe(streamHash(directMkv));
+			} finally {
+				await handle.cleanup();
+			}
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("cancels queued Semaphore waits immediately on abort without leaking slots", async () => {
+		const semaphore = new Semaphore(1);
+		const hold = Promise.withResolvers<void>();
+		const first = semaphore.run(() => hold.promise);
+		const controller = new AbortController();
+		const reason = new Error("cancelled");
+		const queued = semaphore.run(
+			async () => "should not run",
+			false,
+			controller.signal,
+		);
+		controller.abort(reason);
+		await expect(queued).rejects.toBe(reason);
+		hold.resolve();
+		await first;
+		await expect(semaphore.run(async () => "ok")).resolves.toBe("ok");
 	});
 });
