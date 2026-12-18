@@ -361,7 +361,15 @@ fn launch_ready(
 ) -> anyhow::Result<Arc<Link>> {
     let mut last = anyhow::anyhow!("capture helper did not start");
     for attempt in 0..LAUNCH_ATTEMPTS {
-        let link = spawn(shared, role)?;
+        let link = match spawn(shared, role) {
+            Ok(link) => link,
+            Err(error) => {
+                warn!(attempt, error = %error, "Could not launch a capture helper; trying again");
+                last = error;
+                std::thread::sleep(RETRY_PAUSE);
+                continue;
+            }
+        };
         match await_ready(events, &link) {
             Ok(()) => return Ok(link),
             Err(error) => {
@@ -755,19 +763,7 @@ fn supervise(
             // `failure_retry_delay`.
             let mut free = false;
             if cause.starts_with("failed") || cause.starts_with("did not start") {
-                failures.retain(|at| now.duration_since(*at) < FAILURE_WINDOW);
-                if failures.is_empty() {
-                    failure_run = Some(now);
-                }
-                failures.push_back(now);
-                free = failures.len() > 1
-                    && failure_run.is_some_and(|run| now.duration_since(run) < FREE_RETRIES_FOR);
-                let delay = failure_retry_delay(
-                    failures.len(),
-                    failure_run.map_or(Duration::ZERO, |run| now.duration_since(run)),
-                );
-                let at = now + delay;
-                launch_after = Some(launch_after.map_or(at, |after| after.max(at)));
+                free = note_failure(&mut failures, &mut failure_run, &mut launch_after, now);
             }
             if terminal || gave_up || shared.closed.load(Ordering::SeqCst) {
                 continue;
@@ -860,11 +856,20 @@ fn supervise(
                         link.send(PipelineMessage::Activate { after_ns: after });
                     }
                 }
+                // A launch that fails is retried like a helper that did not
+                // start: on the failure schedule, within the same budget.
                 Err(error) if role == ACTIVE => {
-                    gave_up = true;
-                    let _ = pair_tx.send(PairEvent::Failed(format!(
-                        "capture helper restart failed: {error}"
-                    )));
+                    let now = Instant::now();
+                    let free = note_failure(&mut failures, &mut failure_run, &mut launch_after, now);
+                    if !free && supervisor.active_lost(false, now) == Decision::GiveUp {
+                        gave_up = true;
+                        let _ = pair_tx.send(PairEvent::Failed(format!(
+                            "capture helper restart failed: {error}"
+                        )));
+                    } else {
+                        warn!(%error, "Could not launch the active capture helper; retrying");
+                        queue.push_front(ACTIVE);
+                    }
                 }
                 Err(error) => warn!(%error, "Could not start a new standby capture helper"),
             }
@@ -875,6 +880,28 @@ fn supervise(
             .unwrap_or_else(|e| e.into_inner())
             .retain(|link| link.role.load(Ordering::SeqCst) != DEAD || !link_reaped(link));
     }
+}
+
+/// Counts a failure (a helper that failed or did not start, or a launch that
+/// failed) and holds the next launch back on the failure schedule. Returns
+/// whether the failure is free: a quick retry that the restart budget does
+/// not charge.
+fn note_failure(
+    failures: &mut std::collections::VecDeque<Instant>,
+    failure_run: &mut Option<Instant>,
+    launch_after: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    failures.retain(|at| now.duration_since(*at) < FAILURE_WINDOW);
+    if failures.is_empty() {
+        *failure_run = Some(now);
+    }
+    failures.push_back(now);
+    let age = failure_run.map_or(Duration::ZERO, |run| now.duration_since(run));
+    let free = failures.len() > 1 && age < FREE_RETRIES_FOR;
+    let at = now + failure_retry_delay(failures.len(), age);
+    *launch_after = Some(launch_after.map_or(at, |after| after.max(at)));
+    free
 }
 
 /// Waits for a killed helper and its threads, so none is left a zombie.
@@ -955,6 +982,28 @@ mod tests {
                 (3, "exited".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn failures_hold_the_next_launch_and_quick_retries_are_free() {
+        let ms = Duration::from_millis;
+        let s = Instant::now();
+        let mut failures = Default::default();
+        let mut run = None;
+        let mut after = None;
+        assert!(!note_failure(&mut failures, &mut run, &mut after, s));
+        assert_eq!(after, Some(s));
+        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(40)));
+        assert_eq!(after, Some(s + ms(40) + FAST_RETRY_STEP));
+        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(4_000)));
+        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(8_000)));
+        // Still one run, now past the free retries: charged again.
+        assert!(!note_failure(&mut failures, &mut run, &mut after, s + ms(10_000)));
+        assert_eq!(run, Some(s));
+        // A failure a whole window after the last starts a new run.
+        let fresh = s + ms(10_000) + FAILURE_WINDOW;
+        assert!(!note_failure(&mut failures, &mut run, &mut after, fresh));
+        assert_eq!(run, Some(fresh));
     }
 
     #[test]
