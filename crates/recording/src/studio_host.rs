@@ -116,6 +116,9 @@ struct Peer {
     pid: i32,
     exit: Option<flume::Receiver<bool>>,
     signaled: bool,
+    /// A host this copy of Cap reattached to: its parent, whose exit status
+    /// it cannot read.
+    inherited: bool,
 }
 
 impl Peer {
@@ -159,7 +162,9 @@ impl Peer {
         }
         let stream = UnixStream::from(fd);
         stream.peer_addr()?;
-        Self::new(stream, pid)
+        let mut peer = Self::new(stream, pid)?;
+        peer.inherited = true;
+        Ok(peer)
     }
 
     fn new(stream: UnixStream, pid: i32) -> Result<Self> {
@@ -170,6 +175,7 @@ impl Peer {
             pid,
             exit: None,
             signaled: false,
+            inherited: false,
         })
     }
 
@@ -461,7 +467,10 @@ impl Connection {
                     || self.peer.exit.as_ref().is_some_and(|exit| {
                         exit.recv_timeout(Duration::from_millis(250))
                             .unwrap_or(false)
-                    });
+                    })
+                    // A broken connection to a reattached host that is gone
+                    // counts as a crash: its exit status cannot be read.
+                    || (self.peer.inherited && self.peer.pid > 1 && exited(self.peer.pid));
                 if !signaled {
                     return Err(error);
                 }
