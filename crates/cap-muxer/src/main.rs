@@ -502,7 +502,10 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
             let output = open_output(state, &params)?;
             state.output = Some(output);
             state.started = true;
-            report(format_args!("{}", cap_muxer_protocol::OUTPUT_READY));
+            // Protected recording's writer waits for this before its first frame.
+            if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some() {
+                report(format_args!("{}", cap_muxer_protocol::OUTPUT_READY));
+            }
             Ok(Control::Continue)
         }
         Frame::Packet(packet) => {
