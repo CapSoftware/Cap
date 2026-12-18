@@ -1793,9 +1793,13 @@ fn capture_pipewire_node(
         imported: Vec::new(),
         slots: input.slots.clone(),
         hold: input.hold.clone(),
+        // Not for a window recording: older KWin reports a window's damage in
+        // unscaled window pixels, and a window's damage is the whole window
+        // anyway, so a partial copy never helps there.
         damage: input
             .slots
             .as_ref()
+            .filter(|_| !input.keep_shape)
             .and_then(|_| DamageJournal::for_session()),
         pace: input.pace.clone(),
     };
