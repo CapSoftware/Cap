@@ -462,7 +462,12 @@ fn probe_copyable_h264(
             raw.extradata_size,
             raw.sample_aspect_ratio,
             raw_stream.sample_aspect_ratio,
-            (raw.color_space, raw.color_primaries, raw.color_trc),
+            (
+                raw.color_range,
+                raw.color_space,
+                raw.color_primaries,
+                raw.color_trc,
+            ),
         )
     };
     if width != output_size.0 as i32 || height != output_size.1 as i32 {
@@ -483,13 +488,14 @@ fn probe_copyable_h264(
     }
     if colours
         != (
+            ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG,
             ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709,
             ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709,
             ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709,
         )
     {
         return Err(StreamCopyError::Fallback(format!(
-            "colours are tagged {colours:?}, not BT.709 like a re-encoded export"
+            "colours are tagged {colours:?}, not limited-range BT.709 like a re-encoded export"
         )));
     }
     for sar in [codec_sar, stream_sar] {
@@ -1700,7 +1706,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires ffmpeg"]
-    fn stream_copy_only_takes_sources_tagged_bt709() {
+    fn stream_copy_only_takes_limited_range_bt709_sources() {
         let dir = tempfile::tempdir().unwrap();
         let tagged = |name: &str, tags: &[&str]| {
             let path = dir.path().join(name);
@@ -1739,6 +1745,10 @@ mod tests {
             "setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m",
         ];
         let bt709_matrix_only = ["-vf", "setparams=colorspace=bt709"];
+        let bt709_full_range = [
+            "-vf",
+            "setparams=range=pc:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+        ];
         let hdr = [
             "-vf",
             "setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084",
@@ -1749,6 +1759,7 @@ mod tests {
             ("untagged.mp4", &[][..]),
             ("bt601.mp4", &windows_bt601[..]),
             ("bt709-matrix-only.mp4", &bt709_matrix_only[..]),
+            ("bt709-full-range.mp4", &bt709_full_range[..]),
             ("hdr.mp4", &hdr[..]),
         ] {
             assert!(
