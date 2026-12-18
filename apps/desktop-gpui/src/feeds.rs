@@ -452,6 +452,13 @@ fn frozen_processing_state(
     )
 }
 
+fn latest_camera_frame<T>(input: &flume::Receiver<T>, mut frame: T) -> T {
+    while let Ok(newer) = input.try_recv() {
+        frame = newer;
+    }
+    frame
+}
+
 #[cfg(not(target_os = "macos"))]
 struct CameraPreviewWorkerConfig {
     frames: flume::Receiver<cap_recording::FFmpegVideoFrame>,
@@ -508,10 +515,18 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         let poll_cancellation = false;
         let event = if poll_cancellation {
             selector.wait_timeout(Duration::from_millis(50)).ok()
+        } else if scaler.is_some() {
+            match selector.wait_timeout(Duration::from_secs(1)) {
+                Ok(event) => Some(event),
+                Err(_) => {
+                    scaler = None;
+                    continue;
+                }
+            }
         } else {
             Some(selector.wait())
         };
-        let mut frame = match event {
+        let frame = match event {
             Some(Event::Frame(Ok(frame))) => frame,
             Some(Event::Command(Ok(command))) => {
                 match command {
@@ -549,9 +564,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         if !processing_active {
             continue;
         }
-        while let Ok(newer) = input.try_recv() {
-            frame = newer;
-        }
+        let frame = latest_camera_frame(input, frame);
         let requested_blur = blur.load(Ordering::Relaxed);
         let requested_mirror = mirrored.load(Ordering::Relaxed);
         #[cfg(target_os = "linux")]
@@ -606,8 +619,10 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
             recording.publish_sample(sample);
             true
         });
+        let needs_image = active.load(Ordering::Acquire) && !preview_tx.is_full();
         #[cfg(target_os = "linux")]
-        if published_yuyv && !active.load(Ordering::Acquire) {
+        let needs_image = needs_image || (recording.is_some() && !published_yuyv);
+        if !needs_image {
             continue;
         }
         let max_dims = blur_mode.map(|_| crate::camera_blur_portable::MAX_DIMS);
@@ -1520,25 +1535,13 @@ impl Feeds {
             CameraFeed::spawn(CameraFeed::default())
         });
 
-        // The preview channel: bounded(4) so a stalled UI drops frames instead
-        // of ballooning; the pump drains on the main thread and hands each
-        // frame straight to the camera window.
+        let (frame_tx, frame_rx) = flume::bounded::<PreviewCameraFrame>(4);
+        self.camera_preview_sender = Some(frame_tx);
+
         #[cfg(target_os = "macos")]
-        let pump = {
-            let (frame_tx, frame_rx) = flume::bounded::<cap_recording::NativeCameraFrame>(4);
-            self.camera_preview_sender = Some(frame_tx);
-
-            cx.spawn(async move |_this, cx| {
-                while let Ok(frame) = frame_rx.recv_async().await {
-                    cx.update(|cx| app_windows::deliver_camera_frame(frame, cx));
-                }
-            })
-        };
-
+        let preview_rx = frame_rx;
         #[cfg(not(target_os = "macos"))]
-        let pump = {
-            let (frame_tx, frame_rx) = flume::bounded::<cap_recording::FFmpegVideoFrame>(4);
-            self.camera_preview_sender = Some(frame_tx);
+        let preview_rx = {
             let (preview_tx, preview_rx) = flume::bounded(2);
             let (reset_tx, reset_rx) = flume::bounded(4);
             self.camera_preview_reset = Some(reset_tx);
@@ -1562,12 +1565,15 @@ impl Feeds {
                 tracing::error!("starting camera preview worker: {error}");
             }
 
-            cx.spawn(async move |_this, cx| {
-                while let Ok(frame) = preview_rx.recv_async().await {
-                    cx.update(|cx| app_windows::deliver_camera_frame(frame, cx));
-                }
-            })
+            preview_rx
         };
+
+        let pump = cx.spawn(async move |_this, cx| {
+            while let Ok(frame) = preview_rx.recv_async().await {
+                let frame = latest_camera_frame(&preview_rx, frame);
+                cx.update(|cx| app_windows::deliver_camera_frame(frame, cx));
+            }
+        });
 
         self._frame_pump = Some(pump);
         self.camera_actor = Some(actor.clone());
@@ -1638,9 +1644,15 @@ impl Feeds {
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
+pub(crate) struct CameraPreviewScaler {
+    context: ffmpeg::software::scaling::Context,
+    output: ffmpeg::frame::Video,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn camera_preview_image(
     frame: &ffmpeg::frame::Video,
-    scaler: &mut Option<ffmpeg::software::scaling::Context>,
+    scaler: &mut Option<CameraPreviewScaler>,
     mirrored: bool,
     max_dims: Option<(u32, u32)>,
 ) -> Option<(Arc<gpui::RenderImage>, (usize, usize))> {
@@ -1654,23 +1666,23 @@ pub(crate) fn camera_preview_image(
         None => return None,
     };
 
-    let mut converted = ffmpeg::frame::Video::empty();
     let source = if frame.format() == ffmpeg::format::Pixel::BGRA
         && width == source_width
         && height == source_height
     {
+        *scaler = None;
         frame
     } else {
-        let definition = scaler.as_ref().map(|context| context.input());
-        let output = scaler.as_ref().map(|context| context.output());
-        if definition.is_none_or(|input| {
+        if scaler.as_ref().is_none_or(|scaler| {
+            let input = scaler.context.input();
             input.format != frame.format()
                 || input.width != source_width
                 || input.height != source_height
-        }) || output.is_none_or(|output| output.width != width || output.height != height)
-        {
-            *scaler = Some(
-                ffmpeg::software::scaling::Context::get(
+                || scaler.output.width() != width
+                || scaler.output.height() != height
+        }) {
+            *scaler = Some(CameraPreviewScaler {
+                context: ffmpeg::software::scaling::Context::get(
                     frame.format(),
                     source_width,
                     source_height,
@@ -1680,10 +1692,13 @@ pub(crate) fn camera_preview_image(
                     ffmpeg::software::scaling::Flags::BILINEAR,
                 )
                 .ok()?,
-            );
+                output: cap_media_info::try_video_frame(ffmpeg::format::Pixel::BGRA, width, height)
+                    .ok()?,
+            });
         }
-        scaler.as_mut()?.run(frame, &mut converted).ok()?;
-        &converted
+        let scaler = scaler.as_mut()?;
+        scaler.context.run(frame, &mut scaler.output).ok()?;
+        &scaler.output
     };
 
     let width = width as usize;
@@ -2383,6 +2398,21 @@ mod tests {
     }
 
     #[test]
+    fn camera_preview_skips_backlogged_frames_and_delivers_the_last_before_disconnect() {
+        let (tx, rx) = flume::bounded(4);
+        tx.send(1).unwrap();
+        let first = rx.recv().unwrap();
+        assert_eq!(latest_camera_frame(&rx, first), 1);
+
+        for frame in 2..=5 {
+            tx.send(frame).unwrap();
+        }
+        drop(tx);
+        assert_eq!(latest_camera_frame(&rx, rx.recv().unwrap()), 5);
+        assert!(rx.recv().is_err());
+    }
+
+    #[test]
     fn camera_preview_preserves_bgra_pixels_and_mirrors_each_row() {
         let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 2, 2);
         let stride = frame.stride(0);
@@ -2408,7 +2438,7 @@ mod tests {
     }
 
     #[test]
-    fn camera_preview_converts_rgba_to_bgra() {
+    fn camera_preview_reuses_conversion_storage_without_overwriting_delivered_images() {
         let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 2, 1);
         frame.data_mut(0)[..8].copy_from_slice(&[10, 20, 30, 255, 40, 50, 60, 128]);
 
@@ -2419,7 +2449,21 @@ mod tests {
             image.as_bytes(0).unwrap(),
             &[30, 20, 10, 255, 60, 50, 40, 128]
         );
-        assert!(scaler.is_some());
+        let buffer = scaler.as_ref().unwrap().output.data(0).as_ptr();
+        frame.data_mut(0)[..8].copy_from_slice(&[11, 21, 31, 41, 51, 61, 71, 81]);
+        let (next, _) = camera_preview_image(&frame, &mut scaler, true, None).unwrap();
+        assert_eq!(buffer, scaler.as_ref().unwrap().output.data(0).as_ptr());
+        assert_eq!(next.as_bytes(0).unwrap(), &[71, 61, 51, 81, 31, 21, 11, 41]);
+        assert_eq!(
+            image.as_bytes(0).unwrap(),
+            &[30, 20, 10, 255, 60, 50, 40, 128]
+        );
+
+        let mut bgra = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 2, 1);
+        bgra.data_mut(0)[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let (direct, _) = camera_preview_image(&bgra, &mut scaler, false, None).unwrap();
+        assert_eq!(direct.as_bytes(0).unwrap(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(scaler.is_none());
     }
 
     #[cfg(target_os = "linux")]
