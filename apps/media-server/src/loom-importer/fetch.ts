@@ -112,6 +112,7 @@ export interface DownloadToFileOptions {
 	signal: AbortSignal;
 	attempts: number;
 	requestTimeoutMs: number;
+	onBytes?: (delta: number) => void;
 }
 
 export async function downloadToFile(
@@ -124,6 +125,7 @@ export async function downloadToFile(
 	for (let attempt = 0; attempt < options.attempts; attempt++) {
 		options.signal.throwIfAborted();
 		const partialPath = `${path}.part`;
+		let attemptBytes = 0;
 		try {
 			const response = await options.fetchImpl(url, {
 				signal: AbortSignal.any([
@@ -146,7 +148,10 @@ export async function downloadToFile(
 				continue;
 			}
 			const expected = Number(response.headers.get("content-length"));
-			const bytes = await writeBody(response, partialPath);
+			const bytes = await writeBody(response, partialPath, (delta) => {
+				attemptBytes += delta;
+				options.onBytes?.(delta);
+			});
 			if (Number.isFinite(expected) && expected > 0 && bytes !== expected) {
 				throw new Error(
 					`Loom segment was truncated (${bytes} of ${expected} bytes)`,
@@ -155,6 +160,11 @@ export async function downloadToFile(
 			await rename(partialPath, path);
 			return bytes;
 		} catch (error) {
+			if (attemptBytes > 0) {
+				const rollback = attemptBytes;
+				attemptBytes = 0;
+				options.onBytes?.(-rollback);
+			}
 			await rm(partialPath, { force: true }).catch(() => {});
 			if (options.signal.aborted) throw options.signal.reason ?? error;
 			if (
@@ -171,12 +181,17 @@ export async function downloadToFile(
 		: new Error("Loom segment download failed");
 }
 
-async function writeBody(response: Response, path: string): Promise<number> {
+async function writeBody(
+	response: Response,
+	path: string,
+	onBytes?: (delta: number) => void,
+): Promise<number> {
 	const handle = await open(path, "w");
 	let bytes = 0;
 	try {
 		if (!response.body) return 0;
 		for await (const chunk of response.body) {
+			onBytes?.(chunk.byteLength);
 			let written = 0;
 			while (written < chunk.byteLength) {
 				const result = await handle.write(

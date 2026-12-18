@@ -201,6 +201,7 @@ export interface PrefetchOptions extends Omit<DownloadToFileOptions, "signal"> {
 	globalSemaphore: Semaphore;
 	priority?: boolean;
 	maxBytes: number;
+	allowMissingSegments?: boolean;
 	onProgress?: (progress: PrefetchProgress) => void;
 }
 
@@ -330,6 +331,7 @@ export async function prefetchMaterializedHls(
 							);
 						} catch (error) {
 							if (
+								options.allowMissingSegments === false ||
 								!(error instanceof LoomSegmentStatusError) ||
 								error.status !== 404 ||
 								download.resource.attribute
