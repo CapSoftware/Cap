@@ -469,6 +469,61 @@ impl TranscriptState {
         }
         changed
     }
+
+    fn cleanup_revision(&self) -> CleanupRevision {
+        CleanupRevision {
+            model: self.model_revision,
+            energy: self.energy_revision,
+            ignored: self.ignored_revision,
+        }
+    }
+
+    pub fn live_fillers(&self) -> Arc<Vec<(usize, Disfluency)>> {
+        let revision = self.cleanup_revision();
+        let mut cache = self.cleanup_cache.borrow_mut();
+        cache.live_fillers(
+            revision,
+            self.doc.as_deref(),
+            self.edl.as_deref(),
+            &self.cleanup.ignored,
+        )
+    }
+
+    pub fn filler_counts(&self) -> [usize; 4] {
+        self.cleanup_cache.borrow().filler_counts()
+    }
+
+    pub fn pause_plan_with_saved(&self) -> (Arc<Vec<PauseCut>>, f64) {
+        let revision = self.cleanup_revision();
+        let cleanup = &self.cleanup;
+        let mut cache = self.cleanup_cache.borrow_mut();
+        cache.pause_plan(
+            revision,
+            cleanup.pause_longer_than,
+            cleanup.pause_keep,
+            self.doc.as_deref(),
+            self.edl.as_deref(),
+            self.energy.as_deref(),
+        )
+    }
+
+    pub fn ignore_filler(&mut self, start: usize) {
+        self.cleanup.ignored.insert(start);
+        self.ignored_revision = self.ignored_revision.wrapping_add(1);
+    }
+
+    pub fn install_energy(&mut self, envelope: EnergyEnvelope) {
+        self.energy = Some(Arc::new(envelope));
+        self.energy_revision = self.energy_revision.wrapping_add(1);
+        self.dirty = true;
+    }
+
+    pub fn clear_energy(&mut self) {
+        self.energy = None;
+        self.energy_offsets.clear();
+        self.energy_revision = self.energy_revision.wrapping_add(1);
+        self.dirty = true;
+    }
 }
 
 /// Lands one caption refinement in the project and in each undo entry: the

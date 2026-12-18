@@ -18,9 +18,8 @@ use super::cuts::{self, CutReport, RestoreBlocker};
 use super::model::{TranscriptDoc, TranscriptEdl};
 use super::word_edit;
 use super::{
-    CachedLayout, CleanupRevision, CleanupTab, DragUnit, FOLLOW_PAUSE, PAUSE_KEEP_RANGE,
-    PAUSE_LONGER_RANGE, SearchState, WordAnchor, WordDrag, WordEditor, WordSelection,
-    category_index,
+    CachedLayout, CleanupTab, DragUnit, FOLLOW_PAUSE, PAUSE_KEEP_RANGE, PAUSE_LONGER_RANGE,
+    SearchState, WordAnchor, WordDrag, WordEditor, WordSelection, category_index,
 };
 use crate::editor_window::EditorWindow;
 use crate::i18n::tr;
@@ -578,9 +577,7 @@ fn filler_row(
         move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
             editor
                 .update(cx, |this, cx| {
-                    this.transcript.cleanup.ignored.insert(start);
-                    this.transcript.ignored_revision =
-                        this.transcript.ignored_revision.wrapping_add(1);
+                    this.transcript.ignore_filler(start);
                     this.invalidate_transcript(cx);
                 })
                 .ok();
@@ -1671,27 +1668,12 @@ impl EditorWindow {
         self.invalidate_transcript(cx);
     }
 
-    fn cleanup_revision(&self) -> CleanupRevision {
-        CleanupRevision {
-            model: self.transcript.model_revision,
-            energy: self.transcript.energy_revision,
-            ignored: self.transcript.ignored_revision,
-        }
-    }
-
     fn transcript_live_fillers(&self) -> Arc<Vec<(usize, Disfluency)>> {
-        let revision = self.cleanup_revision();
-        let mut cache = self.transcript.cleanup_cache.borrow_mut();
-        cache.live_fillers(
-            revision,
-            self.transcript.doc.as_deref(),
-            self.transcript.edl.as_deref(),
-            &self.transcript.cleanup.ignored,
-        )
+        self.transcript.live_fillers()
     }
 
     fn transcript_filler_counts(&self) -> [usize; 4] {
-        self.transcript.cleanup_cache.borrow().filler_counts()
+        self.transcript.filler_counts()
     }
 
     pub(super) fn transcript_remove_fillers(
@@ -1754,17 +1736,7 @@ impl EditorWindow {
     }
 
     fn transcript_pause_plan_with_saved(&self) -> (Arc<Vec<cuts::PauseCut>>, f64) {
-        let revision = self.cleanup_revision();
-        let cleanup = &self.transcript.cleanup;
-        let mut cache = self.transcript.cleanup_cache.borrow_mut();
-        cache.pause_plan(
-            revision,
-            cleanup.pause_longer_than,
-            cleanup.pause_keep,
-            self.transcript.doc.as_deref(),
-            self.transcript.edl.as_deref(),
-            self.transcript.energy.as_deref(),
-        )
+        self.transcript.pause_plan_with_saved()
     }
 
     pub(super) fn transcript_shorten_pauses(
@@ -2763,18 +2735,13 @@ impl EditorWindow {
     ) -> bool {
         self.transcript.energy_loading = false;
         if current.as_ref() != Some(&loaded_with) {
-            self.transcript.energy = None;
-            self.transcript.energy_offsets.clear();
-            self.transcript.energy_revision = self.transcript.energy_revision.wrapping_add(1);
-            self.transcript.dirty = true;
+            self.transcript.clear_energy();
             self.transcript_load_energy(cx);
             self.invalidate_transcript(cx);
             return false;
         }
         if !envelope.is_empty() {
-            self.transcript.energy = Some(Arc::new(envelope));
-            self.transcript.energy_revision = self.transcript.energy_revision.wrapping_add(1);
-            self.transcript.dirty = true;
+            self.transcript.install_energy(envelope);
         }
         self.invalidate_transcript(cx);
         true

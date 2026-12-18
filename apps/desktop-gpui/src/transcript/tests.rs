@@ -2934,12 +2934,11 @@ fn hold_prefix_lookups_match_reference() {
     }
 }
 
-#[test]
-fn cleanup_cache_matches_fresh_reference_across_mutations() {
-    use std::collections::HashSet;
+#[gpui::test]
+fn cleanup_cache_matches_fresh_reference_across_mutations(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 
-    use super::{CleanupCache, CleanupRevision};
+    use super::TranscriptState;
 
     let words = [
         ("We", 1.0, 1.3),
@@ -2954,26 +2953,23 @@ fn cleanup_cache_matches_fresh_reference_across_mutations() {
     ];
     let durations = [10.0];
     let mut project = project(&words, &durations);
-    let mut doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
-    assert_eq!(doc.fillers.len(), 2);
-    let mut edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    let mut ignored = HashSet::new();
-    let mut energy: Option<EnergyEnvelope> = None;
-    let mut longer_than = 1.0;
-    let mut keep = 0.5;
-    let mut revision = CleanupRevision {
-        model: 0,
-        energy: 0,
-        ignored: 0,
-    };
-    let mut cache = CleanupCache::new();
+    let mut state = cx.update(|cx| TranscriptState::new(cx.focus_handle()));
+    state.open = true;
+    state.cleanup.pause_longer_than = 1.0;
+    state.cleanup.pause_keep = 0.5;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(state.doc.as_ref().unwrap().fillers.len(), 2);
 
-    let fresh_fillers = |doc: &TranscriptDoc, edl: &TranscriptEdl, ignored: &HashSet<usize>| {
+    let fresh_fillers = |state: &TranscriptState| {
+        let (Some(doc), Some(edl)) = (&state.doc, &state.edl) else {
+            return Vec::new();
+        };
         doc.fillers
             .iter()
             .enumerate()
             .filter(|(_, filler)| {
-                !ignored.contains(&filler.words.start)
+                !state.cleanup.ignored.contains(&filler.words.start)
                     && filler.words.clone().all(|word| edl.is_kept(word))
             })
             .map(|(index, filler)| (index, filler.clone()))
@@ -2986,114 +2982,72 @@ fn cleanup_cache_matches_fresh_reference_across_mutations() {
         }
         counts
     };
-    let check = |cache: &mut CleanupCache,
-                 revision: CleanupRevision,
-                 doc: &TranscriptDoc,
-                 edl: &TranscriptEdl,
-                 energy: Option<&EnergyEnvelope>,
-                 longer_than: f64,
-                 keep: f64,
-                 ignored: &HashSet<usize>,
-                 expected_fillers_computes: u64,
-                 expected_plan_computes: u64| {
-        let fillers = cache.live_fillers(revision, Some(doc), Some(edl), ignored);
-        let expected_fillers = fresh_fillers(doc, edl, ignored);
-        assert_eq!(*fillers, expected_fillers);
-        assert_eq!(cache.filler_counts(), fresh_counts(&expected_fillers));
-        assert_eq!(cache.live_fillers_computes(), expected_fillers_computes);
-        let again = cache.live_fillers(revision, Some(doc), Some(edl), ignored);
-        assert!(Arc::ptr_eq(&fillers, &again));
-        assert_eq!(cache.live_fillers_computes(), expected_fillers_computes);
-
-        let (plan, saved) =
-            cache.pause_plan(revision, longer_than, keep, Some(doc), Some(edl), energy);
-        let expected_plan = plan_pause_cuts(doc, edl, energy, longer_than, keep);
-        assert_eq!(*plan, expected_plan);
-        let expected_saved: f64 = expected_plan.iter().map(|pause| pause.saves).sum();
-        assert_eq!(saved.to_bits(), expected_saved.to_bits());
-        assert_eq!(cache.pause_plan_computes(), expected_plan_computes);
-        let (again, saved_again) =
-            cache.pause_plan(revision, longer_than, keep, Some(doc), Some(edl), energy);
-        assert!(Arc::ptr_eq(&plan, &again));
-        assert_eq!(saved_again.to_bits(), expected_saved.to_bits());
-        assert_eq!(cache.pause_plan_computes(), expected_plan_computes);
+    let fresh_plan = |state: &TranscriptState| {
+        let plan = match (&state.doc, &state.edl) {
+            (Some(doc), Some(edl)) => plan_pause_cuts(
+                doc,
+                edl,
+                state.energy.as_deref(),
+                state.cleanup.pause_longer_than,
+                state.cleanup.pause_keep,
+            ),
+            _ => Vec::new(),
+        };
+        let saved: f64 = plan.iter().map(|pause| pause.saves).sum();
+        (plan, saved)
     };
+    let check =
+        |state: &TranscriptState, expected_fillers_computes: u64, expected_plan_computes: u64| {
+            let fillers = state.live_fillers();
+            let expected_fillers = fresh_fillers(state);
+            assert_eq!(*fillers, expected_fillers);
+            assert_eq!(state.filler_counts(), fresh_counts(&expected_fillers));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+            let again = state.live_fillers();
+            assert!(Arc::ptr_eq(&fillers, &again));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+
+            let (plan, saved) = state.pause_plan_with_saved();
+            let (expected_plan, expected_saved) = fresh_plan(state);
+            assert_eq!(*plan, expected_plan);
+            assert_eq!(saved.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+            let (again, saved_again) = state.pause_plan_with_saved();
+            assert!(Arc::ptr_eq(&plan, &again));
+            assert_eq!(saved_again.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+        };
 
     let mut fillers_computes = 1;
     let mut plan_computes = 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
-    assert!(!plan_pause_cuts(&doc, &edl, None, longer_than, keep).is_empty());
+    check(&state, fillers_computes, plan_computes);
+    assert!(!fresh_plan(&state).0.is_empty());
 
-    longer_than = 0.8;
+    state.cleanup.pause_longer_than = 0.8;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
-    keep = 0.7;
+    check(&state, fillers_computes, plan_computes);
+    state.cleanup.pause_keep = 0.7;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
 
-    ignored.insert(doc.fillers[0].words.start);
-    revision.ignored += 1;
+    let ignored_start = state.doc.as_ref().unwrap().fillers[0].words.start;
+    let ignored_before = state.ignored_revision;
+    state.ignore_filler(ignored_start);
+    assert_ne!(state.ignored_revision, ignored_before);
     fillers_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
-    ignored.clear();
-    revision.ignored += 1;
-    fillers_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
 
     let edited = [
         ("We", 1.0, 1.3),
@@ -3107,82 +3061,60 @@ fn cleanup_cache_matches_fresh_reference_across_mutations() {
         ("three.", 9.5, 9.9),
     ];
     project.captions = Some(captions(&edited));
-    doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
-    edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    revision.model += 1;
+    let model_before = state.model_revision;
+    let ignored_before = state.ignored_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert_ne!(state.ignored_revision, ignored_before);
+    assert!(state.cleanup.ignored.is_empty());
     fillers_computes += 1;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
 
     apply_source_cuts(timeline_mut(&mut project), &durations, &[4.0..4.5]);
-    edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    revision.model += 1;
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
     fillers_computes += 1;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
 
     let speech = synthetic_speech(&[(1.0, 1.3), (3.2, 3.6), (7.8, 8.2), (9.5, 9.9)], 10.0);
-    doc.refine_voiced(Some(&speech.envelope));
-    edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    energy = Some(speech.envelope);
-    revision.model += 1;
-    revision.energy += 1;
+    let energy_before = state.energy_revision;
+    state.install_energy(speech.envelope);
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
+    assert!(state.energy.is_some());
     fillers_computes += 1;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
 
-    doc.refine_voiced(None);
-    edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
-    energy = None;
-    revision.model += 1;
-    revision.energy += 1;
+    let energy_before = state.energy_revision;
+    state.clear_energy();
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.energy.is_none());
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
     fillers_computes += 1;
     plan_computes += 1;
-    check(
-        &mut cache,
-        revision,
-        &doc,
-        &edl,
-        energy.as_ref(),
-        longer_than,
-        keep,
-        &ignored,
-        fillers_computes,
-        plan_computes,
-    );
+    check(&state, fillers_computes, plan_computes);
+
+    project.captions = None;
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert!(state.doc.is_none());
+    assert!(state.edl.is_none());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    assert!(!state.refresh(&project, &durations));
+    check(&state, fillers_computes, plan_computes);
 }
 
 fn cleanup_bench_project(
