@@ -159,7 +159,10 @@ impl Capture for Synthetic {
         // from the segments earlier hosts left.
         if self.held {
             let saved = studio_host::recover_held(&self.project)?;
-            std::fs::write(self.project.join("saved"), format!("held {}", saved.is_some()))?;
+            std::fs::write(
+                self.project.join("saved"),
+                format!("held {}", saved.is_some()),
+            )?;
             return Ok(None);
         }
         // Like the app, which keeps at least a second of a segment that a
@@ -293,8 +296,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                     id: "1".parse().map_err(|_| anyhow!("display id"))?,
                 },
                 system_audio: false,
-                identity: (scenario.starts_with("host-")
-                    || scenario == "silent-controller")
+                identity: (scenario.starts_with("host-") || scenario == "silent-controller")
                     .then_some([0, 1, 2, 3]),
                 excluded_windows: Vec::new(),
             },

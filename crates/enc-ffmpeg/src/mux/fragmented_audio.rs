@@ -115,9 +115,14 @@ impl FragmentedAudioFile {
         audio_config: AudioInfo,
         prefer_audiotoolbox: bool,
     ) -> Result<Self, InitError> {
-        Self::init_inner(output_path, audio_config, DEFAULT_FRAGMENT, |config, output| {
-            AACEncoder::init_for_recording_with(prefer_audiotoolbox, config, output)
-        })
+        Self::init_inner(
+            output_path,
+            audio_config,
+            DEFAULT_FRAGMENT,
+            |config, output| {
+                AACEncoder::init_for_recording_with(prefer_audiotoolbox, config, output)
+            },
+        )
     }
 
     fn init_inner(
