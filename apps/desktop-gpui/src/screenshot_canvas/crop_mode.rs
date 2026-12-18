@@ -46,6 +46,7 @@ pub(crate) struct CropDrag {
 pub(crate) struct CropView {
     origin: (f32, f32),
     scale: f32,
+    fit_axis: (Pixels, u32),
 }
 
 impl CropView {
@@ -56,15 +57,24 @@ impl CropView {
         )
     }
 
-    fn drawn_size(self, image: (u32, u32)) -> (f32, f32) {
-        (image.0 as f32 * self.scale, image.1 as f32 * self.scale)
+    fn device_size(self, image: (u32, u32), scale_factor: f32) -> (u32, u32) {
+        let (viewport, span) = self.fit_axis;
+        let factor = f64::from(scale_factor);
+        // At 125% the two margins total 172.5 px. Recover the snapped viewport
+        // before subtracting them so f32 fit error cannot flip a half-pixel tie.
+        let extent = (f64::from(f32::from(viewport)) * factor).round();
+        let available = (extent - 2. * f64::from(CANVAS_MARGIN) * factor).max(40. * factor);
+        let pixels = |side: u32| {
+            let side = f64::from(side);
+            let drawn = (side * available / f64::from(span)).min(side * factor);
+            (drawn - 0.5).ceil().max(1.) as u32
+        };
+        (pixels(image.0), pixels(image.1))
     }
 
     fn preview_size(self, source: (u32, u32), scale_factor: f32) -> (u32, u32) {
-        let (width, height) = self.drawn_size(source);
-        // GPUI snaps absolute lengths to device pixels with ties toward zero.
-        let pixels = |side: f32| (side * scale_factor - 0.5).ceil().max(1.) as u32;
-        (pixels(width).min(source.0), pixels(height).min(source.1))
+        let (width, height) = self.device_size(source, scale_factor);
+        (width.min(source.0), height.min(source.1))
     }
 }
 
@@ -72,9 +82,14 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
     let union = IRect::of_size(image).union(&rect);
     let avail_w = (f32::from(area.size.width) - CANVAS_MARGIN * 2.).max(40.);
     let avail_h = (f32::from(area.size.height) - CANVAS_MARGIN * 2.).max(40.);
-    let scale = (avail_w / union.width.max(1) as f32)
-        .min(avail_h / union.height.max(1) as f32)
-        .min(1.);
+    let scale_x = avail_w / union.width.max(1) as f32;
+    let scale_y = avail_h / union.height.max(1) as f32;
+    let scale = scale_x.min(scale_y).min(1.);
+    let fit_axis = if scale_x <= scale_y {
+        (area.size.width, union.width.max(1))
+    } else {
+        (area.size.height, union.height.max(1))
+    };
     let centre = (
         f32::from(area.origin.x) + f32::from(area.size.width) / 2.,
         f32::from(area.origin.y) + f32::from(area.size.height) / 2.,
@@ -89,6 +104,7 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
             centre.1 - union_centre.1 * scale,
         ),
         scale,
+        fit_axis,
     }
 }
 
@@ -1158,7 +1174,7 @@ impl ScreenshotEditorWindow {
             .into_any_element()
     }
 
-    pub(crate) fn render_crop_canvas(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_crop_canvas(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let Some(mode) = self.canvas.crop.as_ref() else {
             return div().flex_1().into_any_element();
@@ -1216,7 +1232,8 @@ impl ScreenshotEditorWindow {
         let (rx, ry) = local(view.to_screen(rect.x as f64, rect.y as f64));
         let (rw, rh) = (rect.width as f32 * view.scale, rect.height as f32 * view.scale);
         let (ix, iy) = local(view.to_screen(0., 0.));
-        let (iw, ih) = view.drawn_size(image_size);
+        let factor = window.scale_factor();
+        let (iw, ih) = view.device_size(image_size, factor);
 
         let fill = match mode.fill {
             CanvasFill::Transparent => None,
@@ -1247,8 +1264,8 @@ impl ScreenshotEditorWindow {
                     .absolute()
                     .left(px(ix))
                     .top(px(iy))
-                    .w(px(iw))
-                    .h(px(ih)),
+                    .w(px(iw as f32 / factor))
+                    .h(px(ih as f32 / factor)),
             );
         }
         let dim = gpui::hsla(0., 0., 0., 0.55);
@@ -1700,6 +1717,30 @@ mod tests {
         let expanded = fit_view(viewport, source, IRect::new(-2048, 0, 8192, 2048));
         assert_eq!(expanded.preview_size(source, 1.), (571, 285));
         assert_eq!(expanded.preview_size(source, 2.), (1142, 571));
+    }
+
+    #[test]
+    fn fractional_scale_keeps_the_preview_aligned_with_the_drawn_image() {
+        let source = (2560, 1440);
+        for (factor, expected) in [(1., (1635, 920)), (1.25, (1600, 900)), (1.5, (1566, 881))] {
+            let viewport = area(1773. / factor, 1200. / factor);
+            let view = fit_view(viewport, source, IRect::of_size(source));
+            assert_eq!(view.preview_size(source, factor), expected);
+            assert_eq!(view.device_size(source, factor), expected);
+        }
+
+        let rotated = (1440, 2560);
+        let view = fit_view(area(960., 1418.4), rotated, IRect::of_size(rotated));
+        let request = PreviewRequest {
+            size: view.preview_size(source, 1.25),
+            turns: 1,
+            flip_h: false,
+            flip_v: false,
+        };
+        let image = request.render(&RgbaImage::new(2560, 1440)).unwrap();
+        let size = image.size(0);
+        assert_eq!(view.device_size(rotated, 1.25), (900, 1600));
+        assert_eq!((u32::from(size.width), u32::from(size.height)), (900, 1600));
     }
 
     #[test]

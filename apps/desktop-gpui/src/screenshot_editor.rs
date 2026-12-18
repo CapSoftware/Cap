@@ -4734,7 +4734,7 @@ impl Render for ScreenshotEditorWindow {
                         this.child(self.render_layers_panel(cx))
                     })
                     .child(if crop_mode {
-                        self.render_crop_canvas(cx)
+                        self.render_crop_canvas(window, cx)
                     } else {
                         self.render_preview(cx).into_any_element()
                     })
