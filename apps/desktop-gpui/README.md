@@ -141,9 +141,9 @@ importing and transcribing. Cap then restarts in the background. The new
 native code takes effect in the new process. Cap tries each version once on
 its own. If that install doesn't finish, it asks you to restart instead.
 
-Turning the switch off leaves downloads on **Auto**. Choosing **Ask first**
-or **Never** also turns the switch off. You can still check for updates or
-restart from the settings sidebar.
+Turning the switch off goes back to the setting you had before. Choosing
+**Ask first** or **Never** also turns the switch off. You can still check for
+updates or restart from the settings sidebar.
 
 Cap checks the CrabNebula feed and verifies the signed download as it arrives.
 It caches verified files under

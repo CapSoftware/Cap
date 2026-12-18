@@ -2048,6 +2048,19 @@ fn language_label(option: i18n::Preference) -> SharedString {
     }
 }
 
+/// The download policy the user had before turning on automatic installs, so
+/// turning them off goes back to it.
+const POLICY_BEFORE_AUTO_INSTALL: &str = "updatePolicyBeforeAutoInstall";
+
+fn policy_before_auto_install() -> UpdateDownloadPolicy {
+    store::store_section(GENERAL_SETTINGS)
+        .get(POLICY_BEFORE_AUTO_INSTALL)
+        .and_then(Value::as_str)
+        .and_then(UpdateDownloadPolicy::from_json)
+        .filter(|policy| *policy != UpdateDownloadPolicy::AutoInstall)
+        .unwrap_or_default()
+}
+
 fn enum_items<T: SettingsEnum>(current: T) -> Vec<ui::MenuItem> {
     T::ALL
         .iter()
@@ -5582,8 +5595,13 @@ impl SettingsWindow {
                                 cx,
                                 move |this, cx| {
                                     let policy = if enabled {
-                                        UpdateDownloadPolicy::Auto
+                                        policy_before_auto_install()
                                     } else {
+                                        this.write_enum(
+                                            POLICY_BEFORE_AUTO_INSTALL,
+                                            current_policy,
+                                            cx,
+                                        );
                                         UpdateDownloadPolicy::AutoInstall
                                     };
                                     this.set_update_policy(policy, cx);
