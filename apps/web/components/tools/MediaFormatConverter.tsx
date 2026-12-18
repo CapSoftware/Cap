@@ -181,6 +181,32 @@ export const MediaFormatConverter = ({
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const recordedChunksRef = useRef<Blob[]>([]);
 	const parserControllerRef = useRef<{ abort: () => void } | null>(null);
+	const conversionIdRef = useRef(0);
+	const outputUrlRef = useRef<string | null>(null);
+
+	const revokeOutputUrl = () => {
+		if (outputUrlRef.current) {
+			URL.revokeObjectURL(outputUrlRef.current);
+			outputUrlRef.current = null;
+		}
+	};
+
+	const publishOutputUrl = (blob: Blob): string => {
+		revokeOutputUrl();
+		const url = URL.createObjectURL(blob);
+		outputUrlRef.current = url;
+		setOutputUrl(url);
+		return url;
+	};
+
+	useEffect(() => {
+		return () => {
+			conversionIdRef.current += 1;
+			parserControllerRef.current?.abort();
+			parserControllerRef.current = null;
+			revokeOutputUrl();
+		};
+	}, []);
 
 	useEffect(() => {
 		if (
@@ -333,6 +359,15 @@ export const MediaFormatConverter = ({
 		}
 	};
 
+	type ConversionRun = {
+		signal: AbortSignal;
+		isStale: () => boolean;
+		onAbort: (abortFn: () => void) => void;
+	};
+
+	const abortError = () =>
+		new DOMException("Conversion was cancelled", "AbortError");
+
 	const convertFile = async () => {
 		if (!file || !mediaEngineLoaded || !config) return;
 
@@ -340,10 +375,30 @@ export const MediaFormatConverter = ({
 		setError(null);
 		setProgress(0);
 
-		if (parserControllerRef.current) {
-			parserControllerRef.current.abort();
-		}
-		parserControllerRef.current = { abort: () => {} };
+		const runId = ++conversionIdRef.current;
+		parserControllerRef.current?.abort();
+		const abortController = new AbortController();
+		const abortCallbacks = new Set<() => void>();
+		parserControllerRef.current = {
+			abort: () => {
+				abortController.abort();
+				for (const cb of abortCallbacks) {
+					cb();
+				}
+			},
+		};
+
+		const run: ConversionRun = {
+			signal: abortController.signal,
+			isStale: () =>
+				runId !== conversionIdRef.current || abortController.signal.aborted,
+			onAbort: (abortFn) => {
+				abortCallbacks.add(abortFn);
+				if (abortController.signal.aborted) {
+					abortFn();
+				}
+			},
+		};
 
 		trackEvent("media_format_conversion_started", {
 			conversion_path: conversionPath,
@@ -356,33 +411,34 @@ export const MediaFormatConverter = ({
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
 
 			if (currentTargetFormat === "mp3" && currentSourceFormat === "mp4") {
-				await extractAudioFromVideo(file);
+				await extractAudioFromVideo(file, run);
 			} else if (
 				currentTargetFormat === "gif" &&
 				currentSourceFormat === "mp4"
 			) {
-				await convertVideoToGif(file);
+				await convertVideoToGif(file, run);
 			} else if (
 				currentSourceFormat === "gif" &&
 				currentTargetFormat === "mp4"
 			) {
-				await runInBrowserConversion(file, convertGifToMp4);
+				await runInBrowserConversion(file, convertGifToMp4, run);
 			} else if (
 				currentSourceFormat === "mp4" &&
 				currentTargetFormat === "mov"
 			) {
-				await runInBrowserConversion(file, convertMp4ToMov);
+				await runInBrowserConversion(file, convertMp4ToMov, run);
 			} else {
-				await convertVideoFormat(file);
+				await convertVideoFormat(file, run);
 			}
-		} catch (err: any) {
+		} catch (err: unknown) {
+			if (runId !== conversionIdRef.current) return;
 			console.error("Detailed conversion error:", err);
 
 			if (MediaParser.hasBeenAborted?.(err) || isConversionCancelled(err)) {
 				setError("Conversion was cancelled");
 			} else {
 				let errorMessage = "Conversion failed: ";
-				if (err.message) {
+				if (err instanceof Error && err.message) {
 					errorMessage += err.message;
 				} else if (typeof err === "string") {
 					errorMessage += err;
@@ -396,31 +452,33 @@ export const MediaFormatConverter = ({
 					conversion_path: conversionPath,
 					fileSize: file.size,
 					fileName: file.name,
-					error: err.message || "Unknown error",
+					error: err instanceof Error ? err.message : "Unknown error",
 				});
 			}
 		} finally {
-			setIsConverting(false);
-			parserControllerRef.current = null;
+			if (runId === conversionIdRef.current) {
+				setIsConverting(false);
+				parserControllerRef.current = null;
+			}
 		}
 	};
 
 	const runInBrowserConversion = async (
 		inputFile: File,
 		convert: (input: File, options: MediaConversionOptions) => Promise<Blob>,
+		run: ConversionRun,
 	): Promise<void> => {
-		const abortController = new AbortController();
-		parserControllerRef.current = {
-			abort: () => abortController.abort(),
-		};
-
 		const blob = await convert(inputFile, {
-			signal: abortController.signal,
-			onProgress: (value) => setProgress(Math.min(Math.round(value * 100), 99)),
+			signal: run.signal,
+			onProgress: (value) => {
+				if (!run.isStale()) {
+					setProgress(Math.min(Math.round(value * 100), 99));
+				}
+			},
 		});
-		const url = URL.createObjectURL(blob);
+		if (run.isStale()) return;
 
-		setOutputUrl(url);
+		publishOutputUrl(blob);
 		setProgress(100);
 		recordedChunksRef.current = [blob];
 
@@ -432,31 +490,33 @@ export const MediaFormatConverter = ({
 		});
 	};
 
-	const extractAudioFromVideo = async (inputFile: File): Promise<void> => {
+	const extractAudioFromVideo = async (
+		inputFile: File,
+		run: ConversionRun,
+	): Promise<void> => {
 		try {
 			const webcodecs = await import("@remotion/webcodecs");
-
-			const _handleProgress = (progressEvent: { progress: number }) => {
-				setProgress(Math.min(Math.round(progressEvent.progress * 100), 99));
-			};
+			if (run.isStale()) throw abortError();
 
 			const controller = webcodecs.webcodecsController();
-			parserControllerRef.current = controller;
+			run.onAbort(() => controller.abort());
 
 			const result = await webcodecs.convertMedia({
 				src: inputFile,
 				container: "wav",
 				onProgress: ({ overallProgress }) => {
-					if (overallProgress !== null) {
+					if (!run.isStale() && overallProgress !== null) {
 						setProgress(Math.min(Math.round(overallProgress * 100), 99));
 					}
 				},
 				controller,
 			});
+			if (run.isStale()) return;
 
 			const blob = await result.save();
-			const url = URL.createObjectURL(blob);
-			setOutputUrl(url);
+			if (run.isStale()) return;
+
+			publishOutputUrl(blob);
 			setProgress(100);
 
 			trackEvent("media_format_conversion_completed", {
@@ -471,27 +531,54 @@ export const MediaFormatConverter = ({
 		}
 	};
 
-	const convertVideoToGif = async (inputFile: File): Promise<void> => {
+	const convertVideoToGif = async (
+		inputFile: File,
+		run: ConversionRun,
+	): Promise<void> => {
 		const videoElement = document.createElement("video");
 		let videoUrl: string | undefined;
+		const waitVideo = async (
+			event: "loadedmetadata" | "seeked",
+			trigger: () => void,
+		) => {
+			if (run.isStale()) throw abortError();
+			await new Promise<void>((resolveWait, rejectWait) => {
+				let done = false;
+				const onAbort = () => {
+					if (done) return;
+					done = true;
+					rejectWait(abortError());
+				};
+				run.signal.addEventListener("abort", onAbort, { once: true });
+				waitForVideoEvent(videoElement, event, trigger)
+					.then(() => {
+						run.signal.removeEventListener("abort", onAbort);
+						if (!done) {
+							done = true;
+							resolveWait();
+						}
+					})
+					.catch((err) => {
+						run.signal.removeEventListener("abort", onAbort);
+						if (!done) {
+							done = true;
+							rejectWait(err);
+						}
+					});
+			});
+		};
+
 		try {
 			const parser = await import("@remotion/media-parser");
-			const _webcodecs = await import("@remotion/webcodecs");
-
-			const _onProgress = ({
-				overallProgress,
-			}: {
-				overallProgress: number | null;
-			}) => {
-				if (overallProgress !== null) {
-					setProgress(Math.min(Math.round(overallProgress * 100), 99));
-				}
-			};
+			await import("@remotion/webcodecs");
+			if (run.isStale()) throw abortError();
 
 			const controller = parser.mediaParserController
 				? parser.mediaParserController()
 				: null;
-			parserControllerRef.current = controller;
+			if (controller) {
+				run.onAbort(() => controller.abort());
+			}
 
 			console.log(`Starting video to GIF conversion`);
 			console.log(
@@ -515,6 +602,7 @@ export const MediaFormatConverter = ({
 					videoCodec: true,
 				},
 			});
+			if (run.isStale()) throw abortError();
 
 			console.log("Video metadata for GIF conversion:", metadata);
 
@@ -526,19 +614,30 @@ export const MediaFormatConverter = ({
 			const targetHeight = Math.floor(originalHeight * scale);
 
 			const GifModule = await import("gif.js");
+			if (run.isStale()) throw abortError();
 			const GIF = GifModule.default;
 
 			videoElement.muted = true;
 			videoElement.playsInline = true;
 			videoUrl = URL.createObjectURL(inputFile);
 			const sourceUrl = videoUrl;
-			await waitForVideoEvent(videoElement, "loadedmetadata", () => {
+			await waitVideo("loadedmetadata", () => {
 				videoElement.src = sourceUrl;
 			});
+			if (run.isStale()) throw abortError();
 
 			const videoDuration = videoElement.duration;
+			if (!Number.isFinite(videoDuration) || videoDuration <= 0) {
+				throw new Error(
+					"Could not determine a valid video duration for GIF conversion.",
+				);
+			}
+
 			const fps = gifFps;
-			const frameCount = Math.min(Math.floor(videoDuration * fps), gifFps * 15);
+			const frameCount = Math.max(
+				1,
+				Math.min(Math.floor(videoDuration * fps), gifFps * 15),
+			);
 			const frameDelay = (videoDuration * 1000) / frameCount;
 
 			const canvas = document.createElement("canvas");
@@ -558,44 +657,71 @@ export const MediaFormatConverter = ({
 				workerScript: "/gif.worker.js",
 				dither: gifDithering,
 			});
+			run.onAbort(() => {
+				(gifEncoder as { abort?: () => void }).abort?.();
+			});
 
 			const captureFrame = async (time: number): Promise<void> => {
-				await waitForVideoEvent(videoElement, "seeked", () => {
-					videoElement.currentTime = time;
-				});
+				// Browsers often skip firing "seeked" if currentTime is already at t=0.
+				if (Math.abs(videoElement.currentTime - time) > 1e-6) {
+					await waitVideo("seeked", () => {
+						videoElement.currentTime = time;
+					});
+				}
+				if (run.isStale()) throw abortError();
 				ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
 				gifEncoder.addFrame(canvas, { delay: frameDelay, copy: true });
 			};
 
-			gifEncoder.on("progress", (progress: number) => {
-				setProgress(Math.min(Math.round(progress * 90 + 5), 95));
+			gifEncoder.on("progress", (encodeProgress: number) => {
+				if (!run.isStale()) {
+					setProgress(Math.min(Math.round(50 + encodeProgress * 45), 95));
+				}
 			});
 
 			await videoElement.play();
 			videoElement.pause();
 
+			if (run.isStale()) throw abortError();
 			setProgress(5);
 
 			const frameInterval = videoDuration / frameCount;
 			for (let i = 0; i < frameCount; i++) {
+				if (run.isStale()) throw abortError();
 				const frameTime = i * frameInterval;
 				await captureFrame(frameTime);
+				if (run.isStale()) throw abortError();
 
-				const captureProgress = (i / frameCount) * 45;
+				const captureProgress = ((i + 1) / frameCount) * 45;
 				setProgress(Math.min(Math.round(5 + captureProgress), 50));
 			}
 
 			setProgress(50);
 
-			const gifBlob = await new Promise<Blob>((resolve) => {
+			const gifBlob = await new Promise<Blob>((resolve, reject) => {
+				let settled = false;
+				const finishWith = (cb: () => void) => {
+					if (settled) return;
+					settled = true;
+					cb();
+				};
+				run.onAbort(() => {
+					(gifEncoder as { abort?: () => void }).abort?.();
+					finishWith(() => reject(abortError()));
+				});
 				gifEncoder.on("finished", (blob: Blob) => {
-					resolve(blob);
+					finishWith(() => resolve(blob));
+				});
+				gifEncoder.on("error", (err: unknown) => {
+					finishWith(() =>
+						reject(err instanceof Error ? err : new Error("GIF encoding failed")),
+					);
 				});
 				gifEncoder.render();
 			});
 
-			const gifUrl = URL.createObjectURL(gifBlob);
-			setOutputUrl(gifUrl);
+			if (run.isStale()) return;
+			publishOutputUrl(gifBlob);
 			setProgress(100);
 
 			recordedChunksRef.current = [gifBlob];
@@ -609,20 +735,22 @@ export const MediaFormatConverter = ({
 		} catch (error) {
 			console.error("Error converting video to GIF:", error);
 
-			if (MediaParser.hasBeenAborted?.(error)) {
-				setError("Conversion was cancelled");
-			} else {
-				let errorMessage = "GIF conversion failed: ";
-
-				if (error instanceof Error) {
-					errorMessage += error.message;
-				} else if (typeof error === "string") {
-					errorMessage += error;
+			if (!run.isStale()) {
+				if (MediaParser.hasBeenAborted?.(error) || isConversionCancelled(error)) {
+					setError("Conversion was cancelled");
 				} else {
-					errorMessage += "Unknown error occurred during conversion";
-				}
+					let errorMessage = "GIF conversion failed: ";
 
-				setError(errorMessage);
+					if (error instanceof Error) {
+						errorMessage += error.message;
+					} else if (typeof error === "string") {
+						errorMessage += error;
+					} else {
+						errorMessage += "Unknown error occurred during conversion";
+					}
+
+					setError(errorMessage);
+				}
 			}
 
 			throw error;
@@ -636,23 +764,27 @@ export const MediaFormatConverter = ({
 		}
 	};
 
-	const convertVideoFormat = async (inputFile: File): Promise<void> => {
+	const convertVideoFormat = async (
+		inputFile: File,
+		run: ConversionRun,
+	): Promise<void> => {
 		try {
 			const parser = await import("@remotion/media-parser");
 			const webcodecs = await import("@remotion/webcodecs");
+			if (run.isStale()) throw abortError();
 
 			const onProgress = ({
 				overallProgress,
 			}: {
 				overallProgress: number | null;
 			}) => {
-				if (overallProgress !== null) {
+				if (!run.isStale() && overallProgress !== null) {
 					setProgress(Math.min(Math.round(overallProgress * 100), 99));
 				}
 			};
 
 			const controller = webcodecs.webcodecsController();
-			parserControllerRef.current = controller;
+			run.onAbort(() => controller.abort());
 
 			console.log(`Starting conversion with Remotion: ${conversionPath}`);
 			console.log(
@@ -678,6 +810,7 @@ export const MediaFormatConverter = ({
 					videoCodec: true,
 				},
 			});
+			if (run.isStale()) throw abortError();
 
 			console.log("Video metadata:", metadata);
 
@@ -698,11 +831,12 @@ export const MediaFormatConverter = ({
 				controller,
 				expectedDurationInSeconds: metadata.durationInSeconds || undefined,
 			});
+			if (run.isStale()) return;
 
 			const blob = await result.save();
-			const url = URL.createObjectURL(blob);
+			if (run.isStale()) return;
 
-			setOutputUrl(url);
+			publishOutputUrl(blob);
 			setProgress(100);
 
 			recordedChunksRef.current = [blob];
@@ -716,20 +850,22 @@ export const MediaFormatConverter = ({
 		} catch (error) {
 			console.error("Error converting video format:", error);
 
-			if (MediaParser.hasBeenAborted?.(error)) {
-				setError("Conversion was cancelled");
-			} else {
-				let errorMessage = "Conversion failed: ";
-
-				if (error instanceof Error) {
-					errorMessage += error.message;
-				} else if (typeof error === "string") {
-					errorMessage += error;
+			if (!run.isStale()) {
+				if (MediaParser.hasBeenAborted?.(error) || isConversionCancelled(error)) {
+					setError("Conversion was cancelled");
 				} else {
-					errorMessage += "Unknown error occurred during conversion";
-				}
+					let errorMessage = "Conversion failed: ";
 
-				setError(errorMessage);
+					if (error instanceof Error) {
+						errorMessage += error.message;
+					} else if (typeof error === "string") {
+						errorMessage += error;
+					} else {
+						errorMessage += "Unknown error occurred during conversion";
+					}
+
+					setError(errorMessage);
+				}
 			}
 
 			throw error;
@@ -777,15 +913,16 @@ export const MediaFormatConverter = ({
 	};
 
 	const resetConverter = () => {
-		if (outputUrl) {
-			URL.revokeObjectURL(outputUrl);
-		}
+		conversionIdRef.current += 1;
 
 		if (parserControllerRef.current) {
 			parserControllerRef.current.abort();
 			parserControllerRef.current = null;
 		}
 
+		revokeOutputUrl();
+
+		setIsConverting(false);
 		setFile(null);
 		setOutputUrl(null);
 		setProgress(0);

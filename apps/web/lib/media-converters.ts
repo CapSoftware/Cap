@@ -33,16 +33,20 @@ export const convertGifToMp4 = async (
 	file: Blob,
 	{ signal, onProgress }: MediaConversionOptions,
 ): Promise<Blob> => {
+	signal.throwIfAborted();
 	if (!(await supportsGifToMp4())) {
 		throw new Error(GIF_TO_MP4_UNSUPPORTED_MESSAGE);
 	}
+	signal.throwIfAborted();
 
 	const mediabunny = await import("mediabunny");
+	signal.throwIfAborted();
 	const decoder = new ImageDecoder({ data: file.stream(), type: "image/gif" });
 
 	try {
 		await decoder.tracks.ready;
 		await decoder.completed;
+		signal.throwIfAborted();
 		const frameCount = decoder.tracks.selectedTrack?.frameCount ?? 0;
 		if (frameCount === 0) {
 			throw new Error("This GIF has no frames to convert.");
@@ -80,6 +84,10 @@ export const convertGifToMp4 = async (
 			for (let frameIndex = 0; frameIndex < frameCount; frameIndex++) {
 				signal.throwIfAborted();
 				const { image } = await decoder.decode({ frameIndex });
+				if (signal.aborted) {
+					image.close();
+					signal.throwIfAborted();
+				}
 				const durationUs = gifFrameDurationUs(image.duration);
 				context.fillStyle = "#ffffff";
 				context.fillRect(0, 0, width, height);
@@ -96,8 +104,11 @@ export const convertGifToMp4 = async (
 					sample.close();
 				}
 
+				signal.throwIfAborted();
 				timestampUs += durationUs;
-				onProgress((frameIndex + 1) / frameCount);
+				if (!signal.aborted) {
+					onProgress((frameIndex + 1) / frameCount);
+				}
 			}
 
 			videoSource.close();
@@ -121,7 +132,9 @@ export const convertMp4ToMov = async (
 	file: Blob,
 	{ signal, onProgress }: MediaConversionOptions,
 ): Promise<Blob> => {
+	signal.throwIfAborted();
 	const mediabunny = await import("mediabunny");
+	signal.throwIfAborted();
 	const input = new mediabunny.Input({
 		source: new mediabunny.BlobSource(file),
 		formats: mediabunny.ALL_FORMATS,
@@ -139,15 +152,22 @@ export const convertMp4ToMov = async (
 	};
 
 	try {
+		signal.throwIfAborted();
 		// Starting at the earliest packet (AAC priming sits before zero) keeps
 		// every track on the copy path. Trimming at zero re-encodes the audio.
 		const firstTimestamp = await input.getFirstTimestamp();
+		signal.throwIfAborted();
 		conversion = await mediabunny.Conversion.init({
 			input,
 			output,
 			trim: { start: Math.min(firstTimestamp, 0) },
 			showWarnings: false,
 		});
+		signal.addEventListener("abort", cancel, { once: true });
+		if (signal.aborted) {
+			cancel();
+			signal.throwIfAborted();
+		}
 		const droppedMedia = conversion.discardedTracks.some(
 			({ track }) => track.isVideoTrack() || track.isAudioTrack(),
 		);
@@ -157,9 +177,12 @@ export const convertMp4ToMov = async (
 			);
 		}
 
-		conversion.onProgress = (progress) => onProgress(progress);
+		conversion.onProgress = (progress) => {
+			if (!signal.aborted) {
+				onProgress(progress);
+			}
+		};
 		signal.throwIfAborted();
-		signal.addEventListener("abort", cancel, { once: true });
 		await conversion.execute();
 		signal.throwIfAborted();
 
