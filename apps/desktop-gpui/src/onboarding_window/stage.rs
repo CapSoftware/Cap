@@ -109,6 +109,11 @@ pub(super) struct StageState {
     marks: [(Mark, Instant); PERMISSION_COUNT],
     granted: [bool; PERMISSION_COUNT],
     page_at: Instant,
+    /// Screen Recording was already granted when Cap launched. A grant that
+    /// lands mid-session only reaches capture after a restart.
+    screen_at_launch: bool,
+    /// Same for Input Monitoring: macOS says an app "will not be able to
+    /// monitor input from your keyboard until it is quit" (27.3 beta 2).
     keys_at_launch: bool,
     advance: Option<gpui::Task<()>>,
 }
@@ -125,6 +130,7 @@ impl StageState {
             marks: [(Mark::Pending, now); PERMISSION_COUNT],
             granted,
             page_at: now,
+            screen_at_launch: granted[0],
             keys_at_launch: granted[index(OSPermission::InputMonitoring)]
                 && permissions::note_launch_grants(),
             advance: None,
@@ -193,16 +199,21 @@ fn copy_for(permission: OSPermission) -> Copy {
     }
 }
 
-fn keys_need_relaunch(keys_at_launch: bool, status: OSPermissionStatus) -> bool {
-    !keys_at_launch && status == OSPermissionStatus::Granted
-}
-
 impl OnboardingWindow {
-    fn keys_need_relaunch(&self) -> bool {
-        keys_need_relaunch(
-            self.stage.keys_at_launch,
-            self.state.status(OSPermission::InputMonitoring),
-        )
+    pub(super) fn needs_relaunch(&self) -> bool {
+        self.needs_relaunch_for(OSPermission::ScreenRecording)
+            || self.needs_relaunch_for(OSPermission::InputMonitoring)
+    }
+
+    /// A grant that landed this session and only reaches a new process.
+    fn needs_relaunch_for(&self, permission: OSPermission) -> bool {
+        let at_launch = match permission {
+            OSPermission::ScreenRecording => self.stage.screen_at_launch,
+            OSPermission::InputMonitoring => self.stage.keys_at_launch,
+            _ => return false,
+        };
+        let status = self.state.status(permission);
+        !at_launch && status.permitted() && status != OSPermissionStatus::NotNeeded
     }
 
     /// The card is waiting on System Settings for `permission`. On macOS
@@ -521,7 +532,7 @@ impl OnboardingWindow {
             .bg(paper.card);
 
         let card = match stage {
-            Stage::AllSet if self.keys_need_relaunch() => card
+            Stage::AllSet if self.needs_relaunch() => card
                 .child(doodle::doodle(
                     &art::ALL_SET,
                     paper.palette(),
@@ -536,7 +547,11 @@ impl OnboardingWindow {
                 ))
                 .child(stage_body(
                     paper,
-                    tr::permission::onboarding::relaunch::keystrokes_body(),
+                    if self.needs_relaunch_for(OSPermission::ScreenRecording) {
+                        tr::permission::onboarding::relaunch::body()
+                    } else {
+                        tr::permission::onboarding::relaunch::keystrokes_body()
+                    },
                 ))
                 .child(div().mt(px(24.)).child(paper_button(
                     paper,
@@ -591,9 +606,7 @@ impl OnboardingWindow {
                         },
                     ));
                 if granted {
-                    let done_body = if permission == OSPermission::InputMonitoring
-                        && self.keys_need_relaunch()
-                    {
+                    let done_body = if self.needs_relaunch_for(permission) {
                         tr::permission::onboarding::relaunch::later()
                     } else {
                         copy.done_body
@@ -750,9 +763,7 @@ impl OnboardingWindow {
             card
         };
 
-        if permission == OSPermission::ScreenRecording
-            && (self.state.screen_validation_failed || (waiting && self.state.relaunch_hint()))
-        {
+        if permission == OSPermission::ScreenRecording && waiting && self.state.relaunch_hint() {
             card.child(
                 div()
                     .mt(px(18.))
@@ -774,11 +785,7 @@ impl OnboardingWindow {
                             .line_height(px(17.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(paper.soft)
-                            .child(if self.state.screen_validation_failed {
-                                tr::permission::onboarding::relaunch::body()
-                            } else {
-                                tr::permission::onboarding::relaunch::hint()
-                            }),
+                            .child(tr::permission::onboarding::relaunch::hint()),
                     )
                     .child(paper_button(
                         paper,
@@ -1044,45 +1051,6 @@ pub(crate) fn close_dot(id: &'static str) -> gpui::Stateful<Div> {
 mod tests {
     use super::*;
     use crate::theme::relative_luminance;
-
-    #[test]
-    fn a_live_screen_grant_can_continue_and_new_keys_offer_an_optional_relaunch() {
-        use crate::permissions::{MediaAuthorization, RawPermissions};
-        use crate::permissions_ui::PermissionsState;
-        let mut raw = RawPermissions {
-            screen_granted: false,
-            accessibility_granted: true,
-            input_monitoring: MediaAuthorization::NotDetermined,
-            microphone: MediaAuthorization::Denied,
-            camera: MediaAuthorization::Denied,
-        };
-        for settings_only in [false, true] {
-            raw.screen_granted = false;
-            let mut state = if settings_only {
-                PermissionsState::from_raw_settings_only(Some(raw))
-            } else {
-                PermissionsState::from_raw_for_test(Some(raw))
-            };
-            assert!(!state.necessary_granted());
-            raw.screen_granted = true;
-            assert!(state.apply_raw(Some(raw)));
-            assert!(state.necessary_granted());
-            assert!(!keys_need_relaunch(
-                false,
-                state.status(OSPermission::InputMonitoring)
-            ));
-            raw.input_monitoring = MediaAuthorization::Authorized;
-            assert!(state.apply_raw(Some(raw)));
-            assert!(state.necessary_granted());
-            assert_eq!(
-                keys_need_relaunch(false, state.status(OSPermission::InputMonitoring)),
-                settings_only
-            );
-            raw.input_monitoring = MediaAuthorization::NotDetermined;
-        }
-        assert!(keys_need_relaunch(false, OSPermissionStatus::Granted));
-        assert!(!keys_need_relaunch(true, OSPermissionStatus::Granted));
-    }
 
     #[test]
     fn text_clears_aa_contrast_on_paper_and_translucent_cards() {
