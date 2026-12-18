@@ -280,50 +280,54 @@ impl ExporterBuilder {
         } else {
             None
         };
-        let (segments, streaming_audio) = if let Some(control) = &audio_cancellation {
-            let recording = recording_meta.clone();
-            let studio = studio_meta.clone();
-            let cancellation = control.user.clone();
-            let abort = control.stop.clone();
-            let preparation = tokio::task::spawn_blocking(move || {
-                ExportAudioPreparation::open(&recording, &studio, cancellation, abort)
-            });
-            let segments = cap_editor::create_segments_without_audio(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await;
-            let (segments, audio) =
-                finish_audio_preparation(segments, preparation, &control.stop).await?;
-            (segments, Some(audio))
-        } else if !include_audio {
-            let segments = cap_editor::create_segments_without_audio(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await
-            .map_err(Error::MediaLoad)?;
-            (segments, None)
-        } else {
-            let segments = cap_editor::create_segments(
-                &recording_meta,
-                studio_meta,
-                self.force_ffmpeg_decoder,
-            )
-            .await
-            .map_err(Error::MediaLoad)?;
-            for segment in &segments {
-                segment.audio.get().await.map_err(Error::MediaLoad)?;
-                segment.system_audio.get().await.map_err(Error::MediaLoad)?;
-            }
-            (segments, None)
-        };
-
-        let render_constants = Arc::new(
-            render_constants_task
+        let segments_result = async {
+            if let Some(control) = &audio_cancellation {
+                let recording = recording_meta.clone();
+                let studio = studio_meta.clone();
+                let cancellation = control.user.clone();
+                let abort = control.stop.clone();
+                let preparation = tokio::task::spawn_blocking(move || {
+                    ExportAudioPreparation::open(&recording, &studio, cancellation, abort)
+                });
+                let segments = cap_editor::create_segments_without_audio(
+                    &recording_meta,
+                    studio_meta,
+                    self.force_ffmpeg_decoder,
+                )
+                .await;
+                let (segments, audio) =
+                    finish_audio_preparation(segments, preparation, &control.stop).await?;
+                Ok((segments, Some(audio)))
+            } else if !include_audio {
+                let segments = cap_editor::create_segments_without_audio(
+                    &recording_meta,
+                    studio_meta,
+                    self.force_ffmpeg_decoder,
+                )
                 .await
+                .map_err(Error::MediaLoad)?;
+                Ok((segments, None))
+            } else {
+                let segments = cap_editor::create_segments(
+                    &recording_meta,
+                    studio_meta,
+                    self.force_ffmpeg_decoder,
+                )
+                .await
+                .map_err(Error::MediaLoad)?;
+                for segment in &segments {
+                    segment.audio.get().await.map_err(Error::MediaLoad)?;
+                    segment.system_audio.get().await.map_err(Error::MediaLoad)?;
+                }
+                Ok((segments, None))
+            }
+        }
+        .await;
+
+        let render_constants_result = render_constants_task.await;
+        let (segments, streaming_audio) = segments_result?;
+        let render_constants = Arc::new(
+            render_constants_result
                 .map_err(|error| Error::MediaLoad(format!("Renderer setup task failed: {error}")))?
                 .map_err(Error::RendererSetup)?,
         );
