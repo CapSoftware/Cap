@@ -804,7 +804,8 @@ mod tests {
                     ..AnimatedGradientConfig::default()
                 }
                 .normalized();
-                let u = AnimatedGradientUniforms::new(&config, (1920, 1080), 4.25);
+                let (mut u, base_phases, norm_amps) =
+                    AnimatedGradientUniforms::build(&config, (1920, 1080), 4.25);
                 let detail_u = detail.round().clamp(1.0, 6.0) as u32;
                 assert_eq!(u.grain_hash[1], detail_u);
 
@@ -863,6 +864,23 @@ mod tests {
                     assert!((opt_val - ref_val).abs() < 1e-5);
                     assert!((opt_gx - ref_gx).abs() < 1e-4);
                     assert!((opt_gy - ref_gy).abs() < 1e-4);
+                }
+
+                for seconds in [0.0, 0.02, 0.05, 1.5, 4.25] {
+                    let time = (seconds * f64::from(config.motion_speed) / 50.0) as f32;
+                    u.motion[0] = time;
+                    fill_phase_amp(&mut u.phase_amp, &base_phases, &norm_amps, time, detail_u);
+                    u.grain_hash[0] = grain_seed_time(u.motion[2], u.motion[3], time);
+                    let fresh = AnimatedGradientUniforms::new(&config, (1920, 1080), seconds);
+                    assert_eq!(u, fresh);
+                    let seed_low = (u.motion[2].max(0.0) * 1024.0).round() as u32;
+                    let seed_high = (u.motion[3].max(0.0) * 1024.0).round() as u32;
+                    let expected_seed = seed_low | (seed_high << 16);
+                    let expected_cell = (time.abs() * 24.0).floor().max(0.0) as u32;
+                    assert_eq!(
+                        u.grain_hash[0],
+                        expected_seed ^ expected_cell.wrapping_mul(0xc2b2ae35)
+                    );
                 }
             }
         }
