@@ -186,7 +186,7 @@ fn raise_playback_thread_priority() {
 }
 
 /// Tracks how late this thread's waitable timer fires, so the timer can be
-/// set to wake just early enough that only a few microseconds are spun.
+/// set to wake early by that much and less time is spun.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug)]
 struct TimerLateness {
