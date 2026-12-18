@@ -1,11 +1,10 @@
 import { captureVideoFrameDataUrl } from "./video-frame-thumbnail";
 
 /**
- * The hover preview of the seek bar asks for the frame at the time under the
- * pointer, which is rarely where the video is: the player's own element shows
- * the frame playback reached, so capturing it gave the tooltip that frame
- * instead (#2936). The preview seeks a second video of the same source and
- * leaves the player's element where it is.
+ * The seek bar's hover preview asks for the frame under the pointer, which is
+ * rarely the frame the player shows, so capturing the player's own element gave
+ * the tooltip the playback frame (#2936). This seeks a second video of the same
+ * source instead and leaves the player where it is.
  */
 
 /** Hover times within this many seconds share one capture. */
@@ -16,12 +15,10 @@ const MAX_CACHED_FRAMES = 64;
 export interface HoverFramePreviewOptions {
 	/** The source to capture from, read when the first frame is asked for. */
 	source: () => string | null | undefined;
-	/** Called once a frame the pointer asked for is ready to be read again. */
+	/** Called once a frame the pointer asked for can be read again. */
 	onReady?: () => void;
 	createVideo?: () => HTMLVideoElement;
 	capture?: (video: HTMLVideoElement) => string | undefined;
-	metadataTimeoutMs?: number;
-	seekTimeoutMs?: number;
 }
 
 export interface HoverFramePreview {
@@ -29,9 +26,6 @@ export interface HoverFramePreview {
 	frameAt(time: number): string | undefined;
 	dispose(): void;
 }
-
-const bucketOf = (time: number) =>
-	Math.round(time / HOVER_PREVIEW_BUCKET_SECONDS);
 
 export function createHoverFramePreview(
 	options: HoverFramePreviewOptions,
@@ -41,8 +35,6 @@ export function createHoverFramePreview(
 	const capture =
 		options.capture ??
 		((video: HTMLVideoElement) => captureVideoFrameDataUrl({ video }));
-	const metadataTimeoutMs = options.metadataTimeoutMs ?? 8000;
-	const seekTimeoutMs = options.seekTimeoutMs ?? 4000;
 
 	const frames = new Map<number, string>();
 	let video: HTMLVideoElement | null = null;
@@ -50,13 +42,20 @@ export function createHoverFramePreview(
 	let running = false;
 	let disposed = false;
 
-	const remember = (bucket: number, url: string) => {
-		if (frames.size >= MAX_CACHED_FRAMES) {
-			const oldest = frames.keys().next();
-			if (!oldest.done) frames.delete(oldest.value);
-		}
-		frames.set(bucket, url);
-	};
+	const once = (element: HTMLVideoElement, event: string, timeoutMs: number) =>
+		new Promise<boolean>((resolve) => {
+			const settle = (value: boolean) => {
+				clearTimeout(timer);
+				element.removeEventListener(event, done);
+				element.removeEventListener("error", failed);
+				resolve(value);
+			};
+			const done = () => settle(true);
+			const failed = () => settle(false);
+			const timer = setTimeout(() => settle(false), timeoutMs);
+			element.addEventListener(event, done);
+			element.addEventListener("error", failed);
+		});
 
 	const ensureVideo = () => {
 		if (video) return video;
@@ -71,43 +70,6 @@ export function createHoverFramePreview(
 		return element;
 	};
 
-	const waitForMetadata = (element: HTMLVideoElement) => {
-		if (element.readyState >= 1) return Promise.resolve(true);
-		return new Promise<boolean>((resolve) => {
-			const settle = (value: boolean) => {
-				clearTimeout(timer);
-				element.removeEventListener("loadedmetadata", loaded);
-				element.removeEventListener("error", failed);
-				resolve(value);
-			};
-			const loaded = () => settle(true);
-			const failed = () => settle(false);
-			const timer = setTimeout(() => settle(false), metadataTimeoutMs);
-			element.addEventListener("loadedmetadata", loaded);
-			element.addEventListener("error", failed);
-		});
-	};
-
-	const seek = (element: HTMLVideoElement, time: number) =>
-		new Promise<boolean>((resolve) => {
-			const settle = (value: boolean) => {
-				clearTimeout(timer);
-				element.removeEventListener("seeked", seeked);
-				element.removeEventListener("error", failed);
-				resolve(value);
-			};
-			const seeked = () => settle(true);
-			const failed = () => settle(false);
-			const timer = setTimeout(() => settle(false), seekTimeoutMs);
-			element.addEventListener("seeked", seeked);
-			element.addEventListener("error", failed);
-			try {
-				element.currentTime = time;
-			} catch {
-				settle(false);
-			}
-		});
-
 	const run = async () => {
 		if (running) return;
 		running = true;
@@ -117,12 +79,23 @@ export function createHoverFramePreview(
 				pending = null;
 				const element = ensureVideo();
 				if (!element) break;
-				if (!(await waitForMetadata(element)) || disposed) continue;
-				const time = bucket * HOVER_PREVIEW_BUCKET_SECONDS;
-				if (!(await seek(element, time)) || disposed) continue;
+				const ready =
+					element.readyState >= 1 ||
+					(await once(element, "loadedmetadata", 8000));
+				if (!ready || disposed) continue;
+				try {
+					element.currentTime = bucket * HOVER_PREVIEW_BUCKET_SECONDS;
+				} catch {
+					continue;
+				}
+				if (!(await once(element, "seeked", 4000)) || disposed) continue;
 				const url = capture(element);
 				if (!url) continue;
-				remember(bucket, url);
+				if (frames.size >= MAX_CACHED_FRAMES) {
+					const oldest = frames.keys().next();
+					if (!oldest.done) frames.delete(oldest.value);
+				}
+				frames.set(bucket, url);
 				if (pending === null) options.onReady?.();
 			}
 		} finally {
@@ -133,7 +106,7 @@ export function createHoverFramePreview(
 	return {
 		frameAt(time: number) {
 			if (disposed || !Number.isFinite(time)) return undefined;
-			const bucket = bucketOf(time);
+			const bucket = Math.round(time / HOVER_PREVIEW_BUCKET_SECONDS);
 			const cached = frames.get(bucket);
 			if (cached) return cached;
 			pending = bucket;
