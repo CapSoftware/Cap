@@ -156,7 +156,14 @@ impl DecodedAudio {
         let remaining = self.frames.saturating_sub(frame);
         match &self.storage {
             AudioStorage::Contiguous(_) => remaining,
-            AudioStorage::Blocks(_) => remaining.min(BLOCK_FRAMES - frame % BLOCK_FRAMES),
+            AudioStorage::Blocks(blocks) => {
+                let block = frame / BLOCK_FRAMES;
+                let offset = frame % BLOCK_FRAMES;
+                let available = blocks
+                    .get(block)
+                    .map_or(0, |block| block.len() / usize::from(self.channels));
+                available.saturating_sub(offset).min(remaining)
+            }
             AudioStorage::Windows(windows) => windows
                 .iter()
                 .find(|window| {
@@ -255,6 +262,121 @@ fn uncovered_ranges(required: &[Range<usize>], covered: &[Range<usize>]) -> Vec<
         .collect()
 }
 
+fn ranges_cover_frames(ranges: &[Range<usize>], frames: usize) -> bool {
+    if frames == 0 {
+        return true;
+    }
+    let mut covered = 0usize;
+    for range in ranges {
+        if range.start > covered {
+            return false;
+        }
+        covered = covered.max(range.end);
+        if covered >= frames {
+            return true;
+        }
+    }
+    false
+}
+
+fn range_overlaps_frames(range: &Range<usize>, start: usize, end: usize) -> bool {
+    start < range.end && range.start < end
+}
+
+fn blocks_cover_ranges(
+    blocks: &[Arc<Vec<f32>>],
+    channels: u16,
+    frames: usize,
+    ranges: &[Range<usize>],
+) -> bool {
+    let channels = usize::from(channels);
+    ranges.iter().all(|range| {
+        if range.start >= frames {
+            return true;
+        }
+        let end = range.end.min(frames);
+        let first = range.start / BLOCK_FRAMES;
+        let last = end.saturating_sub(1) / BLOCK_FRAMES;
+        (first..=last).all(|block_index| {
+            let block_start = block_index.saturating_mul(BLOCK_FRAMES);
+            let required_end = end.min(block_start.saturating_add(BLOCK_FRAMES));
+            blocks
+                .get(block_index)
+                .is_some_and(|block| block_start + block.len() / channels >= required_end)
+        })
+    })
+}
+
+fn sparse_blocks(
+    blocks: &[Arc<Vec<f32>>],
+    channels: u16,
+    frames: usize,
+    ranges: &[Range<usize>],
+) -> Option<Vec<Arc<Vec<f32>>>> {
+    let channels = usize::from(channels);
+    let empty = Arc::new(Vec::new());
+    let mut retained = false;
+    let sparse = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let start = index.saturating_mul(BLOCK_FRAMES);
+            let end = start.saturating_add(BLOCK_FRAMES).min(frames);
+            let keep = !block.is_empty()
+                && ranges
+                    .iter()
+                    .any(|range| range_overlaps_frames(range, start, end));
+            if keep {
+                retained |= block.len() >= channels;
+                Arc::clone(block)
+            } else {
+                Arc::clone(&empty)
+            }
+        })
+        .collect();
+    retained.then_some(sparse)
+}
+
+fn sparse_audio_from_blocks(
+    audio: &DecodedAudio,
+    blocks: &[Arc<Vec<f32>>],
+    ranges: &[Range<usize>],
+) -> Option<DecodedAudio> {
+    Some(DecodedAudio {
+        channels: audio.channels,
+        frames: audio.frames,
+        voice_profile: Arc::clone(&audio.voice_profile),
+        storage: AudioStorage::Blocks(sparse_blocks(blocks, audio.channels, audio.frames, ranges)?),
+    })
+}
+
+/// Reuses the already-decoded blocks that overlap playback ranges without
+/// keeping the rest of a progressive whole-track decode alive.
+pub fn reuse_decoded_audio_for_ranges(
+    audio: Arc<DecodedAudio>,
+    ranges: &[Range<usize>],
+) -> Result<Option<Arc<DecodedAudio>>, String> {
+    let ranges = merged_ranges(ranges)?;
+    if ranges.is_empty() || audio.frames == 0 {
+        return Ok(None);
+    }
+    match &audio.storage {
+        AudioStorage::Contiguous(_) => {
+            Ok(ranges_cover_frames(&ranges, audio.frames).then_some(audio))
+        }
+        AudioStorage::Windows(_) => Ok(None),
+        AudioStorage::Blocks(blocks) => {
+            if !blocks_cover_ranges(blocks, audio.channels, audio.frames, &ranges) {
+                return Ok(None);
+            }
+            if ranges_cover_frames(&ranges, audio.frames) {
+                return Ok(Some(audio));
+            }
+            Ok(sparse_audio_from_blocks(&audio, blocks, &ranges).map(Arc::new))
+        }
+    }
+}
+
 pub fn decode_audio_windows(
     path: impl AsRef<std::path::Path>,
     ranges: &[Range<usize>],
@@ -263,6 +385,14 @@ pub fn decode_audio_windows(
     let ranges = merged_ranges(ranges)?;
     if ranges.is_empty() {
         return Ok(None);
+    }
+
+    if let Some(audio) = previous
+        && let AudioStorage::Blocks(blocks) = &audio.storage
+        && blocks_cover_ranges(blocks, audio.channels, audio.frames, &ranges)
+        && let Some(audio) = sparse_audio_from_blocks(audio, blocks, &ranges)
+    {
+        return Ok(Some(Arc::new(audio)));
     }
 
     let mut windows = previous
@@ -444,6 +574,7 @@ pub struct ProgressiveAudio {
 
 struct DeferredDecode {
     path: PathBuf,
+    preloaded: Mutex<Option<Arc<DecodedAudio>>>,
     started: AtomicBool,
     start: Mutex<Option<DeferredDecodeStart>>,
     runtime: tokio::runtime::Handle,
@@ -516,6 +647,7 @@ impl ProgressiveAudio {
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
         let source = Arc::new(DeferredDecode {
             path: path.clone(),
+            preloaded: Mutex::new(None),
             started: AtomicBool::new(false),
             start: Mutex::new(Some(DeferredDecodeStart {
                 path,
@@ -534,6 +666,16 @@ impl ProgressiveAudio {
         }
     }
 
+    pub fn deferred_with_decoded(path: PathBuf, label: String, audio: Arc<DecodedAudio>) -> Self {
+        let loader = Self::deferred(path, label);
+        if let Some(source) = &loader.source
+            && let Ok(mut preloaded) = source.preloaded.lock()
+        {
+            *preloaded = Some(audio);
+        }
+        loader
+    }
+
     pub fn is_started(&self) -> bool {
         self.source
             .as_ref()
@@ -550,6 +692,29 @@ impl ProgressiveAudio {
         previous: Option<&DecodedAudio>,
     ) -> Result<Option<Arc<DecodedAudio>>, String> {
         if let Some(source) = &self.source {
+            let preloaded = source
+                .preloaded
+                .lock()
+                .ok()
+                .and_then(|preloaded| preloaded.clone());
+            if let Some(preloaded) = preloaded {
+                match reuse_decoded_audio_for_ranges(preloaded.clone(), ranges) {
+                    Ok(Some(audio)) => {
+                        if !Arc::ptr_eq(&audio, &preloaded)
+                            && let Ok(mut cached) = source.preloaded.lock()
+                        {
+                            *cached = Some(audio.clone());
+                        }
+                        return Ok(Some(audio));
+                    }
+                    Ok(None) => {
+                        if let Ok(mut cached) = source.preloaded.lock() {
+                            *cached = None;
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             return decode_audio_windows(&source.path, ranges, previous);
         }
         self.rx
@@ -694,6 +859,19 @@ impl ProgressiveAudio {
     }
 
     pub async fn get(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
+        if let Some(source) = &self.source
+            && let Some(audio) = source
+                .preloaded
+                .lock()
+                .ok()
+                .and_then(|preloaded| preloaded.clone())
+        {
+            return Ok(Some(audio));
+        }
+        self.get_full().await
+    }
+
+    pub async fn get_full(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
         self.ensure_started();
         let mut rx = self.complete.clone();
         loop {
@@ -961,6 +1139,59 @@ mod tests {
             assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 7), 0);
             assert_eq!(source.contiguous_frames_from(usize::MAX), 0);
         }
+    }
+
+    #[test]
+    fn reused_progressive_blocks_keep_only_overlapping_playback_ranges() {
+        let first = Arc::new(vec![1.0; BLOCK_FRAMES]);
+        let second = Arc::new(vec![2.0; BLOCK_FRAMES]);
+        let third = Arc::new(vec![3.0; 10]);
+        let first_weak = Arc::downgrade(&first);
+        let second_weak = Arc::downgrade(&second);
+        let third_weak = Arc::downgrade(&third);
+        let audio = Arc::new(DecodedAudio {
+            storage: AudioStorage::Blocks(vec![first, second, third]),
+            channels: 1,
+            frames: BLOCK_FRAMES * 2 + 10,
+            voice_profile: Arc::default(),
+        });
+
+        let reused =
+            reuse_decoded_audio_for_ranges(audio.clone(), &[BLOCK_FRAMES + 3..BLOCK_FRAMES + 8])
+                .unwrap()
+                .unwrap();
+        assert!(!Arc::ptr_eq(&audio, &reused));
+        assert_eq!(reused.sample(0), None);
+        assert_eq!(reused.sample(BLOCK_FRAMES + 3), Some(&2.0));
+        assert_eq!(reused.sample(BLOCK_FRAMES + 9), Some(&2.0));
+        assert_eq!(
+            reused
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            BLOCK_FRAMES
+        );
+        drop(audio);
+        assert!(first_weak.upgrade().is_none());
+        assert!(second_weak.upgrade().is_some());
+        assert!(third_weak.upgrade().is_none());
+
+        let full = reuse_decoded_audio_for_ranges(reused.clone(), &[0..BLOCK_FRAMES * 2 + 10]);
+        assert!(full.unwrap().is_none());
+    }
+
+    #[test]
+    fn reused_progressive_blocks_return_the_original_when_fully_covered() {
+        let audio = Arc::new(DecodedAudio {
+            storage: AudioStorage::Blocks(vec![Arc::new(vec![1.0; 32])]),
+            channels: 1,
+            frames: 32,
+            voice_profile: Arc::default(),
+        });
+        let reused = reuse_decoded_audio_for_ranges(audio.clone(), &[0..32])
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&audio, &reused));
     }
 
     #[test]

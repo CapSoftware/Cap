@@ -733,16 +733,18 @@ impl EditorInstance {
         let completed_track_identity = completed_audio
             .as_deref()
             .map(crate::preparing_handoff::completed_track_identity);
-        drop(completed_audio);
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
+            let project = project.clone();
             async move {
                 create_segments_with_audio(
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
                     true,
+                    completed_audio,
+                    Some(&project),
                 )
                 .await
             }
@@ -2285,12 +2287,34 @@ fn audio_loader(path: PathBuf, label: String) -> AudioLoader {
     AudioLoader::deferred(path, label)
 }
 
+fn audio_loader_with_completed(
+    path: PathBuf,
+    label: String,
+    completed: Option<Arc<cap_audio::DecodedAudio>>,
+    ranges: Option<&[(usize, usize)]>,
+) -> AudioLoader {
+    if let (Some(audio), Some(ranges)) = (completed, ranges) {
+        let ranges = ranges
+            .iter()
+            .map(|(start, end)| *start..*end)
+            .collect::<Vec<_>>();
+        match cap_audio::reuse_decoded_audio_for_ranges(audio, &ranges) {
+            Ok(Some(audio)) => return AudioLoader::deferred_with_decoded(path, label, audio),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(%error, "Completed preparing audio could not be reused");
+            }
+        }
+    }
+    audio_loader(path, label)
+}
+
 pub async fn create_segments(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, None).await
 }
 
 pub async fn create_segments_without_audio(
@@ -2298,7 +2322,7 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, None).await
 }
 
 async fn create_segments_with_audio(
@@ -2306,10 +2330,21 @@ async fn create_segments_with_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
     load_audio: bool,
+    completed_audio: Option<Vec<crate::completed_audio::CompletedAudioSegment>>,
+    project: Option<&ProjectConfiguration>,
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
+    let segment_count = match meta {
+        cap_project::StudioRecordingMeta::SingleSegment { .. } => 1,
+        cap_project::StudioRecordingMeta::MultipleSegments { inner, .. } => inner.segments.len(),
+    };
+    let repairs = (0..segment_count)
+        .map(|index| segment_audio_timing_repair(meta, index, legacy_log))
+        .collect::<Vec<_>>();
+    let recording_ranges =
+        project.map(|project| crate::segments::recording_track_ranges(project, &repairs));
 
     match &meta {
         cap_project::StudioRecordingMeta::SingleSegment { segment: s } => {
@@ -2318,9 +2353,18 @@ async fn create_segments_with_audio(
                 .as_ref()
                 .filter(|_| load_audio)
                 .map(|audio_meta| {
-                    audio_loader(
+                    let completed = completed_audio
+                        .as_ref()
+                        .and_then(|segments| segments.first())
+                        .and_then(|segment| segment.mic.clone());
+                    audio_loader_with_completed(
                         recording_meta.path(&audio_meta.path),
                         "SingleSegment Audio".to_string(),
+                        completed,
+                        recording_ranges
+                            .as_ref()
+                            .and_then(|ranges| ranges.first())
+                            .map(|ranges| ranges.mic.as_slice()),
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2366,7 +2410,7 @@ async fn create_segments_with_audio(
             Ok(vec![SegmentMedia {
                 audio,
                 system_audio: AudioLoader::none(),
-                audio_timing_repair: segment_audio_timing_repair(meta, 0, legacy_log),
+                audio_timing_repair: repairs[0],
                 cursor,
                 hover_changes,
                 cursor_timelines: Arc::default(),
@@ -2379,62 +2423,85 @@ async fn create_segments_with_audio(
             // Segments initialize concurrently: decoder setup dominates and is
             // independent per segment, while audio decodes lazily in the
             // background via AudioLoader.
-            let segment_futures = inner.segments.iter().enumerate().map(|(i, s)| async move {
-                let audio = s
-                    .mic
+            let segment_futures = inner.segments.iter().enumerate().map(|(i, s)| {
+                let completed_segment = completed_audio
                     .as_ref()
-                    .filter(|_| load_audio)
-                    .map(|audio| {
-                        audio_loader(
-                            recording_meta.path(&audio.path),
-                            format!("MultipleSegments {i} Audio"),
+                    .and_then(|segments| segments.get(i))
+                    .cloned();
+                let segment_ranges = recording_ranges
+                    .as_ref()
+                    .and_then(|ranges| ranges.get(i))
+                    .cloned();
+                let repair = repairs[i];
+                async move {
+                    let audio = s
+                        .mic
+                        .as_ref()
+                        .filter(|_| load_audio)
+                        .map(|audio| {
+                            audio_loader_with_completed(
+                                recording_meta.path(&audio.path),
+                                format!("MultipleSegments {i} Audio"),
+                                completed_segment
+                                    .as_ref()
+                                    .and_then(|segment| segment.mic.clone()),
+                                segment_ranges.as_ref().map(|ranges| ranges.mic.as_slice()),
+                            )
+                        })
+                        .unwrap_or_else(AudioLoader::none);
+
+                    let system_audio = s
+                        .usable_system_audio()
+                        .filter(|_| load_audio)
+                        .map(|audio| {
+                            audio_loader_with_completed(
+                                recording_meta.path(&audio.path),
+                                format!("MultipleSegments {i} System Audio"),
+                                completed_segment
+                                    .as_ref()
+                                    .and_then(|segment| segment.system_audio.clone()),
+                                segment_ranges
+                                    .as_ref()
+                                    .map(|ranges| ranges.system_audio.as_slice()),
+                            )
+                        })
+                        .unwrap_or_else(AudioLoader::none);
+
+                    let cursor = Arc::new(s.cursor_events(recording_meta));
+
+                    let decoders = RecordingSegmentDecoders::new(
+                        recording_meta,
+                        meta,
+                        SegmentVideoPaths {
+                            display: recording_meta.path(&s.display.path),
+                            camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
+                        },
+                        i,
+                        force_ffmpeg,
+                    )
+                    .await
+                    .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
+
+                    let keyboard = Arc::new(s.keyboard_events(recording_meta));
+                    let hover_changes = Arc::new(HoverChanges::new(
+                        crate::hover_analysis::cached_changes(
+                            &recording_meta.path(&s.display.path),
                         )
-                    })
-                    .unwrap_or_else(AudioLoader::none);
-
-                let system_audio = s
-                    .usable_system_audio()
-                    .filter(|_| load_audio)
-                    .map(|audio| {
-                        audio_loader(
-                            recording_meta.path(&audio.path),
-                            format!("MultipleSegments {i} System Audio"),
-                        )
-                    })
-                    .unwrap_or_else(AudioLoader::none);
-
-                let cursor = Arc::new(s.cursor_events(recording_meta));
-
-                let decoders = RecordingSegmentDecoders::new(
-                    recording_meta,
-                    meta,
-                    SegmentVideoPaths {
-                        display: recording_meta.path(&s.display.path),
-                        camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
-                    },
-                    i,
-                    force_ffmpeg,
-                )
-                .await
-                .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
-
-                let keyboard = Arc::new(s.keyboard_events(recording_meta));
-                let hover_changes = Arc::new(HoverChanges::new(
-                    crate::hover_analysis::cached_changes(&recording_meta.path(&s.display.path))
                         .unwrap_or_default(),
-                ));
+                    ));
 
-                Ok::<SegmentMedia, String>(SegmentMedia {
-                    audio,
-                    system_audio,
-                    audio_timing_repair: segment_audio_timing_repair(meta, i, legacy_log),
-                    cursor,
-                    hover_changes,
-                    cursor_timelines: Arc::default(),
-                    keyboard,
-                    keyboard_offset_secs: s.latest_start_time().unwrap_or(0.0),
-                    decoders,
-                })
+                    Ok::<SegmentMedia, String>(SegmentMedia {
+                        audio,
+                        system_audio,
+                        audio_timing_repair: repair,
+                        cursor,
+                        hover_changes,
+                        cursor_timelines: Arc::default(),
+                        keyboard,
+                        keyboard_offset_secs: s.latest_start_time().unwrap_or(0.0),
+                        decoders,
+                    })
+                }
             });
 
             futures::future::try_join_all(segment_futures).await

@@ -1216,6 +1216,7 @@ fn handoff_fixture() -> Fixture {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and_joins_before_restart()
  {
+    use cap_audio::AudioSampleSource;
     use std::sync::atomic::AtomicUsize;
 
     let fixture = handoff_fixture();
@@ -1289,7 +1290,12 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
         .await
         .unwrap()
         .unwrap();
-    assert!(Arc::ptr_eq(&expected, &actual));
+    assert!(!Arc::ptr_eq(&expected, &actual));
+    assert_eq!(
+        expected.sample(48_000).map(|sample| sample as *const f32),
+        actual.sample(48_000).map(|sample| sample as *const f32)
+    );
+    assert!(actual.sample(7 * 48_000).is_none());
     let mut updates = session.updates();
     tokio::time::timeout(Duration::from_secs(30), async {
         while !updates.borrow_and_update().progress.preview_available {
@@ -1373,10 +1379,13 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
     let exit = session.stop_handle().stop_and_wait().await;
     assert!(!exit.cleanup_failed, "{:?}", exit.error);
     assert!(next.preparing_adoption().is_none());
-    assert!(Arc::ptr_eq(
-        &expected,
-        &next.segment_medias[0].audio.get().await.unwrap().unwrap()
-    ));
+    let next_audio = next.segment_medias[0].audio.get().await.unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&expected, &next_audio));
+    assert_eq!(
+        expected.sample(48_000).map(|sample| sample as *const f32),
+        next_audio.sample(48_000).map(|sample| sample as *const f32)
+    );
+    assert!(next_audio.sample(7 * 48_000).is_none());
     ordinary.stop();
     next.dispose().await;
     drop(ordinary);
