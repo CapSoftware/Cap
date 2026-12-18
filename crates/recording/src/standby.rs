@@ -114,6 +114,10 @@ pub enum HelperMessage {
         pid: u32,
         width: u32,
         height: u32,
+        /// Windows: the shared textures the helper made.
+        #[cfg(windows)]
+        #[serde(default)]
+        slots: u32,
     },
     /// The first frame arrived, so a promotion would deliver pictures.
     Ready,
@@ -426,6 +430,8 @@ mod tests {
                 pid: 7,
                 width: 1920,
                 height: 1080,
+                #[cfg(windows)]
+                slots: 11,
             },
             HelperMessage::Frame {
                 seq: 3,

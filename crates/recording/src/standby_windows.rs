@@ -625,6 +625,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
         pid: std::process::id(),
         width: config.width,
         height: config.height,
+        slots: kept,
     });
     capturer.start()?;
 
@@ -1406,13 +1407,27 @@ impl Helpers {
         };
         self.helpers[index].watchdog.seen(Instant::now());
         match message {
-            HelperMessage::Hello { width, height, .. } => {
+            HelperMessage::Hello {
+                width,
+                height,
+                slots: made,
+                ..
+            } => {
                 if (width, height) != (self.template.width, self.template.height) {
                     self.lost(id, "helper frame size differs");
                     return;
                 }
                 match self.open_slots(id) {
                     Ok(slots) => {
+                        if let Some(why) = missing_textures(made, slots.len()) {
+                            warn!(
+                                helper = id,
+                                why = %why,
+                                "Capture helper shares textures the pipeline cannot open"
+                            );
+                            self.lost(id, &why);
+                            return;
+                        }
                         let helper = &mut self.helpers[index];
                         helper.slots = slots;
                         helper.hello = true;
@@ -1727,6 +1742,16 @@ impl Helpers {
     }
 }
 
+/// Why a helper that made `made` shared textures cannot be used when the
+/// pipeline opened `opened` of them: frames in the others would be dropped
+/// for the whole take. `made` is 0 from a helper that does not say. Tagged
+/// like a helper that could not make its textures: if replacements keep
+/// failing, the in-app capture takes the recording back.
+fn missing_textures(made: u32, opened: usize) -> Option<String> {
+    (made > 0 && opened < made as usize)
+        .then(|| format!("{NO_TEXTURES}pipeline opened {opened} of {made} shared textures"))
+}
+
 /// Kills a helper and reaps it on a thread of its own, so nothing waits on a
 /// process the driver is still holding.
 fn end_helper(mut helper: HelperProcess) {
@@ -1907,6 +1932,17 @@ mod tests {
             device: device.to_owned(),
             size,
         }
+    }
+
+    #[test]
+    fn a_helper_with_textures_the_pipeline_did_not_open_is_lost() {
+        assert_eq!(
+            missing_textures(11, 9).as_deref(),
+            Some("no-textures: pipeline opened 9 of 11 shared textures")
+        );
+        assert_eq!(missing_textures(11, 11), None);
+        assert_eq!(missing_textures(9, 9), None);
+        assert_eq!(missing_textures(0, 8), None);
     }
 
     #[test]
