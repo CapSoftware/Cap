@@ -124,6 +124,8 @@ fn push_waveform_peak_four(peaks: &mut Vec<f32>, group: &[f32], block_samples: u
     peaks.push(fourth_sum / scale);
 }
 
+type SampleSliceStorage<'a> = (Option<&'a [f32]>, &'a [Arc<Vec<f32>>], &'a [Arc<AudioData>]);
+
 pub struct DecodedAudio {
     storage: AudioStorage,
     channels: u16,
@@ -177,12 +179,11 @@ impl DecodedAudio {
     }
 
     pub fn sample_slices(&self) -> impl Iterator<Item = &[f32]> {
-        let (contiguous, blocks, windows): (Option<&[f32]>, &[Arc<Vec<f32>>], &[Arc<AudioData>]) =
-            match &self.storage {
-                AudioStorage::Contiguous(data) => (Some(data.samples()), &[], &[]),
-                AudioStorage::Blocks(blocks) => (None, blocks, &[]),
-                AudioStorage::Windows(windows) => (None, &[], windows),
-            };
+        let (contiguous, blocks, windows): SampleSliceStorage = match &self.storage {
+            AudioStorage::Contiguous(data) => (Some(data.samples()), &[], &[]),
+            AudioStorage::Blocks(blocks) => (None, blocks, &[]),
+            AudioStorage::Windows(windows) => (None, &[], windows),
+        };
         contiguous
             .into_iter()
             .chain(blocks.iter().map(|block| block.as_slice()))
@@ -348,6 +349,24 @@ fn sparse_audio_from_blocks(
         voice_profile: Arc::clone(&audio.voice_profile),
         storage: AudioStorage::Blocks(sparse_blocks(blocks, audio.channels, audio.frames, ranges)?),
     })
+}
+
+fn decoded_audio_is_complete(audio: &DecodedAudio) -> bool {
+    match &audio.storage {
+        AudioStorage::Contiguous(data) => {
+            data.source_start_sample() == 0 && data.covered_source_end_sample() == usize::MAX
+        }
+        AudioStorage::Windows(_) => false,
+        AudioStorage::Blocks(blocks) => {
+            let range = 0..audio.frames;
+            blocks_cover_ranges(
+                blocks,
+                audio.channels,
+                audio.frames,
+                std::slice::from_ref(&range),
+            )
+        }
+    }
 }
 
 /// Reuses the already-decoded blocks that overlap playback ranges without
@@ -872,6 +891,16 @@ impl ProgressiveAudio {
     }
 
     pub async fn get_full(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
+        if let Some(source) = &self.source
+            && let Some(audio) = source
+                .preloaded
+                .lock()
+                .ok()
+                .and_then(|preloaded| preloaded.clone())
+            && decoded_audio_is_complete(&audio)
+        {
+            return Ok(Some(audio));
+        }
         self.ensure_started();
         let mut rx = self.complete.clone();
         loop {
@@ -1156,10 +1185,10 @@ mod tests {
             voice_profile: Arc::default(),
         });
 
-        let reused =
-            reuse_decoded_audio_for_ranges(audio.clone(), &[BLOCK_FRAMES + 3..BLOCK_FRAMES + 8])
-                .unwrap()
-                .unwrap();
+        let range = BLOCK_FRAMES + 3..BLOCK_FRAMES + 8;
+        let reused = reuse_decoded_audio_for_ranges(audio.clone(), std::slice::from_ref(&range))
+            .unwrap()
+            .unwrap();
         assert!(!Arc::ptr_eq(&audio, &reused));
         assert_eq!(reused.sample(0), None);
         assert_eq!(reused.sample(BLOCK_FRAMES + 3), Some(&2.0));
@@ -1176,7 +1205,9 @@ mod tests {
         assert!(second_weak.upgrade().is_some());
         assert!(third_weak.upgrade().is_none());
 
-        let full = reuse_decoded_audio_for_ranges(reused.clone(), &[0..BLOCK_FRAMES * 2 + 10]);
+        let full_range = 0..BLOCK_FRAMES * 2 + 10;
+        let full =
+            reuse_decoded_audio_for_ranges(reused.clone(), std::slice::from_ref(&full_range));
         assert!(full.unwrap().is_none());
     }
 
@@ -1188,7 +1219,8 @@ mod tests {
             frames: 32,
             voice_profile: Arc::default(),
         });
-        let reused = reuse_decoded_audio_for_ranges(audio.clone(), &[0..32])
+        let range = 0..32;
+        let reused = reuse_decoded_audio_for_ranges(audio.clone(), std::slice::from_ref(&range))
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(&audio, &reused));
@@ -1201,7 +1233,8 @@ mod tests {
         wave(&path, AudioData::SAMPLE_RATE, 1);
         let rate = AudioData::SAMPLE_RATE as usize;
         let full = AudioData::from_file(&path).unwrap();
-        let audio = decode_audio_windows(&path, &[rate..rate + rate / 10], None)
+        let range = rate..rate + rate / 10;
+        let audio = decode_audio_windows(&path, std::slice::from_ref(&range), None)
             .unwrap()
             .unwrap();
 
@@ -1266,12 +1299,18 @@ mod tests {
         let path = dir.path().join("audio.wav");
         wave(&path, AudioData::SAMPLE_RATE, 1);
         let rate = AudioData::SAMPLE_RATE as usize;
-        let first = decode_audio_windows(&path, &[rate..rate + rate / 10], None)
+        let first_range = rate..rate + rate / 10;
+        let first = decode_audio_windows(&path, std::slice::from_ref(&first_range), None)
             .unwrap()
             .unwrap();
-        let extended = decode_audio_windows(&path, &[rate..rate + rate / 5], Some(first.as_ref()))
-            .unwrap()
-            .unwrap();
+        let extended_range = rate..rate + rate / 5;
+        let extended = decode_audio_windows(
+            &path,
+            std::slice::from_ref(&extended_range),
+            Some(first.as_ref()),
+        )
+        .unwrap()
+        .unwrap();
 
         assert_eq!(first.sample_slices().count(), 1);
         assert_eq!(extended.sample_slices().count(), 2);

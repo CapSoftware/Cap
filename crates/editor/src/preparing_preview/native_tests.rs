@@ -1296,6 +1296,16 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
         actual.sample(48_000).map(|sample| sample as *const f32)
     );
     assert!(actual.sample(7 * 48_000).is_none());
+    assert!(
+        actual
+            .sample_slices()
+            .map(|slice| slice.len())
+            .sum::<usize>()
+            < expected
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>()
+    );
     let mut updates = session.updates();
     tokio::time::timeout(Duration::from_secs(30), async {
         while !updates.borrow_and_update().progress.preview_available {

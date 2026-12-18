@@ -244,16 +244,16 @@ pub fn recording_track_ranges(
         {
             let voice_tone = segment_voice_tone(segment).is_some();
             if project.audio.improve || voice_tone {
-                let before = VOICE_PREROLL_SAMPLES.max(
-                    voice_tone
-                        .then_some(VOICE_TONE_LOOKBEHIND_SAMPLES)
-                        .unwrap_or(0),
-                );
-                let after = VOICE_PREROLL_SAMPLES.max(
-                    voice_tone
-                        .then_some(VOICE_TONE_LOOKAHEAD_SAMPLES)
-                        .unwrap_or(0),
-                );
+                let before = VOICE_PREROLL_SAMPLES.max(if voice_tone {
+                    VOICE_TONE_LOOKBEHIND_SAMPLES
+                } else {
+                    0
+                });
+                let after = VOICE_PREROLL_SAMPLES.max(if voice_tone {
+                    VOICE_TONE_LOOKAHEAD_SAMPLES
+                } else {
+                    0
+                });
                 range = (
                     range.0.saturating_sub(before),
                     range.1.saturating_add(after),
