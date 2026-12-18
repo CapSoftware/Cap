@@ -96,7 +96,7 @@ describe("verification email delivery messages", () => {
 					? "We sent a 6-digit code"
 					: "was printed to the server logs",
 			);
-			await clickButton("Didn't receive the code? Resend");
+			await clickButton("Resend code");
 			expect(mocks.signIn).toHaveBeenCalledWith("email", {
 				email: "person@example.com",
 				redirect: false,
@@ -140,7 +140,7 @@ describe("invitation email delivery messages", () => {
 				);
 				input.dispatchEvent(new Event("input", { bubbles: true }));
 			});
-			await clickButton("Send Invites");
+			await clickButton("Send invites");
 			expect(mocks.invites).toHaveBeenCalledOnce();
 			expect(mocks.toast.warning).toHaveBeenCalledWith(
 				"Invites created but not emailed because email is not configured. Share the invite links with: skipped@example.com",
@@ -179,7 +179,7 @@ describe("invitation email delivery messages", () => {
 			)?.set?.call(input, emails);
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 		});
-		await clickButton("Add Users");
+		await clickButton("Add people");
 		expect(mocks.invites).toHaveBeenCalledWith(
 			expect.any(Array),
 			expect.anything(),

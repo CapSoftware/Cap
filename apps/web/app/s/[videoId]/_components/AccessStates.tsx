@@ -104,6 +104,7 @@ export function SignInRequiredState({ videoId }: { videoId: Video.VideoId }) {
 
 export function AccessRestrictedState({ videoId }: { videoId: Video.VideoId }) {
 	const user = useCurrentUser();
+	const urls = accessUrls(videoId);
 
 	return (
 		<PaperState
@@ -117,13 +118,27 @@ export function AccessRestrictedState({ videoId }: { videoId: Video.VideoId }) {
 						owner allows. Try another account, or ask the owner for access.
 					</>
 				) : (
-					"Your email address isn't on the list of addresses the owner allows. Try another account, or ask the owner for access."
+					"The owner only allows certain email addresses. Sign in with one of them, or ask the owner for access."
 				)
 			}
 		>
-			<PaperActions>
-				<SwitchAccountButton loginUrl={accessUrls(videoId).login} />
-			</PaperActions>
+			{user ? (
+				<PaperActions>
+					<SwitchAccountButton loginUrl={urls.login} />
+					<a
+						className={`${styles.cta} ${styles.ghost}`}
+						href={`${buildEnv.NEXT_PUBLIC_WEB_URL}/dashboard`}
+					>
+						Go to my Caps
+					</a>
+				</PaperActions>
+			) : (
+				<PaperActions>
+					<a className={styles.cta} href={urls.login}>
+						Sign in
+					</a>
+				</PaperActions>
+			)}
 		</PaperState>
 	);
 }

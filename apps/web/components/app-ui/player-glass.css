@@ -1,0 +1,40 @@
+.cap-play-disc {
+	--glass-tint: var(--player-brand, var(--app-accent-fill));
+	isolation: isolate;
+	background-image: linear-gradient(
+		160deg,
+		#ffffff22,
+		transparent 55%,
+		#04123512
+	);
+	box-shadow:
+		inset 0 1px 0 #ffffff52,
+		0 3px 12px #04102740;
+}
+
+.cap-speed-glass {
+	background: linear-gradient(165deg, #ffffff0e, transparent 50%), #07101db5;
+	box-shadow:
+		inset 0 1px 0 #ffffff4d,
+		inset 0 -1px 0 #ffffff24,
+		inset 0 0 0 1px #ffffff14,
+		0 3px 10px #03091633;
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+	.cap-speed-glass {
+		outline: 1px solid currentColor;
+	}
+}
+@media (hover: hover) and (pointer: fine) and (
+		prefers-reduced-motion: no-preference
+	) {
+	.cap-play-disc:not([data-glass-ready]):hover {
+		scale: 1.035;
+	}
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+	.cap-play-disc {
+		background-image: none;
+		outline: 2px solid currentColor;
+	}
+}

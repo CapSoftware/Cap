@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
+import type { AuthOverlayProps } from "./AuthOverlay";
 
 const AuthOverlayInner = dynamic(
 	() => import("./AuthOverlay").then((m) => m.AuthOverlay),
@@ -13,7 +14,7 @@ const AuthOverlayInner = dynamic(
  * the wire until a signed-out viewer actually hits an auth wall. Latched on
  * first open so closing still plays the dialog's exit animation.
  */
-export function AuthOverlay(props: { isOpen: boolean; onClose: () => void }) {
+export function AuthOverlay(props: AuthOverlayProps) {
 	const [mounted, setMounted] = useState(props.isOpen);
 
 	useEffect(() => {

@@ -86,7 +86,7 @@ export function TimelineBranchCard({
 			onPointerEnter={onKeepOpen}
 			onPointerLeave={pinned ? undefined : onClose}
 		>
-			<div className="new-card-style overflow-hidden p-3">
+			<div className="overflow-hidden rounded-xl border border-app-line bg-app-surface p-3 shadow-app-md">
 				{node.kind === "single" ? (
 					<SingleCard
 						comment={node.comment}
@@ -135,13 +135,13 @@ function SingleCard({
 						image={comment.authorImage ?? null}
 						name={name}
 						className="size-full"
-						letterClass="text-[10px] font-medium"
+						letterClass="text-micro font-medium"
 					/>
 				</motion.span>
-				<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-gray-12">
+				<span className="min-w-0 flex-1 truncate text-ui font-medium text-fg-1">
 					{name}
 				</span>
-				<span className="text-[11px] text-gray-9">
+				<span className="shrink-0 text-caption text-fg-2">
 					<RelativeTime
 						date={new Date(comment.createdAt)}
 						format={formatTimeAgo}
@@ -150,7 +150,7 @@ function SingleCard({
 				<button
 					type="button"
 					onClick={() => onSeek(t)}
-					className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-11 ring-1 ring-gray-4 transition-colors hover:bg-gray-3 hover:text-gray-12"
+					className="inline-flex h-5 shrink-0 items-center rounded-md bg-app-accent-soft px-1.5 text-caption font-medium tabular-nums text-app-accent-text transition-colors duration-150 hover:bg-blue-4 focus-ring"
 				>
 					{formatClock(t)}
 				</button>
@@ -159,13 +159,13 @@ function SingleCard({
 			{isMediaComment(comment) ? (
 				<MediaCommentBody comment={comment} />
 			) : (
-				<p className="whitespace-pre-wrap break-words text-sm text-gray-11">
+				<p className="whitespace-pre-wrap break-words text-body text-fg-1">
 					{comment.content}
 				</p>
 			)}
 
 			{replies > 0 && (
-				<span className="text-xs text-gray-9">
+				<span className="text-caption text-fg-2">
 					{replies} {replies === 1 ? "reply" : "replies"}
 				</span>
 			)}
@@ -182,7 +182,7 @@ function ClusterCard({
 }) {
 	return (
 		<div className="flex flex-col gap-0.5">
-			<span className="px-1 pb-1 text-[11px] font-medium uppercase tracking-wide text-gray-9">
+			<span className="px-1 pb-1 text-caption text-fg-2">
 				{comments.length} comments
 			</span>
 			{comments.map((comment) => (
@@ -190,18 +190,18 @@ function ClusterCard({
 					key={comment.id}
 					type="button"
 					onClick={() => onPick(comment)}
-					className="flex items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-gray-2"
+					className="flex items-center gap-2 rounded-lg px-1 py-1 text-left transition-colors duration-150 hover:bg-app-hover focus-ring"
 				>
 					<span className="block overflow-hidden rounded-full size-5 shrink-0">
 						<SignedImageUrl
 							image={comment.authorImage ?? null}
 							name={comment.authorName || "Someone"}
 							className="size-full"
-							letterClass="text-[9px] font-medium"
+							letterClass="text-micro font-medium"
 						/>
 					</span>
-					<span className="min-w-0 flex-1 truncate text-[13px] text-gray-11">
-						<span className="font-medium text-gray-12">
+					<span className="min-w-0 flex-1 truncate text-ui text-fg-2">
+						<span className="font-medium text-fg-1">
 							{comment.authorName || "Someone"}
 						</span>{" "}
 						{isMediaComment(comment)
@@ -210,7 +210,7 @@ function ClusterCard({
 								: "sent a voice note"
 							: comment.content}
 					</span>
-					<span className="font-mono text-[11px] tabular-nums text-gray-9">
+					<span className="shrink-0 text-caption tabular-nums text-fg-2">
 						{formatClock(comment.timestamp ?? 0)}
 					</span>
 				</button>

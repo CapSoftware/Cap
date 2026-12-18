@@ -187,3 +187,25 @@ describe("cap card copy link", () => {
 		);
 	});
 });
+
+describe("shared library actions", () => {
+	it("distinguishes changing access from deleting the original", async () => {
+		await act(async () =>
+			root.render(
+				React.createElement(CapCard, {
+					cap,
+					analytics: 0,
+					isLoadingAnalytics: false,
+					userId: cap.ownerId,
+					moveLocation: { type: "organization" },
+					onDelete: vi.fn(),
+				}),
+			),
+		);
+		const labels = [...container.querySelectorAll('[role="menuitem"]')].map(
+			(item) => item.textContent?.trim(),
+		);
+		expect(labels).toContain("Manage sharing");
+		expect(labels).toContain("Delete everywhere");
+	});
+});

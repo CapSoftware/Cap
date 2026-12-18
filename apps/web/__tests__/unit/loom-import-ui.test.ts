@@ -69,6 +69,7 @@ const fireEvent = {
 	},
 };
 const mocks = vi.hoisted(() => ({
+	isPro: true,
 	folders: vi.fn(),
 	import: vi.fn(),
 	csvImport: vi.fn(),
@@ -77,13 +78,20 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({
-		user: { id: "owner", email: "owner@team.test", isPro: true },
+		user: { id: "owner", email: "owner@team.test", isPro: mocks.isPro },
 		activeOrganization: {
 			organization: { id: "org", name: "Team", ownerId: "owner" },
 			members: [],
 		},
 		spacesData: [{ id: "space", name: "Sales" }],
 	}),
+}));
+vi.mock("@tanstack/react-store", () => ({
+	useStore: (store: { state: unknown }, select: (state: unknown) => unknown) =>
+		select(store.state),
+}));
+vi.mock("@/app/(org)/dashboard/import/import-media", () => ({
+	importMediaFile: vi.fn(async () => true),
 }));
 vi.mock("@/components/UpgradeModal", () => ({ UpgradeModal: () => null }));
 vi.mock("next/navigation", () => ({
@@ -121,6 +129,9 @@ vi.mock("@cap/ui", async () => ({
 }));
 
 import { Folder, Space } from "@cap/web-domain";
+import { UploadingProvider } from "@/app/(org)/dashboard/caps/UploadingContext";
+import { ImportFilePage } from "@/app/(org)/dashboard/import/file/ImportFilePage";
+import { ImportPage } from "@/app/(org)/dashboard/import/ImportPage";
 import { ImportLoomPage } from "@/app/(org)/dashboard/import/loom/ImportLoomPage";
 import type { LoomImportDestination } from "@/lib/loom-import-destination";
 
@@ -128,6 +139,7 @@ let root: Root;
 let container: HTMLDivElement;
 let queryClient: QueryClient;
 beforeEach(() => {
+	mocks.isPro = true;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	HTMLElement.prototype.scrollIntoView = vi.fn();
 	HTMLElement.prototype.hasPointerCapture = () => false;
@@ -197,7 +209,7 @@ function loomCsvRow(index: number) {
 }
 async function uploadCsv(rows: string[]) {
 	await act(async () => {
-		fireEvent.click(getByRole(container, "button", { name: "Bulk Import" }));
+		fireEvent.click(getByRole(container, "button", { name: "Bulk import" }));
 	});
 	const csv = ["loom_video_url,user_email,space_name", ...rows].join("\n");
 	const file = new File([csv], "loom.csv", { type: "text/csv" });
@@ -226,23 +238,23 @@ async function startCsvImport() {
 		expect(
 			(
 				getByRole(container, "button", {
-					name: "Review Import",
+					name: "Review import",
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(false),
 	);
 	await act(async () => {
-		fireEvent.click(getByRole(container, "button", { name: "Review Import" }));
+		fireEvent.click(getByRole(container, "button", { name: "Review import" }));
 	});
 	await waitFor(() =>
 		expect(
-			queryByRole(document.body, "button", { name: "Start Import" }),
+			queryByRole(document.body, "button", { name: "Start import" }),
 		).not.toBeNull(),
 	);
 	vi.useFakeTimers();
 	await act(async () => {
 		fireEvent.click(
-			getByRole(document.body, "button", { name: "Start Import" }),
+			getByRole(document.body, "button", { name: "Start import" }),
 		);
 	});
 }
@@ -253,6 +265,109 @@ async function advance(ms: number) {
 }
 
 describe("Loom importer component", () => {
+	it.each([false, true])(
+		"sets plan expectations before choosing either import path (Pro %s)",
+		(isPro) => {
+			mocks.isPro = isPro;
+			act(() =>
+				root.render(
+					React.createElement(ImportPage, {
+						initialDestination: { folderId: Folder.FolderId.make("child") },
+					}),
+				),
+			);
+			expect(container.textContent?.includes("require Cap Pro")).toBe(!isPro);
+			expect(
+				[...container.querySelectorAll("a")].map((link) =>
+					link.getAttribute("href"),
+				),
+			).toEqual([
+				"/dashboard/import/file?folderId=child",
+				"/dashboard/import/loom?folderId=child",
+			]);
+		},
+	);
+
+	it("explains where uploads go when the chooser opens from a space folder", () => {
+		act(() =>
+			root.render(
+				React.createElement(ImportPage, {
+					initialDestination: {
+						spaceId: Space.SpaceId.make("space"),
+						folderId: Folder.FolderId.make("child"),
+					},
+				}),
+			),
+		);
+		const [file, loom] = container.querySelectorAll("a");
+		expect(file?.textContent).toContain("My Caps");
+		expect(file?.getAttribute("href")).toBe(
+			"/dashboard/import/file?folderId=child&spaceId=space",
+		);
+		expect(loom?.getAttribute("href")).toBe(
+			"/dashboard/import/loom?folderId=child&spaceId=space",
+		);
+	});
+
+	it("describes the actual file destination before choosing a file from a space", async () => {
+		await act(async () => {
+			root.render(
+				React.createElement(
+					UploadingProvider,
+					null,
+					React.createElement(ImportFilePage, {
+						destination: {
+							spaceId: Space.SpaceId.make("space"),
+							folderId: Folder.FolderId.make("child"),
+						},
+					}),
+				),
+			);
+		});
+		const descriptions = getByRole(container, "button")
+			.getAttribute("aria-describedby")
+			?.split(" ")
+			.map((id) => document.getElementById(id)?.textContent)
+			.join(" ");
+		expect(descriptions).toContain("My Caps");
+		expect(descriptions).toContain("MP4");
+
+		const input =
+			container.querySelector<HTMLInputElement>('input[type="file"]');
+		if (!input) throw new Error("Missing upload input");
+		Object.defineProperty(input, "files", {
+			value: [new File(["clip"], "clip.mp4", { type: "video/mp4" })],
+		});
+		await act(async () => {
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		expect(mocks.push).toHaveBeenCalledWith("/dashboard/caps");
+	});
+
+	it("offers an upgrade without asking free users for a link or CSV first", async () => {
+		mocks.isPro = false;
+		await render();
+		expect(container.textContent).toContain(
+			"Importing from Loom requires Cap Pro",
+		);
+		const upgrade = getByRole(container, "button", { name: "Upgrade to Pro" });
+		expect(upgrade.hasAttribute("disabled")).toBe(false);
+		act(() =>
+			fireEvent.click(getByRole(container, "button", { name: "Bulk import" })),
+		);
+		const picked = vi.fn();
+		container
+			.querySelector('input[type="file"]')
+			?.addEventListener("click", picked);
+		act(() =>
+			fireEvent.click(
+				getByRole(container, "button", { name: "Upgrade to Pro" }),
+			),
+		);
+		expect(picked).not.toHaveBeenCalled();
+		expect(mocks.csvImport).not.toHaveBeenCalled();
+	});
+
 	it("shows the inherited subfolder and submits it then returns there", async () => {
 		await render({ folderId: Folder.FolderId.make("child") });
 		await ready();
@@ -394,7 +509,7 @@ describe("Loom importer component", () => {
 		expect(
 			(
 				getByRole(container, "button", {
-					name: "Review Import",
+					name: "Review import",
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(true);

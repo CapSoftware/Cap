@@ -96,13 +96,13 @@ const audio = (name: string, bytes = 4096) =>
 
 let stage: Stage;
 
-const show = (rows: AudioTranscriptRow[]) =>
+const show = (rows: AudioTranscriptRow[], available = true) =>
 	stage.render(
 		createElement(AudioClient, {
 			appId: "a1",
 			initialTranscripts: rows,
 			initialHasMore: false,
-			available: true,
+			available,
 			canTranscribe: true,
 			creditNeeded: "$0.05",
 			creditBalance: "$30.00",
@@ -138,6 +138,20 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await stage.close();
+});
+
+it("retries a failed transcript list without submitting another upload", async () => {
+	await show([], false);
+	expect(text()).toContain("Transcripts could not be loaded.");
+	mocks.list.mockResolvedValueOnce({
+		ok: true,
+		transcripts: [transcript("Standup", "complete")],
+		hasMore: false,
+	});
+	await click(button("Retry"));
+	await until(() => text().includes("Standup"), "transcript list");
+	expect(text()).not.toContain("Transcripts could not be loaded.");
+	expect(mocks.create).not.toHaveBeenCalled();
 });
 
 describe("an Audio upload that never finished", () => {
@@ -253,6 +267,20 @@ describe("moving around the console during an Audio upload", () => {
 		expect(leave.page()).toBe(true);
 		expect(confirm).toHaveBeenCalledTimes(2);
 	});
+});
+
+it("retries a failed transcript list without submitting another upload", async () => {
+	await show([], false);
+	expect(text()).toContain("Transcripts could not be loaded.");
+	mocks.list.mockResolvedValueOnce({
+		ok: true,
+		transcripts: [transcript("Standup", "complete")],
+		hasMore: false,
+	});
+	await click(button("Retry"));
+	await until(() => text().includes("Standup"), "transcript list");
+	expect(text()).not.toContain("Transcripts could not be loaded.");
+	expect(mocks.create).not.toHaveBeenCalled();
 });
 
 describe("an Audio upload that finished", () => {

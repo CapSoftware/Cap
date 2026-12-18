@@ -84,7 +84,7 @@ export function DeliveredMinutes({
 							</tr>
 						</tbody>
 					</table>
-					<p className="m-0 py-3 text-[12.5px] leading-[1.45] text-[rgba(232,236,244,0.46)]">
+					<p className="m-0 py-3 text-[12.5px] leading-[1.45] text-[rgba(232,236,244,0.58)]">
 						{DELIVERY_MAY_CHANGE}
 					</p>
 				</>

@@ -2,6 +2,7 @@
 
 import clsx from "clsx";
 import { Volume2Icon, VolumeOffIcon } from "lucide-react";
+import { devicePillClassName } from "./device-row-styles";
 import type { RecordingMode } from "./RecordingModeSelector";
 
 interface SystemAudioToggleProps {
@@ -12,7 +13,7 @@ interface SystemAudioToggleProps {
 }
 
 const SYSTEM_AUDIO_HINTS: Partial<Record<RecordingMode, string>> = {
-	fullscreen: 'Make sure to check "Share system audio" in the browser picker.',
+	fullscreen: 'Turn on "Share system audio" in the browser picker.',
 	window: "System audio may not be available when sharing a window.",
 };
 
@@ -22,38 +23,36 @@ export const SystemAudioToggle = ({
 	recordingMode,
 	onToggle,
 }: SystemAudioToggleProps) => {
-	const Icon = enabled ? Volume2Icon : VolumeOffIcon;
+	const StateIcon = enabled ? Volume2Icon : VolumeOffIcon;
 	const hint = enabled ? SYSTEM_AUDIO_HINTS[recordingMode] : undefined;
 
 	return (
-		<div className="flex flex-col gap-[0.25rem] items-stretch text-[--text-primary]">
+		<div className="flex flex-col gap-1 items-stretch text-fg-1">
 			<button
 				type="button"
+				role="switch"
+				aria-checked={enabled}
 				disabled={disabled}
 				onClick={() => onToggle(!enabled)}
 				className={clsx(
-					"relative flex flex-row items-center h-[2rem] px-[0.375rem] gap-[0.375rem] border border-gray-3 rounded-lg w-full transition-colors overflow-hidden font-normal text-[0.875rem] text-[--text-primary] disabled:text-gray-11",
-					disabled ? "cursor-default" : "cursor-pointer hover:bg-gray-3/50",
+					"flex relative flex-row gap-2 items-center px-2.5 pr-1.5 w-full h-9 font-normal rounded-lg border transition-colors duration-150 overflow-hidden border-app-line-strong text-ui text-fg-1 ease-snap focus-ring disabled:text-fg-3 [@media(pointer:coarse)]:h-10",
+					disabled ? "cursor-default" : "cursor-pointer hover:bg-app-hover",
 				)}
 			>
-				<Icon className="size-4 text-gray-11 shrink-0" />
-				<span className="flex-1 text-left truncate">System Audio</span>
+				<StateIcon
+					aria-hidden
+					strokeWidth={1.5}
+					className="size-4 text-fg-3 shrink-0"
+				/>
+				<span className="flex-1 text-left truncate">System audio</span>
 				<span
-					className={clsx(
-						"px-[0.375rem] h-[1.25rem] min-w-[2.5rem] rounded-full text-[0.75rem] leading-[1.25rem] flex items-center justify-center font-normal transition-colors duration-200",
-						enabled
-							? "bg-[var(--blue-3)] text-[var(--blue-11)] dark:bg-[var(--blue-4)] dark:text-[var(--blue-12)]"
-							: "bg-[var(--red-3)] text-[var(--red-11)] dark:bg-[var(--red-4)] dark:text-[var(--red-12)]",
-					)}
+					aria-hidden
+					className={devicePillClassName(enabled ? "on" : "off", true)}
 				>
 					{enabled ? "On" : "Off"}
 				</span>
 			</button>
-			{hint && (
-				<p className="text-[0.6875rem] leading-snug text-gray-10 px-[0.375rem]">
-					{hint}
-				</p>
-			)}
+			{hint && <p className="px-2.5 text-caption text-fg-2">{hint}</p>}
 		</div>
 	);
 };

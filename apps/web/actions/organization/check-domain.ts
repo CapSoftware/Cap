@@ -6,10 +6,13 @@ import { organizations } from "@cap/database/schema";
 import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { requireOrganizationSettingsManager } from "./authorization";
-import { checkDomainStatus } from "./domain-utils";
+import { domainState } from "./domain-state";
+import { domainChanged, verifyCurrentDomain } from "./domain-verification";
 
 export async function checkOrganizationDomain(
 	organizationId: Organisation.OrganisationId,
+	expectedHost: string,
+	expectedRevision: string | null = null,
 ) {
 	const user = await getCurrentUser();
 
@@ -25,31 +28,23 @@ export async function checkOrganizationDomain(
 	if (!organization) throw new Error("Organization not found");
 
 	await requireOrganizationSettingsManager(user.id, organizationId);
+	const expected = domainState(organization);
+	if (expected.revision !== expectedRevision) return domainChanged;
 
-	if (!organization.customDomain) {
-		throw new Error("No custom domain set");
+	if (
+		!organization.customDomain ||
+		organization.customDomain !== expectedHost
+	) {
+		return domainChanged;
 	}
 
 	try {
-		const status = await checkDomainStatus(organization.customDomain);
-
-		if (status.verified && !organization.domainVerified) {
-			await db()
-				.update(organizations)
-				.set({
-					domainVerified: new Date(),
-				})
-				.where(eq(organizations.id, organizationId));
-		} else if (!status.verified && organization.domainVerified) {
-			await db()
-				.update(organizations)
-				.set({
-					domainVerified: null,
-				})
-				.where(eq(organizations.id, organizationId));
-		}
-
-		return status;
+		return await verifyCurrentDomain(
+			organizationId,
+			organization.customDomain,
+			expected.revision,
+			Boolean(organization.domainVerified),
+		);
 	} catch (error) {
 		if (error instanceof Error) {
 			throw new Error(error.message);

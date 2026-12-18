@@ -172,9 +172,11 @@ export function AudioClient({
 }) {
 	const input = useRef<HTMLInputElement>(null);
 	const controller = useRef<AbortController | null>(null);
-	const [transcripts, setTranscripts] = useState(initialTranscripts);
+	const [transcripts, setTranscripts] = useState(
+		available ? initialTranscripts : null,
+	);
 	const [hasMore, setHasMore] = useState(initialHasMore);
-	const [loadingMore, setLoadingMore] = useState(false);
+	const [loadingList, setLoadingList] = useState(false);
 	const pageSize = useRef(Math.max(PAGE_STEP, initialTranscripts.length));
 	const [upload, setUpload] = useState<Upload>({ phase: "idle" });
 	const [sendingId, setSendingId] = useState<string | null>(null);
@@ -201,20 +203,26 @@ export function AudioClient({
 		const result = await listAudioTranscripts(appId, pageSize.current).catch(
 			() => null,
 		);
-		if (result?.ok) {
-			setTranscripts(result.transcripts);
-			setHasMore(result.hasMore);
-		}
+		if (!result?.ok)
+			return result?.message ?? "Transcripts could not be loaded.";
+		setTranscripts(result.transcripts);
+		setHasMore(result.hasMore);
+		return null;
 	}, [appId]);
 
-	const showMore = async () => {
-		setLoadingMore(true);
-		pageSize.current += PAGE_STEP;
-		await refresh();
-		setLoadingMore(false);
+	const loadList = async () => {
+		setLoadingList(true);
+		const previousSize = pageSize.current;
+		if (transcripts !== null) pageSize.current += PAGE_STEP;
+		const error = await refresh();
+		if (error) {
+			pageSize.current = previousSize;
+			toast.error(error);
+		}
+		setLoadingList(false);
 	};
 
-	const hasPending = transcripts.some(isPending);
+	const hasPending = transcripts?.some(isPending);
 	useEffect(() => {
 		if (!hasPending) return;
 		const timer = setInterval(() => {
@@ -393,12 +401,23 @@ export function AudioClient({
 
 	const description = `Audio or video to text. ${pricePerHour} per audio hour, billed by the second.`;
 
-	if (!available) {
+	if (transcripts === null) {
 		return (
 			<>
 				<PageHeader title="Audio" description={description} />
 				<div className="border-t border-[rgba(222,230,246,0.08)]">
-					<Empty>Transcripts could not be loaded. Try again shortly.</Empty>
+					<Empty>
+						Transcripts could not be loaded.
+						<Button
+							className="ml-3"
+							variant="ghost"
+							size="sm"
+							loading={loadingList}
+							onClick={() => void loadList()}
+						>
+							Retry
+						</Button>
+					</Empty>
 				</div>
 			</>
 		);
@@ -710,7 +729,7 @@ export function AudioClient({
 													aria-label={`${unfinished ? "Remove" : "Delete"} ${row.name}`}
 													title={unfinished ? "Remove" : "Delete"}
 													className={clsx(
-														"inline-flex size-7 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.4)] transition-colors duration-200 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
+														"inline-flex size-8 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.4)] transition-colors duration-150 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
 														FOCUS,
 													)}
 												>
@@ -731,8 +750,8 @@ export function AudioClient({
 					<Button
 						variant="ghost"
 						size="sm"
-						loading={loadingMore}
-						onClick={() => void showMore()}
+						loading={loadingList}
+						onClick={() => void loadList()}
 					>
 						Show more
 					</Button>

@@ -16,14 +16,16 @@ import {
 import { CapVideoPlayer } from "@/app/s/[videoId]/_components/CapVideoPlayer";
 
 vi.mock("@cap/ui", () => ({ LogoSpinner: () => null }));
-vi.mock("@cap/utils", () => ({
+vi.mock("@cap/utils", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@cap/utils")>()),
 	calculateStrokeDashoffset: () => 0,
 	getProgressCircleConfig: () => ({ circumference: 100 }),
 }));
 vi.mock("@/components/FontAwesomeIcon", () => ({
 	FontAwesomeIcon: () => null,
 }));
-vi.mock("lucide-react", () => ({
+vi.mock("lucide-react", async (importOriginal) => ({
+	...(await importOriginal<typeof import("lucide-react")>()),
 	AlertTriangleIcon: () => null,
 	InfoIcon: () => null,
 }));

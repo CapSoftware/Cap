@@ -7,24 +7,33 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import { Organisation } from "@cap/web-domain";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faRefresh } from "@fortawesome/free-solid-svg-icons/faRefresh";
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
+import { RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useReducer,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import { checkOrganizationDomain } from "@/actions/organization/check-domain";
 import { removeOrganizationDomain } from "@/actions/organization/remove-domain";
 import { updateDomain } from "@/actions/organization/update-domain";
 import type { ConfettiRef } from "@/app/(org)/dashboard/_components/Confetti";
 import { Confetti } from "@/app/(org)/dashboard/_components/Confetti";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { getClientErrorMessage } from "@/lib/client-error-message";
+import { domainRevision } from "@/lib/domain-revision";
 import { useDashboardContext } from "../../../../Contexts";
 import DomainStep from "./DomainStep";
 import { Stepper } from "./Stepper";
 import SubscribeContent from "./SubscribeContent";
-import SuccesStep from "./SuccessStep";
+import SuccessStep from "./SuccessStep";
 import {
 	type DomainConfig,
 	type StepAction,
@@ -47,7 +56,7 @@ const STEP_CONFIGS: StepConfig[] = [
 	},
 	{
 		id: "success",
-		name: "Success",
+		name: "Done",
 		description: "Domain setup complete",
 	},
 ];
@@ -140,73 +149,149 @@ const CustomDomainDialog = ({
 	const router = useRouter();
 	const dialogRef = useRef<HTMLDivElement | null>(null);
 	const confettiRef = useRef<ConfettiRef>(null);
-	const pollInterval = useRef<NodeJS.Timeout | undefined>(undefined);
+	const verificationId = useRef(0);
 	const checkDomainMutationRef = useRef<{
-		mutate: (args: { orgId: string; showToasts: boolean }) => void;
+		mutate: (args: {
+			orgId: string;
+			showToasts: boolean;
+			requestId: number;
+			host: string;
+			revision: string | null;
+		}) => void;
 		isPending: boolean;
 	} | null>(null);
+
+	const savedHost = activeOrganization?.organization.customDomain ?? null;
+	const revision = domainRevision(activeOrganization?.organization.metadata);
+	const previousHost = useRef({ savedHost, revision });
+	const replacingWith = useRef<string | null>(null);
+
+	const handleDomainChange = useCallback(() => {
+		verificationId.current += 1;
+		toast.error("The domain changed. Reopen setup to check it.");
+		onClose();
+		router.refresh();
+	}, [onClose, router]);
+
+	useLayoutEffect(
+		() => () => {
+			verificationId.current += 1;
+		},
+		[],
+	);
+
+	useLayoutEffect(() => {
+		if (
+			previousHost.current.savedHost === savedHost &&
+			previousHost.current.revision === revision
+		)
+			return;
+		previousHost.current = { savedHost, revision };
+		if (
+			replacingWith.current &&
+			(savedHost === null || savedHost === replacingWith.current)
+		) {
+			if (savedHost) replacingWith.current = null;
+			return;
+		}
+		handleDomainChange();
+	}, [savedHost, revision, handleDomainChange]);
 
 	const updateDomainMutation = useMutation({
 		mutationFn: async ({
 			domain,
 			orgId,
+			previous,
+			revision,
+			requestId,
 		}: {
 			domain: string;
 			orgId: string;
+			previous: string | null;
+			revision: string | null;
+			requestId: number;
 		}) => {
-			if (activeOrganization?.organization.customDomain) {
-				await removeOrganizationDomain(Organisation.OrganisationId.make(orgId));
+			const id = Organisation.OrganisationId.make(orgId);
+			if (previous) {
+				const removed = await removeOrganizationDomain(id, previous, revision);
+				if ("stale" in removed || requestId !== verificationId.current) {
+					return { stale: true } as const;
+				}
+				return updateDomain(domain, id, removed.revision);
 			}
-			return await updateDomain(
-				domain,
-				Organisation.OrganisationId.make(orgId),
-			);
+			return updateDomain(domain, id, revision);
 		},
-		onSuccess: (data) => {
+		onSuccess: (data, { domain, requestId }) => {
+			if (requestId !== verificationId.current) return;
+			if (
+				"stale" in data ||
+				(data.status?.name && data.status.name !== domain)
+			) {
+				handleDomainChange();
+				return;
+			}
+			setDomain(domain);
+			setDomainConfig(data.config ?? null);
 			dispatch({ type: "NEXT_STEP" });
 			toast.success("Domain settings updated");
 			router.refresh();
-			if (data) {
-				setIsVerified(data.verified);
-			}
+			setIsVerified(data.verified);
 		},
-		onError: (error) => {
+		onError: (error, { requestId }) => {
+			if (requestId !== verificationId.current) return;
+			replacingWith.current = null;
 			toast.error(
 				getClientErrorMessage(error, "Failed to update domain settings"),
 			);
+			router.refresh();
 		},
 	});
 
 	const checkDomainMutation = useMutation({
 		mutationFn: async ({
 			orgId,
-			showToasts,
+			host,
+			revision,
 		}: {
 			orgId: string;
 			showToasts: boolean;
+			requestId: number;
+			host: string;
+			revision: string | null;
 		}) => {
-			return {
-				data: await checkOrganizationDomain(
-					Organisation.OrganisationId.make(orgId),
-				),
-				showToasts,
-			};
+			return checkOrganizationDomain(
+				Organisation.OrganisationId.make(orgId),
+				host,
+				revision,
+			);
 		},
-		onSuccess: ({ data, showToasts }) => {
+		onSuccess: (data, { showToasts, requestId, host }) => {
+			if (requestId !== verificationId.current) return;
+			if ("stale" in data) {
+				handleDomainChange();
+				return;
+			}
+			if (data.status?.name && data.status.name !== host) {
+				if (showToasts)
+					toast.error("The domain changed. Reopen setup to check it.");
+				router.refresh();
+				return;
+			}
+			if (data.error) {
+				if (showToasts) toast.error("Could not check verification. Try again.");
+				return;
+			}
 			setIsVerified(data.verified);
-			setDomainConfig(data.config);
+			setDomainConfig(data.config ?? null);
 
 			if (data.verified) {
+				router.refresh();
 				dispatch({ type: "NEXT_STEP" });
 			}
 
 			if (showToasts) {
 				if (data.verified) {
 					toast.success("Domain is verified!");
-					if (pollInterval.current) {
-						clearInterval(pollInterval.current);
-						pollInterval.current = undefined;
-					}
 				} else {
 					toast.error(
 						"Domain is not verified. Please check your DNS settings.",
@@ -214,8 +299,8 @@ const CustomDomainDialog = ({
 				}
 			}
 		},
-		onError: (_error, { showToasts }) => {
-			if (showToasts) {
+		onError: (_error, { showToasts, requestId }) => {
+			if (showToasts && requestId === verificationId.current) {
 				toast.error("Failed to check domain verification");
 			}
 		},
@@ -239,10 +324,7 @@ const CustomDomainDialog = ({
 			index < stepState.currentIndex
 				? StepStatus.COMPLETED
 				: index === stepState.currentIndex
-					? // Mark success as completed when reached, others as current
-						config.id === "success"
-						? StepStatus.COMPLETED
-						: StepStatus.CURRENT
+					? StepStatus.CURRENT
 					: StepStatus.PENDING,
 		hasError: !!stepState.errors[config.id],
 	}));
@@ -254,6 +336,7 @@ const CustomDomainDialog = ({
 	}, []);
 
 	const handleStepClick = (index: number) => {
+		verificationId.current += 1;
 		dispatch({ type: "GO_TO_STEP", payload: index });
 	};
 
@@ -263,12 +346,10 @@ const CustomDomainDialog = ({
 	}, []);
 
 	const handleClose = useCallback(() => {
+		verificationId.current += 1;
 		handleReset();
 		onClose();
 	}, [handleReset, onClose]);
-
-	const handleCloseRef = useRef(handleClose);
-	handleCloseRef.current = handleClose;
 
 	useEffect(() => {
 		if (isVerified) {
@@ -276,29 +357,30 @@ const CustomDomainDialog = ({
 		}
 	}, [isVerified]);
 
-	useEffect(() => {
-		if (stepState.currentIndex !== 2) return;
-		// Read handleClose via a ref: the parent passes an inline onClose, so depending on it would restart the countdown on every parent render.
-		const timer = setTimeout(() => handleCloseRef.current(), 8000);
-		return () => clearTimeout(timer);
-	}, [stepState.currentIndex]);
-
 	const checkVerification = useCallback(
 		(showToasts = true) => {
 			if (
 				!activeOrganization?.organization.id ||
-				!activeOrganization?.organization.customDomain
+				!domain ||
+				activeOrganization.organization.customDomain !== domain ||
+				checkDomainMutationRef.current?.isPending
 			)
 				return;
 
+			verificationId.current += 1;
 			checkDomainMutationRef.current?.mutate({
 				orgId: activeOrganization.organization.id,
 				showToasts,
+				requestId: verificationId.current,
+				host: domain,
+				revision,
 			});
 		},
 		[
 			activeOrganization?.organization.id,
 			activeOrganization?.organization.customDomain,
+			revision,
+			domain,
 		],
 	);
 
@@ -331,7 +413,7 @@ const CustomDomainDialog = ({
 			const domain = parts[0] || "";
 			const withoutQuery = domain.split("?")[0] || "";
 			const withoutHash = withoutQuery.split("#")[0] || "";
-			const cleanedDomain = withoutHash.trim();
+			const cleanedDomain = withoutHash.trim().toLowerCase();
 
 			const hasTLD =
 				/^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(
@@ -352,10 +434,19 @@ const CustomDomainDialog = ({
 
 		dispatch({ type: "CLEAR_ERROR", payload: "domain" });
 		setDomain(cleanedDomain);
+		if (cleanedDomain === activeOrganization?.organization.customDomain) {
+			return handleNext();
+		}
 
+		if (!activeOrganization?.organization.id) return;
+		replacingWith.current = cleanedDomain;
+		verificationId.current += 1;
 		updateDomainMutation.mutate({
 			domain: cleanedDomain,
-			orgId: activeOrganization?.organization.id as string,
+			orgId: activeOrganization.organization.id,
+			previous: savedHost,
+			revision,
+			requestId: verificationId.current,
 		});
 	};
 
@@ -373,20 +464,15 @@ const CustomDomainDialog = ({
 				/>
 			)}
 			<Dialog open={open} onOpenChange={(open) => !open && handleClose()}>
-				<DialogContent
-					ref={dialogRef}
-					className="p-0 w-[calc(100%-20px)] focus:outline-none focus:ring-0 max-w-[600px] rounded-xl border bg-gray-2 border-gray-4"
-				>
-					<DialogHeader
-						icon={<FontAwesomeIcon icon={faGlobe} />}
-						description="Let's get you setup with your custom domain for your caps."
-					>
-						<DialogTitle className="text-lg text-gray-12">
-							Custom Domain
-						</DialogTitle>
+				<DialogContent ref={dialogRef}>
+					<DialogHeader description="Use your own domain for share links.">
+						<DialogTitle>Custom domain</DialogTitle>
 					</DialogHeader>
 
-					<Stepper steps={steps} onStepClick={handleStepClick} />
+					<Stepper
+						steps={steps}
+						onStepClick={isVerified ? undefined : handleStepClick}
+					/>
 
 					<div className="relative w-full h-full">
 						{!user.isPro && <SubscribeContent />}
@@ -420,62 +506,64 @@ const CustomDomainDialog = ({
 							)}
 
 							{/* Success Step */}
-							{currentStep.id === "success" && <SuccesStep />}
+							{currentStep.id === "success" && <SuccessStep domain={domain} />}
 						</div>
 					</div>
 
-					{currentStep.id !== "success" && (
-						<DialogFooter>
-							{currentStep.id === "verify" && (
-								<Button
-									type="button"
-									variant="gray"
-									size="sm"
-									onClick={() => checkVerification(false)}
-									disabled={checkDomainMutation.isPending}
-									className="min-w-[100px]"
-								>
-									{checkDomainMutation.isPending ? (
-										<FontAwesomeIcon
-											className="mr-1 opacity-70 animate-spin size-3.5"
-											icon={faRefresh}
-										/>
-									) : (
-										<FontAwesomeIcon
-											className="mr-1 opacity-70 size-3.5"
-											icon={faRefresh}
-										/>
+					<DialogFooter>
+						<AppButton
+							type="button"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
+							onClick={handleClose}
+						>
+							{currentStep.id === "domain" ? "Cancel" : "Close"}
+						</AppButton>
+						{currentStep.id === "verify" && (
+							<AppButton
+								type="button"
+								variant="primary"
+								onClick={() => checkVerification()}
+								disabled={checkDomainMutation.isPending}
+								className="[@media(pointer:coarse)]:h-10"
+							>
+								<Icon
+									className={clsx(
+										checkDomainMutation.isPending && "motion-safe:animate-spin",
 									)}
-									Check Status
-								</Button>
-							)}
+									icon={RefreshCw}
+									size={14}
+								/>
+								Check status
+							</AppButton>
+						)}
 
-							{currentStep.id === "domain" &&
-								(user.isPro ? (
-									<Button
-										onClick={handleDomainSubmit}
-										size="sm"
-										spinner={updateDomainMutation.isPending}
-										disabled={updateDomainMutation.isPending || !domain.trim()}
-										variant="dark"
-										className="min-w-[100px]"
-									>
-										Next
-									</Button>
-								) : (
-									<Button
-										variant="blue"
-										size="sm"
-										onClick={() => {
-											setShowUpgradeModal(true);
-											handleClose();
-										}}
-									>
-										Upgrade to Cap Pro
-									</Button>
-								))}
-						</DialogFooter>
-					)}
+						{currentStep.id === "domain" &&
+							(user.isPro ? (
+								<Button
+									onClick={handleDomainSubmit}
+									size="sm"
+									spinner={updateDomainMutation.isPending}
+									spinnerColor="currentColor"
+									spinnerBorderColor="rgba(128,128,128,0.25)"
+									disabled={updateDomainMutation.isPending || !domain.trim()}
+									variant="primary"
+								>
+									Next
+								</Button>
+							) : (
+								<AppButton
+									variant="primary"
+									className="[@media(pointer:coarse)]:h-10"
+									onClick={() => {
+										setShowUpgradeModal(true);
+										handleClose();
+									}}
+								>
+									Upgrade to Cap Pro
+								</AppButton>
+							))}
+					</DialogFooter>
 				</DialogContent>
 			</Dialog>
 		</>

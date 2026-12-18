@@ -1,11 +1,21 @@
 "use client";
 
 import type { Video } from "@cap/web-domain";
+import { MessageCirclePlus } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { Icon } from "@/components/app-ui/icon";
 import type { CommentType } from "../../Share";
+import { AuthOverlay } from "../AuthOverlayLazy";
 import { usePlayback } from "../playback/PlaybackContext";
+import {
+	CompactReactionBar,
+	postReaction,
+	savePendingReaction,
+	takePendingReaction,
+} from "../Toolbar";
 import { filmstripTileCount } from "./filmstrip-math";
 import { TimelineActiveCue } from "./TimelineActiveCue";
 import { TimelineBranches } from "./TimelineBranches";
@@ -55,6 +65,9 @@ const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
 
 const EMPTY_CHAPTERS: TimelineChapter[] = [];
 
+// Same burst guard as the bar under the classic player.
+const REACTION_REPEAT_MS = 400;
+
 /** Wheel deltas are device-dependent; this keeps a notch from jumping a decade. */
 const WHEEL_ZOOM_RATE = 0.012;
 const WHEEL_ZOOM_MAX = 1.6;
@@ -89,7 +102,7 @@ export interface TimelineViewProps {
 	/**
 	 * Hands the host the element the video player's own control bar portals
 	 * into: the row closing the bottom of the card. The deck has no transport
-	 * of its own — one player, one set of controls.
+	 * of its own: one player, one set of controls.
 	 */
 	onControlsSlotChange?: (el: HTMLElement | null) => void;
 }
@@ -98,8 +111,8 @@ export interface TimelineViewProps {
  * The timeline band under the video: the filmstrip fixed to the video's bottom
  * edge, the transport under it, and comments branching down off the ruler.
  *
- * Read-only with respect to the player — it drives the shared playback store
- * rather than owning a video element — and deliberately render-quiet. While the
+ * Read-only with respect to the player (it drives the shared playback store
+ * rather than owning a video element) and deliberately render-quiet. While the
  * video plays only `TimelineActiveCue` and `TimelineTransport` re-render; the
  * playhead, the rail fill and the hover ghost all write to the DOM directly.
  */
@@ -398,6 +411,68 @@ function TimelineBand({
 		[playback],
 	);
 
+	const user = useCurrentUser();
+	const viewerId = user?.id;
+	const [reactAuthOpen, setReactAuthOpen] = useState(false);
+	const lastReactionAt = useRef(new Map<string, number>());
+
+	const reactionCounts = useMemo(() => {
+		const counts = new Map<string, { count: number; mine: boolean }>();
+		for (const comment of comments) {
+			if (comment.type !== "emoji") continue;
+			const entry = counts.get(comment.content) ?? { count: 0, mine: false };
+			entry.count += 1;
+			if (viewerId && comment.authorId === viewerId) entry.mine = true;
+			counts.set(comment.content, entry);
+		}
+		return counts;
+	}, [comments, viewerId]);
+
+	const handleReact = (emoji: string, origin?: DOMRect) => {
+		const t = playback.getCurrentTime();
+		if (!user) {
+			savePendingReaction(videoId, emoji, t);
+			setReactAuthOpen(true);
+			return;
+		}
+		const now = Date.now();
+		const last = lastReactionAt.current.get(emoji) ?? 0;
+		if (now - last < REACTION_REPEAT_MS) return;
+		lastReactionAt.current.set(emoji, now);
+		void postReaction({
+			emoji,
+			t,
+			user,
+			videoId,
+			origin,
+			onOptimisticComment,
+			onCommentSuccess,
+		});
+	};
+
+	// A reaction tapped while signed out posts once the viewer is back, at the
+	// moment it was tapped. Read through a ref so only a change of user runs it.
+	const replayReaction = useRef<(authedUser: NonNullable<typeof user>) => void>(
+		() => {},
+	);
+	replayReaction.current = (authedUser) => {
+		if (disableReactions) return;
+		const saved = takePendingReaction(videoId);
+		if (!saved) return;
+		lastReactionAt.current.set(saved.emoji, Date.now());
+		void postReaction({
+			...saved,
+			user: authedUser,
+			videoId,
+			onOptimisticComment,
+			onCommentSuccess,
+		});
+	};
+
+	useEffect(() => {
+		if (user) replayReaction.current(user);
+	}, [user]);
+
 	const handleAddAtTime = useCallback(
 		(time: number) => {
 			playback.pause();
@@ -408,26 +483,44 @@ function TimelineBand({
 
 	const handleKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLDivElement>) => {
-			const target = event.target as HTMLElement | null;
 			if (
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement
-			) {
+				event.target !== railRef.current ||
+				event.defaultPrevented ||
+				event.metaKey ||
+				event.altKey ||
+				event.ctrlKey
+			)
 				return;
-			}
 
 			if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
 				event.preventDefault();
-				const delta =
-					event.key === "ArrowLeft" ? -KEYBOARD_SEEK_STEP : KEYBOARD_SEEK_STEP;
+				const step = event.shiftKey ? 1 : KEYBOARD_SEEK_STEP;
+				const delta = event.key === "ArrowLeft" ? -step : step;
 				playback.seek(playback.getCurrentTime() + delta);
 				return;
 			}
 
-			// Space over a branch node belongs to that button, not to playback.
-			if (event.key === " " || event.key === "Spacebar") {
-				if (target?.closest("[data-timeline-node]")) return;
+			const total = durationRef.current;
+			const page = Math.max(10, total * 0.1);
+			const seekTo =
+				event.key === "Home"
+					? 0
+					: event.key === "End"
+						? Math.max(0, total - 0.05)
+						: event.key === "PageUp"
+							? playback.getCurrentTime() + page
+							: event.key === "PageDown"
+								? playback.getCurrentTime() - page
+								: null;
+			if (seekTo !== null) {
 				event.preventDefault();
+				playback.seek(Math.min(Math.max(0, seekTo), total));
+				return;
+			}
+
+			if (event.key === " " || event.key === "Spacebar") {
+				event.preventDefault();
+				if (event.repeat) return;
 				if (playback.getPlaying()) playback.pause();
 				else playback.play();
 			}
@@ -469,6 +562,7 @@ function TimelineBand({
 						onAddAtTime={handleAddAtTime}
 						filmstrip={filmstrip}
 						tileCount={tileCount}
+						chapters={chapters}
 					/>
 				</div>
 
@@ -518,10 +612,10 @@ function TimelineBand({
 				    store) in its light tone, and the rounded corners close the unit.
 				    The hairline stands in for the strip's bottom edge when the
 				    comments shelf is collapsed and the film sits straight on it. */}
-				<div className="flex h-14 shrink-0 items-center gap-1 rounded-b-xl border-t border-gray-4 bg-white">
+				<div className="flex min-h-14 flex-wrap shrink-0 items-center gap-x-1 rounded-b-xl border-t border-app-line bg-app-surface max-sm:pr-1">
 					<div
 						ref={controlsSlotRef}
-						className="relative h-full min-w-0 flex-1"
+						className="relative h-14 min-w-0 flex-1 max-sm:min-w-[14.5rem] max-sm:[&_[data-media-player-controls]]:px-1 max-sm:[&_[data-media-player-controls]>div]:gap-1 max-sm:[&_[data-media-player-controls]>div>div]:gap-1 max-[430px]:[&_[data-slot=media-player-time]>span:not(:first-child)]:hidden"
 					/>
 					{/*
 					 * Touch replacement for the hover ghost: without a hover pointer
@@ -534,17 +628,23 @@ function TimelineBand({
 							aria-label="Comment at current time"
 							title="Comment at current time"
 							onClick={() => handleAddAtTime(playback.getCurrentTime())}
-							className="flex size-8 shrink-0 items-center justify-center rounded-full text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+							className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 active:bg-app-press focus-ring [@media(pointer:coarse)]:size-10"
 						>
-							<svg
-								viewBox="0 0 16 16"
-								className="size-4 fill-current"
-								aria-hidden
-							>
-								<title>Add comment</title>
-								<path d="M8 1.5c-3.6 0-6.5 2.5-6.5 5.6 0 1.8 1 3.4 2.5 4.4-.1.8-.5 1.6-1.1 2.3-.2.2 0 .6.3.6 1.4-.1 2.6-.6 3.5-1.3.4.1.8.1 1.3.1 3.6 0 6.5-2.5 6.5-5.6S11.6 1.5 8 1.5Zm.6 3.4v1.5h1.5a.6.6 0 1 1 0 1.2H8.6v1.5a.6.6 0 1 1-1.2 0V7.6H5.9a.6.6 0 1 1 0-1.2h1.5V4.9a.6.6 0 1 1 1.2 0Z" />
-							</svg>
+							<Icon icon={MessageCirclePlus} size={16} />
 						</button>
+					)}
+					{/* Phones keep the row for the player's own controls; the
+					    classic view carries reactions there. */}
+					{!disableReactions && (
+						<CompactReactionBar
+							onReact={handleReact}
+							reactionCounts={reactionCounts}
+							className={
+								trackWidth < (hasHover ? 800 : 960)
+									? "order-last basis-full justify-center pb-2 max-sm:hidden"
+									: "max-sm:hidden"
+							}
+						/>
 					)}
 					<TimelineZoomControls />
 				</div>
@@ -558,6 +658,14 @@ function TimelineBand({
 					onOptimisticComment={onOptimisticComment}
 					onCommentSuccess={onCommentSuccess}
 					onClose={() => setRecordIntent(null)}
+				/>
+			)}
+			{!disableReactions && (
+				<AuthOverlay
+					isOpen={reactAuthOpen}
+					onClose={() => setReactAuthOpen(false)}
+					reason="react"
+					subtitle="Your reaction posts as soon as you're in."
 				/>
 			)}
 			<TimelineMobileSheet branches={branches} onSeek={handleSeek} />

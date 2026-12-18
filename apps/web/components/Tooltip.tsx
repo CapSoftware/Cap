@@ -31,23 +31,23 @@ const Tooltip = ({
 				<TooltipPrimitive.Content
 					side={position}
 					className={classNames(
-						"select-none rounded-lg z-[60] text-gray-12 font-medium flex items-center gap-2 TooltipContent bg-gray-1 border border-gray-3 px-3 py-2 text-xs leading-none shadow-sm shadow-gray-3/50 data-[state=delayed-open]:data-[side=bottom]:animate-slideUpAndFade data-[state=delayed-open]:data-[side=left]:animate-slideRightAndFade data-[state=delayed-open]:data-[side=right]:animate-slideLeftAndFade data-[state=delayed-open]:data-[side=top]:animate-slideDownAndFade",
+						"select-none rounded-md z-[60] text-gray-1 font-medium flex items-center gap-1.5 TooltipContent bg-gray-12 px-2 py-1 text-caption shadow-app-md motion-reduce:animate-none",
 						className,
 					)}
 					sideOffset={5}
 				>
 					{content}
 					{kbd && (
-						<div className="flex gap-1 items-center">
+						<span className="flex gap-0.5 items-center">
 							{kbd.map((key, index) => (
-								<div
-									className="flex justify-center items-center px-1 rounded-md border shadow-sm bg-gray-3 border-gray-4 size-5 min-w-fit shadow-gray-3/50"
+								<kbd
+									className="inline-flex justify-center items-center px-1 h-4 font-sans rounded text-micro min-w-4 bg-gray-11 text-gray-1"
 									key={index.toString()}
 								>
-									<kbd className="text-[11px] text-gray-10">{key}</kbd>
-								</div>
+									{key}
+								</kbd>
 							))}
-						</div>
+						</span>
 					)}
 				</TooltipPrimitive.Content>
 			</TooltipPrimitive.Portal>

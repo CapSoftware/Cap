@@ -2,7 +2,6 @@
 
 import {
 	Button,
-	buttonVariants,
 	Dialog,
 	DialogContent,
 	DialogFooter,
@@ -13,21 +12,17 @@ import {
 	Switch,
 } from "@cap/ui";
 import { PublicCollection } from "@cap/web-domain";
-import { faArrowUpRightFromSquare } from "@fortawesome/free-solid-svg-icons/faArrowUpRightFromSquare";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
-import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
 import clsx from "clsx";
+import { Check, Copy, ExternalLink, Upload } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
 import {
 	PUBLIC_GRID_COLUMN_OPTIONS,
 	PUBLIC_LAYOUT_OPTIONS,
 	PUBLIC_LOGO_OPTIONS,
 } from "@/lib/public-collection-settings";
+import { ProChip } from "../settings/organization/_components/settings-ui";
 
 type PublicPageSettings = PublicCollection.PublicPageSettings;
 type PublicPageSettingsUpdate = PublicCollection.PublicPageSettingsUpdate;
@@ -44,6 +39,8 @@ const gridColumnSelectOptions = PUBLIC_GRID_COLUMN_OPTIONS.map((option) => ({
 	label: option.label,
 }));
 
+const SAVED_VISIBLE_MS = 2000;
+
 interface CollectionShareDialogProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
@@ -52,6 +49,8 @@ interface CollectionShareDialogProps {
 	isPublic: boolean;
 	isPro: boolean;
 	isPending: boolean;
+	/** Bumped by the owner after each successful save; shows "Saved" briefly. */
+	savedAt?: number;
 	settings: Required<PublicPageSettings>;
 	onTogglePublic: (next: boolean) => void;
 	onUpdateSettings: (patch: PublicPageSettingsUpdate) => void;
@@ -68,6 +67,7 @@ export const CollectionShareDialog = ({
 	isPublic,
 	isPro,
 	isPending,
+	savedAt,
 	settings,
 	onTogglePublic,
 	onUpdateSettings,
@@ -77,95 +77,98 @@ export const CollectionShareDialog = ({
 }: CollectionShareDialogProps) => {
 	const { url, copied, copy } = useCopyCollectionLink(collectionId);
 	const displayUrl = url.replace(/^https?:\/\//, "");
+	const publicId = useId();
+	const logoLabelId = useId();
+	const [showSaved, setShowSaved] = useState(false);
+
+	useEffect(() => {
+		if (!savedAt) return;
+		setShowSaved(true);
+		const timer = setTimeout(() => setShowSaved(false), SAVED_VISIBLE_MS);
+		return () => clearTimeout(timer);
+	}, [savedAt]);
+
+	const saveStatus = isPending ? "Saving" : showSaved ? "Saved" : "";
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="flex flex-col p-0 w-[calc(100%-20px)] max-w-lg rounded-xl border bg-gray-2 border-gray-4 max-h-[90vh]">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faGlobe} className="size-3.5" />}
-					description={
-						isPublic
-							? `Anyone with the link can browse the public caps in this ${kind}.`
-							: `Publish this ${kind} as a clean, browsable page you can share with anyone.`
-					}
-				>
+			<DialogContent
+				aria-describedby={undefined}
+				className="flex overflow-hidden flex-col max-w-md max-h-[calc(100dvh-32px)]"
+			>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>Share this {kind}</DialogTitle>
 				</DialogHeader>
 
-				<div className="overflow-y-auto flex-1 p-5 space-y-4 min-h-0">
-					<div
-						className={clsx(
-							"flex gap-3 justify-between items-center p-3.5 rounded-xl border transition-colors",
-							isPublic ? "border-blue-9 bg-gray-1" : "border-gray-4 bg-gray-1",
-						)}
-					>
-						<div className="flex gap-3 items-center min-w-0">
-							<div
-								className={clsx(
-									"flex justify-center items-center rounded-full transition-colors size-9 shrink-0",
-									isPublic ? "text-blue-9 bg-blue-3" : "text-gray-11 bg-gray-3",
-								)}
-							>
-								<FontAwesomeIcon
-									icon={isPublic ? faGlobe : faLock}
-									className="size-3.5"
-								/>
-							</div>
-							<div className="min-w-0">
-								<div className="flex gap-1.5 items-center">
-									<p className="text-sm font-medium text-gray-12">
-										Anyone with the link
-									</p>
-									{!isPro && (
-										<span className="rounded-full bg-blue-11 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
-											Pro
-										</span>
-									)}
-								</div>
-								<p className="text-xs text-gray-10">
+				<div className="overflow-y-auto overscroll-contain flex-1 px-5 min-h-0 divide-y divide-app-line">
+					<section className="py-5">
+						<label
+							htmlFor={publicId}
+							className="flex gap-3 justify-between items-center cursor-pointer"
+						>
+							<span className="flex flex-col min-w-0">
+								<span className="flex gap-1.5 items-center">
+									<span
+										id={`${publicId}-label`}
+										className="font-medium text-ui text-fg-1"
+									>
+										Public page
+									</span>
+									{!isPro && <ProChip />}
+								</span>
+								<span
+									id={`${publicId}-desc`}
+									className="text-caption text-fg-2"
+								>
 									{isPublic
-										? "Public — anyone with the link can view"
-										: "Private — only members can view"}
-								</p>
-							</div>
-						</div>
-						<Switch
-							checked={isPublic}
-							disabled={isPending}
-							onCheckedChange={onTogglePublic}
-						/>
-					</div>
+										? "Anyone with the link can view."
+										: "Only members can view."}
+								</span>
+							</span>
+							<Switch
+								id={publicId}
+								checked={isPublic}
+								disabled={isPending}
+								onCheckedChange={onTogglePublic}
+								aria-labelledby={`${publicId}-label`}
+								aria-describedby={`${publicId}-desc`}
+							/>
+						</label>
 
-					{isPublic && (
-						<>
-							<div className="relative">
+						{isPublic && (
+							<div className="relative mt-3">
 								<Input
 									type="text"
 									readOnly
-									value={url}
+									value={displayUrl}
+									aria-label="Public link"
 									onFocus={(e) => e.currentTarget.select()}
-									className="pr-11 font-mono text-xs"
+									className="pr-11 truncate text-fg-2 tabular-nums"
 								/>
 								<button
 									type="button"
 									onClick={copy}
-									aria-label="Copy public link"
-									className="flex absolute right-1.5 top-1/2 justify-center items-center rounded-lg transition-colors -translate-y-1/2 size-8 text-gray-11 hover:bg-gray-3 hover:text-gray-12"
+									aria-label={copied ? "Link copied" : "Copy link"}
+									className="flex absolute right-1 top-1/2 justify-center items-center rounded-md transition-colors duration-150 -translate-y-1/2 size-8 text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-ring"
 								>
-									<FontAwesomeIcon
-										icon={copied ? faCheck : faCopy}
-										className={clsx("size-3.5", copied && "text-blue-11")}
+									<Icon
+										icon={copied ? Check : Copy}
+										size={14}
+										className={copied ? "text-app-accent-text" : undefined}
 									/>
 								</button>
 							</div>
+						)}
+					</section>
 
+					{isPublic && (
+						<>
 							<FieldGroup title="Page header">
 								<TextField
 									label="Title"
 									value={settings.title}
 									placeholder="Defaults to the collection name"
 									maxLength={PUBLIC_PAGE_TITLE_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ title: value })}
 								/>
 								<TextField
@@ -173,11 +176,15 @@ export const CollectionShareDialog = ({
 									value={settings.subtitle}
 									placeholder="Add a short description"
 									maxLength={PUBLIC_PAGE_SUBTITLE_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ subtitle: value })}
 								/>
-								<div className="space-y-1.5">
-									<span className="text-sm text-gray-12">Logo</span>
+								<fieldset
+									aria-labelledby={logoLabelId}
+									className="min-w-0 space-y-1.5"
+								>
+									<p id={logoLabelId} className="font-medium text-ui text-fg-1">
+										Logo
+									</p>
 									<Select
 										size="default"
 										className="w-full"
@@ -198,26 +205,34 @@ export const CollectionShareDialog = ({
 											onRemove={onRemoveLogo}
 										/>
 									)}
-								</div>
+								</fieldset>
 
-								<div className="divide-y divide-gray-4">
+								<div className="space-y-4">
 									<SettingRow label="Show title">
-										<Switch
-											checked={!settings.hideTitle}
-											disabled={isPending}
-											onCheckedChange={(checked) =>
-												onUpdateSettings({ hideTitle: !checked })
-											}
-										/>
+										{({ id, labelId, descId }) => (
+											<Switch
+												id={id}
+												aria-labelledby={labelId}
+												aria-describedby={descId}
+												checked={!settings.hideTitle}
+												onCheckedChange={(checked) =>
+													onUpdateSettings({ hideTitle: !checked })
+												}
+											/>
+										)}
 									</SettingRow>
 									<SettingRow label="Show copy link button">
-										<Switch
-											checked={!settings.hideCopyLink}
-											disabled={isPending}
-											onCheckedChange={(checked) =>
-												onUpdateSettings({ hideCopyLink: !checked })
-											}
-										/>
+										{({ id, labelId, descId }) => (
+											<Switch
+												id={id}
+												aria-labelledby={labelId}
+												aria-describedby={descId}
+												checked={!settings.hideCopyLink}
+												onCheckedChange={(checked) =>
+													onUpdateSettings({ hideCopyLink: !checked })
+												}
+											/>
+										)}
 									</SettingRow>
 								</div>
 							</FieldGroup>
@@ -231,7 +246,6 @@ export const CollectionShareDialog = ({
 									value={settings.ctaLabel}
 									placeholder="e.g. Visit our website"
 									maxLength={PUBLIC_PAGE_CTA_LABEL_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ ctaLabel: value })}
 								/>
 								<TextField
@@ -239,45 +253,53 @@ export const CollectionShareDialog = ({
 									value={settings.ctaUrl}
 									placeholder="https://example.com"
 									maxLength={PUBLIC_PAGE_CTA_URL_MAX_LENGTH}
-									disabled={isPending}
 									onCommit={(value) => onUpdateSettings({ ctaUrl: value })}
 								/>
 							</FieldGroup>
 
 							<FieldGroup title="Layout">
-								<div className="divide-y divide-gray-4">
-									<SettingRow label="Style" description="How caps are arranged">
-										<Select
-											size="sm"
-											value={settings.layout}
-											placeholder="Layout"
-											options={PUBLIC_LAYOUT_OPTIONS}
-											onValueChange={(value) =>
-												onUpdateSettings({
-													layout: value as PublicPageSettings["layout"],
-												})
-											}
-										/>
+								<div className="space-y-4">
+									<SettingRow
+										label="Style"
+										description="How caps are arranged."
+										asGroup
+									>
+										{() => (
+											<Select
+												size="sm"
+												value={settings.layout}
+												placeholder="Layout"
+												options={PUBLIC_LAYOUT_OPTIONS}
+												onValueChange={(value) =>
+													onUpdateSettings({
+														layout: value as PublicPageSettings["layout"],
+													})
+												}
+											/>
+										)}
 									</SettingRow>
 
 									{settings.layout === "grid" && (
 										<SettingRow
 											label="Columns"
-											description="Caps shown per row"
+											description="Caps shown per row."
+											asGroup
 										>
-											<Select
-												size="sm"
-												value={String(settings.gridColumns)}
-												placeholder="Columns"
-												options={gridColumnSelectOptions}
-												onValueChange={(value) =>
-													onUpdateSettings({
-														gridColumns: Number(
-															value,
-														) as PublicPageSettings["gridColumns"],
-													})
-												}
-											/>
+											{() => (
+												<Select
+													size="sm"
+													value={String(settings.gridColumns)}
+													placeholder="Columns"
+													options={gridColumnSelectOptions}
+													onValueChange={(value) =>
+														onUpdateSettings({
+															gridColumns: Number(
+																value,
+															) as PublicPageSettings["gridColumns"],
+														})
+													}
+												/>
+											)}
 										</SettingRow>
 									)}
 								</div>
@@ -286,33 +308,28 @@ export const CollectionShareDialog = ({
 					)}
 				</div>
 
-				<DialogFooter className="sm:justify-between">
+				<DialogFooter className="flex-row shrink-0 justify-between items-center sm:justify-between">
 					{isPublic ? (
-						<a
-							href={url}
-							target="_blank"
-							rel="noreferrer"
-							className={buttonVariants({ variant: "gray", size: "sm" })}
-						>
-							<FontAwesomeIcon
-								icon={faArrowUpRightFromSquare}
-								className="size-3"
-							/>
+						<Button href={url} target="_blank" variant="gray" size="md">
+							<Icon icon={ExternalLink} size={14} />
 							Open page
-						</a>
+						</Button>
 					) : (
-						<span className="hidden text-xs truncate text-gray-9 sm:block">
-							{displayUrl}
-						</span>
+						<span />
 					)}
-					<Button
-						type="button"
-						variant="dark"
-						size="sm"
-						onClick={() => onOpenChange(false)}
-					>
-						Done
-					</Button>
+					<div className="flex gap-3 items-center">
+						<span className="text-caption text-fg-2" aria-live="polite">
+							{saveStatus}
+						</span>
+						<Button
+							type="button"
+							variant="blue"
+							size="md"
+							onClick={() => onOpenChange(false)}
+						>
+							Done
+						</Button>
+					</div>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -354,9 +371,7 @@ function LogoUploader({
 					spinner={isUploading}
 					onClick={() => inputRef.current?.click()}
 				>
-					{!isUploading && (
-						<FontAwesomeIcon icon={faUpload} className="size-3" />
-					)}
+					{!isUploading && <Icon icon={Upload} size={14} />}
 					{hasLogo ? "Replace logo" : "Upload logo"}
 				</Button>
 				{hasLogo && (
@@ -371,7 +386,9 @@ function LogoUploader({
 					</Button>
 				)}
 			</div>
-			<p className="text-xs text-gray-10">PNG, JPEG, SVG or WebP, up to 1MB.</p>
+			<p className="text-caption text-fg-2">
+				PNG, JPEG, SVG or WebP, up to 1MB.
+			</p>
 		</div>
 	);
 }
@@ -386,15 +403,11 @@ function FieldGroup({
 	children: React.ReactNode;
 }) {
 	return (
-		<div className="rounded-xl border border-gray-4 bg-gray-1 p-3.5">
-			<p className="text-[11px] font-medium tracking-wide uppercase text-gray-9">
-				{title}
-			</p>
-			{description && (
-				<p className="mt-0.5 text-xs text-gray-10">{description}</p>
-			)}
-			<div className="mt-3 space-y-3">{children}</div>
-		</div>
+		<section className="py-5">
+			<h3 className="font-medium text-ui text-fg-1">{title}</h3>
+			{description && <p className="text-caption text-fg-2">{description}</p>}
+			<div className="mt-3 space-y-4">{children}</div>
+		</section>
 	);
 }
 
@@ -403,14 +416,12 @@ function TextField({
 	value,
 	placeholder,
 	maxLength,
-	disabled,
 	onCommit,
 }: {
 	label: string;
 	value: string;
 	placeholder?: string;
 	maxLength?: number;
-	disabled?: boolean;
 	onCommit: (value: string) => void;
 }) {
 	const id = useId();
@@ -427,7 +438,7 @@ function TextField({
 
 	return (
 		<div className="space-y-1.5">
-			<label htmlFor={id} className="text-sm text-gray-12">
+			<label htmlFor={id} className="block font-medium text-ui text-fg-1">
 				{label}
 			</label>
 			<Input
@@ -436,33 +447,72 @@ function TextField({
 				value={draft}
 				placeholder={placeholder}
 				maxLength={maxLength}
-				disabled={disabled}
 				onChange={(e) => setDraft(e.target.value)}
 				onBlur={commit}
 				onKeyDown={(e) => {
-					if (e.key === "Enter") e.currentTarget.blur();
+					if (e.key !== "Enter") return;
+					e.preventDefault();
+					commit();
 				}}
 			/>
 		</div>
 	);
 }
 
+type SettingRowIds = { id: string; labelId: string; descId?: string };
+
+// Switch rows are one big label for their control. Select takes no id, so
+// rows holding one name it as a group instead.
 function SettingRow({
 	label,
 	description,
+	asGroup = false,
 	children,
 }: {
 	label: string;
 	description?: string;
-	children: React.ReactNode;
+	asGroup?: boolean;
+	children: (ids: SettingRowIds) => React.ReactNode;
 }) {
-	return (
-		<div className="flex gap-3 justify-between items-center py-3 first:pt-0 last:pb-0">
-			<div className="min-w-0">
-				<p className="text-sm text-gray-12">{label}</p>
-				{description && <p className="text-xs text-gray-10">{description}</p>}
+	const id = useId();
+	const ids: SettingRowIds = {
+		id: `${id}-control`,
+		labelId: `${id}-label`,
+		descId: description ? `${id}-desc` : undefined,
+	};
+	const rowClass = "flex gap-3 justify-between items-center";
+	const text = (
+		<span className="flex flex-col min-w-0">
+			<span id={ids.labelId} className="font-medium text-ui text-fg-1">
+				{label}
+			</span>
+			{description && (
+				<span id={ids.descId} className="text-caption text-fg-2">
+					{description}
+				</span>
+			)}
+		</span>
+	);
+
+	if (asGroup) {
+		return (
+			<div className={rowClass}>
+				{text}
+				<fieldset
+					aria-labelledby={ids.labelId}
+					aria-describedby={ids.descId}
+					className="min-w-0 shrink-0"
+				>
+					{children(ids)}
+				</fieldset>
 			</div>
-			{children}
-		</div>
+		);
+	}
+
+	return (
+		<label htmlFor={ids.id} className={clsx(rowClass, "cursor-pointer")}>
+			{text}
+			{children(ids)}
+		</label>
 	);
 }

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-	Button,
 	Dialog,
 	DialogContent,
 	DialogHeader,
@@ -10,16 +9,24 @@ import {
 	LoadingSpinner,
 } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import VirtualizedVideoGrid from "./VirtualizedVideoGrid";
 
 export interface VideoData {
@@ -74,6 +81,17 @@ interface AddVideosDialogBaseProp<T> {
 	getEntityVideoIds: () => Promise<VideoIdsResult>;
 }
 
+const filterTabs = [
+	{ id: "all", label: "All" },
+	{ id: "added", label: "Added" },
+	{ id: "notAdded", label: "Not added" },
+] as const;
+type FilterTab = (typeof filterTabs)[number]["id"];
+
+const GRID_HEIGHT = "min(52vh, 520px)";
+
+const videoCount = (count: number) => `${count} video${count === 1 ? "" : "s"}`;
+
 const formSchema = z.object({
 	search: z.string(),
 });
@@ -92,7 +110,8 @@ function AddVideosDialogBase<T>({
 	const [selectedVideos, setSelectedVideos] = useState<Video.VideoId[]>([]);
 	const dialogSession = useRef(0);
 	const [searchTerm, setSearchTerm] = useState("");
-	const filterTabs = ["all", "added", "notAdded"];
+	const tabsId = useId();
+	const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
 	const queryClient = useQueryClient();
 
@@ -176,23 +195,38 @@ function AddVideosDialogBase<T>({
 			);
 
 			if (completed) {
-				toast.success("Videos updated successfully");
+				toast.success("Videos updated");
 				setSelectedVideos([]);
 				onClose();
 			} else {
 				toast.error(
-					addResult.error || removeResult.error || "Failed to update videos",
+					addResult.error || removeResult.error || "Couldn't update the videos",
 				);
 			}
 		},
 		onError: (error) => {
-			toast.error("Failed to update videos");
+			toast.error("Couldn't update the videos");
 			console.error("Error updating videos:", error);
 		},
 	});
 
-	// Tab state: 'all', 'added', or 'notAdded'
-	const [videoTab, setVideoTab] = useState<(typeof filterTabs)[number]>("all");
+	const [videoTab, setVideoTab] = useState<FilterTab>("all");
+
+	const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+		const current = filterTabs.findIndex((tab) => tab.id === videoTab);
+		let next = current;
+		if (event.key === "ArrowRight") next = (current + 1) % filterTabs.length;
+		else if (event.key === "ArrowLeft")
+			next = (current - 1 + filterTabs.length) % filterTabs.length;
+		else if (event.key === "Home") next = 0;
+		else if (event.key === "End") next = filterTabs.length - 1;
+		else return;
+		event.preventDefault();
+		const tab = filterTabs[next];
+		if (!tab) return;
+		setVideoTab(tab.id);
+		tabRefs.current[next]?.focus();
+	};
 
 	// Memoize filtered videos for stable reference
 	const filteredVideos: VideoData[] = useMemo(() => {
@@ -221,11 +255,24 @@ function AddVideosDialogBase<T>({
 		);
 	}, []);
 
+	// Selecting a video that is already in the entity marks it for removal.
+	const toAddCount = entityVideoIds
+		? selectedVideos.filter((id) => !entityVideoIds.includes(id)).length
+		: 0;
+	const toRemoveCount = entityVideoIds ? selectedVideos.length - toAddCount : 0;
+	const submitLabel = updateVideosMutation.isPending
+		? "Saving…"
+		: toAddCount === 0 && toRemoveCount === 0
+			? "Add videos"
+			: toRemoveCount === 0
+				? `Add ${videoCount(toAddCount)}`
+				: toAddCount === 0
+					? `Remove ${videoCount(toRemoveCount)}`
+					: `Save ${toAddCount + toRemoveCount} changes`;
+
 	const handleUpdateVideos = () => {
-		if (!entityVideoIds) return;
-		// To add: selected and not already in entity
+		if (!entityVideoIds || selectedVideos.length === 0) return;
 		const toAdd = selectedVideos.filter((id) => !entityVideoIds.includes(id));
-		// To remove: selected and already in entity
 		const toRemove = selectedVideos.filter((id) => entityVideoIds.includes(id));
 		updateVideosMutation.mutate({
 			toAdd,
@@ -246,95 +293,101 @@ function AddVideosDialogBase<T>({
 		};
 	}, [open, form]);
 
+	const trimmedSearch = searchTerm.trim();
+	const empty = trimmedSearch
+		? {
+				title: `Nothing matches “${trimmedSearch}”`,
+				body: "Try a different search.",
+			}
+		: videoTab === "added"
+			? {
+					title: "Nothing added yet",
+					body: `Videos you add to ${entityName} show up here.`,
+				}
+			: videoTab === "notAdded"
+				? {
+						title: "Nothing left to add",
+						body: `All your videos are already in ${entityName}.`,
+					}
+				: {
+						title: "No videos yet",
+						body: "Record or upload a video to see it here.",
+					};
+
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="flex flex-col p-0 w-[calc(100%-20px)] max-w-2xl rounded-xl border bg-gray-2 border-gray-4">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faVideo} />}
-					description={
-						"Find and add videos you have previously recorded to share with people in " +
-						entityName +
-						"."
-					}
-				>
-					<DialogTitle className="text-lg text-gray-12">Add Videos</DialogTitle>
+			<DialogContent className="flex flex-col p-0 max-w-2xl">
+				<DialogHeader description={`Pick videos to share with ${entityName}.`}>
+					<DialogTitle>Add videos</DialogTitle>
 				</DialogHeader>
-				{/* Tabs for filtering */}
-				<div className="flex w-full h-12 border-b bg-gray-1 border-gray-4">
-					{filterTabs.map((tab) => (
-						<button
-							key={tab}
-							type="button"
-							className={clsx(
-								"flex relative flex-1 justify-center items-center w-full min-w-0 text-sm font-medium transition-colors",
-								videoTab === tab
-									? "cursor-not-allowed bg-gray-3"
-									: "cursor-pointer",
-							)}
-							onClick={() => setVideoTab(tab as "all" | "added" | "notAdded")}
-							disabled={videoTab === tab}
-						>
-							<p
-								className={clsx(
-									videoTab === tab
-										? "text-gray-12 font-medium"
-										: "text-gray-10",
-									"text-sm",
-								)}
-							>
-								{tab === "all"
-									? "All"
-									: tab === "added"
-										? "Added"
-										: "Not Added"}
-							</p>
-						</button>
-					))}
-				</div>
 
-				<div className="flex overflow-hidden flex-col flex-1 px-4 py-4 min-h-0 sm:px-8 sm:py-6">
-					<div className="flex-shrink-0 mb-3">
-						<div className="flex relative w-full">
-							<div className="flex absolute inset-y-0 left-3 items-center pointer-events-none">
-								<Search className="size-4 text-gray-9" />
+				<div className="flex flex-col flex-1 gap-3 px-5 pt-5 pb-2 min-h-0">
+					<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+						<div
+							role="tablist"
+							aria-label="Filter videos"
+							className="flex shrink-0 gap-1 p-1 rounded-lg bg-app-sunken"
+						>
+							{filterTabs.map((tab, index) => {
+								const selected = videoTab === tab.id;
+								return (
+									<button
+										key={tab.id}
+										ref={(node) => {
+											tabRefs.current[index] = node;
+										}}
+										type="button"
+										role="tab"
+										id={`${tabsId}-tab-${tab.id}`}
+										aria-selected={selected}
+										aria-controls={`${tabsId}-panel`}
+										tabIndex={selected ? 0 : -1}
+										onClick={() => setVideoTab(tab.id)}
+										onKeyDown={handleTabKeyDown}
+										className={clsx(
+											"flex-1 px-3 h-8 font-medium whitespace-nowrap rounded-md transition-colors duration-150 ease-snap text-ui focus-ring sm:flex-none [@media(pointer:coarse)]:h-9",
+											selected
+												? "shadow-app-xs bg-app-surface text-fg-1"
+												: "text-fg-2 hover:text-fg-1",
+										)}
+									>
+										{tab.label}
+									</button>
+								);
+							})}
+						</div>
+						<div className="flex relative flex-1 min-w-0">
+							<div className="flex absolute inset-y-0 left-3 z-10 items-center pointer-events-none">
+								<Icon icon={Search} size={14} className="text-fg-3" />
 							</div>
 							<Input
+								aria-label="Search your videos"
 								placeholder="Search your videos"
 								value={searchTerm}
 								onChange={(e) => setSearchTerm(e.target.value)}
-								className="flex-1 pr-3 pl-8 w-full min-w-full text-sm placeholder-gray-8"
+								className="flex-1 pr-3 pl-8 w-full min-w-full"
 							/>
 						</div>
 					</div>
 
-					<div className="flex-1 w-full h-64">
+					<div
+						id={`${tabsId}-panel`}
+						role="tabpanel"
+						aria-labelledby={`${tabsId}-tab-${videoTab}`}
+						className="w-full"
+						style={{ height: GRID_HEIGHT }}
+					>
 						{isLoading ? (
-							<div className="flex justify-center items-center w-full h-64">
-								<LoadingSpinner size={36} />
+							<div className="flex justify-center items-center w-full h-full">
+								<LoadingSpinner size={28} />
 							</div>
 						) : filteredVideos.length === 0 ? (
-							<div className="flex flex-col justify-center items-center h-24 text-center">
-								<h3 className="text-lg font-medium text-gray-12">
-									{searchTerm
-										? videoTab === "added"
-											? "No added videos found"
-											: videoTab === "notAdded"
-												? "No not added videos found"
-												: "No videos found"
-										: videoTab === "added"
-											? "No added videos"
-											: videoTab === "notAdded"
-												? "No videos to add"
-												: "No videos"}
-								</h3>
-								<p className="max-w-sm text-sm text-gray-11">
-									{searchTerm
-										? "Try adjusting your search terms."
-										: videoTab === "added"
-											? `You haven't added any videos to ${entityName} yet.`
-											: videoTab === "notAdded"
-												? `Record or upload videos to add them to this ${entityName}.`
-												: `Record or upload videos to see them here.`}
+							<div className="flex flex-col gap-1 justify-center items-center px-6 h-full text-center">
+								<p className="font-medium text-body text-fg-1 [overflow-wrap:anywhere]">
+									{empty.title}
+								</p>
+								<p className="max-w-sm text-ui text-fg-2 [overflow-wrap:anywhere]">
+									{empty.body}
 								</p>
 							</div>
 						) : (
@@ -343,43 +396,38 @@ function AddVideosDialogBase<T>({
 								selectedVideos={selectedVideos}
 								handleVideoToggle={handleVideoToggle}
 								entityVideoIds={entityVideoIds || []}
-								height={300}
-								columnCount={3}
+								height={GRID_HEIGHT}
 								rowHeight={230}
 							/>
 						)}
 					</div>
 				</div>
 
-				<div className="flex flex-shrink-0 justify-between items-center px-4 py-4 rounded-b-xl border-t sm:px-8 sm:py-6 border-gray-4 bg-gray-3">
-					<div className="text-xs sm:text-sm text-gray-11">
-						{selectedVideos.length > 0 && (
-							<span>
-								{selectedVideos.length} video
-								{selectedVideos.length === 1 ? "" : "s"} selected
-							</span>
-						)}
-					</div>
-					<div className="flex gap-2 sm:gap-3">
-						<Button
-							variant="gray"
-							size="sm"
+				<div className="flex flex-shrink-0 gap-3 justify-between items-center px-5 py-3 border-t border-app-line">
+					<p aria-live="polite" className="tabular-nums text-caption text-fg-2">
+						{selectedVideos.length > 0 &&
+							`${videoCount(selectedVideos.length)} selected`}
+					</p>
+					<div className="flex gap-2">
+						<AppButton
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={onClose}
-							className="px-3 py-2 text-sm sm:px-4"
 						>
 							Cancel
-						</Button>
-
-						<Button
-							variant="dark"
-							size="sm"
-							disabled={updateVideosMutation.isPending}
-							spinner={updateVideosMutation.isPending}
+						</AppButton>
+						<AppButton
+							variant="primary"
+							className="[@media(pointer:coarse)]:h-10"
+							disabled={
+								selectedVideos.length === 0 ||
+								!entityVideoIds ||
+								updateVideosMutation.isPending
+							}
 							onClick={handleUpdateVideos}
-							className="px-3 py-2 text-sm sm:px-4"
 						>
-							{updateVideosMutation.isPending ? "Updating..." : "Update videos"}
-						</Button>
+							{submitLabel}
+						</AppButton>
 					</div>
 				</div>
 			</DialogContent>

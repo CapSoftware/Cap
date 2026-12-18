@@ -17,6 +17,7 @@ import {
 } from "@/actions/organization/update-seat-quantity";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
 import { SeatChangeNotice } from "@/components/SeatChangeNotice";
 import { formatAmount } from "@/utils/currency";
 import { calculateSeats } from "@/utils/organization";
@@ -154,7 +155,7 @@ export function SeatManagementCard() {
 	const baaActive = baa?.status === "active" || baa?.status === "paid";
 
 	const stepperButton =
-		"flex justify-center items-center rounded-full transition-colors size-7 text-gray-12 hover:bg-gray-4 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent";
+		"flex justify-center items-center rounded-full transition-colors duration-150 size-8 text-fg-1 hover:bg-app-hover focus-ring disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent [@media(pointer:coarse)]:size-10";
 
 	return (
 		<>
@@ -164,7 +165,7 @@ export function SeatManagementCard() {
 				title="Pro seats"
 				description={
 					<>
-						<span className="font-medium tabular-nums text-gray-12">
+						<span className="font-medium tabular-nums text-fg-1">
 							{proSeatsUsed} of {proSeatsTotal}
 						</span>{" "}
 						in use
@@ -180,7 +181,7 @@ export function SeatManagementCard() {
 								total={Math.max(desiredQuantity, proSeatsUsed)}
 							/>
 						</span>
-						<div className="flex gap-0.5 items-center p-0.5 rounded-full border shadow-xs border-gray-4 bg-gray-1">
+						<div className="flex gap-0.5 items-center p-0.5 rounded-full border shadow-app-xs border-app-line-strong bg-app-surface">
 							<button
 								type="button"
 								aria-label="Remove a seat"
@@ -195,7 +196,7 @@ export function SeatManagementCard() {
 							<NumberFlow
 								value={desiredQuantity}
 								aria-label="Seats"
-								className="w-9 text-sm font-medium tabular-nums text-center text-gray-12"
+								className="w-9 font-medium tabular-nums text-center text-body text-fg-1"
 							/>
 							<button
 								type="button"
@@ -213,25 +214,25 @@ export function SeatManagementCard() {
 				}
 			>
 				{hasChanges && (
-					<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-xl bg-gray-2">
+					<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-lg bg-app-sunken">
 						{failure ? (
-							<span className="flex-1 text-[13px] text-gray-12">
+							<span className="flex-1 text-ui text-fg-1">
 								<SeatChangeNotice {...failure} />
 							</span>
 						) : debounceInFlight ? (
-							<span className="text-[13px] text-gray-10">Calculating...</span>
+							<span className="text-ui text-fg-2">Calculating...</span>
 						) : isCancelRequest ? (
-							<span className="text-[13px] text-amber-700">
+							<span className="text-ui text-amber-12">
 								Cancels Cap Pro at the end of the billing period
 							</span>
 						) : previewLoading ? (
-							<span className="text-[13px] text-gray-10">Calculating...</span>
+							<span className="text-ui text-fg-2">Calculating...</span>
 						) : previewError ? (
-							<span className="text-[13px] text-red-500">
+							<span className="text-ui text-app-danger-text">
 								Unable to calculate preview
 							</span>
 						) : preview?.success ? (
-							<span className="text-[13px] text-gray-11">
+							<span className="text-ui text-fg-2">
 								{preview.proratedAmount === 0
 									? "No prorated adjustment"
 									: `${preview.proratedAmount > 0 ? "Due now" : "Prorated credit"}: ${formatAmount(Math.abs(preview.proratedAmount / 100), preview.currency)}`}
@@ -240,11 +241,10 @@ export function SeatManagementCard() {
 							<span />
 						)}
 						<div className="flex gap-2 items-center">
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="secondary"
+								size="sm"
 								onClick={() => {
 									updateMutation.reset();
 									setDesiredQuantity(proSeatsTotal);
@@ -256,13 +256,12 @@ export function SeatManagementCard() {
 								disabled={updateMutation.isPending}
 							>
 								{failure ? "Dismiss" : "Cancel"}
-							</Button>
+							</AppButton>
 							{!failure && (
 								<Button
 									type="button"
 									size="xs"
-									variant={isCancelRequest ? "destructive" : "dark"}
-									className="px-4"
+									variant={isCancelRequest ? "destructive" : "blue"}
 									onClick={() => {
 										if (isCancelRequest) setCancelDialogOpen(true);
 										else updateMutation.mutate(desiredQuantity);

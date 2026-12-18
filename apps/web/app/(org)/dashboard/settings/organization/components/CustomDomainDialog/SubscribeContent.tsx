@@ -10,7 +10,7 @@ const SubscribeContent = () => {
 					initial={{ y: -10, filter: "blur(5px)", opacity: 0 }}
 					animate={{ y: 0, filter: "blur(0px)", opacity: 1 }}
 					transition={{ duration: 0.3, ease: "easeOut" }}
-					className="text-lg text-center text-gray-12"
+					className="font-medium text-center text-title-sm text-fg-1"
 				>
 					This feature requires Cap Pro
 				</motion.p>
@@ -18,9 +18,9 @@ const SubscribeContent = () => {
 					initial={{ y: -10, filter: "blur(5px)", opacity: 0 }}
 					animate={{ y: 0, filter: "blur(0px)", opacity: 1 }}
 					transition={{ duration: 0.3, ease: "easeOut", delay: 0.3 }}
-					className="text-sm text-center text-gray-11"
+					className="text-center text-body text-fg-2"
 				>
-					your domain could look like this
+					Your domain could look like this
 				</motion.p>
 			</div>
 
@@ -60,7 +60,7 @@ const SubscribeContent = () => {
 					{capsDomainText.split("").map((letter, idx) => (
 						<motion.span
 							key={idx}
-							className="text-[13px] font-medium relative z-0 text-black/50 mix-blend-screen"
+							className="relative z-0 font-medium text-ui text-black/50 mix-blend-screen"
 							initial={{ opacity: 0, y: -5 }}
 							animate={{ opacity: 1, y: 0 }}
 							transition={{

@@ -1,6 +1,6 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { notifications, users } from "@cap/database/schema";
+import { notifications, users, videos } from "@cap/database/schema";
 import { Notification as APINotification } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
 import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
@@ -36,6 +36,9 @@ export async function GET() {
 						name: users.name,
 						avatar: users.image,
 					},
+					video: {
+						name: videos.name,
+					},
 				})
 				.from(notifications)
 				.leftJoin(
@@ -44,6 +47,11 @@ export async function GET() {
 						ne(notifications.type, "anon_view"),
 						eq(jsonExtractString(notifications.data, "authorId"), users.id),
 					),
+				)
+				// Same statement: a primary key lookup per row for the Cap's title.
+				.leftJoin(
+					videos,
+					eq(jsonExtractString(notifications.data, "videoId"), videos.id),
 				)
 				.where(
 					and(
@@ -90,10 +98,13 @@ export async function GET() {
 			const imageUploads = yield* ImageUploads;
 
 			return yield* Effect.all(
-				notificationsWithAuthors.map(({ notification, author }) =>
+				notificationsWithAuthors.map(({ notification, author, video }) =>
 					Effect.gen(function* () {
+						// The contract schema strips unknown keys, so the title is added
+						// after parsing. Null when the Cap has since been deleted.
+						const videoName = video?.name ?? null;
 						if (notification.type === "anon_view") {
-							return APINotification.parse({
+							const parsed = APINotification.parse({
 								id: notification.id,
 								type: "anon_view",
 								readAt: notification.readAt,
@@ -102,6 +113,7 @@ export async function GET() {
 								anonName: notification.data.anonName ?? "Anonymous Viewer",
 								location: notification.data.location ?? null,
 							});
+							return { ...parsed, videoName };
 						}
 
 						if (!author) return null;
@@ -112,7 +124,7 @@ export async function GET() {
 									.pipe(Effect.catchAll(() => Effect.succeed(null)))
 							: null;
 
-						return APINotification.parse({
+						const parsed = APINotification.parse({
 							id: notification.id,
 							type: notification.type,
 							readAt: notification.readAt,
@@ -126,6 +138,7 @@ export async function GET() {
 								avatar: resolvedAvatar,
 							},
 						});
+						return { ...parsed, videoName };
 					}).pipe(
 						Effect.catchAll((error) => {
 							console.error("Invalid notification data:", error);

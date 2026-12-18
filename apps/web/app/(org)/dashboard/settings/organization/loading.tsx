@@ -1,53 +1,33 @@
-"use client";
-
-import { SkeletonPage } from "@cap/ui";
+// Renders inside the settings layout, under its tab strip, so only the
+// section and card rhythm is drawn here.
+const fill = "bg-app-sunken motion-safe:animate-pulse";
+const bar = `rounded ${fill}`;
 
 export default function Loading() {
 	return (
-		<SkeletonPage
-			customSkeleton={(Skeleton) => (
-				<div className="flex flex-col gap-6">
-					<div className="flex flex-col flex-1 gap-6 p-6 w-full rounded-2xl border min-h-fit bg-gray-3 border-gray-4">
-						<div className="space-y-2">
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="h-[24px] w-[100px]"
-							/>
-							<Skeleton
-								baseColor="var(--gray-4)"
-								highlightColor="var(--gray-5)"
-								className="h-[16px] w-[280px]"
-							/>
-						</div>
-						<div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-							{Array(4)
-								.fill(0)
-								.map((_, i) => (
-									<div key={i.toString()} className="space-y-3">
-										<div className="space-y-1">
-											<Skeleton
-												className="h-[16px] w-[120px]"
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-											/>
-											<Skeleton
-												className="h-[14px] w-[260px]"
-												baseColor="var(--gray-4)"
-												highlightColor="var(--gray-5)"
-											/>
-										</div>
-										<Skeleton
-											className="h-[44px] w-full rounded-xl"
-											baseColor="var(--gray-4)"
-											highlightColor="var(--gray-5)"
-										/>
-									</div>
-								))}
-						</div>
+		<output aria-busy="true" className="flex flex-col gap-10">
+			<span className="sr-only">Loading settings</span>
+			{[0, 1].map((section) => (
+				<div key={section} aria-hidden="true">
+					<div className="flex items-center mb-3 min-h-8">
+						<div className={`h-4 w-28 ${bar}`} />
+					</div>
+					<div className="rounded-xl border divide-y border-app-line divide-app-line bg-app-surface shadow-app-xs">
+						{[0, 1, 2].map((row) => (
+							<div
+								key={row}
+								className="flex flex-wrap gap-x-4 gap-y-3 justify-between items-center px-4 py-4 sm:px-5"
+							>
+								<div className="flex flex-col flex-1 gap-2 min-w-0 basis-64">
+									<div className={`h-4 w-32 ${bar}`} />
+									<div className={`h-3.5 w-full max-w-[16rem] ${bar}`} />
+								</div>
+								<div className={`h-8 w-full rounded-lg sm:w-60 ${fill}`} />
+							</div>
+						))}
 					</div>
 				</div>
-			)}
-		/>
+			))}
+		</output>
 	);
 }

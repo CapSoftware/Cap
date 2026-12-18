@@ -1,19 +1,17 @@
 "use client";
 
 import {
-	Button,
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@cap/ui";
 import type { ImageUpload } from "@cap/web-domain";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
-import { faXmark } from "@fortawesome/free-solid-svg-icons/faXmark";
 import clsx from "clsx";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Plus, X } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { useDashboardContext } from "../../../Contexts";
 
@@ -45,6 +43,8 @@ interface MemberSelectProps {
 	canManageMembers?: boolean;
 	showEmptyIfNoMembers?: boolean;
 	emptyMessage?: string;
+	/** Leave the chosen people out, for callers that list them themselves. */
+	hideSelected?: boolean;
 }
 
 export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
@@ -52,12 +52,13 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		{
 			disabled = false,
 			className = "",
-			placeholder = "Add Member...",
+			placeholder = "Add a member…",
 			selected = [],
 			onSelect,
 			canManageMembers,
 			showEmptyIfNoMembers = false,
 			emptyMessage = "No members in your organization",
+			hideSelected = false,
 			...props
 		},
 		ref,
@@ -66,7 +67,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 
 		const containerRef = useRef<HTMLDivElement>(null);
 		const triggerWidth = useRef<number>(0);
-		const triggerRef = useRef<HTMLDivElement>(null);
+		const triggerRef = useRef<HTMLButtonElement>(null);
 		const { activeOrganization } = useDashboardContext();
 
 		// Generate options from organization members if no external options provided
@@ -112,7 +113,9 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			<div
 				ref={ref || containerRef}
 				className={clsx(
-					"relative flex flex-col flex-wrap p-2 items-center min-h-[52px] flex-grow border border-gray-5 rounded-2xl bg-gray-1",
+					"relative flex flex-col flex-wrap items-center flex-grow",
+					!hideSelected &&
+						"p-1.5 min-h-11 rounded-lg border border-app-line-strong bg-app-surface",
 					className,
 					disabled && "pointer-events-none",
 				)}
@@ -154,31 +157,34 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				{canManageMembers && orgMemberOptions.length > 0 && (
 					<div
 						className={clsx(
-							"flex relative w-full h-[40px]",
-							selected.length >= 1 && "mb-2",
+							"flex relative w-full",
+							"h-8 [@media(pointer:coarse)]:h-10",
+							!hideSelected && selected.length >= 1 && "mb-1.5",
 						)}
 					>
 						<DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
 							<DropdownMenuTrigger asChild>
-								<div
+								<button
 									ref={triggerRef}
-									className="flex flex-1 items-center px-2 h-full rounded-xl border transition-colors cursor-pointer bg-gray-3 border-gray-4 hover:bg-gray-5 group hover:border-gray-6"
+									type="button"
+									className={clsx(
+										"flex flex-1 justify-between items-center h-full text-left transition-colors duration-150 cursor-pointer focus-ring",
+										hideSelected
+											? "px-3 rounded-lg border border-app-line-strong bg-app-surface text-ui text-fg-2 hover:border-[var(--gray-a8)] hover:text-fg-1"
+											: "px-2.5 rounded-md bg-app-sunken text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1",
+									)}
 								>
-									<div
-										onClick={() => setIsOpen(true)}
-										className="flex flex-1 justify-between items-center p-0 h-full bg-transparent border-0 placeholder:text-gray-10 w-fit group-hover:placeholder:text-gray-12"
-									>
-										<p className="text-[13px] text-gray-12">{placeholder}</p>
-										<ChevronDown
-											className={clsx(
-												"ml-1 transition-transform duration-150 text-gray-9",
-												isOpen ? "rotate-180" : "rotate-0",
-											)}
-											size={18}
-											tabIndex={-1}
-										/>
-									</div>
-								</div>
+									<span className="truncate">{placeholder}</span>
+									<ChevronDown
+										aria-hidden
+										className={clsx(
+											"ml-1 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+											"text-fg-3",
+											isOpen ? "rotate-180" : "rotate-0",
+										)}
+										size={16}
+									/>
+								</button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent
 								style={{
@@ -196,13 +202,13 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 											setIsOpen(false);
 										}}
 										key={opt.value}
-										className="flex gap-2 items-center justify-start p-1.5 text-[13px] rounded-xl cursor-pointer"
+										className="flex gap-2 justify-start items-center cursor-pointer"
 									>
 										<SignedImageUrl
 											name={opt.label}
 											image={opt.image}
 											className="w-5 h-5"
-											letterClass="text-[11px]"
+											letterClass="text-micro"
 										/>
 										{opt.label}
 									</DropdownMenuItem>
@@ -213,36 +219,31 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				)}
 
 				{/* Selected members list */}
-				{selected.length > 0 && (
-					<div className="flex flex-wrap gap-2 justify-start w-full">
+				{!hideSelected && selected.length > 0 && (
+					<div className="flex flex-wrap gap-1.5 justify-start w-full">
 						{selected.map((tag) => (
 							<div
 								key={tag.value}
-								className="flex gap-4 items-center hover:scale-[1.02] transition-transform h-full px-2 py-1.5 min-h-full text-xs rounded-xl bg-gray-3 text-gray-11 wobble"
+								className="flex gap-1.5 items-center py-1 pr-1 pl-1.5 min-w-0 max-w-full rounded-md bg-app-sunken"
 							>
-								<div className="flex gap-2 items-center">
+								<div className="flex gap-2 items-center pr-1 min-w-0">
 									<SignedImageUrl
 										name={tag.label}
 										image={tag.image}
 										className="w-5 h-5"
-										letterClass="text-[11px]"
+										letterClass="text-micro"
 									/>
-									<p className="truncate text-[13px] text-gray-12">
-										{tag.label}
-									</p>
+									<p className="truncate text-ui text-fg-1">{tag.label}</p>
 								</div>
 								{/* Only show remove button if user can manage members and this isn't the current user */}
 								{canManageMembers && tag.value !== user?.id && (
 									<button
 										type="button"
 										onClick={() => handleRemove(tag)}
-										className="flex justify-center items-center rounded-full transition-colors cursor-pointer size-6 bg-gray-6 hover:bg-gray-7"
+										className="flex justify-center items-center rounded transition-colors duration-150 cursor-pointer shrink-0 size-5 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring [@media(pointer:coarse)]:size-7"
 										aria-label={`Remove ${tag.label}`}
 									>
-										<FontAwesomeIcon
-											className="text-gray-12 size-3"
-											icon={faXmark}
-										/>
+										<Icon icon={X} size={14} />
 									</button>
 								)}
 							</div>
@@ -266,17 +267,14 @@ const EmptyMessage: React.FC<EmptyMessageProps> = ({
 	onButtonClick,
 }) => (
 	<div className="flex flex-col gap-2 justify-center items-center py-2 h-full">
-		<p className="text-sm text-center text-gray-10">{message}</p>
+		<p className="text-center text-ui text-fg-2">{message}</p>
 		{showUpgradeButton && (
-			<Button
-				href="/dashboard/settings/organization"
-				variant="dark"
-				size="xs"
-				onClick={onButtonClick}
-			>
-				<FontAwesomeIcon className="size-3" icon={faPlus} />
-				Invite members
-			</Button>
+			<AppButton asChild variant="dark" size="sm">
+				<a href="/dashboard/settings/organization" onClick={onButtonClick}>
+					<Icon icon={Plus} size={14} />
+					Invite members
+				</a>
+			</AppButton>
 		)}
 	</div>
 );

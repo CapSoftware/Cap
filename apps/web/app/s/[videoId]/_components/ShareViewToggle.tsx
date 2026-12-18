@@ -2,6 +2,8 @@
 
 import { classNames } from "@cap/utils";
 import { motion, useReducedMotion } from "motion/react";
+import { type KeyboardEvent, useRef } from "react";
+import { Tooltip } from "@/components/Tooltip";
 
 export type ShareView = "classic" | "timeline";
 
@@ -25,46 +27,80 @@ export function ShareViewToggle({
 	prefetch,
 }: ShareViewToggleProps) {
 	const reduceMotion = useReducedMotion() ?? false;
+	const buttons = useRef(new Map<ShareView, HTMLButtonElement>());
+
+	const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (disabled) return;
+		const step =
+			event.key === "ArrowRight" || event.key === "ArrowDown"
+				? 1
+				: event.key === "ArrowLeft" || event.key === "ArrowUp"
+					? -1
+					: 0;
+		if (step === 0) return;
+		// The player seeks on arrow keys at the window level.
+		event.preventDefault();
+		event.stopPropagation();
+		const index = OPTIONS.findIndex((option) => option.value === view);
+		const next = OPTIONS[(index + step + OPTIONS.length) % OPTIONS.length];
+		if (!next) return;
+		buttons.current.get(next.value)?.focus();
+		onChange(next.value);
+	};
 
 	return (
-		<div className="inline-flex items-center gap-0.5 p-0.5 rounded-full border border-gray-5 bg-gray-3">
-			{OPTIONS.map((option) => {
-				const active = option.value === view;
-				return (
-					<button
-						key={option.value}
-						type="button"
-						disabled={disabled}
-						aria-pressed={active}
-						title={`${option.label} (T)`}
-						onClick={() => {
-							if (active) return;
-							onChange(option.value);
-						}}
-						onPointerEnter={prefetch}
-						onFocus={prefetch}
-						className={classNames(
-							"relative px-3 py-1 rounded-full text-xs font-medium transition-colors duration-150",
-							"focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9",
-							disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer",
-							active ? "text-gray-12" : "text-gray-11 hover:text-gray-12",
-						)}
-					>
-						{active && (
-							<motion.span
-								layoutId="share-view-thumb"
-								className="absolute inset-0 rounded-full border border-gray-5 bg-white shadow-sm"
-								transition={
-									reduceMotion
-										? { duration: 0 }
-										: { type: "spring", stiffness: 500, damping: 30 }
-								}
-							/>
-						)}
-						<span className="relative z-10">{option.label}</span>
-					</button>
-				);
-			})}
-		</div>
+		<Tooltip content="Switch view" kbd={["T"]}>
+			<div
+				role="radiogroup"
+				aria-label="View"
+				aria-keyshortcuts="t"
+				onKeyDown={handleKeyDown}
+				className="inline-flex items-center gap-0.5 p-0.5 rounded-full border border-app-line bg-app-sunken"
+			>
+				{OPTIONS.map((option) => {
+					const active = option.value === view;
+					return (
+						// biome-ignore lint/a11y/useSemanticElements: segmented control buttons in an ARIA radiogroup with roving focus.
+						<button
+							key={option.value}
+							ref={(node) => {
+								if (node) buttons.current.set(option.value, node);
+								else buttons.current.delete(option.value);
+							}}
+							type="button"
+							role="radio"
+							aria-checked={active}
+							tabIndex={active ? 0 : -1}
+							disabled={disabled}
+							onClick={() => {
+								if (active) return;
+								onChange(option.value);
+							}}
+							onPointerEnter={prefetch}
+							onFocus={prefetch}
+							className={classNames(
+								"relative inline-flex items-center px-3 h-7 rounded-full font-medium transition-colors duration-150 text-ui focus-ring max-sm:h-9 [@media(pointer:coarse)]:h-10",
+								disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer",
+								active ? "text-fg-1" : "text-fg-2 hover:text-fg-1",
+							)}
+						>
+							{active && (
+								<motion.span
+									layoutId="share-view-thumb"
+									aria-hidden
+									className="absolute inset-0 rounded-full border bg-app-surface border-app-line shadow-app-xs"
+									transition={
+										reduceMotion
+											? { duration: 0 }
+											: { duration: 0.2, ease: [0.23, 1, 0.32, 1] }
+									}
+								/>
+							)}
+							<span className="relative z-10">{option.label}</span>
+						</button>
+					);
+				})}
+			</div>
+		</Tooltip>
 	);
 }

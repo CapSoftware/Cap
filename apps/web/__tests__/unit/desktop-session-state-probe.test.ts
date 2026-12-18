@@ -61,6 +61,25 @@ beforeEach(() => {
 });
 
 describe("desktop sign-in state support, as the desktop app checks it", () => {
+	it.each([true, false])(
+		"only marks a desktop API-key handoff with a state (state present = %s)",
+		async (withState) => {
+			state.user = { id: "user-1" };
+			const response = await request(
+				`type=api_key&platform=desktop&port=49152${withState ? `&state=${WELL_FORMED}` : ""}`,
+			);
+			expect(response.status).toBe(200);
+			const html = await response.text();
+			expect(html.includes("localStorage.setItem")).toBe(withState);
+			if (withState)
+				expect(html.match(/localStorage\.setItem\(.*?;/)?.[0]).toBe(
+					'localStorage.setItem("cap:desktop:last-handoff", String(Date.now()));',
+				);
+			expect(html).toContain("window.location.href = primaryUrl");
+			expect(html).toContain("window.location.replace(fallbackUrl)");
+		},
+	);
+
 	it("rejects a malformed state with 400 before signing anyone in", async () => {
 		const res = await request("type=api_key&state=x");
 		expect(res.status).toBe(400);

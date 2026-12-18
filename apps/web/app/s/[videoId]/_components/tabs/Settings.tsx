@@ -14,23 +14,23 @@ export const Settings = () => {
 	const [settings, setSettings] = useState<SettingOption[]>([
 		{
 			id: "allow_comments",
-			label: "Allow Comments",
+			label: "Allow comments",
 			description: "Define what viewers can see and do.",
 			enabled: true,
 		},
 		{
 			id: "allow_anonymous_comments",
-			label: "Allow Anonymous Comments",
+			label: "Allow anonymous comments",
 			enabled: false,
 		},
 		{
 			id: "enable_transcript",
-			label: "Enable Transcript",
+			label: "Enable transcript",
 			enabled: true,
 		},
 		{
 			id: "enable_download",
-			label: "Enable Download",
+			label: "Enable download",
 			enabled: true,
 		},
 	]);
@@ -45,8 +45,8 @@ export const Settings = () => {
 
 	return (
 		<div className="flex flex-col h-full">
-			<div className="p-4 border-b border-gray-200">
-				<h3 className="text-sm font-medium">Settings</h3>
+			<div className="p-4 border-b border-app-line">
+				<h3 className="text-title-sm font-medium text-fg-1">Settings</h3>
 			</div>
 			<div className="overflow-y-auto flex-1">
 				<div className="p-4 space-y-6">
@@ -55,11 +55,11 @@ export const Settings = () => {
 							<div className="flex-1">
 								<div className="flex justify-between items-center">
 									<div>
-										<h4 className="text-sm font-medium text-gray-900">
+										<h4 className="text-ui font-medium text-fg-1">
 											{setting.label}
 										</h4>
 										{setting.description && (
-											<p className="text-sm text-gray-12">
+											<p className="text-caption text-fg-2">
 												{setting.description}
 											</p>
 										)}

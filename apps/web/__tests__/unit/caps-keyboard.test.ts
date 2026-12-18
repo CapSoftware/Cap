@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	toast: {
 		loading: vi.fn(() => "bulk-delete-toast"),
 		success: vi.fn(),
+		warning: vi.fn(),
 		error: vi.fn(),
 	},
 }));
@@ -39,7 +40,11 @@ vi.mock("@/lib/EffectRuntime", () => ({
 	useRpcClient: () => ({}),
 	useEffectMutation: (options: Record<string, unknown>) => {
 		mocks.mutations.push(options);
-		return { mutate: mocks.mutate, isPending: mocks.pending };
+		return {
+			mutate: mocks.mutate,
+			mutateAsync: mocks.mutate,
+			isPending: mocks.pending,
+		};
 	},
 }));
 vi.mock("@/lib/Queries/Analytics", () => ({
@@ -76,6 +81,39 @@ vi.mock("@/app/(org)/dashboard/caps/components/CapCard/CapCard", () => ({
 			onClick: onSelectToggle,
 		}),
 }));
+vi.mock("@/app/(org)/dashboard/_components/DeleteCapsDialog", () => ({
+	DeleteCapsDialog: ({
+		open,
+		count,
+		onConfirm,
+		onCancel,
+	}: {
+		open: boolean;
+		count: number;
+		onConfirm: () => void;
+		onCancel: () => void;
+	}) =>
+		open
+			? createElement(
+					"div",
+					{
+						role: "alertdialog",
+						"data-delete-confirm": "",
+						"data-count": count,
+					},
+					createElement(
+						"button",
+						{ type: "button", "data-action": "confirm", onClick: onConfirm },
+						"Delete",
+					),
+					createElement(
+						"button",
+						{ type: "button", "data-action": "cancel", onClick: onCancel },
+						"Cancel",
+					),
+				)
+			: null,
+}));
 vi.mock("@/app/(org)/dashboard/caps/components/CapPagination", () => ({
 	CapPagination: () => null,
 }));
@@ -84,9 +122,6 @@ vi.mock("@/app/(org)/dashboard/caps/components/EmptyCapState", () => ({
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/FoldersSection", () => ({
 	FoldersSection: () => null,
-}));
-vi.mock("@/app/(org)/dashboard/caps/components/QuickActions", () => ({
-	QuickActions: () => null,
 }));
 
 const data: VideoData = [
@@ -143,6 +178,34 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+const confirmDialog = () =>
+	container.querySelector<HTMLElement>("[data-delete-confirm]");
+
+const press = (
+	target: HTMLElement,
+	key: string,
+	init: KeyboardEventInit = {},
+) => {
+	const event = new KeyboardEvent("keydown", {
+		key,
+		bubbles: true,
+		cancelable: true,
+		...init,
+	});
+	act(() => {
+		target.dispatchEvent(event);
+	});
+	return event;
+};
+
+const confirm = async () => {
+	const button = confirmDialog()?.querySelector<HTMLButtonElement>(
+		'[data-action="confirm"]',
+	);
+	if (!button) throw new Error("Delete confirmation missing");
+	await act(async () => button.click());
+};
+
 describe("Cap selection keyboard shortcuts", () => {
 	it.each(["input", "textarea", "select"] as const)(
 		"preserves Backspace editing in a focused %s",
@@ -150,18 +213,17 @@ describe("Cap selection keyboard shortcuts", () => {
 			const control = document.createElement(tag);
 			container.append(control);
 			control.focus();
-			const event = new KeyboardEvent("keydown", {
-				key: "Backspace",
-				bubbles: true,
-				cancelable: true,
-			});
-			control.dispatchEvent(event);
-			expect(event.defaultPrevented).toBe(false);
+			for (const init of [{}, { metaKey: true }]) {
+				const event = press(control, "Backspace", init);
+				expect(event.defaultPrevented).toBe(false);
+			}
+			expect(press(control, "Delete").defaultPrevented).toBe(false);
+			expect(confirmDialog()).toBeNull();
 			expect(mocks.mutate).not.toHaveBeenCalled();
 		},
 	);
 
-	it.each(["dialog", "alertdialog"])(
+	it.each(["dialog", "alertdialog", "menu"])(
 		"ignores Delete and Backspace on a button inside a %s",
 		(role) => {
 			const dialog = document.createElement("div");
@@ -170,84 +232,92 @@ describe("Cap selection keyboard shortcuts", () => {
 			dialog.append(button);
 			container.append(dialog);
 			button.focus();
-			for (const key of ["Backspace", "Delete"]) {
-				const event = new KeyboardEvent("keydown", {
-					key,
-					bubbles: true,
-					cancelable: true,
-				});
-				button.dispatchEvent(event);
-				expect(event.defaultPrevented).toBe(false);
+			for (const [key, init] of [
+				["Backspace", {}],
+				["Backspace", { metaKey: true }],
+				["Delete", {}],
+			] as const) {
+				expect(press(button, key, init).defaultPrevented).toBe(false);
 			}
+			expect(confirmDialog()).toBeNull();
 			expect(mocks.mutate).not.toHaveBeenCalled();
 		},
 	);
 
-	it("ignores Backspace in a contenteditable element", () => {
+	it("ignores Backspace and Delete in a contenteditable element", () => {
 		const editor = document.createElement("div");
 		editor.contentEditable = "true";
 		Object.defineProperty(editor, "isContentEditable", { value: true });
 		editor.tabIndex = 0;
 		container.append(editor);
 		editor.focus();
-		editor.dispatchEvent(
-			new KeyboardEvent("keydown", {
-				key: "Backspace",
-				bubbles: true,
-				cancelable: true,
-			}),
-		);
+		press(editor, "Backspace");
+		press(editor, "Backspace", { metaKey: true });
+		press(editor, "Delete");
+		expect(confirmDialog()).toBeNull();
 		expect(mocks.mutate).not.toHaveBeenCalled();
 	});
 
-	it("deletes once when Delete is held down", () => {
+	it("never deletes on a plain Backspace", () => {
 		selection.focus();
-		for (const repeat of [false, true, true]) {
-			selection.dispatchEvent(
-				new KeyboardEvent("keydown", {
-					key: "Delete",
-					repeat,
-					bubbles: true,
-					cancelable: true,
-				}),
-			);
-		}
-		expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith([data[0]?.id]);
+		const event = press(selection, "Backspace");
+		expect(event.defaultPrevented).toBe(false);
+		expect(confirmDialog()).toBeNull();
+		expect(mocks.mutate).not.toHaveBeenCalled();
 	});
 
-	it("waits for a running delete before deleting again", async () => {
-		const press = () =>
-			selection.dispatchEvent(
-				new KeyboardEvent("keydown", {
-					key: "Delete",
-					bubbles: true,
-					cancelable: true,
-				}),
-			);
+	it("asks once and deletes once when Delete is held down", async () => {
+		selection.focus();
+		for (const repeat of [false, true, true]) {
+			press(selection, "Delete", { repeat });
+		}
+		expect(container.querySelectorAll("[data-delete-confirm]")).toHaveLength(1);
+		expect(mocks.mutate).not.toHaveBeenCalled();
+		await confirm();
+		expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith([data[0]?.id]);
+		expect(confirmDialog()).toBeNull();
+	});
+
+	it("does not ask while a delete is running", async () => {
 		mocks.pending = true;
 		await act(async () => render());
 		selection.focus();
-		press();
-		expect(mocks.mutate).not.toHaveBeenCalled();
+		press(selection, "Delete");
+		expect(confirmDialog()).toBeNull();
 
 		mocks.pending = false;
 		await act(async () => render());
-		press();
+		press(selection, "Delete");
+		expect(confirmDialog()).not.toBeNull();
+		await confirm();
 		expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith([data[0]?.id]);
 	});
 
-	it.each(["Backspace", "Delete"])(
-		"still deletes the selected Cap with %s outside editing controls",
-		(key) => {
+	it("deletes nothing when the confirmation is cancelled", async () => {
+		selection.focus();
+		press(selection, "Delete");
+		const cancel = confirmDialog()?.querySelector<HTMLButtonElement>(
+			'[data-action="cancel"]',
+		);
+		if (!cancel) throw new Error("Cancel button missing");
+		await act(async () => cancel.click());
+		expect(confirmDialog()).toBeNull();
+		expect(mocks.mutate).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["Delete", {}],
+		["Backspace", { metaKey: true }],
+	] as const)(
+		"asks before deleting the selected Cap with %s outside editing controls",
+		async (key, init) => {
 			selection.focus();
-			const event = new KeyboardEvent("keydown", {
-				key,
-				bubbles: true,
-				cancelable: true,
-			});
-			selection.dispatchEvent(event);
+			const event = press(selection, key, init);
+			expect(event.defaultPrevented).toBe(true);
+			expect(confirmDialog()?.getAttribute("data-count")).toBe("1");
+			expect(mocks.mutate).not.toHaveBeenCalled();
+			await confirm();
 			expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith([data[0]?.id]);
-			expect(event.defaultPrevented).toBe(key === "Backspace");
 		},
 	);
 });
@@ -270,29 +340,34 @@ describe("bulk delete toast", () => {
 	it("replaces the loading toast with the result", async () => {
 		const { onMutate, onSuccess } = bulkDelete();
 		const toastId = onMutate(ids);
-		expect(mocks.toast.loading).toHaveBeenCalledWith("Deleting 2 caps...");
+		expect(mocks.toast.loading).toHaveBeenCalledWith("Deleting 2 Caps");
 		await act(async () => onSuccess({ success: 2 }, ids, toastId));
-		expect(mocks.toast.success).toHaveBeenCalledWith(
-			"Successfully deleted 2 caps",
-			{ id: "bulk-delete-toast" },
-		);
+		expect(mocks.toast.success).toHaveBeenCalledWith("Deleted 2 Caps", {
+			id: "bulk-delete-toast",
+		});
 	});
 
 	it("replaces the loading toast on a partial failure", async () => {
 		const { onMutate, onSuccess } = bulkDelete();
 		const toastId = onMutate(ids);
 		await act(async () => onSuccess({ success: 1, error: 1 }, ids, toastId));
-		expect(mocks.toast.success).toHaveBeenCalledWith(
-			"Successfully deleted 1 cap, but failed to delete 1 cap",
+		expect(mocks.toast.warning).toHaveBeenCalledWith(
+			"1 deleted, 1 couldn't be deleted",
 			{ id: "bulk-delete-toast" },
 		);
+		expect(mocks.toast.success).not.toHaveBeenCalled();
 	});
 
 	it("replaces the loading toast with the error", () => {
 		const { onMutate, onError } = bulkDelete();
-		onError(new Error("Failed to delete 2 caps"), ids, onMutate(ids));
-		expect(mocks.toast.error).toHaveBeenCalledWith("Failed to delete 2 caps", {
-			id: "bulk-delete-toast",
-		});
+		onError(
+			new Error("Couldn't delete 2 Caps. Try again."),
+			ids,
+			onMutate(ids),
+		);
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"Couldn't delete 2 Caps. Try again.",
+			{ id: "bulk-delete-toast" },
+		);
 	});
 });

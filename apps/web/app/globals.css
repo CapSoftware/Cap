@@ -2,8 +2,16 @@
 @import "@radix-ui/colors/red-dark.css";
 @import "@radix-ui/colors/gray.css";
 @import "@radix-ui/colors/gray-alpha.css";
+@import "@radix-ui/colors/gray-dark-alpha.css";
 @import "@radix-ui/colors/gray-dark.css";
 @import "@radix-ui/colors/blue.css";
+@import "@radix-ui/colors/blue-dark.css";
+@import "@radix-ui/colors/green.css";
+@import "@radix-ui/colors/green-dark.css";
+@import "@radix-ui/colors/amber.css";
+@import "@radix-ui/colors/amber-dark.css";
+@import "@radix-ui/colors/purple.css";
+@import "@radix-ui/colors/purple-dark.css";
 
 @tailwind base;
 @tailwind components;
@@ -65,64 +73,117 @@ html {
 	color: #000000;
 	background-color: #f2f2f2;
 }
-.dashboard-grid {
-	display: grid;
-	grid-template-columns: auto 1fr 1fr;
-	grid-template-areas:
-		"sidebar main main"
-		"sidebar main main";
-	height: 100dvh;
-	width: 100vw;
-	min-height: 100dvh;
+:root,
+body {
+	--app-bg: var(--gray-2);
+	--app-surface: #ffffff;
+	--app-raised: #ffffff;
+	--app-sunken: var(--gray-3);
+	/* Solid hover for controls filled with --app-surface. Sunken goes darker
+	   than the surface in dark, which would read as pressed. */
+	--app-surface-hover: var(--gray-3);
+	--app-hover: var(--gray-a3);
+	--app-press: var(--gray-a4);
+	--app-line: var(--gray-a5);
+	--app-line-strong: var(--gray-a7);
+	--app-fg: var(--gray-12);
+	/* Fixed greys so meta text (fg-3) holds AA on white and on the sunken
+	   grey, with fg-2 a clear step above it. */
+	--app-fg-muted: #4f4f4f;
+	--app-fg-subtle: #6b6b6b;
+	--app-accent: var(--blue-9);
+	--app-accent-hover: var(--blue-10);
+	--app-accent-soft: var(--blue-3);
+	--app-accent-text: var(--blue-11);
+	/* Filled actions carry white labels, so they use a deeper blue and red
+	   than the accent and the record dot (AA at 13px). Fixed hex on purpose:
+	   the dark scales lighten these steps and the label would fail. */
+	--app-accent-fill: #0d74ce;
+	--app-accent-fill-hover: #0b68b9;
+	--app-danger: #ce2c31;
+	--app-danger-hover: #b5262b;
+	--app-danger-soft: rgba(229, 72, 77, 0.08);
+	--app-danger-line: rgba(229, 72, 77, 0.3);
+	--app-danger-text: #ce2c31;
+	--app-switch-off: var(--gray-a9);
+	--app-record: #e5484d;
+	--app-shadow-xs: 0 1px 2px rgba(17, 20, 28, 0.06);
+	--app-shadow-sm: 0 0 0 1px var(--gray-a4), 0 1px 2px rgba(17, 20, 28, 0.05);
+	--app-shadow-md:
+		0 0 0 1px var(--gray-a4), 0 1px 3px rgba(0, 0, 0, 0.06), 0 4px 16px -4px
+		rgba(0, 0, 0, 0.12);
+	--app-shadow-pop:
+		0 0 0 1px var(--gray-a5), 0 1px 3px rgba(0, 0, 0, 0.06), 0 8px 24px -6px
+		rgba(0, 0, 0, 0.16);
+	--app-shadow-ring: 0 0 0 2px var(--app-surface), 0 0 0 4px var(--blue-9);
+	--app-ease: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.dark {
+	--app-bg: var(--gray-1);
+	--app-surface: var(--gray-2);
+	--app-raised: var(--gray-3);
+	--app-sunken: rgba(0, 0, 0, 0.24);
+	--app-hover: rgba(255, 255, 255, 0.05);
+	--app-press: rgba(255, 255, 255, 0.08);
+	--app-line: rgba(255, 255, 255, 0.08);
+	--app-line-strong: rgba(255, 255, 255, 0.16);
+	--app-fg-muted: var(--gray-11);
+	--app-fg-subtle: #8e8e8e;
+	--app-accent-soft: rgba(0, 144, 255, 0.16);
+	--app-accent-text: #70b8ff;
+	--app-danger-soft: rgba(229, 72, 77, 0.16);
+	--app-danger-line: rgba(229, 72, 77, 0.4);
+	--app-danger-text: #ff9592;
+	--app-switch-off: rgba(255, 255, 255, 0.34);
+	--app-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+	--app-shadow-sm:
+		0 0 0 1px rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3);
+	--app-shadow-md:
+		0 0 0 1px rgba(255, 255, 255, 0.07), 0 4px 16px -4px rgba(0, 0, 0, 0.5);
+	--app-shadow-pop:
+		0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.04),
+		0 8px 24px -6px rgba(0, 0, 0, 0.6);
+}
+
+/* The dark theme is a class on body, so the page canvas, overscroll and
+   native controls (scrollbars, selects, date and colour inputs) follow it
+   here rather than from the OS setting. */
+body.dark {
+	background-color: var(--app-bg);
+	color: var(--app-fg);
+	color-scheme: dark;
+}
+html:has(> body.dark) {
+	background-color: #111111;
+	color-scheme: dark;
 }
 
 .dashboard-chrome {
-	background-color: var(--gray-2);
-}
-
-.dark .dashboard-chrome {
-	background-color: var(--gray-1);
+	background-color: var(--app-bg);
 }
 
 .dashboard-sheet {
-	background-color: var(--gray-1);
+	background-color: var(--app-surface);
 }
 
-.dark .dashboard-sheet {
-	background-color: var(--gray-2);
-}
-
-@media (min-width: 1024px) {
+@media (min-width: 768px) {
 	.dashboard-sheet {
-		box-shadow:
-			0 0 0 1px var(--gray-a3),
-			0 1px 2px 0 rgba(0, 0, 0, 0.04),
-			0 4px 12px -4px rgba(0, 0, 0, 0.04);
-	}
-
-	.dark .dashboard-sheet {
-		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
+		box-shadow: var(--app-shadow-sm);
 	}
 }
 
 .dashboard-nav-active {
-	background-color: var(--gray-1);
-	box-shadow:
-		0 0 0 1px var(--gray-a3),
-		0 1px 2px 0 rgba(0, 0, 0, 0.05);
+	background-color: var(--app-surface);
+	box-shadow: var(--app-shadow-sm);
 }
 
 .dark .dashboard-nav-active {
 	background-color: var(--gray-3);
-	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 
 .dashboard-nav-hover:hover {
-	background-color: var(--gray-a3);
-}
-
-.dark .dashboard-nav-hover:hover {
-	background-color: rgba(255, 255, 255, 0.05);
+	background-color: var(--app-hover);
 }
 
 .left-perspective {
@@ -184,6 +245,11 @@ html {
 ::selection {
 	background: #000000;
 	color: #ffffff;
+}
+
+[data-app-surface] ::selection {
+	background: var(--app-accent-soft);
+	color: inherit;
 }
 
 .wrapper {
@@ -260,34 +326,23 @@ a.bg-primary:hover {
 	animation: animatedyaxis 6s ease infinite forwards;
 }
 
-.TooltipContent[data-side="left"] {
-	animation: slideLeft 0.2s ease-out;
-}
-
-.TooltipContent[data-side="right"] {
-	animation: slideRight 0.2s ease-out;
-}
-
-.TooltipContent[data-side="top"] {
-	animation: slideUp 0.2s ease-out;
-}
-
-.TooltipContent[data-side="bottom"] {
-	animation: slideDown 0.2s ease-out;
-}
-
 .TooltipContent {
 	transform-origin: var(--radix-tooltip-content-transform-origin);
+	animation: capFadeIn 120ms var(--app-ease);
 }
 
-@keyframes slideRight {
+@keyframes capFadeIn {
 	from {
 		opacity: 0;
-		transform: translateX(-10px);
 	}
 	to {
-		transform: translateX(0px);
 		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.TooltipContent {
+		animation: none;
 	}
 }
 
@@ -316,39 +371,6 @@ a.bg-primary:hover {
 	animation-iteration-count: infinite;
 }
 
-@keyframes slideLeft {
-	from {
-		opacity: 0;
-		transform: translateX(10px);
-	}
-	to {
-		transform: translateX(0px);
-		opacity: 1;
-	}
-}
-
-@keyframes slideUp {
-	from {
-		opacity: 0;
-		transform: translateY(-5px);
-	}
-	to {
-		transform: translateY(0px);
-		opacity: 1;
-	}
-}
-
-@keyframes slideDown {
-	from {
-		opacity: 0;
-		transform: translateY(5px);
-	}
-	to {
-		transform: translateY(0px);
-		opacity: 1;
-	}
-}
-
 .button-gradient-border::before {
 	content: "";
 	position: absolute;
@@ -361,23 +383,6 @@ a.bg-primary:hover {
 		linear-gradient(#fff 0 0);
 	-webkit-mask-composite: xor;
 	mask-composite: exclude;
-}
-
-@media all and (max-width: 1023px) {
-	.dashboard-grid {
-		grid-template-columns: 1fr;
-		grid-template-rows: 1fr;
-		grid-template-areas:
-			"main"
-			"main";
-	}
-}
-
-@media (prefers-color-scheme: dark) {
-	body,
-	html {
-		color: #000000;
-	}
 }
 
 h1,
@@ -993,6 +998,10 @@ footer a {
 	.ai-title-skeleton {
 		display: none;
 	}
+
+	.animate-ping {
+		animation: none;
+	}
 }
 
 .media-player video::-webkit-media-text-track-display {
@@ -1222,4 +1231,534 @@ footer a {
 [data-player-brand-accent] [data-slot="media-player"],
 [data-player-brand-accent] [data-slot="media-player-controls"].dark {
 	--ring: var(--player-brand-ring);
+}
+
+/* App surfaces take their type from the app scale, not the marketing element
+   defaults earlier in this file (24px line height on inline text, 28 to 40px
+   headings, 18px prose). `:where()` keeps these at element specificity, so any
+   text-* class on the element itself still wins. */
+:where([data-app-surface]) :is(a, p, span, input, label, button, time) {
+	line-height: inherit;
+}
+:where([data-app-surface]) :is(h1, h2, h3, h4, h5) {
+	font-size: inherit;
+	line-height: inherit;
+	font-weight: inherit;
+}
+[data-app-surface] .prose :is(p, li, a) {
+	font-size: inherit !important;
+	line-height: inherit !important;
+	color: inherit !important;
+}
+
+/* App theme for the shared @cap/ui primitives. The dashboard and the share
+   page set [data-app-surface] (on their root, and on <body> for portalled
+   dialogs and menus); marketing and auth pages keep the primitives as they
+   are. Attribute selectors outrank the utility classes the primitives carry,
+   which is what lets one block bring every dialog in line. */
+[data-app-surface] [data-cap-button] {
+	gap: 6px;
+	border-radius: 8px;
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: 500;
+	letter-spacing: 0;
+	white-space: nowrap;
+	transition:
+		background-color 150ms var(--app-ease),
+		border-color 150ms var(--app-ease),
+		color 150ms var(--app-ease),
+		box-shadow 150ms var(--app-ease),
+		transform 150ms var(--app-ease),
+		opacity 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-button][data-size="xs"]:not([data-own-size]) {
+	height: 28px;
+	padding-inline: 10px;
+}
+[data-app-surface] [data-cap-button][data-size="sm"]:not([data-own-size]) {
+	height: 32px;
+	padding-inline: 12px;
+}
+[data-app-surface] [data-cap-button][data-size="md"]:not([data-own-size]) {
+	height: 32px;
+	padding-inline: 12px;
+}
+[data-app-surface] [data-cap-button][data-size="lg"]:not([data-own-size]) {
+	height: 40px;
+	padding-inline: 16px;
+}
+[data-app-surface] [data-cap-button][data-size="icon"]:not([data-own-size]) {
+	width: 32px;
+	height: 32px;
+	padding: 0;
+}
+@media (pointer: coarse) {
+	[data-app-surface] [data-cap-button][data-size="md"]:not([data-own-size]) {
+		height: 40px;
+	}
+	[data-app-surface] [data-cap-button]:not([data-own-size]) {
+		min-height: 40px;
+	}
+	[data-app-surface] [data-cap-button][data-size="icon"]:not([data-own-size]) {
+		min-width: 40px;
+	}
+}
+[data-app-surface] [data-cap-button]:active:not(:disabled) {
+	transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-app-surface] [data-cap-button]:active:not(:disabled) {
+		transform: none;
+	}
+}
+/* Outline, not box-shadow: every variant below sets its own shadow, and an
+   outline cannot be overwritten by them. */
+[data-app-surface] [data-cap-button]:focus-visible {
+	outline: 2px solid var(--app-accent);
+	outline-offset: 2px;
+}
+[data-app-surface] [data-cap-button]:disabled:not([aria-busy="true"]) {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+/* A busy action keeps its fill so the spinner reads as progress, not as a
+   dead control. */
+[data-app-surface] [data-cap-button][aria-busy="true"] {
+	cursor: progress;
+}
+/* One filled primary: the blue fill. Ink stays for controls that sit on
+   media. */
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="dark"],
+		[data-variant="darkgradient"]
+	) {
+	background: var(--gray-12);
+	color: var(--gray-1);
+	border: 0;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="dark"],
+		[data-variant="darkgradient"]
+	):hover:not(:disabled) {
+	background: var(--gray-12);
+	opacity: 0.88;
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"]
+	) {
+	background: var(--app-surface);
+	color: var(--app-fg);
+	border: 1px solid var(--app-line-strong);
+	box-shadow: var(--app-shadow-xs);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"]
+	):hover:not(:disabled) {
+	background: var(--app-surface-hover);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="blue"],
+		[data-variant="radialblue"]
+	) {
+	background: var(--app-accent-fill);
+	color: #fff;
+	border: 0;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.18),
+		0 1px 2px rgba(0, 0, 0, 0.12);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="blue"],
+		[data-variant="radialblue"]
+	):hover:not(:disabled) {
+	background: var(--app-accent-fill-hover);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill])[data-variant="destructive"] {
+	background: var(--app-danger);
+	color: #fff;
+	border: 0;
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill])[data-variant="destructive"]:hover:not(
+		:disabled
+	) {
+	background: var(--app-danger-hover);
+}
+[data-app-surface]
+	[data-cap-button]:not([data-own-fill]):is(
+		[data-variant="primary"],
+		[data-variant="dark"],
+		[data-variant="darkgradient"],
+		[data-variant="secondary"],
+		[data-variant="white"],
+		[data-variant="outline"],
+		[data-variant="gray"],
+		[data-variant="blue"],
+		[data-variant="radialblue"],
+		[data-variant="destructive"]
+	):disabled:not([aria-busy="true"]) {
+	background: var(--app-sunken);
+	color: var(--app-fg-subtle);
+	border-color: transparent;
+	box-shadow: none;
+	opacity: 1;
+}
+
+[data-app-surface] [data-cap-input]:not([data-own-size]) {
+	height: 32px;
+}
+@media (pointer: coarse) {
+	[data-app-surface] [data-cap-input]:not([data-own-size]) {
+		height: 40px;
+	}
+}
+[data-app-surface] [data-cap-input]:not([data-own-padding]) {
+	padding-inline: 12px;
+}
+[data-app-surface] [data-cap-input] {
+	color: var(--app-fg);
+	font-size: 16px;
+	font-weight: 400;
+	transition:
+		border-color 150ms var(--app-ease),
+		box-shadow 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-input]:not([data-own-frame]) {
+	border-radius: 8px;
+	border: 1px solid var(--app-line-strong);
+}
+[data-app-surface] [data-cap-input]:not([data-own-fill]) {
+	background: var(--app-surface);
+}
+@media (min-width: 768px) {
+	[data-app-surface] [data-cap-input] {
+		font-size: 14px;
+	}
+}
+[data-app-surface] [data-cap-input]::placeholder {
+	color: var(--app-fg-subtle);
+}
+[data-app-surface]
+	[data-cap-input]:not([data-own-frame]):hover:not(:disabled):not(:focus) {
+	border-color: var(--gray-a8);
+}
+[data-app-surface] [data-cap-input]:not([data-own-frame]):focus {
+	outline: none;
+	border-color: var(--app-accent);
+	box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+[data-app-surface] [data-cap-input]:not([data-own-fill]):focus {
+	background: var(--app-surface);
+}
+[data-app-surface] [data-cap-input]:disabled {
+	background: var(--app-sunken);
+	color: var(--app-fg-subtle);
+}
+
+/* iOS zooms into any focused field under 16px. */
+@media (pointer: coarse) {
+	[data-app-surface]
+		:is(
+			input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+			textarea,
+			select
+		) {
+		font-size: max(16px, 1em);
+	}
+}
+
+[data-app-surface] [data-slot="select-trigger"]:focus-visible {
+	outline: 2px solid var(--app-accent);
+	outline-offset: 2px;
+}
+/* The form select matches the text field beside it. Triggers that draw their
+   own frame (transparent or borderless pills) keep it. */
+[data-app-surface]
+	[data-slot="select-trigger"][data-size="default"]:not(
+		[class*="bg-transparent"],
+		[class*="border-0"]
+	) {
+	height: 32px;
+	padding-inline: 12px;
+	border-radius: 8px;
+	border: 1px solid var(--app-line-strong);
+	background: var(--app-surface);
+	color: var(--app-fg);
+	font-size: 13px;
+	font-weight: 400;
+	transition:
+		border-color 150ms var(--app-ease),
+		box-shadow 150ms var(--app-ease);
+}
+@media (pointer: coarse) {
+	[data-app-surface]
+		[data-slot="select-trigger"][data-size="default"]:not(
+			[class*="bg-transparent"],
+			[class*="border-0"]
+		) {
+		height: 40px;
+	}
+}
+[data-app-surface]
+	[data-slot="select-trigger"][data-size="default"]:not(
+		[class*="bg-transparent"],
+		[class*="border-0"]
+	):hover:not(:disabled):not([data-state="open"]) {
+	border-color: var(--gray-a8);
+}
+[data-app-surface]
+	[data-slot="select-trigger"][data-size="default"]:not(
+		[class*="bg-transparent"],
+		[class*="border-0"]
+	):is(:focus-visible, [data-state="open"]) {
+	outline: none;
+	border-color: var(--app-accent);
+	box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+[data-app-surface]
+	[data-slot="select-trigger"][data-size="default"]:not(
+		[class*="bg-transparent"],
+		[class*="border-0"]
+	):disabled {
+	background: var(--app-sunken);
+	color: var(--app-fg-subtle);
+}
+[data-app-surface] [data-slot="select-content"] {
+	min-width: var(--radix-select-trigger-width);
+	border: 0;
+	border-radius: 10px;
+	background: var(--app-raised);
+	color: var(--app-fg);
+	box-shadow: var(--app-shadow-pop);
+}
+[data-app-surface] [data-slot="select-item"] {
+	min-height: 32px;
+	padding-block: 4px;
+	border-radius: 6px;
+	font-size: 13px;
+	font-weight: 400;
+	color: var(--app-fg);
+	outline: none;
+	transition: background-color 100ms var(--app-ease);
+}
+[data-app-surface] [data-slot="select-item"]:is(:hover, [data-highlighted]) {
+	background: var(--app-hover);
+}
+[data-app-surface] [data-slot="select-item"][data-state="checked"] {
+	font-weight: 500;
+}
+@media (pointer: coarse) {
+	[data-app-surface] [data-slot="select-item"] {
+		min-height: 40px;
+		padding-block: 8px;
+	}
+	[data-app-surface]
+		:is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+		min-height: 40px;
+	}
+}
+
+[data-app-surface] [data-cap-switch] {
+	width: 34px;
+	height: 20px;
+	padding: 2px;
+}
+[data-app-surface] [data-cap-switch] > span {
+	width: 16px;
+	height: 16px;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+	transition: transform 150ms var(--app-ease);
+}
+/* 34px track, 2px padding, 16px thumb: 14px of travel. */
+[data-app-surface] [data-cap-switch] > span[data-state="checked"] {
+	transform: translateX(14px);
+}
+@media (prefers-reduced-motion: reduce) {
+	[data-app-surface] [data-cap-switch] > span {
+		transition: none;
+	}
+}
+[data-app-surface] [data-cap-switch][data-state="checked"] {
+	background: var(--app-accent);
+}
+[data-app-surface] [data-cap-switch][data-state="unchecked"] {
+	background: var(--app-switch-off);
+}
+[data-app-surface] [data-cap-switch]:focus-visible {
+	outline: 2px solid var(--app-accent);
+	outline-offset: 2px;
+}
+
+[data-app-surface] [data-cap-dialog] {
+	border-radius: 14px;
+	border: 1px solid var(--app-line);
+	background: var(--app-raised);
+	box-shadow: var(--app-shadow-pop);
+}
+/* Clip the header and footer fills to the rounded corners, but never take
+   scrolling away from a dialog that asks for it (a scroll container clips to
+   its radius on its own). */
+[data-app-surface] [data-cap-dialog]:not([class*="overflow-"]) {
+	overflow: hidden;
+}
+[data-app-surface] [data-cap-dialog-header] {
+	align-items: flex-start;
+	gap: 12px;
+	padding: 16px 20px;
+	border-color: var(--app-line);
+}
+/* Dialog headers are the title and at most one line under it. The icon
+   tile was decoration the title already says, so app dialogs drop it. */
+[data-app-surface] [data-cap-dialog-icon] {
+	display: none;
+}
+[data-app-surface] [data-cap-dialog-title] {
+	font-size: 16px;
+	line-height: 22px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+	color: var(--app-fg);
+}
+[data-app-surface] [data-cap-dialog-header] p {
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--app-fg-muted);
+}
+[data-app-surface] [data-cap-dialog-footer] {
+	gap: 8px;
+	padding: 12px 20px;
+	border-color: var(--app-line);
+	background: transparent;
+}
+[data-app-surface] [data-cap-dialog-footer] > * + * {
+	margin-left: 0;
+}
+[data-app-surface] [data-cap-dialog-close] {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	top: 12px;
+	right: 12px;
+	border-radius: 8px;
+	opacity: 1;
+	color: var(--app-fg-subtle);
+	transition:
+		background-color 150ms var(--app-ease),
+		color 150ms var(--app-ease);
+}
+[data-app-surface] [data-cap-dialog-close]:hover {
+	background: var(--app-hover);
+	color: var(--app-fg);
+}
+[data-app-surface] [data-cap-dialog-close]:focus {
+	outline: none;
+	box-shadow: none;
+}
+[data-app-surface] [data-cap-dialog-close]:focus-visible {
+	outline: 2px solid var(--app-accent);
+	outline-offset: 2px;
+}
+[data-app-surface] [data-cap-dialog-close] svg {
+	width: 16px;
+	height: 16px;
+	color: currentColor;
+}
+
+/* Toasts: a raised panel in the app's own type. Status shows on the icon
+   only, never as a fill. Sonner injects its stylesheet after ours, so these
+   carry one extra attribute to win. */
+[data-app-surface] [data-sonner-toaster][data-sonner-theme] {
+	font-family: inherit;
+	--normal-bg: var(--app-raised);
+	--normal-border: var(--app-line);
+	--normal-text: var(--app-fg);
+	--border-radius: 12px;
+}
+[data-app-surface]
+	[data-sonner-toaster]
+	[data-sonner-toast][data-styled="true"] {
+	gap: 8px;
+	padding: 12px 14px;
+	border: 0;
+	box-shadow: var(--app-shadow-pop);
+	font-size: 13px;
+	line-height: 18px;
+}
+[data-app-surface]
+	[data-sonner-toaster]
+	[data-sonner-toast][data-styled="true"]
+	[data-title] {
+	font-weight: 500;
+	line-height: 18px;
+}
+[data-app-surface]
+	[data-sonner-toaster]
+	[data-sonner-toast][data-styled="true"]
+	[data-description] {
+	color: var(--app-fg-muted);
+	line-height: 18px;
+}
+[data-app-surface] [data-sonner-toast][data-type="success"] [data-icon] {
+	color: var(--green-9);
+}
+[data-app-surface] [data-sonner-toast][data-type="error"] [data-icon] {
+	color: var(--red-9);
+}
+[data-app-surface] [data-sonner-toast][data-type="warning"] [data-icon] {
+	color: var(--amber-11);
+}
+[data-app-surface] [data-sonner-toast][data-type="info"] [data-icon] {
+	color: var(--app-accent);
+}
+
+@layer utilities {
+	/* The one keyboard focus ring: 2px accent at a 2px offset. */
+	.focus-ring:focus {
+		outline: none;
+	}
+	.focus-ring:focus-visible {
+		outline: 2px solid var(--app-accent);
+		outline-offset: 2px;
+	}
+}
+
+/* Grows a small control's hit area to 32px (40px on touch) without changing
+   how it looks. Uses ::after, and keeps the control's own position when it
+   has one. */
+:where(.hit) {
+	position: relative;
+}
+.hit::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: max(100%, 32px);
+	height: max(100%, 32px);
+	transform: translate(-50%, -50%);
+}
+@media (pointer: coarse) {
+	.hit::after {
+		width: max(100%, 40px);
+		height: max(100%, 40px);
+	}
 }

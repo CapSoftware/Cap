@@ -1,80 +1,28 @@
 "use client";
 
-import { Button } from "@cap/ui";
-import { faDownload } from "@fortawesome/free-solid-svg-icons/faDownload";
+import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useId, useRef, useState } from "react";
-import { ChromeRecorderButton } from "@/components/ChromeRecorderButton";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
-import { CHROME_EXTENSION_BUTTON_CLASS } from "@/lib/chrome-extension";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useId, useState } from "react";
+import { RecorderActions } from "../../_components/recorder-actions";
 import { FREE_PLAN_MAX_RECORDING_MS } from "../components/web-recorder-dialog/web-recorder-constants";
-import { WebRecorderDialog } from "../components/web-recorder-dialog/web-recorder-dialog";
 
-export const RecordVideoPage = () => {
-	const checkingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	const openDesktop = useCallback(() => {
-		let handled = false;
-		const onChange = () => {
-			handled = true;
-			document.removeEventListener("visibilitychange", onChange);
-			window.removeEventListener("pagehide", onChange);
-			window.removeEventListener("blur", onChange);
-		};
-		document.addEventListener("visibilitychange", onChange, { once: true });
-		window.addEventListener("pagehide", onChange, { once: true });
-		window.addEventListener("blur", onChange, { once: true });
-
-		window.location.href = "cap-desktop://";
-
-		if (checkingRef.current) clearTimeout(checkingRef.current);
-		checkingRef.current = setTimeout(() => {
-			if (!handled && document.visibilityState === "visible") {
-				document.removeEventListener("visibilitychange", onChange);
-				window.removeEventListener("pagehide", onChange);
-				window.removeEventListener("blur", onChange);
-				window.location.assign("/download");
-			}
-		}, 1500);
-	}, []);
-
-	return (
-		<div
-			className="flex flex-col flex-1 justify-center items-center w-full h-full"
-			style={{ scrollbarGutter: "stable" }}
-		>
-			<div className="w-full flex flex-col gap-3 justify-center items-center h-full text-center">
-				<div className="w-full px-5">
-					<div className="mx-auto w-full max-w-[560px] min-w-0">
-						<div className="flex flex-col items-center">
-							<p className="max-w-md text-gray-10 text-md">
-								Choose how you'd like to record your Cap
-							</p>
-						</div>
-						<div className="flex flex-wrap gap-3 justify-center items-center mt-4">
-							<Button
-								onClick={openDesktop}
-								className="flex relative gap-2 justify-center items-center"
-								variant="primary"
-							>
-								<FontAwesomeIcon className="size-3.5" icon={faDownload} />
-								Open Cap Desktop
-							</Button>
-							<p className="text-sm text-gray-10">or</p>
-							<WebRecorderDialog />
-							<ChromeRecorderButton
-								size="sm"
-								className={`${CHROME_EXTENSION_BUTTON_CLASS} font-medium`}
-							/>
-						</div>
-						<FaqAccordion />
-					</div>
-				</div>
+export const RecordVideoPage = () => (
+	<div
+		className="flex flex-col flex-1 items-center w-full"
+		style={{ scrollbarGutter: "stable" }}
+	>
+		<div className="px-5 pt-12 pb-10 w-full text-center sm:pt-20">
+			<div className="mx-auto w-full max-w-[560px] min-w-0">
+				<p className="mx-auto max-w-md text-body text-fg-2">
+					Record your screen, camera or both. Your link is ready when you stop.
+				</p>
+				<RecorderActions />
+				<FaqAccordion />
 			</div>
 		</div>
-	);
-};
+	</div>
+);
 
 const FaqAccordion = () => {
 	const freeMinutes = Math.floor(FREE_PLAN_MAX_RECORDING_MS / 60000);
@@ -117,8 +65,8 @@ const FaqAccordion = () => {
 	];
 
 	return (
-		<div className="mt-8 text-left">
-			<div className="w-full min-w-0 divide-y divide-gray-4 rounded-lg border border-gray-4 bg-gray-2">
+		<div className="mt-10 text-left">
+			<div className="w-full min-w-0 rounded-xl border divide-y border-app-line divide-app-line bg-app-surface">
 				{items.map((it) => (
 					<AccordionItem key={it.id} title={it.q} content={it.a} />
 				))}
@@ -137,21 +85,26 @@ const AccordionItem = ({
 	const [open, setOpen] = useState(false);
 	const contentId = useId();
 	const headerId = useId();
+	const reduceMotion = useReducedMotion();
 
 	return (
-		<div className="p-3 w-full">
+		<div className="p-1 w-full">
 			<button
 				id={headerId}
 				aria-controls={contentId}
 				aria-expanded={open}
 				onClick={() => setOpen((v) => !v)}
 				type="button"
-				className="flex w-full items-center justify-between gap-3 text-left"
+				className="flex gap-3 justify-between items-center px-3 w-full h-11 text-left rounded-lg transition-colors duration-150 ease-snap hover:bg-app-hover focus-ring"
 			>
-				<span className="text-sm font-medium text-gray-12">{title}</span>
+				<span className="font-medium text-ui text-fg-1">{title}</span>
 				<ChevronDown
-					className="size-4 shrink-0 text-gray-10 transition-transform duration-200"
-					style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
+					aria-hidden
+					strokeWidth={1.5}
+					className={clsx(
+						"transition-transform duration-150 size-4 shrink-0 text-fg-3 ease-snap motion-reduce:transition-none",
+						open && "rotate-180",
+					)}
 				/>
 			</button>
 			<AnimatePresence initial={false}>
@@ -162,10 +115,12 @@ const AccordionItem = ({
 						initial={{ opacity: 0, height: 0 }}
 						animate={{ opacity: 1, height: "auto" }}
 						exit={{ opacity: 0, height: 0 }}
-						transition={{ duration: 0.18 }}
+						transition={{ duration: reduceMotion ? 0 : 0.18 }}
 						className="overflow-hidden w-full"
 					>
-						<div className="pt-2 text-sm text-gray-10">{content}</div>
+						<p className="px-3 pt-1 pb-3 text-ui text-fg-2 text-pretty">
+							{content}
+						</p>
 					</motion.section>
 				)}
 			</AnimatePresence>

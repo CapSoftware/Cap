@@ -11,11 +11,31 @@ import {
 import { eq } from "drizzle-orm";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { InviteAccept } from ".//InviteAccept";
+import { cache } from "react";
+import { InviteAccept } from "./InviteAccept";
 
 type Props = {
 	params: Promise<{ inviteId: string }>;
 };
+
+// Metadata and the page both read the invite; one query per request.
+const getInviteDetails = cache(async (inviteId: string) => {
+	const query = await db()
+		.select({
+			invite: organizationInvites,
+			organizationName: organizations.name,
+			inviterName: users.name,
+		})
+		.from(organizationInvites)
+		.leftJoin(
+			organizations,
+			eq(organizationInvites.organizationId, organizations.id),
+		)
+		.leftJoin(users, eq(organizationInvites.invitedByUserId, users.id))
+		.where(eq(organizationInvites.id, inviteId));
+
+	return query[0];
+});
 
 export async function generateMetadata(props: Props): Promise<Metadata> {
 	const params = await props.params;
@@ -32,24 +52,6 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
 	};
 }
 
-async function getInviteDetails(inviteId: string) {
-	const query = await db()
-		.select({
-			invite: organizationInvites,
-			organizationName: organizations.name,
-			inviterName: users.name,
-		})
-		.from(organizationInvites)
-		.leftJoin(
-			organizations,
-			eq(organizationInvites.organizationId, organizations.id),
-		)
-		.leftJoin(users, eq(organizationInvites.invitedByUserId, users.id))
-		.where(eq(organizationInvites.id, inviteId));
-
-	return query[0];
-}
-
 export default async function InvitePage(props: Props) {
 	const params = await props.params;
 	const inviteId = params.inviteId;
@@ -64,11 +66,16 @@ export default async function InvitePage(props: Props) {
 		return notFound();
 	}
 
+	const { status, expiresAt } = inviteDetails.invite;
+	const isValid =
+		status === "pending" && (!expiresAt || expiresAt.getTime() > Date.now());
+
 	return (
 		<InviteAccept
 			inviteId={inviteId}
 			organizationName={inviteDetails.organizationName}
 			inviterName={inviteDetails.inviterName}
+			isValid={isValid}
 			user={user as typeof userSelectProps | null}
 		/>
 	);

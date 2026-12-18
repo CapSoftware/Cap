@@ -106,6 +106,36 @@ describe("copy controls in the console", () => {
 		expect(announced()).toEqual([""]);
 	});
 
+	it("keeps a failed copy masked and selects the whole key on explicit reveal", async () => {
+		const value = "synthetic-secret-value-for-testing";
+		const render = (key: string) =>
+			stage.render(
+				createElement(KeyRow, {
+					label: "Test key",
+					value: key,
+					sensitive: true,
+				}),
+			);
+		mocks.writeText.mockRejectedValueOnce(new Error("denied"));
+		await render(value);
+		await click(button("Copy Test key"));
+		await flush();
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			expect.stringContaining("Show Test key"),
+		);
+		expect(text()).not.toContain(value);
+		await click(button("Show Test key"));
+		const field = document.querySelector("textarea");
+		expect(document.activeElement).toBe(field);
+		expect(field?.readOnly).toBe(true);
+		expect(field?.value).toBe(value);
+		expect(field?.selectionStart).toBe(0);
+		expect(field?.selectionEnd).toBe(value.length);
+		await render("synthetic-replacement-after-rotation");
+		expect(document.querySelector("textarea")).toBeNull();
+		expect(text()).not.toContain("synthetic-replacement-after-rotation");
+	});
+
 	it("are real buttons with a visible focus ring, wherever they appear", async () => {
 		await stage.render(
 			createElement(

@@ -4,6 +4,7 @@ import {
 	acquireCameraStream,
 	acquireDisplayStream,
 	acquireMicStream,
+	type CaptureSource,
 	createAudioMixer,
 	getCaptureErrorMessage,
 } from "@cap/recorder-core/capture-streams";
@@ -37,7 +38,7 @@ import {
 	type RecoveredRecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 import { moveRecordingSpoolToInMemoryBackup } from "@cap/recorder-core/recording-spool-fallback";
-import { Organisation } from "@cap/web-domain";
+import { type Folder, Organisation } from "@cap/web-domain";
 import { Cause, Exit, Option } from "effect";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -69,6 +70,7 @@ import {
 
 interface UseWebRecorderOptions {
 	organisationId: string | undefined;
+	folderId?: Folder.FolderId;
 	selectedMicId: string | null;
 	micEnabled: boolean;
 	systemAudioEnabled: boolean;
@@ -144,6 +146,7 @@ const errorTag = (error: unknown) =>
 
 export const useWebRecorder = ({
 	organisationId,
+	folderId,
 	selectedMicId,
 	micEnabled,
 	systemAudioEnabled,
@@ -1098,6 +1101,8 @@ export const useWebRecorder = ({
 			}
 		};
 
+		let captureSource: CaptureSource =
+			recordingMode === "camera" ? "camera" : "display";
 		try {
 			let videoStream: MediaStream | null = null;
 			let firstTrack: MediaStreamTrack | null = null;
@@ -1166,6 +1171,7 @@ export const useWebRecorder = ({
 					assertSetupActive();
 					const captureTrack = firstTrack;
 					if (!captureTrack || captureTrack.readyState === "ended") {
+						captureSource = "microphone";
 						throw micError;
 					}
 					const proceed = await new Promise<boolean>((resolve) => {
@@ -1242,7 +1248,7 @@ export const useWebRecorder = ({
 				const creation = unwrapExitOrThrow(
 					await videoInstantCreate.mutateAsync({
 						orgId: Organisation.OrganisationId.make(organisationId),
-						folderId: Option.none(),
+						folderId: Option.fromNullable(folderId),
 						resolution,
 						width,
 						height,
@@ -1361,12 +1367,7 @@ export const useWebRecorder = ({
 
 			if (generation === setupGenerationRef.current) {
 				console.error("Failed to start recording", err);
-				toast.error(
-					getCaptureErrorMessage(
-						err,
-						recordingMode === "camera" ? "camera" : "display",
-					),
-				);
+				toast.error(getCaptureErrorMessage(err, captureSource));
 			}
 			await resetState();
 		} finally {

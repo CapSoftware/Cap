@@ -1,10 +1,10 @@
 .page {
-	--paper: #fbfaf7;
-	--ink: #20242c;
-	--ink-soft: #6b7079;
-	--accent: #4785ff;
-	--track: #dcdcd4;
-	--error: #ce2c31;
+	--paper: var(--app-bg);
+	--ink: var(--app-fg);
+	--ink-soft: var(--app-fg-muted);
+	--accent: var(--app-accent);
+	--track: var(--app-line-strong);
+	--error: var(--red-11);
 
 	position: relative;
 	display: flex;
@@ -57,17 +57,17 @@
 	max-width: 520px;
 	font-size: 28px;
 	font-weight: 500;
-	line-height: 1.15;
-	letter-spacing: -0.015em;
+	line-height: 32px;
+	letter-spacing: -0.02em;
 	text-wrap: balance;
 	animation: fade-up 0.5s ease 0.1s both;
 }
 
 .lede {
-	margin: 10px 0 0;
+	margin: 8px 0 0;
 	max-width: 420px;
-	font-size: 15.5px;
-	line-height: 1.55;
+	font-size: 16px;
+	line-height: 24px;
 	color: var(--ink-soft);
 	text-wrap: pretty;
 	animation: fade-up 0.5s ease 0.15s both;
@@ -83,7 +83,7 @@
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: center;
-	gap: 10px;
+	gap: 12px;
 	margin-top: 28px;
 	animation: fade-up 0.5s ease 0.22s both;
 }
@@ -95,30 +95,26 @@
 	gap: 8px;
 	min-height: 44px;
 	padding: 0 24px;
-	border: 1.5px solid var(--ink);
+	border: 1px solid var(--ink);
 	border-radius: 999px;
 	background: var(--ink);
 	color: var(--paper);
 	font: inherit;
-	font-size: 14.5px;
+	font-size: 14px;
+	line-height: 20px;
 	font-weight: 500;
 	text-decoration: none;
 	cursor: pointer;
 	transition:
-		background 0.18s ease,
-		border-color 0.18s ease,
-		color 0.18s ease,
-		opacity 0.18s ease,
-		transform 0.18s ease;
+		background-color 150ms var(--app-ease),
+		border-color 150ms var(--app-ease),
+		color 150ms var(--app-ease),
+		opacity 150ms var(--app-ease);
 }
 
 .cta:hover:not(:disabled) {
-	background: #353a45;
-	border-color: #353a45;
-}
-
-.cta:active:not(:disabled) {
-	transform: translateY(1px);
+	background: color-mix(in oklab, var(--ink) 86%, var(--paper));
+	border-color: color-mix(in oklab, var(--ink) 86%, var(--paper));
 }
 
 .cta:disabled {
@@ -139,13 +135,13 @@
 }
 
 .ghost:hover:not(:disabled) {
-	background: rgba(32, 36, 44, 0.04);
+	background: var(--app-hover);
 	border-color: var(--ink-soft);
 }
 
 .form {
 	display: grid;
-	gap: 10px;
+	gap: 8px;
 	width: min(360px, 100%);
 	margin-top: 28px;
 	animation: fade-up 0.5s ease 0.22s both;
@@ -153,16 +149,17 @@
 
 .input {
 	width: 100%;
-	min-height: 46px;
+	min-height: 44px;
 	padding: 0 18px;
-	border: 1.5px solid var(--track);
+	border: 1px solid var(--track);
 	border-radius: 999px;
-	background: #ffffff;
+	background: var(--app-surface);
 	color: var(--ink);
 	font: inherit;
-	font-size: 15px;
+	/* 16px keeps iOS Safari from zooming the page on focus. */
+	font-size: 16px;
 	text-align: center;
-	transition: border-color 0.15s ease;
+	transition: border-color 150ms var(--app-ease);
 }
 
 .input::placeholder {
@@ -171,6 +168,11 @@
 
 .input:focus {
 	outline: none;
+}
+
+.input:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
 	border-color: var(--ink);
 }
 
@@ -180,7 +182,8 @@
 
 .error {
 	margin: 2px 0 0;
-	font-size: 13.5px;
+	font-size: 14px;
+	line-height: 20px;
 	color: var(--error);
 	animation: fade-up 0.3s ease both;
 }
@@ -190,7 +193,7 @@
 	padding: 0 24px 32px;
 	text-align: center;
 	font-size: 13px;
-	line-height: 1.5;
+	line-height: 18px;
 	color: var(--ink-soft);
 	animation: fade-up 0.5s ease 0.3s both;
 }
@@ -200,9 +203,9 @@
 	color: var(--ink);
 	text-decoration: underline;
 	text-decoration-color: var(--track);
-	text-decoration-thickness: 1.5px;
+	text-decoration-thickness: 1px;
 	text-underline-offset: 3px;
-	transition: text-decoration-color 0.15s ease;
+	transition: text-decoration-color 150ms var(--app-ease);
 }
 
 .footnote a:hover,

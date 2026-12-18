@@ -1,9 +1,9 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import { faTerminal } from "@fortawesome/free-solid-svg-icons/faTerminal";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { AppButton } from "@/components/app-ui/button";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { buildLoomAgentMigrationPrompt } from "@/lib/loom-agent-prompt";
 
@@ -56,42 +56,42 @@ export function LoomAgentPromptRow({
 	};
 
 	return (
-		<div className="flex flex-col gap-4 p-5 rounded-xl border bg-gray-2 border-gray-3">
+		<div className="flex flex-col gap-4 p-5 rounded-xl border bg-app-surface border-app-line">
 			<div className="flex flex-col gap-4 justify-between sm:flex-row sm:items-center">
 				<div className="flex gap-4 items-start sm:items-center">
-					<div className="flex flex-shrink-0 justify-center items-center rounded-lg size-10 bg-gray-3 text-gray-11">
+					<div className="flex flex-shrink-0 justify-center items-center rounded-lg size-10 bg-app-sunken text-fg-2">
 						<FontAwesomeIcon className="size-4" icon={faTerminal} />
 					</div>
 					<div className="flex flex-col gap-1.5">
-						<p className="text-sm font-medium text-gray-12">
+						<p className="font-medium text-ui text-fg-1">
 							Hand it to your agent
 						</p>
-						<p className="text-xs text-gray-10">
+						<p className="text-caption text-fg-2">
 							Copy a prompt with everything Claude Code, Codex or Cursor needs
 							to run the whole migration with the Cap CLI.
 						</p>
 					</div>
 				</div>
 				<div className="flex flex-shrink-0 gap-2">
-					<Button
+					<AppButton
 						type="button"
-						variant="gray"
-						size="sm"
+						variant="secondary"
+						className="[@media(pointer:coarse)]:h-10"
 						aria-expanded={expanded}
 						aria-controls={promptId}
 						onClick={() => setExpanded((value) => !value)}
 					>
 						{expanded ? "Hide prompt" : "View prompt"}
-					</Button>
-					<Button
+					</AppButton>
+					<AppButton
 						type="button"
-						variant="white"
-						size="sm"
+						variant="secondary"
+						className="[@media(pointer:coarse)]:h-10"
 						disabled={!origin}
 						onClick={copyPrompt}
 					>
 						{copied ? "Copied" : "Copy prompt"}
-					</Button>
+					</AppButton>
 				</div>
 			</div>
 
@@ -102,7 +102,7 @@ export function LoomAgentPromptRow({
 					readOnly
 					aria-label="Agent migration prompt"
 					value={prompt}
-					className="w-full h-72 px-4 py-3 font-mono text-xs rounded-xl border resize-y text-gray-12 bg-gray-1 border-gray-4 outline-0 focus:border-gray-5"
+					className="px-3 py-2.5 w-full h-72 font-mono rounded-lg border resize-y text-caption text-fg-1 bg-app-sunken border-app-line focus-ring"
 				/>
 			)}
 		</div>

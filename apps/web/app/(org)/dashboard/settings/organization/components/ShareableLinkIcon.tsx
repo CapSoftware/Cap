@@ -113,7 +113,7 @@ export const ShareableLinkIcon = () => {
 		<>
 			<SettingsRow
 				title={<label htmlFor={iconInputId}>Shareable link icon</label>}
-				meta={<ProChip />}
+				meta={user.isPro ? null : <ProChip />}
 				description="Use a custom logo or icon on your shareable link pages."
 				control={
 					<FileInput
@@ -154,6 +154,7 @@ export const ShareableLinkIcon = () => {
 				description="Use the organization icon on shareable links when one is available."
 				control={
 					<Switch
+						aria-label="Use organization icon"
 						disabled={!user.isPro || !hasOrganizationIcon || isMutating}
 						checked={useOrganizationIconChecked}
 						onCheckedChange={(checked) => {

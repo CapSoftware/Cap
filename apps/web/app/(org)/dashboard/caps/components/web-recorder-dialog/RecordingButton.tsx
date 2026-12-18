@@ -34,7 +34,7 @@ export const RecordingButton = ({
 	onStop,
 }: RecordingButtonProps) => {
 	return (
-		<div className="flex items-center space-x-1 w-full">
+		<div className="flex w-full items-center">
 			<Button
 				variant="blue"
 				size="md"
@@ -43,10 +43,10 @@ export const RecordingButton = ({
 				className="flex flex-grow justify-center items-center"
 			>
 				{isRecording ? (
-					"Stop Recording"
+					"Stop recording"
 				) : (
 					<>
-						<InstantIcon className="size-[0.8rem] mr-1.5" />
+						<InstantIcon className="size-[0.8rem] mr-1.5" aria-hidden />
 						Start recording
 					</>
 				)}

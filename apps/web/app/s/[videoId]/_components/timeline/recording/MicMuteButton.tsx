@@ -22,12 +22,12 @@ export function MicMuteButton({
 			onClick={onToggle}
 			aria-label={muted ? "Unmute microphone" : "Mute microphone"}
 			aria-pressed={muted}
-			className={`flex items-center justify-center text-xs font-medium transition-colors ${
+			className={`flex items-center justify-center text-ui font-medium transition-colors duration-150 focus-ring ${
 				shape === "round" ? "h-8 rounded-full px-3" : "h-7 rounded-lg px-2.5"
 			} ${
 				muted
-					? "bg-red-500 text-white hover:bg-red-600"
-					: "bg-red-50 text-red-600 ring-1 ring-red-200 hover:bg-red-100"
+					? "bg-app-danger text-white hover:bg-app-danger-hover"
+					: "bg-app-danger-soft text-app-danger-text ring-1 ring-app-danger-line hover:bg-app-hover"
 			}`}
 		>
 			{muted ? "Unmute" : "Mute"}

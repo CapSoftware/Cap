@@ -12,7 +12,6 @@ export type VideoData = Omit<
 	"ownerId" | "archivedAt"
 > & {
 	owner: VideoOwner;
-	organizationMembers?: User.UserId[];
 	organizationId?: Organisation.OrganisationId;
 	sharedOrganizations?: { id: string; name: string }[];
 	hasPassword?: boolean;

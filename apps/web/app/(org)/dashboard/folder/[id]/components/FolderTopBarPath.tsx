@@ -47,7 +47,7 @@ function HiddenFoldersMenu({
 					<button
 						type="button"
 						aria-label={`Show ${hidden.length} more ${hidden.length === 1 ? "folder" : "folders"}`}
-						className="px-1.5 rounded-md transition-colors outline-none text-gray-10 hover:text-gray-12 hover:bg-gray-3 focus-visible:ring-2 focus-visible:ring-blue-8 data-[state=open]:bg-gray-3 data-[state=open]:text-gray-12"
+						className="hit px-1.5 rounded-md transition-colors duration-150 ease-snap text-fg-2 hover:text-fg-1 hover:bg-app-hover focus-ring data-[state=open]:bg-app-hover data-[state=open]:text-fg-1"
 					>
 						…
 					</button>
@@ -142,7 +142,7 @@ function DesktopPath({
 				<span className="flex items-center shrink-0">
 					<Link
 						href="/dashboard/spaces/browse"
-						className="transition-colors text-gray-10 hover:text-gray-12"
+						className="rounded transition-colors duration-150 text-fg-2 hover:text-fg-1 focus-ring"
 					>
 						Spaces
 					</Link>
@@ -202,18 +202,17 @@ function MobilePath({
 
 	return (
 		<div className="flex flex-col gap-0.5 min-w-0 lg:hidden">
-			<div className="flex flex-wrap items-center text-xs font-normal tracking-normal leading-4 text-gray-10 [&_*]:leading-4">
+			<div className="flex flex-wrap items-center font-normal text-caption text-fg-2 [&_*]:leading-4">
 				<ClientMyCapsLink spaceId={spaceId} compact />
 				{breadcrumb.length > 2 && (
-					<span aria-hidden className="px-1">
-						/ …
-					</span>
+					<HiddenFoldersMenu
+						hidden={breadcrumb.slice(0, -2)}
+						spaceId={spaceId}
+					/>
 				)}
 				{parent && (
 					<>
-						<span aria-hidden className="px-1">
-							/
-						</span>
+						<TopBarCrumbSeparator />
 						<BreadcrumbItem
 							spaceId={spaceId}
 							id={parent.id}
@@ -226,7 +225,10 @@ function MobilePath({
 				)}
 			</div>
 			{current && (
-				<span className="text-gray-12 [overflow-wrap:anywhere]">
+				<span
+					title={current.name}
+					className="text-fg-1 line-clamp-2 [overflow-wrap:anywhere]"
+				>
 					{current.name}
 				</span>
 			)}

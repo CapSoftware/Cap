@@ -15,6 +15,29 @@ export const isSubdomain = (raw: string): boolean => {
 	return Boolean(subdomain);
 };
 
+async function readProviderResponse(response: Response) {
+	if (!response.ok)
+		throw new Error(`Domain provider returned HTTP ${response.status}`);
+	const body = await response.json();
+	if (!body || typeof body !== "object" || Array.isArray(body) || body.error) {
+		throw new Error("Invalid domain provider response");
+	}
+	return body;
+}
+
+function verifiedForHost(
+	body: { name?: unknown; verified?: unknown },
+	host: string,
+) {
+	if (
+		(body.name !== undefined && body.name !== host) ||
+		typeof body.verified !== "boolean"
+	) {
+		throw new Error("Invalid domain verification response");
+	}
+	return body.verified;
+}
+
 export const getConfigResponse = async (domain: string) => {
 	const response = await fetch(
 		`https://api.vercel.com/v6/domains/${domain.toLowerCase()}/config?teamId=${
@@ -28,7 +51,7 @@ export const getConfigResponse = async (domain: string) => {
 			},
 			cache: "no-store",
 		},
-	).then((res) => res.json());
+	).then(readProviderResponse);
 	return response;
 };
 
@@ -45,7 +68,7 @@ export const getDomainResponse = async (domain: string) => {
 			},
 			cache: "no-store",
 		},
-	).then((res) => res.json());
+	).then(readProviderResponse);
 	return response;
 };
 
@@ -63,7 +86,7 @@ export const verifyDomain = async (domain: string) => {
 				"Content-Type": "application/json",
 			},
 		},
-	).then((res) => res.json());
+	).then(readProviderResponse);
 	return response;
 };
 
@@ -79,9 +102,20 @@ export const addDomain = async (domain: string) => {
 			body: JSON.stringify({ name: domain }),
 			cache: "no-store",
 		},
-	).then((res) => res.json());
-
-	return response;
+	);
+	const body = await response.json();
+	if (!response.ok || body?.error || body?.name !== domain) {
+		return {
+			error: {
+				status: response.status,
+				message:
+					typeof body?.error?.message === "string"
+						? body.error.message
+						: "Could not add domain",
+			},
+		};
+	}
+	return { name: domain };
 };
 
 export const getRequiredConfig = async (domain: string) => {
@@ -99,11 +133,12 @@ export const getRequiredConfig = async (domain: string) => {
 				},
 				cache: "no-store",
 			},
-		).then((res) => res.json());
+		).then(readProviderResponse);
 
 		if (recordsResponse.records) {
 			const aRecord = recordsResponse.records.find(
-				(record: any) => record.type === "A" && record.name === "",
+				(record: { type: string; name: string }) =>
+					record.type === "A" && record.name === "",
 			);
 
 			if (aRecord) {
@@ -131,7 +166,7 @@ export const getRequiredConfig = async (domain: string) => {
 			},
 			cache: "no-store",
 		},
-	).then((res) => res.json());
+	).then(readProviderResponse);
 
 	// If we still don't have the A record, try the project domains endpoint
 	if (!response.aValues || response.aValues.length === 0) {
@@ -145,11 +180,11 @@ export const getRequiredConfig = async (domain: string) => {
 				},
 				cache: "no-store",
 			},
-		).then((res) => res.json());
+		).then(readProviderResponse);
 
 		if (projectResponse.domains) {
 			const projectDomain = projectResponse.domains.find(
-				(d: any) => d.name === domain,
+				(d: { name: string }) => d.name === domain,
 			);
 			if (projectDomain?.apexValue) {
 				response.aValues = [projectDomain.apexValue];
@@ -160,23 +195,28 @@ export const getRequiredConfig = async (domain: string) => {
 	return response;
 };
 
-export const checkDomainStatus = async (domain: string) => {
+export const checkDomainStatus = async (
+	domain: string,
+	canVerify?: () => Promise<boolean>,
+) => {
 	try {
 		const [domainJson, configJson, requiredConfigJson] = await Promise.all([
 			getDomainResponse(domain),
 			getConfigResponse(domain),
-			getRequiredConfig(domain),
+			getRequiredConfig(domain).catch(() => null),
 		]);
 
+		if (typeof configJson.misconfigured !== "boolean") {
+			throw new Error("Invalid domain configuration response");
+		}
+		const registered = verifiedForHost(domainJson, domain);
 		let verified = false;
-
-		if (configJson.misconfigured || domainJson?.error?.code === "not_found") {
-			verified = false;
-		} else if (domainJson.verified) {
-			verified = true;
-		} else {
-			const verificationJson = await verifyDomain(domain);
-			verified = verificationJson?.verified;
+		if (!configJson.misconfigured) {
+			if (!registered && canVerify && !(await canVerify())) {
+				return { verified: false, error: "Domain changed" };
+			}
+			verified =
+				registered || verifiedForHost(await verifyDomain(domain), domain);
 		}
 
 		const currentAValues = configJson.aValues || [];
@@ -198,7 +238,7 @@ export const checkDomainStatus = async (domain: string) => {
 			recommendedIPv4 = [{ rank: 0, value: [VERCEL_A_RECORD] }];
 		}
 
-		const requiredAValue = requiredConfigJson.aValues?.[0];
+		const requiredAValue = requiredConfigJson?.aValues?.[0];
 
 		return {
 			verified,

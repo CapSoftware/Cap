@@ -81,14 +81,14 @@ const FolderPage = async (props: {
 				spaceManagementAccess,
 				orgManagementAccess,
 			],
-			// Independent reads — without this, Effect.all runs them sequentially
+			// Independent reads. Without this, Effect.all runs them sequentially
 			// and every page view pays the roundtrips back to back.
 			{ concurrency: "unbounded" },
 		);
 		// Mirrors FoldersPolicy.canEdit so the share control is only shown to
 		// users the server would actually allow: space folders need space/org
 		// management; org-wide folders need org management. The folder must also
-		// actually belong to the routed space/org — getFolderById is unscoped,
+		// actually belong to the routed space/org: getFolderById is unscoped,
 		// so a foreign folderId must not surface another collection's settings.
 		const folderBelongsToContext = currentFolder.spaceId === params.spaceId;
 		if (!folderBelongsToContext) notFound();
@@ -111,36 +111,37 @@ const FolderPage = async (props: {
 
 		return (
 			<div>
-				<div className="flex flex-wrap gap-2 items-center mb-10">
+				<div className="flex flex-wrap gap-2 items-center mb-5 sm:mb-6 [&>*]:shrink-0">
+					<AddVideosButton
+						folderId={params.folderId}
+						spaceId={params.spaceId}
+						folderName={breadcrumb[breadcrumb.length - 1]?.name ?? "Folder"}
+					/>
 					{canManageCollection && (
 						<NewSubfolderButton
 							parentFolderId={params.folderId}
 							spaceId={params.spaceId}
 						/>
 					)}
-					<AddVideosButton
-						folderId={params.folderId}
-						spaceId={params.spaceId}
-						folderName={breadcrumb[breadcrumb.length - 1]?.name ?? "Folder"}
-					/>
-					<CollectionShareControl
-						kind="folder"
-						collectionId={params.folderId}
-						isPublic={currentFolder.public}
-						canManage={canManageCollection}
-						isPro={ownerIsPro}
-						settings={
-							canManageCollection
-								? (currentFolder.settings?.publicPage ?? null)
-								: null
-						}
-					/>
+					<div className="flex gap-2 items-center ml-auto">
+						<CollectionShareControl
+							kind="folder"
+							collectionId={params.folderId}
+							isPublic={currentFolder.public}
+							canManage={canManageCollection}
+							isPro={ownerIsPro}
+							settings={
+								canManageCollection
+									? (currentFolder.settings?.publicPage ?? null)
+									: null
+							}
+						/>
+					</div>
 				</div>
 				<FolderTopBarPath breadcrumb={breadcrumb} spaceId={params.spaceId} />
 				<FoldersSection
 					title="Subfolders"
 					scope={`space:${params.spaceId}`}
-					headingSize="md"
 					folders={childFolders.map((folder) => ({
 						id: folder.id,
 						name: folder.name,

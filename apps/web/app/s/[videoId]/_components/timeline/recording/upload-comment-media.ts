@@ -62,6 +62,7 @@ export interface CommentMediaUploadInput {
 	thumbnailBlob?: Blob | null;
 	authorImage: ImageUpload.ImageUrl | null;
 	onProgress?: (fraction: number) => void;
+	onBeforeCreate?: () => void;
 }
 
 /**
@@ -163,6 +164,7 @@ export async function uploadCommentMedia(input: CommentMediaUploadInput) {
 		);
 	}
 
+	input.onBeforeCreate?.();
 	return await newMediaComment({
 		videoId: input.videoId,
 		commentId: Comment.CommentId.make(init.commentId),

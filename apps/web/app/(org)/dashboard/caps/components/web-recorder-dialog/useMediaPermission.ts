@@ -1,6 +1,8 @@
 "use client";
 
+import { getMediaAccessErrorMessage } from "@cap/recorder-core/capture-streams";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 
 type MediaPermissionKind = "camera" | "microphone";
 
@@ -80,6 +82,9 @@ export const useMediaPermission = (
 			!navigator.mediaDevices?.getUserMedia
 		) {
 			updateState("unsupported");
+			toast.error(
+				`This browser can’t access your ${kind}. Open Cap over HTTPS or try another browser.`,
+			);
 			return false;
 		}
 
@@ -87,20 +92,22 @@ export const useMediaPermission = (
 			const stream = await navigator.mediaDevices.getUserMedia(
 				mediaConstraintsMap[kind],
 			);
-			stream.getTracks().forEach((track) => track.stop());
+			for (const track of stream.getTracks()) track.stop();
 			updateState("granted");
 			await refreshPermission();
 			return true;
 		} catch (error) {
-			if (error instanceof DOMException) {
-				if (
-					error.name === "NotAllowedError" ||
-					error.name === "SecurityError"
-				) {
-					updateState("denied");
-				}
+			if (
+				error instanceof DOMException &&
+				(error.name === "NotAllowedError" || error.name === "SecurityError")
+			) {
+				updateState("denied");
 			}
-			throw error;
+			toast.error(
+				getMediaAccessErrorMessage(error, kind) ??
+					`Couldn’t access your ${kind}. Check the device and try again.`,
+			);
+			return false;
 		}
 	}, [kind, refreshPermission, updateState]);
 

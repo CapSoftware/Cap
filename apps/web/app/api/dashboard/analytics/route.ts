@@ -1,4 +1,6 @@
 import { getCurrentUser } from "@cap/database/auth/session";
+import { buildEnv } from "@cap/env";
+import { userIsPro } from "@cap/utils";
 import { Organisation } from "@cap/web-domain";
 import type { NextRequest } from "next/server";
 
@@ -15,6 +17,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
 	const user = await getCurrentUser();
 	if (!user) return Response.json({ error: "Unauthorized" }, { status: 401 });
+	if (buildEnv.NEXT_PUBLIC_IS_CAP === "true" && !userIsPro(user))
+		return Response.json({ error: "Upgrade required" }, { status: 403 });
 
 	const { searchParams } = new URL(request.url);
 	const requestedOrgId = searchParams.get("orgId");

@@ -30,6 +30,26 @@ describe("camera preview acquisition", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("replaces the loading state with camera-specific guidance and clears it on a successful switch", async () => {
+		acquire.mockRejectedValueOnce(
+			new DOMException("Denied", "NotAllowedError"),
+		);
+		const render = (cameraId: string) =>
+			act(async () =>
+				root.render(
+					createElement(CameraPreviewWindow, { cameraId, onClose: vi.fn() }),
+				),
+			);
+		await render("blocked");
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+			"Allow camera access",
+		);
+		acquire.mockResolvedValueOnce({ getTracks: () => [] });
+		await render("allowed");
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+		expect(acquire).toHaveBeenCalledTimes(2);
+	});
+
 	it("stops a stream that resolves after the preview has closed", async () => {
 		let resolve: (stream: MediaStream) => void = () => {};
 		acquire.mockReturnValue(

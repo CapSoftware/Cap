@@ -6,7 +6,7 @@ import {
 import { ImportPage } from "./ImportPage";
 
 export const metadata: Metadata = {
-	title: "Import — Cap",
+	title: "Upload or import | Cap",
 };
 
 export default async function Page({

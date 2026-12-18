@@ -2,7 +2,7 @@
 
 import clsx from "clsx";
 import { ArrowUpRight, RotateCcw, X } from "lucide-react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import type { CSSProperties, MouseEvent } from "react";
 import {
 	callToActionDestinationLabel,
@@ -33,25 +33,26 @@ export function CallToActionButton({
 	} as CSSProperties;
 
 	const className = clsx(
-		"group/cta relative inline-flex max-w-full items-center justify-center gap-1.5 overflow-hidden rounded-full font-semibold tracking-[-0.01em]",
+		"group/cta relative inline-flex max-w-full items-center justify-center gap-1.5 overflow-hidden rounded-full font-medium",
 		"bg-[var(--cta-color)] shadow-[0_1px_0_rgba(255,255,255,0.25)_inset,0_10px_28px_-12px_var(--cta-color)] transition-[transform,filter] duration-200",
 		interactive &&
-			"hover:-translate-y-px hover:brightness-110 active:translate-y-0 active:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black/40",
-		scale === "compact" && "h-9 px-4 text-[13px]",
-		scale === "regular" && "h-10 px-5 text-sm",
-		scale === "large" && "h-12 px-6 text-base",
+			"motion-safe:hover:-translate-y-px hover:brightness-110 active:translate-y-0 active:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black/40",
+		scale === "compact" && "h-9 px-4 text-ui",
+		scale === "regular" && "h-10 px-5 text-body",
+		scale === "large" && "h-12 px-6 text-title-sm",
 		fullWidth && "w-full",
 	);
 
 	const content = (
 		<>
 			<span className="truncate">{cta.label}</span>
+			{interactive && <span className="sr-only"> (opens in a new tab)</span>}
 			<ArrowUpRight
 				aria-hidden
 				className={clsx(
 					"shrink-0 transition-transform duration-200",
 					interactive &&
-						"group-hover/cta:-translate-y-px group-hover/cta:translate-x-px",
+						"motion-safe:group-hover/cta:-translate-y-px motion-safe:group-hover/cta:translate-x-px",
 					scale === "large" ? "size-[18px]" : "size-4",
 				)}
 				strokeWidth={2.25}
@@ -103,6 +104,7 @@ export function CallToActionEndScreen({
 }: EndScreenProps) {
 	const destination = callToActionDestinationLabel(cta.url);
 	const compact = scale === "compact";
+	const reduceMotion = useReducedMotion() ?? false;
 	const replayButton = onReplay && (
 		<button
 			type="button"
@@ -114,7 +116,7 @@ export function CallToActionEndScreen({
 			}}
 			className={clsx(
 				"inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70",
-				compact ? "size-9 bg-white/10" : "h-8 px-3 text-[13px]",
+				compact ? "size-9 bg-white/10" : "h-8 px-3 text-ui",
 			)}
 		>
 			<RotateCcw aria-hidden className="size-3.5" strokeWidth={2.25} />
@@ -143,9 +145,15 @@ export function CallToActionEndScreen({
 				style={{ background: cta.color }}
 			/>
 			<motion.div
-				initial={{ opacity: 0, y: 10, scale: 0.98 }}
-				animate={{ opacity: 1, y: 0, scale: 1 }}
-				transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1], delay: 0.05 }}
+				initial={
+					reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.98 }
+				}
+				animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+				transition={
+					reduceMotion
+						? { duration: 0.15 }
+						: { duration: 0.45, ease: [0.22, 1, 0.36, 1], delay: 0.05 }
+				}
 				className={clsx(
 					"relative flex max-w-[86%] flex-col items-center text-center",
 					compact ? "gap-3" : scale === "regular" ? "gap-4" : "gap-5",
@@ -154,10 +162,10 @@ export function CallToActionEndScreen({
 				{cta.headline && (
 					<p
 						className={clsx(
-							"text-balance font-semibold leading-tight tracking-[-0.02em] text-white",
-							compact && "text-base",
-							scale === "regular" && "text-xl",
-							scale === "large" && "text-3xl",
+							"text-balance font-medium text-white",
+							compact && "text-title-sm",
+							scale === "regular" && "text-title",
+							scale === "large" && "text-title-lg",
 						)}
 					>
 						{cta.headline}
@@ -182,7 +190,7 @@ export function CallToActionEndScreen({
 								interactive={interactive}
 								onOpen={onOpen}
 							/>
-							<span className="max-w-full truncate text-xs font-medium text-white/55">
+							<span className="max-w-full truncate text-caption font-medium text-white/55">
 								{destination}
 							</span>
 						</div>
@@ -211,6 +219,7 @@ export function CallToActionCornerCard({
 	className,
 	style,
 }: CornerCardProps) {
+	const reduceMotion = useReducedMotion() ?? false;
 	const dismissButton = (
 		<button
 			type="button"
@@ -220,7 +229,7 @@ export function CallToActionCornerCard({
 				event.stopPropagation();
 				onDismiss?.();
 			}}
-			className="flex size-6 shrink-0 items-center justify-center rounded-full text-white/55 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+			className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 max-sm:size-10"
 		>
 			<X aria-hidden className="size-3.5" strokeWidth={2.5} />
 		</button>
@@ -229,12 +238,18 @@ export function CallToActionCornerCard({
 	return (
 		<motion.div
 			data-slot="cta-corner-card"
-			initial={{ opacity: 0, y: 12, scale: 0.97 }}
-			animate={{ opacity: 1, y: 0, scale: 1 }}
-			exit={{ opacity: 0, y: 8, scale: 0.97 }}
-			transition={{ type: "spring", stiffness: 420, damping: 34 }}
+			initial={
+				reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.97 }
+			}
+			animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+			exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
+			transition={
+				reduceMotion
+					? { duration: 0.15 }
+					: { type: "spring", stiffness: 420, damping: 34 }
+			}
 			className={clsx(
-				"rounded-2xl border border-white/10 bg-[rgba(18,18,20,0.78)] text-white shadow-[0_18px_40px_-16px_rgba(0,0,0,0.65)] backdrop-blur-xl",
+				"rounded-xl border border-white/10 bg-[rgba(18,18,20,0.78)] text-white shadow-[0_18px_40px_-16px_rgba(0,0,0,0.65)] backdrop-blur-xl",
 				cta.headline ? "w-[264px] p-3" : "flex items-center gap-1 p-1.5",
 				className,
 			)}
@@ -246,10 +261,8 @@ export function CallToActionCornerCard({
 				<div className="flex flex-col gap-3">
 					<div className="flex items-start gap-2">
 						<div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-0.5 pt-0.5">
-							<p className="line-clamp-2 text-[13px] font-semibold leading-snug tracking-[-0.01em]">
-								{cta.headline}
-							</p>
-							<p className="truncate text-[11px] font-medium text-white/50">
+							<p className="line-clamp-2 text-ui font-medium">{cta.headline}</p>
+							<p className="truncate text-micro font-medium text-white/50">
 								{callToActionDestinationLabel(cta.url)}
 							</p>
 						</div>

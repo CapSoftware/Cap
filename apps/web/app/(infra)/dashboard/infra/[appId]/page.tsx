@@ -209,7 +209,7 @@ export default async function InfraOverviewPage({
 											<p
 												className={clsx(
 													MONO,
-													"m-0 mt-0.5 truncate text-[12px] leading-[1.4] text-[rgba(232,236,244,0.4)]",
+													"m-0 mt-0.5 truncate text-[12px] leading-[1.4] text-[rgba(232,236,244,0.58)]",
 												)}
 											>
 												{video.externalUserId}
@@ -221,7 +221,7 @@ export default async function InfraOverviewPage({
 											<span
 												className={clsx(
 													MONO,
-													"text-[13px] tabular-nums text-[rgba(232,236,244,0.86)]",
+													"text-[13px] tabular-nums text-[rgba(232,236,244,0.72)]",
 												)}
 											>
 												{formatDuration(video.duration)}
@@ -235,7 +235,7 @@ export default async function InfraOverviewPage({
 												}}
 											/>
 										)}
-										<span className="w-12 text-right text-[12.5px] text-[rgba(232,236,244,0.42)]">
+										<span className="w-12 text-right text-[12.5px] text-[rgba(232,236,244,0.58)]">
 											{dateFormat.format(new Date(video.createdAt))}
 										</span>
 									</div>
@@ -261,11 +261,11 @@ export default async function InfraOverviewPage({
 						}
 					>
 						<KeyRow
-							label="Secret key"
+							label="Current key"
 							value={`${secretKey?.keyPrefix ?? "csk_"}${"•".repeat(24)}`}
 							copyable={false}
 						/>
-						<p className="m-0 mt-3 text-pretty text-[13px] leading-[1.55] text-[rgba(232,236,244,0.46)]">
+						<p className="m-0 mt-3 text-pretty text-[13px] leading-[1.55] text-[rgba(232,236,244,0.58)]">
 							It belongs on your server and was shown once, when it was created.
 							Lost it? Generate a new one.
 						</p>

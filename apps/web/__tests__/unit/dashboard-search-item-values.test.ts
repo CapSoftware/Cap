@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@cap/utils", async () => await import("@cap/utils/helpers"));
 vi.mock("@cap/ui", async () => ({
 	...(await import("../../../../packages/ui/src/components/Cmdk")),
+	...(await import("../../../../packages/ui/src/components/Avatar")),
 	...(await import("../../../../packages/ui/src/components/Dialog")),
 }));
 vi.mock("next/navigation", () => ({
@@ -150,6 +151,101 @@ async function press(key: string) {
 }
 
 describe("dashboard search results", () => {
+	it("omits missing space counts and still displays zero", async () => {
+		mocks.spacesData = [
+			{ ...space("space-1", "Design"), videoCount: undefined, memberCount: 0 },
+			{ id: "space-2", name: "Other", privacy: "Public" },
+		];
+		await openSearch();
+		expect(document.body.textContent).not.toContain("undefined");
+		expect(
+			items().find((row) => row.textContent?.includes("Design"))?.textContent,
+		).toContain("0 members");
+	});
+
+	it("clears the query without opening the selected result", async () => {
+		await openSearch();
+		await type("Import");
+		const clear = document.querySelector<HTMLButtonElement>(
+			'[aria-label="Clear search"]',
+		);
+		if (!clear) throw new Error("Missing clear button");
+		await act(async () => {
+			clear.focus();
+			clear.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Enter",
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			clear.click();
+		});
+		await settle();
+		expect(mocks.push).not.toHaveBeenCalled();
+		expect(input().value).toBe("");
+		expect(document.activeElement).toBe(input());
+		expect(items().some((row) => row.textContent?.includes("My Caps"))).toBe(
+			true,
+		);
+	});
+
+	it("keeps local results and retries a failed video search from the keyboard", async () => {
+		mocks.spacesData = [space("space-1", "Design")];
+		mocks.searchDashboardVideos
+			.mockRejectedValueOnce(new Error("Offline"))
+			.mockResolvedValueOnce([video("video-1", "Design review")]);
+		await openSearch();
+		await type("Design");
+
+		expect(
+			items().some((row) => row.textContent?.includes("1 video · 1 member")),
+		).toBe(true);
+		expect(document.querySelector("output")?.textContent).toContain(
+			"Couldn’t search videos",
+		);
+		await press("Home");
+		expect(selectedItems()[0]?.textContent).toContain("Retry");
+		await press("Enter");
+		await settle(250);
+
+		expect(input().value).toBe("Design");
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([
+			["design"],
+			["design"],
+		]);
+		expect(
+			items().some((row) => row.textContent?.includes("Design review")),
+		).toBe(true);
+		expect(document.body.textContent).not.toContain("Retry");
+		expect(mocks.push).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes a failed video search from a successful empty search", async () => {
+		mocks.searchDashboardVideos.mockRejectedValueOnce(new Error("Offline"));
+		await openSearch();
+		await type("zzzz");
+		expect(document.body.textContent).toContain("Retry");
+		expect(document.body.textContent).not.toContain("No results");
+		await type("zzzzx");
+		expect(document.body.textContent).toContain("No results");
+		expect(document.body.textContent).not.toContain("Retry");
+	});
+
+	it("ignores a late error for a previous query", async () => {
+		const previous = Promise.withResolvers<DashboardVideoSearchResult[]>();
+		mocks.searchDashboardVideos
+			.mockReturnValueOnce(previous.promise)
+			.mockResolvedValueOnce([video("video-2", "Interview")]);
+		await openSearch();
+		await type("draft");
+		await type("interview");
+		await act(async () => previous.reject(new Error("Offline")));
+
+		expect(document.body.textContent).toContain("Interview");
+		expect(document.body.textContent).not.toContain("Retry");
+	});
+
 	it.each(hostileText)(
 		"renders and opens a video whose title has %s",
 		async (_label, name) => {

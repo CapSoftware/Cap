@@ -6,12 +6,15 @@ export function RecordingInProgressOverlay({
 	onConfirmStopped,
 	isConfirmingStopped = false,
 	confirmStoppedError,
+	canConfirmStopped = true,
 	className,
 	variant = "solid",
 }: {
 	onConfirmStopped: () => void;
 	isConfirmingStopped?: boolean;
 	confirmStoppedError?: string | null;
+	/** Only the person who can finish the recording gets the button. */
+	canConfirmStopped?: boolean;
 	className?: string;
 	variant?: "solid" | "overlay";
 }) {
@@ -19,54 +22,55 @@ export function RecordingInProgressOverlay({
 		variant === "overlay" ? "bg-black/70 backdrop-blur-[1px]" : "bg-black";
 
 	return (
-		<div
-			className={`flex flex-col gap-3 justify-center items-center rounded-xl ${backgroundClassName} ${className ?? ""}`}
+		<output
+			className={`flex flex-col gap-2 justify-center items-center px-6 text-center rounded-xl ${backgroundClassName} ${className ?? ""}`}
 		>
 			<div className="flex gap-2.5 items-center">
-				<span className="relative flex size-3">
-					<span className="absolute inline-flex w-full h-full bg-red-500 rounded-full opacity-75 animate-ping" />
-					<span className="relative inline-flex rounded-full size-3 bg-red-500" />
+				<span className="flex relative size-2.5">
+					<span className="absolute inline-flex w-full h-full rounded-full opacity-75 bg-app-record motion-safe:animate-ping" />
+					<span className="inline-flex relative rounded-full size-2.5 bg-app-record" />
 				</span>
-				<span className="text-white font-semibold text-base sm:text-lg">
+				<span className="font-medium text-white text-title-sm">
 					Recording in progress
 				</span>
 			</div>
-			<p className="text-white/50 text-xs sm:text-sm text-center max-w-xs leading-relaxed">
-				This video is still being recorded and will be available once the
-				recording has stopped.
+			<p className="max-w-xs text-body text-white/70">
+				{canConfirmStopped
+					? "This plays here as soon as the recording stops."
+					: "This is still recording. It plays here when it's done."}
 			</p>
-			<button
-				type="button"
-				onClick={onConfirmStopped}
-				disabled={isConfirmingStopped}
-				className="mt-1 text-white/30 text-xs hover:text-white/60 transition-colors underline underline-offset-2"
-			>
-				{isConfirmingStopped
-					? "Finishing recording..."
-					: "I have stopped recording"}
-			</button>
+			{canConfirmStopped && (
+				<button
+					type="button"
+					onClick={onConfirmStopped}
+					disabled={isConfirmingStopped}
+					className="inline-flex items-center px-3 mt-1 h-8 rounded-full transition-colors duration-150 ease-snap text-ui text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:opacity-50 max-sm:h-10"
+				>
+					{isConfirmingStopped ? "Finishing…" : "I've stopped recording"}
+				</button>
+			)}
 			{confirmStoppedError && (
-				<p className="text-xs text-red-200/80 text-center max-w-xs">
+				<p role="alert" className="max-w-xs text-caption text-red-200">
 					{confirmStoppedError}
 				</p>
 			)}
-		</div>
+		</output>
 	);
 }
 
 export function PreparingVideoOverlay({
 	className,
-	label = "Preparing video...",
+	label = "Preparing video…",
 }: {
 	className?: string;
 	label?: string;
 }) {
 	return (
-		<div
+		<output
 			className={`flex flex-col gap-3 justify-center items-center bg-black rounded-xl ${className ?? ""}`}
 		>
-			<LogoSpinner className="w-8 h-auto animate-spin sm:w-10" />
-			<p className="text-white/50 text-sm">{label}</p>
-		</div>
+			<LogoSpinner className="w-8 h-auto motion-safe:animate-spin sm:w-10" />
+			<p className="text-body text-white/70">{label}</p>
+		</output>
 	);
 }

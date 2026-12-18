@@ -83,18 +83,20 @@ function KeySection({
 		<>
 			{newKey ? (
 				<Split title={title} description="Copy it now. It is only shown once.">
-					<KeysReveal secretKey={newKey} />
+					<KeysReveal secretKey={newKey} label={copy.title} />
 				</Split>
 			) : prefix ? (
 				<Split
 					title={title}
 					description={
-						mode === "test" ? TEST_KEY_NOTE : "Hidden after it is created."
+						mode === "test"
+							? TEST_KEY_NOTE
+							: "Only the start is shown after it is created."
 					}
 				>
 					<div className="border-t border-[rgba(222,230,246,0.07)]">
 						<KeyRow
-							label={copy.title}
+							label={mode === "test" ? "Current test key" : "Current key"}
 							value={`${prefix}${"•".repeat(24)}`}
 							copyable={false}
 						/>

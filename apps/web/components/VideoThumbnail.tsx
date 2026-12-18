@@ -1,9 +1,11 @@
+import "./media-badge.css";
 import { LogoSpinner } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { Effect } from "effect";
+import { ImageIcon, VideoIcon } from "lucide-react";
 import Image from "next/image";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
 	createContext,
 	memo,
@@ -15,6 +17,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { Icon } from "@/components/app-ui/icon";
 import { durationParts } from "@/lib/date-format";
 import { useEffectQuery } from "@/lib/EffectRuntime";
 import { ThumbnailRequest } from "@/lib/Requests/ThumbnailRequest";
@@ -42,12 +45,6 @@ export function SeededThumbnailsProvider({
 	);
 }
 
-type PreviewState = {
-	videoId: Video.VideoId;
-	hovered: boolean;
-	status: ImageLoadingStatus;
-};
-
 interface VideoThumbnailProps {
 	videoId: Video.VideoId;
 	alt: string;
@@ -59,6 +56,11 @@ interface VideoThumbnailProps {
 	setImageStatus: (status: ImageLoadingStatus) => void;
 	hasActiveUpload?: boolean;
 	showPreview?: boolean;
+	isScreenshot?: boolean;
+	/** False when the caller draws its own upload status over the thumbnail. */
+	showUploadSpinner?: boolean;
+	/** Upload percentage (0 to 100), drawn as a thin bar on the bottom edge. */
+	uploadProgress?: number;
 }
 
 export const formatDuration = (durationSecs: number) => {
@@ -79,17 +81,94 @@ export const formatDuration = (durationSecs: number) => {
 	}
 };
 
-function generateRandomGrayScaleColor() {
-	const minGrayScaleValue = 190;
-	const maxGrayScaleValue = 235;
-	const grayScaleValue = Math.floor(
-		Math.random() * (maxGrayScaleValue - minGrayScaleValue) + minGrayScaleValue,
-	);
-	return `rgb(${grayScaleValue}, ${grayScaleValue}, ${grayScaleValue})`;
-}
-
 function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
+}
+
+type PreviewPhase = "idle" | "loading" | "visible" | "leaving" | "error";
+
+function ThumbnailPreview({
+	videoId,
+	containerRef,
+}: {
+	videoId: Video.VideoId;
+	containerRef: RefObject<HTMLDivElement | null>;
+}) {
+	const [phase, setPhase] = useState<PreviewPhase>("idle");
+
+	useEffect(() => {
+		const container = containerRef.current;
+		if (!container) return;
+		const element =
+			container.closest<HTMLElement>("[data-thumbnail-hover]") ?? container;
+		let enterTimer: ReturnType<typeof setTimeout> | undefined;
+		let exitTimer: ReturnType<typeof setTimeout> | undefined;
+		const show = () => {
+			enterTimer = undefined;
+			setPhase((current) => {
+				if (current === "leaving") return "visible";
+				return current === "idle" ? "loading" : current;
+			});
+		};
+		const leave = () => {
+			if (enterTimer !== undefined) {
+				clearTimeout(enterTimer);
+				enterTimer = undefined;
+				return;
+			}
+			setPhase((current) => {
+				if (current === "visible") return "leaving";
+				return current === "loading" ? "idle" : current;
+			});
+			exitTimer = setTimeout(() => {
+				exitTimer = undefined;
+				setPhase((current) => (current === "leaving" ? "idle" : current));
+			}, 160);
+		};
+		const enter = () => {
+			if (
+				window.matchMedia("(prefers-reduced-motion: reduce), (hover: none)")
+					.matches
+			)
+				return;
+			element.addEventListener("mouseleave", leave, { once: true });
+			if (exitTimer !== undefined) {
+				clearTimeout(exitTimer);
+				exitTimer = undefined;
+				show();
+			} else if (element === container) {
+				show();
+			} else {
+				enterTimer = setTimeout(show, 150);
+			}
+		};
+		element.addEventListener("mouseenter", enter);
+		return () => {
+			clearTimeout(enterTimer);
+			clearTimeout(exitTimer);
+			element.removeEventListener("mouseenter", enter);
+			element.removeEventListener("mouseleave", leave);
+		};
+	}, [containerRef]);
+
+	if (phase === "idle" || phase === "error") return null;
+	return (
+		<Image
+			src={getPreviewGifSrc(videoId)}
+			alt=""
+			aria-hidden="true"
+			unoptimized
+			fill
+			loading="lazy"
+			sizes="(max-width: 768px) 100vw, 33vw"
+			className="cap-thumbnail-preview object-cover absolute inset-0 z-20 w-full h-full rounded-t-xl pointer-events-none"
+			data-visible={phase === "visible" ? "" : undefined}
+			onLoad={() =>
+				setPhase((current) => (current === "loading" ? "visible" : current))
+			}
+			onError={() => setPhase("error")}
+		/>
+	);
 }
 
 // Signed thumbnail URLs last an hour. A seeded URL skips the refetch on mount,
@@ -159,6 +238,9 @@ const VideoThumbnailView = memo(
 		setImageStatus,
 		hasActiveUpload = false,
 		showPreview = true,
+		isScreenshot = false,
+		showUploadSpinner = true,
+		uploadProgress,
 		awaitingSeed = false,
 		seededUrl,
 	}: VideoThumbnailProps & { awaitingSeed?: boolean; seededUrl?: string }) => {
@@ -169,15 +251,6 @@ const VideoThumbnailView = memo(
 		);
 		const containerRef = useRef<HTMLDivElement>(null);
 		const imageRef = useRef<HTMLImageElement>(null);
-		const latestVideoId = useRef(videoId);
-		const [previewState, setPreviewState] = useState<PreviewState>(() => ({
-			videoId,
-			hovered: false,
-			status: "loading",
-		}));
-		latestVideoId.current = videoId;
-
-		const randomGradient = `linear-gradient(to right, ${generateRandomGrayScaleColor()}, ${generateRandomGrayScaleColor()})`;
 
 		useEffect(() => {
 			if (imageRef.current?.complete && imageRef.current.naturalWidth !== 0) {
@@ -185,70 +258,34 @@ const VideoThumbnailView = memo(
 			}
 		}, [setImageStatus]);
 
-		useEffect(() => {
-			const element = containerRef.current;
-			if (!element) return;
-
-			const setHovered = (hovered: boolean) => {
-				const currentVideoId = latestVideoId.current;
-				setPreviewState((state) => ({
-					videoId: currentVideoId,
-					hovered,
-					status: state.videoId === currentVideoId ? state.status : "loading",
-				}));
-			};
-
-			const handleMouseEnter = () => setHovered(true);
-			const handleMouseLeave = () => setHovered(false);
-
-			element.addEventListener("mouseenter", handleMouseEnter);
-			element.addEventListener("mouseleave", handleMouseLeave);
-
-			return () => {
-				element.removeEventListener("mouseenter", handleMouseEnter);
-				element.removeEventListener("mouseleave", handleMouseLeave);
-			};
-		}, []);
-
-		const showError =
-			!hasActiveUpload && (thumbnailUrl.isError || imageStatus === "error");
-		const showLoading =
-			hasActiveUpload || thumbnailUrl.isPending || imageStatus === "loading";
-		const previewStatus =
-			previewState.videoId === videoId ? previewState.status : "loading";
-		const isPreviewHovered =
-			previewState.videoId === videoId && previewState.hovered;
-		const shouldShowPreview =
-			showPreview &&
-			isPreviewHovered &&
+		const isEmpty = thumbnailUrl.isSuccess && !thumbnailUrl.data;
+		const showPlaceholder =
 			!hasActiveUpload &&
-			previewStatus !== "error";
-		const setCurrentPreviewStatus = (status: ImageLoadingStatus) => {
-			setPreviewState((state) => ({
-				videoId,
-				hovered: state.videoId === videoId ? state.hovered : false,
-				status,
-			}));
-		};
+			(isEmpty || thumbnailUrl.isError || imageStatus === "error");
+		const showLoading = hasActiveUpload
+			? showUploadSpinner
+			: !showPlaceholder &&
+				(thumbnailUrl.isPending || imageStatus === "loading");
 
 		return (
 			<div
 				ref={containerRef}
 				className={clsx(
-					`overflow-hidden relative mx-auto w-full h-full bg-black rounded-t-xl border-b border-gray-3 aspect-video`,
+					"overflow-hidden relative mx-auto w-full h-full bg-app-sunken rounded-t-xl aspect-video",
 					containerClass,
 				)}
 			>
 				<div className="flex absolute inset-0 z-10 justify-center items-center">
-					{showError ? (
-						<div
-							className="w-full h-full"
-							style={{ backgroundImage: randomGradient }}
+					{showPlaceholder ? (
+						<Icon
+							icon={isScreenshot ? ImageIcon : VideoIcon}
+							size={20}
+							className="text-fg-3"
 						/>
 					) : (
 						showLoading &&
 						!thumbnailUrl.data && (
-							<LogoSpinner className="w-5 h-auto animate-spin md:w-8" />
+							<LogoSpinner className="w-5 h-auto animate-spin motion-reduce:animate-none md:w-8" />
 						)
 					)}
 				</div>
@@ -271,26 +308,28 @@ const VideoThumbnailView = memo(
 						onError={() => setImageStatus("error")}
 					/>
 				)}
-				{shouldShowPreview && (
-					<Image
-						key={`${videoId}-preview`}
-						src={getPreviewGifSrc(videoId)}
-						alt=""
-						aria-hidden="true"
-						unoptimized
-						fill={true}
-						loading="lazy"
-						sizes="(max-width: 768px) 100vw, 33vw"
-						className={clsx(
-							"object-cover absolute inset-0 z-20 w-full h-full rounded-t-xl transition-opacity duration-150",
-							previewStatus === "success" ? "opacity-100" : "opacity-0",
-						)}
-						onLoad={() => setCurrentPreviewStatus("success")}
-						onError={() => setCurrentPreviewStatus("error")}
+				{showPreview && !hasActiveUpload && (
+					<ThumbnailPreview
+						key={`preview-${videoId}`}
+						videoId={videoId}
+						containerRef={containerRef}
 					/>
 				)}
+				{uploadProgress !== undefined && (
+					<div
+						aria-hidden="true"
+						className="absolute inset-x-0 bottom-0 z-30 h-0.5 bg-white/20"
+					>
+						<div
+							className="h-full bg-white transition-[width] duration-200 ease-out motion-reduce:transition-none"
+							style={{
+								width: `${Math.min(100, Math.max(0, uploadProgress))}%`,
+							}}
+						/>
+					</div>
+				)}
 				{videoDuration && (
-					<p className="absolute bottom-2.5 left-2.5 z-10 px-1.5 py-[3px] text-[11px] font-medium tabular-nums leading-none text-white rounded-md backdrop-blur-sm bg-black/60">
+					<p className="absolute bottom-2.5 left-2.5 z-30 px-1.5 py-[3px] text-[11px] font-medium tabular-nums leading-none rounded-md cap-media-badge">
 						{formatDuration(videoDuration)}
 					</p>
 				)}

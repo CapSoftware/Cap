@@ -271,17 +271,17 @@ export const InProgressRecordingBar = ({
 			<span className="sr-only" aria-live="polite">
 				{isErrorState ? "Upload paused" : (phaseMessages[phase] ?? "")}
 			</span>
-			<div className="flex flex-row items-stretch rounded-[0.9rem] border border-gray-5 bg-gray-1 text-gray-12 shadow-[0_16px_60px_rgba(0,0,0,0.35)] min-w-[360px]">
+			<div className="flex flex-row items-stretch rounded-xl bg-app-raised text-fg-1 shadow-app-pop min-w-[360px]">
 				{isErrorState ? (
 					<div
 						className="flex flex-1 items-center justify-between gap-4 py-2.5 pl-3.5 pr-2.5"
 						data-no-drag
 					>
 						<div className="flex flex-col text-left min-w-0">
-							<span className="text-[0.875rem] font-medium text-gray-12">
+							<span className="text-body font-medium text-fg-1">
 								{onRetryUpload ? "Upload paused" : "Recording needs attention"}
 							</span>
-							<span className="text-[0.8125rem] text-gray-11">
+							<span className="text-caption text-fg-2">
 								{errorDownload
 									? "Your recording is safe on this device."
 									: "We couldn't keep a copy on this device."}
@@ -292,7 +292,7 @@ export const InProgressRecordingBar = ({
 								<a
 									href={errorDownload.url}
 									download={errorDownload.fileName}
-									className="h-8 inline-flex items-center rounded-full px-3 text-[0.8125rem] font-medium text-gray-11 hover:bg-gray-3 hover:text-gray-12 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-9"
+									className="h-8 inline-flex items-center rounded-lg px-2.5 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 								>
 									Download
 								</a>
@@ -301,7 +301,7 @@ export const InProgressRecordingBar = ({
 								<button
 									type="button"
 									onClick={() => void onNewRecording()}
-									className="h-8 rounded-full px-3 text-[0.8125rem] font-medium text-gray-11 hover:bg-gray-3 hover:text-gray-12"
+									className="h-8 rounded-lg px-2.5 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 								>
 									New recording
 								</button>
@@ -310,10 +310,20 @@ export const InProgressRecordingBar = ({
 								<button
 									type="button"
 									onClick={() => void onRetryUpload()}
-									className="h-8 rounded-full bg-blue-9 px-3.5 text-[0.8125rem] font-medium text-white hover:bg-blue-10"
+									className="h-8 rounded-lg bg-app-accent-fill px-3 text-ui font-medium text-white transition-colors duration-150 hover:bg-app-accent-fill-hover focus-ring"
 								>
 									Retry upload
 								</button>
+							)}
+							{shareUrl && (
+								<a
+									href={shareUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="h-8 inline-flex items-center rounded-lg px-2.5 text-ui font-medium text-app-accent-text transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
+								>
+									Open video
+								</a>
 							)}
 						</div>
 					</div>
@@ -324,10 +334,10 @@ export const InProgressRecordingBar = ({
 							data-no-drag
 							onClick={handleStop}
 							disabled={!canStop}
-							className="py-[0.25rem] px-[0.5rem] text-red-300 gap-[0.35rem] flex flex-row items-center rounded-lg transition-opacity disabled:opacity-60"
+							className="flex h-8 flex-row items-center gap-1.5 rounded-lg px-2 text-app-danger-text transition-colors duration-150 hover:bg-app-hover focus-ring disabled:opacity-60"
 						>
 							<StopCircle className="size-5" />
-							<span className="font-[500] text-[0.875rem] tabular-nums">
+							<span className="text-body font-medium tabular-nums">
 								{statusText}
 							</span>
 						</button>
@@ -348,7 +358,7 @@ export const InProgressRecordingBar = ({
 									href={shareUrl}
 									target="_blank"
 									rel="noopener noreferrer"
-									className="text-sm text-blue-11 underline"
+									className="rounded-sm text-ui text-app-accent-text underline underline-offset-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
 								>
 									Open video
 								</a>
@@ -356,7 +366,7 @@ export const InProgressRecordingBar = ({
 							<div className="flex relative justify-center items-center w-8 h-8">
 								{hasAudioTrack ? (
 									<>
-										<Mic className="size-5 text-gray-12" />
+										<Mic className="size-5 text-fg-1" aria-hidden />
 										<div className="absolute bottom-1 left-1 right-1 h-0.5 bg-gray-10 overflow-hidden rounded-full">
 											<div
 												className="absolute inset-0 bg-blue-9 transition-transform duration-200"
@@ -369,7 +379,7 @@ export const InProgressRecordingBar = ({
 										</div>
 									</>
 								) : (
-									<MicOff className="text-gray-7 size-5" />
+									<MicOff className="text-fg-3 size-5" aria-hidden />
 								)}
 							</div>
 
@@ -400,7 +410,7 @@ export const InProgressRecordingBar = ({
 					</div>
 				)}
 				<div
-					className="cursor-move flex items-center justify-center p-[0.25rem] border-l border-gray-5 text-gray-9"
+					className="cursor-move flex items-center justify-center p-1 border-l border-app-line text-fg-3"
 					aria-hidden
 				>
 					<MoreVertical className="size-5" />
@@ -416,10 +426,10 @@ const ActionButton = ({ className, ...props }: ComponentProps<"button">) => (
 		{...props}
 		type="button"
 		className={clsx(
-			"p-[0.25rem] rounded-lg transition-all",
-			"text-gray-11",
+			"rounded-lg transition-colors duration-150",
+			"text-fg-2",
 			"h-8 w-8 flex items-center justify-center",
-			"hover:bg-gray-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-9",
+			"hover:bg-app-hover hover:text-fg-1 focus-ring",
 			"disabled:opacity-50 disabled:cursor-not-allowed",
 			className,
 		)}
@@ -495,7 +505,7 @@ const InlineChunkProgress = ({
 		{
 			label: "Failed",
 			count: chunkUploads.filter((chunk) => chunk.status === "error").length,
-			color: "text-red-300",
+			color: "text-app-danger-text",
 		},
 	].filter((item) => item.count > 0);
 
@@ -508,9 +518,9 @@ const InlineChunkProgress = ({
 
 	const statusAccent: Record<ChunkUploadState["status"], string> = {
 		uploading: "text-blue-11",
-		queued: "text-gray-11",
-		complete: "text-gray-12",
-		error: "text-red-300",
+		queued: "text-fg-2",
+		complete: "text-fg-1",
+		error: "text-app-danger-text",
 	};
 
 	if (!hasChunks) {
@@ -535,7 +545,7 @@ const InlineChunkProgress = ({
 				<button
 					type="button"
 					data-no-drag
-					className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-[12px] text-gray-12 transition-colors hover:bg-gray-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-9"
+					className="inline-flex h-8 items-center gap-2 rounded-lg px-1.5 text-caption text-fg-1 transition-colors duration-150 hover:bg-app-hover focus-ring"
 					aria-label="Upload status"
 					aria-expanded={isPopoverOpen}
 				>
@@ -580,7 +590,7 @@ const InlineChunkProgress = ({
 					<span
 						className={clsx(
 							"font-medium leading-none",
-							failed ? "text-red-300" : "text-gray-11",
+							failed ? "text-app-danger-text" : "text-fg-2",
 						)}
 					>
 						{failed ? "Retrying" : allUploaded ? "Saved" : "Uploading"}
@@ -589,25 +599,23 @@ const InlineChunkProgress = ({
 			</PopoverTrigger>
 			<PopoverContent
 				align="center"
-				className="z-[700] w-72 max-h-[22rem] overflow-hidden border border-gray-5 bg-gray-1 p-4 text-[12px] text-gray-12 shadow-2xl"
+				className="z-[700] w-72 max-h-[22rem] overflow-hidden rounded-xl border-0 bg-app-raised p-4 text-caption text-fg-1 shadow-app-pop"
 				onMouseEnter={openPopover}
 				onMouseLeave={closePopover}
 			>
 				<div className="space-y-3">
-					<div className="text-[11px] text-gray-11">
+					<div className="text-caption text-fg-2 tabular-nums">
 						Uploaded {formatBytes(uploadedBytes)} of {formatBytes(totalBytes)}
 					</div>
 					<div className="flex flex-wrap gap-2">
 						{statusSummary.length === 0 ? (
-							<span className="text-[11px] text-gray-11">
-								Preparing chunks…
-							</span>
+							<span className="text-caption text-fg-2">Preparing chunks…</span>
 						) : (
 							statusSummary.map((item) => (
 								<span
 									key={item.label}
 									className={clsx(
-										"rounded-full border border-gray-4 bg-gray-2 px-2 py-0.5 text-[10px] font-medium",
+										"rounded-full bg-app-hover px-2 py-0.5 text-micro font-medium tabular-nums",
 										item.color,
 									)}
 								>
@@ -620,22 +628,19 @@ const InlineChunkProgress = ({
 						{chunkUploads.map((chunk) => (
 							<div
 								key={chunk.partNumber}
-								className="flex flex-col rounded-lg border border-gray-4 bg-gray-2 px-2 py-1"
+								className="flex flex-col rounded-lg bg-app-hover px-2 py-1.5"
 							>
-								<div className="flex items-center justify-between text-[11px]">
-									<span className="font-medium text-gray-12">
+								<div className="flex items-center justify-between text-caption">
+									<span className="font-medium text-fg-1">
 										Part {chunk.partNumber}
 									</span>
 									<span
-										className={clsx(
-											"text-[11px] font-semibold",
-											statusAccent[chunk.status],
-										)}
+										className={clsx("font-medium", statusAccent[chunk.status])}
 									>
 										{statusLabels[chunk.status]}
 									</span>
 								</div>
-								<div className="text-[10px] text-gray-11">
+								<div className="text-micro text-fg-2 tabular-nums">
 									{chunk.status === "uploading"
 										? `${Math.round(chunk.progress * 100)}% of ${formatBytes(chunk.sizeBytes)}`
 										: chunk.status === "complete"

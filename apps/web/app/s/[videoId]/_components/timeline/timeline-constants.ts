@@ -38,7 +38,7 @@ export const CONTROLS_H_MOBILE = 56;
  * hang *down* from its top edge (the anchor line the ruler draws), so it has to
  * clear a lane-1 node: `LANE_STEM` plus half a node, plus a little air.
  */
-export const COMMENTS_H = 88;
+export const COMMENTS_H = 90;
 export const COMMENTS_H_MOBILE = 80;
 
 export const commentsHeight = (compact: boolean): number =>
@@ -53,8 +53,30 @@ export const BAND_H = STRIP_H + CONTROLS_H + COMMENTS_H;
 export const BAND_H_MOBILE =
 	STRIP_H_MOBILE + CONTROLS_H_MOBILE + COMMENTS_H_MOBILE;
 
-/** Diameter of a branch node, in px. */
-export const NODE_SIZE = 30;
+/** Diameter of a branch node, in px. Also the desktop hit target. */
+export const NODE_SIZE = 32;
+
+/** Cluster pill geometry, in px, mirrored by `TimelineBranchCluster`. */
+export const CLUSTER_FACE = 22;
+export const CLUSTER_FACE_OVERLAP = 6;
+export const CLUSTER_MAX_FACES = 2;
+export const CLUSTER_PAD_X = 4;
+/** The "+n" badge with its leading margin. */
+export const CLUSTER_BADGE_W = 28;
+
+/** Rendered width of a node standing for `count` comments, in px. */
+export const nodeWidth = (count: number): number => {
+	if (count <= 1) return NODE_SIZE;
+	const faces = Math.min(count, CLUSTER_MAX_FACES);
+	const badge = count > faces ? CLUSTER_BADGE_W : 0;
+	return Math.max(
+		NODE_SIZE,
+		CLUSTER_PAD_X * 2 +
+			CLUSTER_FACE +
+			(faces - 1) * (CLUSTER_FACE - CLUSTER_FACE_OVERLAP) +
+			badge,
+	);
+};
 
 /**
  * Minimum horizontal distance between two branch nodes in the same lane before

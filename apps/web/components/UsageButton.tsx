@@ -1,14 +1,14 @@
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@cap/ui";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCircleInfo } from "@fortawesome/free-solid-svg-icons/faCircleInfo";
 import clsx from "clsx";
-import { ArrowUp, HardDrive, Link2 } from "lucide-react";
+import { ArrowUp, HardDrive, Info, Link2 } from "lucide-react";
 import { motion } from "motion/react";
-import Link from "next/link";
 import { memo, useEffect, useRef, useState } from "react";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
+
+const focusOutline =
+	"outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[color:var(--app-accent)]";
 
 export const UsageButton = memo(
 	({
@@ -21,48 +21,9 @@ export const UsageButton = memo(
 		const { sidebarCollapsed, shareableLinkUsage, setUpgradeModalOpen } =
 			useDashboardContext();
 
-		if (subscribed) {
-			if (sidebarCollapsed) {
-				return (
-					<Tooltip
-						position="right"
-						content="Cap Pro. Unlimited shareable links."
-					>
-						<Link
-							className="flex justify-center mx-auto w-full"
-							href="/dashboard/settings/workspace"
-						>
-							<Button
-								size="lg"
-								className="overflow-hidden p-0 w-10 h-10 rounded-full truncate min-w-[unset] max-w-10"
-								variant="blue"
-							>
-								<FontAwesomeIcon className="text-white size-4" icon={faCheck} />
-							</Button>
-						</Link>
-					</Tooltip>
-				);
-			}
-
-			return (
-				<Link
-					href="/dashboard/settings/workspace"
-					className="flex gap-2.5 items-center p-2.5 w-full rounded-xl border transition-colors border-gray-3 bg-gray-1 hover:border-gray-4 group"
-				>
-					<span className="flex justify-center items-center bg-blue-500 rounded-lg shadow-sm size-8 shrink-0">
-						<FontAwesomeIcon className="text-white size-3.5" icon={faCheck} />
-					</span>
-					<span className="flex flex-col min-w-0">
-						<span className="text-sm font-medium leading-tight text-gray-12">
-							Cap Pro
-						</span>
-						<span className="text-xs leading-tight truncate text-gray-10">
-							Unlimited shareable links
-						</span>
-					</span>
-				</Link>
-			);
-		}
+		// Pro status lives in billing, so the sidebar footer stays quiet for
+		// subscribers.
+		if (subscribed) return null;
 
 		const openUpgrade = () => {
 			setUpgradeModalOpen(true);
@@ -85,7 +46,7 @@ export const UsageButton = memo(
 						aria-label="Upgrade to Pro"
 						className="p-0 mx-auto w-10 h-10 rounded-full min-w-[unset] max-w-10"
 					>
-						<ArrowUp className="text-white size-4" />
+						<Icon icon={ArrowUp} size={16} className="text-white" />
 					</Button>
 				</Tooltip>
 			);
@@ -105,7 +66,7 @@ export const UsageButton = memo(
 		}
 
 		return (
-			<div className="p-3 w-full rounded-xl border border-gray-3 bg-gray-1">
+			<div className="p-3 w-full rounded-xl border border-app-line bg-app-surface">
 				<ShareableLinksMeter
 					used={shareableLinkUsage.used}
 					limit={shareableLinkUsage.limit}
@@ -122,7 +83,10 @@ export const UsageButton = memo(
 				<button
 					type="button"
 					onClick={openUpgrade}
-					className="mt-2 w-full text-[11px] text-center text-gray-10 transition-colors hover:text-gray-12"
+					className={clsx(
+						"mt-1 w-full min-h-8 rounded-md text-micro text-center text-fg-3 transition-colors duration-150 hover:text-fg-1",
+						focusOutline,
+					)}
 				>
 					What&apos;s included in Pro?
 				</button>
@@ -165,7 +129,7 @@ const ShareableLinksMeter = ({
 		<div>
 			<div className="flex justify-between items-center">
 				<div className="flex gap-1.5 items-center">
-					<span className="text-xs font-medium text-gray-11">
+					<span className="text-caption font-medium text-fg-2">
 						Shareable links
 					</span>
 					<Popover open={infoOpen} onOpenChange={setInfoOpen}>
@@ -184,9 +148,12 @@ const ShareableLinksMeter = ({
 									event.preventDefault();
 									openInfo();
 								}}
-								className="flex items-center text-gray-9 transition-colors hover:text-gray-11 data-[state=open]:text-gray-11"
+								className={clsx(
+									"hit flex items-center rounded-sm text-fg-3 transition-colors duration-150 hover:text-fg-2 data-[state=open]:text-fg-2",
+									focusOutline,
+								)}
 							>
-								<FontAwesomeIcon icon={faCircleInfo} className="size-3" />
+								<Icon icon={Info} size={14} />
 							</button>
 						</PopoverTrigger>
 						<PopoverContent
@@ -209,7 +176,7 @@ const ShareableLinksMeter = ({
 							<div className="flex flex-col gap-3.5 px-4 py-3.5">
 								<div className="flex gap-3 items-start">
 									<div className="flex justify-center items-center mt-0.5 rounded-md bg-gray-3 shrink-0 size-7">
-										<Link2 className="size-3.5 text-gray-11" />
+										<Icon icon={Link2} size={14} className="text-fg-2" />
 									</div>
 									<div>
 										<p className="text-xs font-medium text-gray-12">
@@ -223,7 +190,7 @@ const ShareableLinksMeter = ({
 								</div>
 								<div className="flex gap-3 items-start">
 									<div className="flex justify-center items-center mt-0.5 rounded-md bg-gray-3 shrink-0 size-7">
-										<HardDrive className="size-3.5 text-gray-11" />
+										<Icon icon={HardDrive} size={14} className="text-fg-2" />
 									</div>
 									<div>
 										<p className="text-xs font-medium text-gray-12">

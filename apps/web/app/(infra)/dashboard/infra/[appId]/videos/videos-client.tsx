@@ -35,6 +35,7 @@ import { UploadDrop } from "../../_components/upload-drop";
 import { useLocalUpload } from "../../_components/uploads";
 import { useWatchVideos } from "../../_components/video-live";
 import { VideoStatus } from "../../_components/video-status";
+import { VideoDeleteDescription } from "./video-delete-description";
 
 type Video = InfraVideoListItem;
 
@@ -267,7 +268,7 @@ export function VideosClient({
 													aria-label={`${unfinished ? "Remove" : "Delete"} ${video.name}`}
 													title={unfinished ? "Remove" : "Delete"}
 													className={clsx(
-														"inline-flex size-7 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.4)] transition-colors duration-200 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
+														"inline-flex size-8 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.4)] transition-colors duration-150 hover:bg-[rgba(242,161,153,0.1)] hover:text-[#F2A199] disabled:pointer-events-none disabled:opacity-40",
 														FOCUS,
 													)}
 												>
@@ -308,11 +309,12 @@ export function VideosClient({
 				open={pendingDelete !== null}
 				title={pendingDeleteUnfinished ? "Remove upload" : "Delete video"}
 				description={
-					pendingDelete
-						? pendingDeleteUnfinished
-							? `Remove "${pendingDelete.name}"? Its file has not arrived. An upload still running somewhere else will fail.`
-							: `Delete "${pendingDelete.name}"? Its links stop playing within about a minute, its files are removed and it stops counting toward storage.`
-						: undefined
+					pendingDelete && (
+						<VideoDeleteDescription
+							video={pendingDelete}
+							unfinished={pendingDeleteUnfinished}
+						/>
+					)
 				}
 				confirmLabel={pendingDeleteUnfinished ? "Remove" : "Delete"}
 				loading={deleteMutation.isPending}

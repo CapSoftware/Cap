@@ -4,6 +4,7 @@ import { Button } from "@cap/ui";
 import { useRouter } from "next/navigation";
 import { startTransition, useState } from "react";
 import { toast } from "sonner";
+import { AppButton } from "@/components/app-ui/button";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { Base } from "./Base";
@@ -37,39 +38,30 @@ export function CustomDomainPage() {
 
 	return (
 		<Base
-			title="Custom Domain"
-			description={
-				<div>
-					<p className="w-full text-base max-w-[340px] text-gray-10">
-						Pro users can setup a custom domain to access their shareable Cap
-						links i.e{" "}
-						<span className="font-medium text-blue-500">
-							cap.yourdomain.com
-						</span>
-					</p>
-				</div>
-			}
-			descriptionClassName="max-w-[400px]"
+			title="Custom domain"
+			description="Share links on your own domain, like cap.yourdomain.com. Included with Pro."
+			descriptionClassName="max-w-[320px]"
 		>
-			<Button
-				onClick={() => setShowUpgradeModal(true)}
-				className="w-full"
-				disabled={customDomainMutation.isPending}
-				variant="blue"
-			>
-				Upgrade to Pro
-			</Button>
-			<div className="w-full h-px bg-gray-4" />
-			<Button
-				type="button"
-				variant="dark"
-				spinner={customDomainMutation.isPending}
-				disabled={customDomainMutation.isPending}
-				className="mx-auto w-full"
-				onClick={() => handleSubmit()}
-			>
-				Skip
-			</Button>
+			<div className="flex flex-col gap-2">
+				<Button
+					onClick={() => setShowUpgradeModal(true)}
+					className="w-full"
+					size="lg"
+					disabled={customDomainMutation.isPending}
+					variant="primary"
+				>
+					Upgrade to Pro
+				</Button>
+				<AppButton
+					variant="ghost"
+					size="lg"
+					className="w-full"
+					disabled={customDomainMutation.isPending}
+					onClick={() => handleSubmit()}
+				>
+					{customDomainMutation.isPending ? "Skipping…" : "Not now"}
+				</AppButton>
+			</div>
 			<UpgradeModal
 				onCheckout={async () => {
 					await handleSubmit();

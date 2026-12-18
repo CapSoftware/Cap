@@ -13,6 +13,7 @@ import {
 } from "../_components/settings-ui";
 import { BillingSummaryCard } from "../components/BillingSummaryCard";
 import { SeatManagementCard } from "../components/SeatManagementCard";
+import { organizationOwnerName } from "../organization-owner";
 
 export function BillingContent({
 	addOns,
@@ -34,12 +35,17 @@ export function BillingContent({
 	});
 
 	if (!canManageOrganizationBilling(currentRole)) {
+		const owner = organizationOwnerName(activeOrganization);
 		return (
 			<SettingsSection title="Plan">
 				<SettingsCard>
 					<SettingsRow
-						title="Billing"
-						description="Billing is managed by the organization owner."
+						title={
+							owner
+								? `${owner} manages billing`
+								: "The organization owner manages billing"
+						}
+						description="Ask them to change the plan, seats or payment details."
 					/>
 				</SettingsCard>
 			</SettingsSection>

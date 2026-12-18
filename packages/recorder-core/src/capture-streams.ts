@@ -305,25 +305,58 @@ export const createAudioMixer = async ({
 	}
 };
 
-export type CaptureSource = "camera" | "display";
+const accessLabels = {
+	camera: "Camera access",
+	microphone: "Microphone access",
+	display: "Screen sharing",
+	"camera-with-microphone": "Camera or microphone access",
+};
+
+export type CaptureSource = keyof typeof accessLabels;
+
+export function getMediaAccessErrorMessage(
+	error: unknown,
+	source: CaptureSource,
+) {
+	const label = accessLabels[source];
+	if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+		if (error.name === "NotAllowedError" || error.name === "AbortError") {
+			return source === "camera-with-microphone"
+				? "Camera or microphone access was cancelled or blocked. Check both permissions in your browser’s site settings and try again."
+				: `${label} was cancelled or blocked. Allow ${label.toLowerCase()} in your browser and try again.`;
+		}
+		if (error.name === "SecurityError") {
+			return `${label} is blocked for this site. Check your browser’s site permissions or ask your administrator.`;
+		}
+		if (error.name === "NotReadableError") {
+			if (source === "display")
+				return "Your browser couldn't start screen capture. Try a different screen or window, close other screen-sharing apps, or restart the browser.";
+			const device =
+				source === "camera-with-microphone" ? "camera or microphone" : source;
+			return `Your browser couldn't start the selected ${device}. Close other apps or tabs using it, then try again.`;
+		}
+		if (
+			error.name === "NotFoundError" ||
+			error.name === "OverconstrainedError"
+		) {
+			if (source === "camera" || source === "microphone") {
+				return `Your browser couldn't find a matching ${source}. Reconnect it or choose another ${source}.`;
+			}
+			if (source === "camera-with-microphone")
+				return "Your browser couldn't find a matching camera and microphone. Check both devices and try again.";
+		}
+	}
+	return null;
+}
 
 export const getCaptureErrorMessage = (
 	error: unknown,
 	source: CaptureSource,
 ) => {
+	const accessError = getMediaAccessErrorMessage(error, source);
+	if (accessError) return accessError;
+
 	if (typeof DOMException !== "undefined" && error instanceof DOMException) {
-		if (error.name === "NotAllowedError" || error.name === "AbortError") {
-			return source === "camera"
-				? "Camera access was cancelled or blocked. Allow camera access in your browser and try again."
-				: "Screen sharing was cancelled or blocked. Allow screen sharing in your browser and try again.";
-		}
-
-		if (error.name === "NotReadableError") {
-			return source === "camera"
-				? "Your browser couldn't start the selected camera. Close other apps or tabs using it, then try again."
-				: "Your browser couldn't start screen capture. Try a different screen or window, close other screen-sharing apps, or restart the browser.";
-		}
-
 		if (error.name === "InvalidStateError") {
 			return "Your browser blocked the capture request because this tab wasn't active. Bring Cap to the foreground and click Start recording again.";
 		}
@@ -338,10 +371,6 @@ export const getCaptureErrorMessage = (
 			error.name === "InvalidAccessError"
 		) {
 			return "Your browser rejected the capture settings. Try another recording mode, or turn off system audio and try again.";
-		}
-
-		if (error.name === "SecurityError") {
-			return "Your browser blocked media capture for this site. Check site permissions or managed browser policies.";
 		}
 	}
 

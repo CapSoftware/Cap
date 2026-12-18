@@ -2,22 +2,30 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@cap/ui";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faEllipsis } from "@fortawesome/free-solid-svg-icons/faEllipsis";
-import { faFolderTree } from "@fortawesome/free-solid-svg-icons/faFolderTree";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faPencil } from "@fortawesome/free-solid-svg-icons/faPencil";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
+import {
+	Ellipsis,
+	FolderInput,
+	Globe,
+	Link,
+	Lock,
+	type LucideIcon,
+	Pencil,
+	Trash2,
+} from "lucide-react";
 import { type RefObject, useRef } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 
 interface FoldersDropdownProps {
 	id: string;
+	/** Names the trigger and its menu for assistive tech. */
+	name?: string;
 	setIsRenaming: (isRenaming: boolean) => void;
 	setConfirmDeleteFolderOpen: (open: boolean) => void;
-	nameRef: RefObject<HTMLTextAreaElement | null>;
+	nameRef: RefObject<HTMLInputElement | null>;
 	parentId?: string | null;
 	public: boolean;
 	onPublicToggle: () => void;
@@ -27,7 +35,14 @@ interface FoldersDropdownProps {
 	onMove: () => void;
 }
 
+type FolderDropdownItem = {
+	label: string;
+	icon: LucideIcon;
+	onClick: () => void | Promise<void>;
+};
+
 export const FoldersDropdown = ({
+	name,
 	setIsRenaming,
 	setConfirmDeleteFolderOpen,
 	nameRef,
@@ -42,27 +57,59 @@ export const FoldersDropdown = ({
 
 	if (!canEdit && !isPublic) return null;
 
+	const copyLink: FolderDropdownItem[] = isPublic
+		? [{ label: "Copy public link", icon: Link, onClick: onCopyPublicLink }]
+		: [];
+	const items: FolderDropdownItem[] = canEdit
+		? [
+				{
+					label: "Rename",
+					icon: Pencil,
+					onClick: () => {
+						renameRequestedRef.current = true;
+						setIsRenaming(true);
+						setTimeout(() => {
+							nameRef.current?.focus();
+							nameRef.current?.select();
+						}, 0);
+					},
+				},
+				...(canMove
+					? [{ label: "Move", icon: FolderInput, onClick: onMove }]
+					: []),
+				{
+					label: isPublic ? "Make private" : "Make public",
+					icon: isPublic ? Lock : Globe,
+					onClick: onPublicToggle,
+				},
+				...copyLink,
+			]
+		: copyLink;
+
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<button
-					type="button"
+				<AppButton
+					variant="ghost"
+					square
+					aria-label={name ? `Folder options for ${name}` : "Folder options"}
 					onClick={(e) => {
 						e.preventDefault();
 						e.stopPropagation();
 					}}
 					onMouseEnter={(e) => e.stopPropagation()}
 					onMouseLeave={(e) => e.stopPropagation()}
-					className="flex justify-center items-center rounded-lg transition-colors duration-200 size-8 text-gray-10 hover:bg-gray-3 hover:text-gray-12 data-[state=open]:bg-gray-3 data-[state=open]:text-gray-12"
+					className="hit text-fg-2 data-[state=open]:bg-app-press data-[state=open]:text-fg-1 max-sm:size-10"
 				>
-					<FontAwesomeIcon className="size-3.5" icon={faEllipsis} />
-				</button>
+					<Icon icon={Ellipsis} size={16} />
+				</AppButton>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent
+				align="end"
 				onCloseAutoFocus={(event) => {
 					// Radix restores focus to the trigger on close from a setTimeout(0)
 					// scheduled when the menu unmounts, so it always lands after the
-					// rename focus calls below. That blur makes the textarea's onBlur
+					// rename focus calls below. That blur makes the field's onBlur
 					// exit rename mode instantly (reported as "flashes then can't
 					// type"). Opt out for rename only; other items still restore focus
 					// to the trigger.
@@ -77,71 +124,24 @@ export const FoldersDropdown = ({
 					}
 				}}
 			>
-				{(() => {
-					type FolderDropdownItem = {
-						label: string;
-						icon: typeof faPencil;
-						onClick: () => void | Promise<void>;
-					};
-					const copyLink: FolderDropdownItem[] = isPublic
-						? [
-								{
-									label: "Copy public link",
-									icon: faCopy,
-									onClick: onCopyPublicLink,
-								},
-							]
-						: [];
-					const items: FolderDropdownItem[] = canEdit
-						? [
-								{
-									label: "Rename",
-									icon: faPencil,
-									onClick: () => {
-										renameRequestedRef.current = true;
-										setIsRenaming(true);
-										setTimeout(() => {
-											nameRef.current?.focus();
-											nameRef.current?.select();
-										}, 0);
-									},
-								},
-								{
-									label: isPublic ? "Make private" : "Make public",
-									icon: faGlobe,
-									onClick: onPublicToggle,
-								},
-								...copyLink,
-								...(canMove
-									? [
-											{
-												label: "Move",
-												icon: faFolderTree,
-												onClick: onMove,
-											},
-										]
-									: []),
-								{
-									label: "Delete",
-									icon: faTrash,
-									onClick: () => setConfirmDeleteFolderOpen(true),
-								},
-							]
-						: copyLink;
-					return items.map((item) => (
+				{items.map((item) => (
+					<DropdownMenuItem key={item.label} onClick={item.onClick}>
+						<Icon icon={item.icon} size={14} className="text-fg-3" />
+						{item.label}
+					</DropdownMenuItem>
+				))}
+				{canEdit && (
+					<>
+						<DropdownMenuSeparator />
 						<DropdownMenuItem
-							key={item.label}
-							onClick={item.onClick}
-							className="rounded-lg"
+							variant="danger"
+							onClick={() => setConfirmDeleteFolderOpen(true)}
 						>
-							<FontAwesomeIcon
-								className="mr-1.5 text-gray-10 size-3"
-								icon={item.icon}
-							/>
-							{item.label}
+							<Icon icon={Trash2} size={14} />
+							Delete
 						</DropdownMenuItem>
-					));
-				})()}
+					</>
+				)}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

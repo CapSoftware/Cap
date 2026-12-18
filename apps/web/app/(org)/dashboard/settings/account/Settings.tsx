@@ -2,24 +2,19 @@
 
 import {
 	Button,
-	Dialog,
-	DialogContent,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
 	Input,
-	Select,
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectTrigger,
+	SelectValue,
 } from "@cap/ui";
 import { type ImageUpload, Organisation } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
-import clsx from "clsx";
 import { Effect, Option } from "effect";
-import { LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { signOut } from "next-auth/react";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
-import { resetUser } from "@/app/utils/analytics";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useDashboardContext } from "../../Contexts";
@@ -27,11 +22,11 @@ import {
 	SettingsCard,
 	SettingsRow,
 	SettingsSection,
-	settingsFieldClass,
+	StatusChip,
 } from "../organization/_components/settings-ui";
 import { ChangeEmail } from "./components/ChangeEmail";
 import { ProfileImage } from "./components/ProfileImage";
-import { patchAccountSettings, signOutAllDevices } from "./server";
+import { patchAccountSettings } from "./server";
 
 export const Settings = ({
 	canUsePasskey = false,
@@ -47,10 +42,14 @@ export const Settings = ({
 	const [defaultOrgId, setDefaultOrgId] = useState<
 		Organisation.OrganisationId | undefined
 	>(user?.defaultOrgId || undefined);
-	const [signOutAllDevicesOpen, setSignOutAllDevicesOpen] = useState(false);
+	const [firstNameTouched, setFirstNameTouched] = useState(false);
+	const nameLabelId = useId();
+	const nameDescriptionId = useId();
+	const firstNameErrorId = useId();
 	const firstNameId = useId();
 	const lastNameId = useId();
-	const contactEmailId = useId();
+	const defaultOrgLabelId = useId();
+	const defaultOrgDescriptionId = useId();
 	const initialProfileImage = user?.imageUrl ?? null;
 	const [profileImageOverride, setProfileImageOverride] = useState<
 		ImageUpload.ImageUrl | null | undefined
@@ -69,39 +68,29 @@ export const Settings = ({
 		}
 	}, [initialProfileImage, profileImageOverride]);
 
-	// Track if form has unsaved changes
+	const firstNameMissing = !firstName.trim();
+	const showFirstNameError = firstNameTouched && firstNameMissing;
+	// A missing saved default and an untouched picker are the same state, so
+	// null and undefined compare equal here.
 	const hasChanges =
-		firstName !== (user?.name || "") ||
-		lastName !== (user?.lastName || "") ||
-		defaultOrgId !== user?.defaultOrgId;
+		firstName.trim() !== (user?.name ?? "").trim() ||
+		lastName.trim() !== (user?.lastName ?? "").trim() ||
+		(defaultOrgId ?? null) !== (user?.defaultOrgId ?? null);
 
 	const { mutate: updateName, isPending: updateNamePending } = useMutation({
 		mutationFn: async () => {
 			await patchAccountSettings(
 				firstName.trim(),
-				lastName.trim() ? lastName.trim() : undefined,
+				lastName.trim(),
 				defaultOrgId,
 			);
 		},
 		onSuccess: () => {
-			toast.success("Name updated successfully");
+			toast.success("Profile saved");
 			router.refresh();
 		},
 		onError: () => {
-			toast.error("Failed to update name");
-		},
-	});
-
-	const signOutAllDevicesMutation = useMutation({
-		mutationFn: signOutAllDevices,
-		onSuccess: () => {
-			toast.success("Signed out of all devices");
-			setSignOutAllDevicesOpen(false);
-			resetUser();
-			signOut({ callbackUrl: "/login" });
-		},
-		onError: () => {
-			toast.error("Failed to sign out of all devices");
+			toast.error("Couldn't save your profile. Try again.");
 		},
 	});
 
@@ -134,7 +123,7 @@ export const Settings = ({
 		}),
 		onSuccess: () => {
 			setProfileImageOverride(undefined);
-			toast.success("Profile image updated successfully");
+			toast.success("Profile image updated");
 			router.refresh();
 		},
 		onError: (error) => {
@@ -143,7 +132,7 @@ export const Settings = ({
 			toast.error(
 				error instanceof Error
 					? error.message
-					: "Failed to upload profile image",
+					: "Couldn't upload the image. Try again.",
 			);
 		},
 	});
@@ -161,7 +150,7 @@ export const Settings = ({
 			toast.error(
 				error instanceof Error
 					? error.message
-					: "Failed to remove profile image",
+					: "Couldn't remove the image. Try again.",
 			);
 		},
 	});
@@ -190,6 +179,10 @@ export const Settings = ({
 			<form
 				onSubmit={(e) => {
 					e.preventDefault();
+					if (firstNameMissing) {
+						setFirstNameTouched(true);
+						return;
+					}
 					updateName();
 				}}
 			>
@@ -197,7 +190,7 @@ export const Settings = ({
 					<SettingsCard>
 						<SettingsRow
 							title="Profile image"
-							description="This image appears in your profile, comments, and shared caps. Recommended size: 120x120."
+							description="Shows next to your comments and on caps you share. PNG, JPG or SVG, up to 1 MB."
 							control={
 								<ProfileImage
 									initialPreviewUrl={profileImagePreviewUrl}
@@ -211,174 +204,155 @@ export const Settings = ({
 							}
 						/>
 						<SettingsRow
-							title={<label htmlFor={firstNameId}>Your name</label>}
-							description="Changing your name will update how it appears when sharing a Cap, and in your profile."
-							control={
-								<div className="flex gap-2 w-full sm:w-auto">
-									<Input
-										type="text"
-										placeholder="First name"
-										className={clsx(settingsFieldClass, "w-full sm:w-36")}
-										onChange={(e) => setFirstName(e.target.value)}
-										defaultValue={firstName as string}
-										id={firstNameId}
-										name="firstName"
-									/>
-									<Input
-										type="text"
-										placeholder="Last name"
-										aria-label="Last name"
-										className={clsx(settingsFieldClass, "w-full sm:w-36")}
-										onChange={(e) => setLastName(e.target.value)}
-										defaultValue={lastName as string}
-										id={lastNameId}
-										name="lastName"
-									/>
-								</div>
-							}
-						/>
-						<SettingsRow
-							title={
-								<label htmlFor={contactEmailId}>Contact email address</label>
-							}
+							title={<span id={nameLabelId}>Your name</span>}
 							description={
-								emailManaged
-									? "Your organization manages this address."
-									: "This is the email address you sign in to Cap with."
+								<span id={nameDescriptionId}>
+									Shown on caps you share and on your profile.
+								</span>
 							}
 							control={
-								<div className="flex gap-2 w-full sm:w-auto">
-									<Input
-										type="email"
-										className={clsx(
-											settingsFieldClass,
-											"w-full sm:w-[17rem] disabled:bg-gray-2 disabled:text-gray-10",
-										)}
-										value={user?.email as string}
-										id={contactEmailId}
-										name="contactEmail"
-										disabled
-									/>
-									{!emailManaged && user?.email && (
-										<ChangeEmail
-											email={user.email}
-											canUsePasskey={canUsePasskey}
+								<div className="flex flex-col gap-1.5 w-full sm:w-auto">
+									<fieldset
+										aria-labelledby={nameLabelId}
+										aria-describedby={nameDescriptionId}
+										className="min-w-0 flex gap-2 w-full"
+									>
+										<Input
+											type="text"
+											placeholder="First name"
+											aria-label="First name"
+											aria-invalid={showFirstNameError || undefined}
+											aria-describedby={
+												showFirstNameError ? firstNameErrorId : undefined
+											}
+											autoComplete="given-name"
+											className="w-full sm:w-36"
+											onChange={(e) => {
+												setFirstName(e.target.value);
+												if (!e.target.value.trim()) setFirstNameTouched(true);
+											}}
+											onBlur={() => setFirstNameTouched(true)}
+											defaultValue={firstName}
+											id={firstNameId}
+											name="firstName"
 										/>
+										<Input
+											type="text"
+											placeholder="Last name"
+											aria-label="Last name"
+											autoComplete="family-name"
+											className="w-full sm:w-36"
+											onChange={(e) => setLastName(e.target.value)}
+											defaultValue={lastName}
+											id={lastNameId}
+											name="lastName"
+										/>
+									</fieldset>
+									{showFirstNameError && (
+										<p
+											id={firstNameErrorId}
+											className="text-caption text-app-danger-text"
+										>
+											Add a first name
+										</p>
 									)}
 								</div>
 							}
 						/>
 						<SettingsRow
-							title="Default organization"
-							description="This is your default organization."
+							title="Email address"
+							description={
+								emailManaged
+									? undefined
+									: "The address you sign in to Cap with."
+							}
 							control={
-								<div className="w-full sm:w-[17rem]">
-									<Select
-										placeholder="Default organization"
-										value={
-											defaultOrgId ??
-											user?.defaultOrgId ??
-											organizationData?.[0]?.organization.id ??
-											""
-										}
-										onValueChange={(value) =>
-											setDefaultOrgId(Organisation.OrganisationId.make(value))
-										}
-										options={(organizationData || []).map((org) => ({
-											value: org.organization.id,
-											label: org.organization.name,
-											image: (
-												<SignedImageUrl
-													className="size-5"
-													image={org.organization.iconUrl}
-													name={org.organization.name}
-												/>
-											),
-										}))}
-									/>
+								<div className="flex flex-wrap gap-x-3 gap-y-2 items-center w-full min-w-0 sm:w-auto">
+									<p className="min-w-0 break-all text-body text-fg-1">
+										{user?.email}
+									</p>
+									{emailManaged ? (
+										<StatusChip>Managed by your organization</StatusChip>
+									) : (
+										user?.email && (
+											<ChangeEmail
+												email={user.email}
+												canUsePasskey={canUsePasskey}
+											/>
+										)
+									)}
 								</div>
 							}
 						/>
-						<div className="flex justify-end px-4 py-3 rounded-b-xl sm:px-5 bg-gray-2">
+						{(organizationData?.length ?? 0) >= 2 && (
+							<SettingsRow
+								title={<span id={defaultOrgLabelId}>Default organization</span>}
+								description={
+									<span id={defaultOrgDescriptionId}>
+										New desktop recordings go here unless you pick another.
+									</span>
+								}
+								control={
+									<div className="w-full sm:w-[17rem]">
+										<SelectRoot
+											value={
+												defaultOrgId ??
+												user?.defaultOrgId ??
+												organizationData?.[0]?.organization.id ??
+												""
+											}
+											onValueChange={(value) =>
+												setDefaultOrgId(Organisation.OrganisationId.make(value))
+											}
+										>
+											<SelectTrigger
+												aria-labelledby={defaultOrgLabelId}
+												aria-describedby={defaultOrgDescriptionId}
+												className="w-full"
+											>
+												<SelectValue placeholder="Choose an organization" />
+											</SelectTrigger>
+											<SelectContent>
+												{(organizationData || []).map((org) => (
+													<SelectItem
+														key={org.organization.id}
+														value={org.organization.id}
+													>
+														<span className="flex gap-2 items-center min-w-0">
+															<span className="flex shrink-0">
+																<SignedImageUrl
+																	className="size-5"
+																	image={org.organization.iconUrl}
+																	name={org.organization.name}
+																/>
+															</span>
+															<span className="truncate">
+																{org.organization.name}
+															</span>
+														</span>
+													</SelectItem>
+												))}
+											</SelectContent>
+										</SelectRoot>
+									</div>
+								}
+							/>
+						)}
+						<div className="flex justify-end px-4 py-3 rounded-b-xl sm:px-5 bg-app-sunken">
 							<Button
-								disabled={!firstName || updateNamePending || !hasChanges}
-								className="px-4 h-9"
+								disabled={firstNameMissing || updateNamePending || !hasChanges}
 								type="submit"
-								size="sm"
-								variant="dark"
+								variant="primary"
 								spinner={updateNamePending}
+								spinnerColor="currentColor"
+								spinnerBorderColor="rgba(128,128,128,0.25)"
 							>
-								{updateNamePending ? "Saving..." : "Save changes"}
+								{updateNamePending ? "Saving…" : "Save changes"}
 							</Button>
 						</div>
 					</SettingsCard>
 				</SettingsSection>
 			</form>
-			<SettingsSection title="Security">
-				<SettingsCard>
-					<SettingsRow
-						title="Sign out of all devices"
-						description="Invalidate every Cap web session, desktop app authentication token, CLI API key, and passkey connected to your account."
-						control={
-							<Button
-								type="button"
-								size="sm"
-								variant="destructive"
-								className="px-4 h-9"
-								icon={<LogOut className="size-3.5" />}
-								onClick={() => setSignOutAllDevicesOpen(true)}
-							>
-								Sign out all devices
-							</Button>
-						}
-					/>
-				</SettingsCard>
-			</SettingsSection>
-			<Dialog
-				open={signOutAllDevicesOpen}
-				onOpenChange={setSignOutAllDevicesOpen}
-			>
-				<DialogContent>
-					<DialogHeader
-						icon={<LogOut className="size-4" />}
-						description="This will immediately invalidate existing Cap web sessions, desktop session tokens, desktop API keys, CLI API keys, and passkeys for your account."
-					>
-						<DialogTitle>Sign out of all devices?</DialogTitle>
-					</DialogHeader>
-					<div className="p-5 space-y-3 text-sm text-gray-11">
-						<p>
-							You will be signed out of this browser after the reset completes.
-						</p>
-						<p>
-							The Cap desktop app may need you to click Sign out, then sign in
-							again before uploads and settings sync work.
-						</p>
-					</div>
-					<DialogFooter>
-						<Button
-							type="button"
-							size="sm"
-							variant="gray"
-							onClick={() => setSignOutAllDevicesOpen(false)}
-						>
-							Cancel
-						</Button>
-						<Button
-							type="button"
-							size="sm"
-							variant="destructive"
-							icon={<LogOut className="size-4" />}
-							onClick={() => signOutAllDevicesMutation.mutate()}
-							spinner={signOutAllDevicesMutation.isPending}
-							disabled={signOutAllDevicesMutation.isPending}
-						>
-							{signOutAllDevicesMutation.isPending
-								? "Signing out..."
-								: "Sign out all devices"}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
 		</>
 	);
 };

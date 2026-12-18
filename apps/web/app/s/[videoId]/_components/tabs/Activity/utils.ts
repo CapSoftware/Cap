@@ -30,3 +30,8 @@ export const formatTimeAgo = (date: Date, now: Date = new Date()) => {
 	const diffInYears = Math.max(1, Math.floor(diffInDays / 365));
 	return `${diffInYears}y ago`;
 };
+
+/** One limit for every comment composer on the share page. */
+export const COMMENT_MAX = 1000;
+/** The remaining-characters count only shows this close to the limit. */
+export const COMMENT_COUNT_FROM = 50;

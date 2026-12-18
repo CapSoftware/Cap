@@ -8,11 +8,14 @@ import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireOrganizationSettingsManager } from "./authorization";
-import { addDomain, checkDomainStatus } from "./domain-utils";
+import { canRegisterDomain, domainState, saveDomain } from "./domain-state";
+import { addDomain } from "./domain-utils";
+import { domainChanged, verifyCurrentDomain } from "./domain-verification";
 
 export async function updateDomain(
 	domain: string,
 	organizationId: Organisation.OrganisationId,
+	expectedRevision: string | null = null,
 ) {
 	const user = await getCurrentUser();
 
@@ -34,16 +37,21 @@ export async function updateDomain(
 	if (!organization) throw new Error("Organization not found");
 
 	await requireOrganizationSettingsManager(user.id, organizationId);
+	const expected = domainState(organization);
+	if (expected.revision !== expectedRevision) return domainChanged;
 
-	// Check if domain is already being used by another organization
-	const existingDomain = await db()
-		.select()
-		.from(organizations)
-		.where(eq(organizations.customDomain, normalizedDomain))
-		.limit(1);
+	if (organization.customDomain !== null) {
+		if (organization.customDomain !== normalizedDomain) return domainChanged;
+		return verifyCurrentDomain(
+			organizationId,
+			normalizedDomain,
+			expected.revision,
+			Boolean(organization.domainVerified),
+		);
+	}
 
-	if (existingDomain.length > 0 && existingDomain[0]?.id !== organizationId) {
-		throw new Error("This domain is already being used.");
+	if (!(await canRegisterDomain(organizationId, expected, normalizedDomain))) {
+		return domainChanged;
 	}
 
 	try {
@@ -53,24 +61,17 @@ export async function updateDomain(
 			throw new Error(addDomainResponse.error.message);
 		}
 
-		await db()
-			.update(organizations)
-			.set({
-				customDomain: normalizedDomain,
-				domainVerified: null,
-			})
-			.where(eq(organizations.id, organizationId));
+		const attached = await db().transaction((tx) =>
+			saveDomain(tx, organizationId, expected, normalizedDomain, false),
+		);
+		if (!attached) return domainChanged;
 
-		const status = await checkDomainStatus(normalizedDomain);
-
-		if (status.verified) {
-			await db()
-				.update(organizations)
-				.set({
-					domainVerified: new Date(),
-				})
-				.where(eq(organizations.id, organizationId));
-		}
+		const status = await verifyCurrentDomain(
+			organizationId,
+			normalizedDomain,
+			attached.revision,
+			false,
+		);
 
 		revalidatePath("/dashboard/settings/organization");
 
@@ -79,5 +80,6 @@ export async function updateDomain(
 		if (error instanceof Error) {
 			throw new Error(error.message);
 		}
+		throw new Error("Failed to update domain settings");
 	}
 }

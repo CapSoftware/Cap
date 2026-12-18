@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef } from "react";
+import { AppButton } from "@/components/app-ui/button";
 import { formatClock } from "../timeline-format";
 import { DevicePill } from "./DevicePill";
 import { PauseResumeButton } from "./PauseResumeButton";
@@ -84,20 +85,20 @@ export function VoiceRecorderPanel({
 	};
 
 	return (
-		<div className="new-card-style flex w-80 flex-col gap-2 p-2.5">
+		<div className="rounded-xl border border-app-line bg-app-surface shadow-app-md flex w-80 flex-col gap-2 p-2.5">
 			{live || phase === "processing" ? (
-				<div className="flex items-center justify-center gap-2.5 rounded-xl bg-gray-3 px-4 py-4">
+				<div className="flex items-center justify-center gap-2.5 rounded-lg bg-app-sunken px-4 py-4">
 					<span className="relative flex size-2.5 shrink-0">
 						{phase === "recording" && (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-60" />
+							<span className="absolute inline-flex size-full animate-ping rounded-full bg-app-record opacity-60" />
 						)}
 						<span
 							className={`relative inline-flex size-2.5 rounded-full ${
-								paused ? "bg-gray-8" : "bg-red-500"
+								paused ? "bg-fg-3" : "bg-app-record"
 							}`}
 						/>
 					</span>
-					<span className="font-mono text-sm tabular-nums text-gray-12">
+					<span className="text-body font-medium tabular-nums text-fg-1">
 						{formatClock(durationMs / 1000)}
 					</span>
 					<canvas
@@ -109,8 +110,8 @@ export function VoiceRecorderPanel({
 					/>
 				</div>
 			) : (
-				<div className="flex flex-col items-center gap-2.5 rounded-xl bg-gray-3 px-5 py-5 text-center">
-					<span className="grid size-9 place-items-center rounded-full bg-white text-gray-11 ring-1 ring-gray-5">
+				<div className="flex flex-col items-center gap-2.5 rounded-lg bg-app-sunken px-5 py-5 text-center">
+					<span className="grid size-9 place-items-center rounded-full bg-app-surface text-fg-2 ring-1 ring-app-line">
 						<svg
 							viewBox="0 0 16 16"
 							className="size-4 fill-current"
@@ -120,7 +121,7 @@ export function VoiceRecorderPanel({
 							<path d="M8 2a2 2 0 0 0-2 2v4a2 2 0 1 0 4 0V4a2 2 0 0 0-2-2ZM4.4 7.4a.6.6 0 0 0-1.2 0 4.8 4.8 0 0 0 4.2 4.76V13.4H5.8a.6.6 0 1 0 0 1.2h4.4a.6.6 0 1 0 0-1.2H8.6v-1.24a4.8 4.8 0 0 0 4.2-4.76.6.6 0 1 0-1.2 0 3.6 3.6 0 1 1-7.2 0Z" />
 						</svg>
 					</span>
-					<p className="text-xs leading-relaxed text-gray-11">
+					<p className="text-caption text-fg-2">
 						{phase === "denied"
 							? "Microphone is blocked. Enable it in your browser settings, then try again."
 							: phase === "requesting"
@@ -146,7 +147,7 @@ export function VoiceRecorderPanel({
 			<div className="flex items-center gap-1.5">
 				{/* 0 = the viewer wasn't at a moment in the video; no stamp to show. */}
 				{timestamp > 0 && (
-					<span className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-gray-11 ring-1 ring-gray-4">
+					<span className="inline-flex h-5 items-center rounded-md bg-app-sunken px-1.5 text-micro tabular-nums text-fg-2">
 						{formatClock(timestamp)}
 					</span>
 				)}
@@ -158,15 +159,15 @@ export function VoiceRecorderPanel({
 							onToggle={paused ? resume : pause}
 							shape="square"
 						/>
-						<button
-							type="button"
+						<AppButton
+							variant="secondary"
+							size="sm"
 							onClick={handleRestart}
 							aria-label="Restart recording"
 							title="Start the take over"
-							className="h-7 rounded-lg px-2.5 text-xs text-gray-10 ring-1 ring-gray-4 transition-colors hover:bg-gray-2 hover:text-gray-12"
 						>
 							Restart
-						</button>
+						</AppButton>
 					</>
 				)}
 
@@ -174,42 +175,38 @@ export function VoiceRecorderPanel({
 
 				{live || phase === "processing" ? (
 					<>
-						<button
-							type="button"
+						<AppButton
+							variant="ghost"
+							size="sm"
 							onClick={handleCancel}
 							disabled={phase === "processing"}
 							aria-label="Discard voice note"
-							className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12 disabled:opacity-40"
 						>
 							Discard
-						</button>
-						<button
-							type="button"
+						</AppButton>
+						<AppButton
+							variant="primary"
+							size="sm"
 							onClick={() => void stop()}
 							disabled={phase === "processing"}
 							aria-label="Send voice note"
-							className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 						>
 							Send
-						</button>
+						</AppButton>
 					</>
 				) : (
 					<>
-						<button
-							type="button"
-							onClick={handleCancel}
-							className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12"
-						>
+						<AppButton variant="ghost" size="sm" onClick={handleCancel}>
 							Cancel
-						</button>
-						<button
-							type="button"
+						</AppButton>
+						<AppButton
+							variant="primary"
+							size="sm"
 							onClick={() => void start()}
 							disabled={phase === "requesting"}
-							className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 						>
 							{phase === "denied" ? "Try again" : "Start"}
-						</button>
+						</AppButton>
 					</>
 				)}
 			</div>

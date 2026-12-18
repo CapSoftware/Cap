@@ -1,5 +1,5 @@
-import { Button } from "@cap/ui";
 import { useState } from "react";
+import { AppButton } from "@/components/app-ui/button";
 import { getEffectiveOrganizationRole } from "@/lib/permissions/roles";
 import { useDashboardContext } from "../../../Contexts";
 import { SettingsRow } from "../_components/settings-ui";
@@ -30,16 +30,15 @@ const DeleteOrg = () => {
 				title="Delete organization"
 				description={
 					canDeleteOrganization
-						? "Delete your organization and all associated data."
+						? "Deletes the organization and all its videos, including private ones."
 						: "Deleting this organization requires the owner's permission."
 				}
 				control={
 					canDeleteOrganization ? (
-						<Button
-							variant="destructive"
+						<AppButton
+							variant="secondary"
 							disabled={!activeOrganization || !organizationData}
-							size="sm"
-							className="px-4 h-9"
+							className="text-app-danger-text border-app-danger-line hover:bg-app-danger-soft [@media(pointer:coarse)]:h-10"
 							onClick={(e) => {
 								e.stopPropagation();
 								e.preventDefault();
@@ -47,7 +46,7 @@ const DeleteOrg = () => {
 							}}
 						>
 							Delete organization
-						</Button>
+						</AppButton>
 					) : null
 				}
 			/>

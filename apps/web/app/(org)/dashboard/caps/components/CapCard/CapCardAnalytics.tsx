@@ -1,7 +1,4 @@
-import type { IconDefinition } from "@fortawesome/free-solid-svg-icons";
-import { faComment } from "@fortawesome/free-solid-svg-icons/faComment";
-import { faEye } from "@fortawesome/free-solid-svg-icons/faEye";
-import { faSmile } from "@fortawesome/free-solid-svg-icons/faSmile";
+import { Eye, type LucideIcon, MessageCircle, Smile } from "lucide-react";
 import Link from "next/link";
 import {
 	type ComponentProps,
@@ -9,11 +6,13 @@ import {
 	forwardRef,
 	type PropsWithChildren,
 } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 
 export const capAnalyticsHref = (capId: string) =>
 	`/dashboard/analytics?capId=${capId}`;
+
+const capShareHref = (capId: string) => `/s/${capId}`;
 
 interface CapCardAnalyticsProps {
 	capId: string;
@@ -31,105 +30,108 @@ export const CapCardAnalytics = Object.assign(
 		totalComments,
 		totalReactions,
 		isLoadingAnalytics,
-		isOwner = true,
-	}: CapCardAnalyticsProps) =>
-		isLoadingAnalytics ? (
-			<CapCardAnalytics.Skeleton />
-		) : (
-			<Shell>
-				<div className="flex flex-wrap gap-3.5 items-center">
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faEye}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{displayCount}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faComment}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{totalComments}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
-					<Tooltip
-						content="View analytics"
-						className="bg-gray-12 text-gray-1 border-gray-11 shadow-lg"
-						delayDuration={100}
-					>
-						<Link
-							href={capAnalyticsHref(capId)}
-							className="inline-flex cursor-pointer"
-						>
-							<IconItem icon={faSmile}>
-								<span className="text-[13px] tabular-nums text-gray-11">
-									{totalReactions}
-								</span>
-							</IconItem>
-						</Link>
-					</Tooltip>
-				</div>
-				{isOwner && (
-					<Link
-						href={capAnalyticsHref(capId)}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="text-xs font-medium transition-colors text-gray-10 hover:text-gray-12"
-					>
-						Analytics
-					</Link>
-				)}
-			</Shell>
-		),
+	}: CapCardAnalyticsProps) => (
+		<Shell>
+			{isLoadingAnalytics ? (
+				<SkeletonItem icon={Eye} />
+			) : (
+				<Stat
+					href={capAnalyticsHref(capId)}
+					destination="view analytics"
+					icon={Eye}
+					count={displayCount}
+					label={displayCount === 1 ? "view" : "views"}
+				/>
+			)}
+			{totalComments > 0 && (
+				<Stat
+					href={capShareHref(capId)}
+					destination="open the conversation"
+					icon={MessageCircle}
+					count={totalComments}
+					label={totalComments === 1 ? "comment" : "comments"}
+				/>
+			)}
+			{totalReactions > 0 && (
+				<Stat
+					href={capShareHref(capId)}
+					destination="open the conversation"
+					icon={Smile}
+					count={totalReactions}
+					label={totalReactions === 1 ? "reaction" : "reactions"}
+				/>
+			)}
+		</Shell>
+	),
 	{
 		Skeleton: () => (
 			<Shell>
-				<SkeletonItem icon={faEye} />
-				<SkeletonItem icon={faComment} />
-				<SkeletonItem icon={faSmile} />
+				<SkeletonItem icon={Eye} />
 			</Shell>
 		),
 	},
 );
 
 const Shell = (props: PropsWithChildren) => (
-	<div className="flex flex-wrap gap-4 justify-between items-center pt-3 mt-auto text-sm border-t border-gray-3">
+	<div className="flex flex-wrap gap-x-3 gap-y-1 items-center text-caption">
 		{props.children}
 	</div>
 );
 
+const Stat = ({
+	href,
+	destination,
+	icon,
+	count,
+	label,
+}: {
+	href: string;
+	destination: string;
+	icon: LucideIcon;
+	count: number;
+	label: string;
+}) => (
+	<Tooltip
+		content={`${count.toLocaleString("en-US")} ${label}`}
+		position="bottom"
+		delayDuration={150}
+	>
+		<Link
+			href={href}
+			aria-label={`${count.toLocaleString("en-US")} ${label}, ${destination}`}
+			className="inline-flex items-center justify-center min-w-7 min-h-6 rounded transition-colors duration-150 cursor-pointer text-fg-2 hover:text-fg-1 focus-ring [@media(pointer:coarse)]:min-w-10 [@media(pointer:coarse)]:min-h-10"
+		>
+			<IconItem icon={icon}>
+				<span className="tabular-nums text-caption">
+					{formatCompact(count)}
+				</span>
+			</IconItem>
+		</Link>
+	</Tooltip>
+);
+
+const compactFormatter = new Intl.NumberFormat("en-US", {
+	notation: "compact",
+	maximumFractionDigits: 1,
+});
+
+const formatCompact = (value: number) =>
+	value < 1000 ? String(value) : compactFormatter.format(value);
+
 const IconItem = forwardRef(
 	(
-		props: { icon: IconDefinition } & Pick<ComponentProps<"div">, "children">,
+		props: { icon: LucideIcon } & Pick<ComponentProps<"div">, "children">,
 		ref: ForwardedRef<HTMLDivElement>,
 	) => (
-		<div ref={ref} className="flex gap-1.5 items-center">
-			<FontAwesomeIcon className="text-gray-8 size-3.5" icon={props.icon} />
+		<div ref={ref} className="flex gap-1 items-center">
+			<Icon icon={props.icon} size={14} className="text-fg-3" />
 			{props.children}
 		</div>
 	),
 );
 
-const SkeletonItem = ({ icon }: { icon: IconDefinition }) => (
+const SkeletonItem = ({ icon }: { icon: LucideIcon }) => (
 	<IconItem icon={icon}>
-		<div className="h-1.5 w-3 -mx-0.5 bg-gray-5 rounded-full animate-pulse" />
+		<div className="w-3 h-1.5 rounded-full animate-pulse motion-reduce:animate-none bg-app-sunken" />
 	</IconItem>
 );

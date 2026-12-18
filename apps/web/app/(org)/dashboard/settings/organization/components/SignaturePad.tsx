@@ -1,7 +1,7 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import { useEffect, useRef, useState } from "react";
+import { AppButton } from "@/components/app-ui/button";
 
 const INK_COLOR = "#16181d";
 const LINE_WIDTH = 2.25;
@@ -170,32 +170,32 @@ export function SignaturePad({
 		<div className="relative shrink-0">
 			<canvas
 				ref={canvasRef}
-				className="block w-full h-32 bg-white rounded-xl border cursor-crosshair border-gray-4 touch-none"
+				className="block w-full h-32 bg-white rounded-xl border cursor-crosshair border-app-line-strong touch-none"
 				onPointerDown={handlePointerDown}
 				onPointerMove={handlePointerMove}
 				onPointerUp={handlePointerUp}
 				onPointerCancel={handlePointerUp}
 			/>
-			<span className="absolute bottom-[22px] left-4 text-xs text-gray-400 pointer-events-none select-none">
+			<span className="absolute bottom-[22px] left-4 text-caption text-gray-400 pointer-events-none select-none">
 				✕
 			</span>
 			<div className="absolute right-5 left-9 bottom-7 border-b border-gray-300 pointer-events-none" />
 			{isEmpty && (
-				<span className="absolute inset-x-0 bottom-11 text-sm text-center text-gray-400 pointer-events-none select-none">
+				<span className="absolute inset-x-0 bottom-11 text-center text-ui text-gray-400 pointer-events-none select-none">
 					Draw your signature here
 				</span>
 			)}
 			{!isEmpty && (
-				<Button
+				<AppButton
 					type="button"
-					variant="gray"
-					size="xs"
+					variant="secondary"
+					size="sm"
 					className="absolute top-2 right-2"
 					onClick={handleClear}
 					disabled={disabled}
 				>
 					Clear
-				</Button>
+				</AppButton>
 			)}
 		</div>
 	);

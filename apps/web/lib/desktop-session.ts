@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DESKTOP_HANDOFF_KEY } from "./desktop-recorder";
 
 // The desktop app supplies `port` from its local sign-in callback server
 // (tauri-plugin-oauth in 0.6.0, a `127.0.0.1:0` listener since), which is
@@ -67,6 +68,7 @@ export function serializeStateForScript(value: unknown) {
 export function createDesktopRedirectPage(
 	primaryUrl: string,
 	fallbackUrl: string,
+	desktopHandoff = false,
 ) {
 	const state = serializeStateForScript({ primaryUrl, fallbackUrl });
 	const fallbackHref = escapeHtmlAttribute(fallbackUrl);
@@ -419,6 +421,13 @@ export function createDesktopRedirectPage(
 		<footer>Don't have the app yet? <a href="/download">Download Cap</a></footer>
 		<script>
 			const { primaryUrl, fallbackUrl } = ${state};
+			${
+				desktopHandoff
+					? `if (window.top === window.self) {
+				try { localStorage.setItem(${serializeStateForScript(DESKTOP_HANDOFF_KEY)}, String(Date.now())); } catch {}
+			}`
+					: ""
+			}
 			const status = document.getElementById("status");
 			const openCapButton = document.getElementById("open-cap");
 			const fallbackLink = document.getElementById("browser-fallback");

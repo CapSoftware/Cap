@@ -7,16 +7,16 @@ import {
 	getVideoDownloadInfo,
 	type VideoDownloadVariant,
 } from "@/actions/videos/download";
-import { getClientErrorMessage } from "@/lib/client-error-message";
 import { startBrowserDownload } from "@/lib/start-browser-download";
 
-/**
- * Fetches a signed URL and saves it to disk, with a toast for the wait.
- *
- * Shared because downloads are offered from three places now: the editor's
- * own menu, the share page's "Manage Cap" menu, and the plain Download button
- * a space member sees on someone else's Cap.
- */
+class DownloadRefusedError extends Error {
+	constructor(readonly reason: string) {
+		super(reason);
+	}
+}
+
+const DOWNLOAD_FAILED = "Couldn't start the download. Try again.";
+
 export function useVideoDownload(videoId: Video.VideoId) {
 	const [isDownloading, setIsDownloading] = useState(false);
 
@@ -28,7 +28,7 @@ export function useVideoDownload(videoId: Video.VideoId) {
 			const run = async () => {
 				const result = await getVideoDownloadInfo(videoId, variant);
 				if (!result.success) {
-					throw new Error(result.error);
+					throw new DownloadRefusedError(result.error);
 				}
 
 				startBrowserDownload(result.downloadUrl);
@@ -36,10 +36,12 @@ export function useVideoDownload(videoId: Video.VideoId) {
 
 			const promise = run();
 			toast.promise(promise, {
-				loading: "Preparing download...",
+				loading: "Preparing download…",
 				success: "Download started",
-				error: (error) =>
-					getClientErrorMessage(error, "Failed to download video"),
+				error: (failure) =>
+					failure instanceof DownloadRefusedError
+						? failure.reason
+						: DOWNLOAD_FAILED,
 			});
 			promise.catch(() => undefined).finally(() => setIsDownloading(false));
 		},

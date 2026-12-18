@@ -2,9 +2,10 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { serverEnv } from "@cap/env";
 import { redirect } from "next/navigation";
 import ReferClient from "./ReferClient";
+import ReferError from "./ReferError";
 
 export const metadata = {
-	title: "Refer - Cap",
+	title: "Refer | Cap",
 	description: "Earn rewards by referring friends to Cap",
 };
 
@@ -50,12 +51,20 @@ export default async function ReferPage() {
 		redirect("/login");
 	}
 
-	const token = await generateEmbedToken(
-		user.id,
-		user.name,
-		user.email,
-		user.image,
-	);
+	// A referral service hiccup should not take the dashboard shell down with it.
+	let token: string | undefined;
+	try {
+		token = await generateEmbedToken(
+			user.id,
+			user.name,
+			user.email,
+			user.image,
+		);
+	} catch (error) {
+		console.error("Failed to generate referral embed token", error);
+	}
+
+	if (!token) return <ReferError />;
 
 	return <ReferClient token={token} />;
 }

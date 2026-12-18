@@ -1,5 +1,6 @@
 "use client";
 
+import { getMediaAccessErrorMessage } from "@cap/recorder-core/capture-streams";
 import { LoadingSpinner } from "@cap/ui";
 import clsx from "clsx";
 import {
@@ -173,6 +174,7 @@ export const CameraPreviewWindow = forwardRef<
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [videoDimensions, setVideoDimensions] =
 		useState<VideoDimensions | null>(null);
+	const [previewError, setPreviewError] = useState<string | null>(null);
 	const [mounted, setMounted] = useState(false);
 	const [isInPictureInPicture, setIsInPictureInPicture] = useState(false);
 	const floatDeclinedRef = useRef(false);
@@ -417,6 +419,7 @@ export const CameraPreviewWindow = forwardRef<
 
 	useEffect(() => {
 		let cancelled = false;
+		setPreviewError(null);
 		floatDeclinedRef.current = false;
 		setVideoDimensions(null);
 		if (stream) {
@@ -448,7 +451,11 @@ export const CameraPreviewWindow = forwardRef<
 					pipVideoRef.current.srcObject = acquired;
 				}
 			} catch (err) {
-				console.error("Failed to start camera", err);
+				if (cancelled) return;
+				setPreviewError(
+					getMediaAccessErrorMessage(err, "camera") ??
+						"Couldn’t start the camera preview. Check your camera and try again.",
+				);
 			}
 		};
 
@@ -525,7 +532,7 @@ export const CameraPreviewWindow = forwardRef<
 		const maxY = Math.max(0, window.innerHeight - totalHeight);
 
 		setPosition((prev) => {
-			const defaultX = window.innerWidth - width - WINDOW_PADDING;
+			const defaultX = WINDOW_PADDING;
 			const defaultY = window.innerHeight - totalHeight - WINDOW_PADDING;
 			const nextX = prev?.x ?? defaultX;
 			const nextY = prev?.y ?? defaultY;
@@ -655,7 +662,7 @@ export const CameraPreviewWindow = forwardRef<
 			data-camera-preview
 			className="fixed z-[600] group cursor-move pointer-events-auto select-none"
 			role="dialog"
-			aria-label="Camera"
+			aria-label="Camera preview"
 			style={{
 				left: `${position.x}px`,
 				top: `${position.y}px`,
@@ -680,7 +687,7 @@ export const CameraPreviewWindow = forwardRef<
 			>
 				{floating ? (
 					<div className="order-2 flex flex-1 items-center gap-2 min-w-0">
-						<span className="flex-1 truncate text-[0.8125rem] font-medium">
+						<span className="flex-1 truncate text-ui font-medium text-fg-1">
 							Camera floating
 						</span>
 						<button
@@ -691,7 +698,7 @@ export const CameraPreviewWindow = forwardRef<
 								e.stopPropagation();
 								handleTogglePictureInPicture();
 							}}
-							className="h-8 px-3 rounded-full text-[0.8125rem] font-medium text-gray-11 hover:text-gray-12 hover:bg-gray-3 transition-colors"
+							className="h-8 px-3 rounded-full text-ui font-medium text-fg-2 hover:text-fg-1 hover:bg-app-hover transition-colors focus-ring"
 						>
 							Bring back
 						</button>
@@ -701,7 +708,7 @@ export const CameraPreviewWindow = forwardRef<
 						<div className="flex flex-row justify-center items-center">
 							<div
 								data-controls
-								className="flex flex-row gap-[0.25rem] p-[0.25rem] opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 rounded-xl transition-[opacity,transform] bg-gray-1 border border-white-transparent-20 text-gray-10 pointer-events-auto"
+								className="flex flex-row gap-1 p-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 translate-y-1 group-hover:translate-y-0 group-focus-within:translate-y-0 motion-reduce:translate-y-0 rounded-xl transition-[opacity,transform] duration-150 ease-snap bg-app-raised shadow-app-pop text-fg-2 pointer-events-auto"
 								role="toolbar"
 								aria-label="Camera preview controls"
 								onMouseDown={(e) => e.stopPropagation()}
@@ -721,28 +728,29 @@ export const CameraPreviewWindow = forwardRef<
 											e.stopPropagation();
 											handleClose();
 										}}
-										className="p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12"
+										className="flex size-8 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 									>
-										<X className="size-5.5" />
+										<X className="size-4" aria-hidden />
 									</button>
 								)}
 								<button
 									type="button"
-									aria-label="Change size"
+									aria-label="Larger preview"
+									aria-pressed={size === "lg"}
 									onClick={(e) => {
 										e.stopPropagation();
 										setSize((s) => (s === "sm" ? "lg" : "sm"));
 									}}
 									className={clsx(
-										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-										size === "lg" && "bg-gray-3 text-gray-12",
+										"flex size-8 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring",
+										size === "lg" && "bg-app-press text-fg-1",
 									)}
 								>
-									<Maximize2 className="size-5.5" />
+									<Maximize2 className="size-4" aria-hidden />
 								</button>
 								<button
 									type="button"
-									aria-label="Change shape"
+									aria-label="Change preview shape"
 									onClick={(e) => {
 										e.stopPropagation();
 										setShape((s) =>
@@ -754,29 +762,34 @@ export const CameraPreviewWindow = forwardRef<
 										);
 									}}
 									className={clsx(
-										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-										shape !== "round" && "bg-gray-3 text-gray-12",
+										"flex size-8 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring",
+										shape !== "round" && "bg-app-press text-fg-1",
 									)}
 								>
-									{shape === "round" && <Circle className="size-5.5" />}
-									{shape === "square" && <Square className="size-5.5" />}
+									{shape === "round" && (
+										<Circle className="size-4" aria-hidden />
+									)}
+									{shape === "square" && (
+										<Square className="size-4" aria-hidden />
+									)}
 									{shape === "full" && (
-										<RectangleHorizontal className="size-5.5" />
+										<RectangleHorizontal className="size-4" aria-hidden />
 									)}
 								</button>
 								<button
 									type="button"
 									aria-label="Mirror camera"
+									aria-pressed={mirrored}
 									onClick={(e) => {
 										e.stopPropagation();
 										setMirrored((m) => !m);
 									}}
 									className={clsx(
-										"p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12",
-										mirrored && "bg-gray-3 text-gray-12",
+										"flex size-8 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring",
+										mirrored && "bg-app-press text-fg-1",
 									)}
 								>
-									<FlipHorizontal className="size-5.5" />
+									<FlipHorizontal className="size-4" aria-hidden />
 								</button>
 								{pictureInPictureSupported && floatEnabled && !stream && (
 									<button
@@ -786,9 +799,9 @@ export const CameraPreviewWindow = forwardRef<
 											e.stopPropagation();
 											handleTogglePictureInPicture();
 										}}
-										className="p-2 rounded-lg data-pressed:bg-gray-3 data-pressed:text-gray-12 hover:bg-gray-3 hover:text-gray-12"
+										className="flex size-8 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 									>
-										<PictureInPicture2 className="size-5.5" />
+										<PictureInPicture2 className="size-4" aria-hidden />
 									</button>
 								)}
 							</div>
@@ -798,7 +811,7 @@ export const CameraPreviewWindow = forwardRef<
 
 				<div
 					className={clsx(
-						"relative overflow-hidden border-none bg-black text-gray-12",
+						"relative overflow-hidden border-none bg-black text-white",
 						floating
 							? "order-1 shrink-0 rounded-full"
 							: shape === "round"
@@ -844,6 +857,13 @@ export const CameraPreviewWindow = forwardRef<
 						<div className="absolute inset-0 flex items-center justify-center bg-blue-9 text-white">
 							<PictureInPicture2 className="size-4" aria-hidden />
 						</div>
+					) : previewError ? (
+						<p
+							role="alert"
+							className="absolute inset-0 flex items-center justify-center px-8 text-center text-caption text-pretty"
+						>
+							{previewError}
+						</p>
 					) : (
 						!videoDimensions && (
 							<div className="absolute inset-0 flex items-center justify-center">

@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Select, Switch } from "@cap/ui";
+import { Select, Switch } from "@cap/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -13,6 +13,7 @@ import {
 } from "@/actions/organization/workspace-discovery";
 import { updateActiveOrganization } from "@/app/(org)/dashboard/_components/Navbar/server";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	SettingsCard,
 	SettingsRow,
@@ -171,10 +172,10 @@ export function WorkspaceDiscoveryCard() {
 						description={`${request.name ? `${request.email}, ` : ""}asked ${format(new Date(request.createdAt), "MMM d")}`}
 						control={
 							<>
-								<Button
+								<AppButton
 									type="button"
-									size="sm"
-									variant="gray"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
 									disabled={decide.isPending}
 									onClick={() =>
 										decide.mutate({
@@ -184,11 +185,11 @@ export function WorkspaceDiscoveryCard() {
 									}
 								>
 									Decline
-								</Button>
-								<Button
+								</AppButton>
+								<AppButton
 									type="button"
-									size="sm"
 									variant="dark"
+									className="[@media(pointer:coarse)]:h-10"
 									disabled={decide.isPending}
 									onClick={() =>
 										decide.mutate({
@@ -198,7 +199,7 @@ export function WorkspaceDiscoveryCard() {
 									}
 								>
 									Approve
-								</Button>
+								</AppButton>
 							</>
 						}
 					/>

@@ -36,6 +36,7 @@ import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
 import { runPromise } from "@/lib/server";
 import { Caps } from "./Caps";
+import { NeedsReplySlot } from "./components/NeedsReplySlot";
 import { TeamPathSlot } from "./components/TeamPathSlot";
 
 // Helper function to fetch shared spaces data for videos
@@ -401,6 +402,13 @@ export async function CapsPageView({
 			analyticsEnabled={Boolean(
 				serverEnv().TINYBIRD_TOKEN && serverEnv().TINYBIRD_HOST,
 			)}
+			inbox={
+				isArchivedView ? null : (
+					<Suspense fallback={null}>
+						<NeedsReplySlot />
+					</Suspense>
+				)
+			}
 			teamPath={
 				!isArchivedView &&
 				(serverEnv().CAP_TEAM_PATH_CARD ||

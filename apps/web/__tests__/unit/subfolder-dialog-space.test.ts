@@ -86,7 +86,7 @@ async function createIn(spaceId?: Space.SpaceIdOrOrganisationId) {
 	});
 	const buttons = [...document.querySelectorAll("button")];
 	const color = buttons.find((b) => b.getAttribute("aria-label") === "Blue");
-	const create = buttons.find((b) => b.textContent?.trim() === "Create");
+	const create = buttons.find((b) => b.textContent?.trim() === "Create folder");
 	if (!color || !create) throw new Error("Dialog buttons missing");
 	await act(async () => color.click());
 	await act(async () => create.click());

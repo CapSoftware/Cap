@@ -4,11 +4,12 @@ import type { Metadata } from "next";
 import { listMyPasskeys } from "@/actions/auth/passkeys";
 import { CliApiKeys } from "./components/CliApiKeys";
 import { Passkeys } from "./components/Passkeys";
+import { SignOutEverywhere } from "./components/SignOutEverywhere";
 import { Settings } from "./Settings";
 import { listCliApiKeys } from "./server";
 
 export const metadata: Metadata = {
-	title: "Settings — Cap",
+	title: "Account settings | Cap",
 };
 
 export default async function SettingsPage() {
@@ -41,6 +42,7 @@ export default async function SettingsPage() {
 				initialKeys={cliApiKeys ?? []}
 				loadFailed={cliApiKeys === null}
 			/>
+			<SignOutEverywhere />
 		</div>
 	);
 }

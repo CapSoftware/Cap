@@ -168,13 +168,13 @@ export function WaveformBars({
 				onSeek ? "cursor-pointer" : "cursor-default"
 			} ${className ?? ""}`}
 		>
-			{barRow(peaks, "bg-gray-7")}
+			{barRow(peaks, "bg-app-line-strong")}
 			<span
 				aria-hidden
 				className="flex absolute inset-0 gap-px items-center"
 				style={{ clipPath: "inset(0 calc(100% - var(--p, 0%)) 0 0)" }}
 			>
-				{barRow(peaks, "bg-blue-9")}
+				{barRow(peaks, "bg-app-accent")}
 			</span>
 		</button>
 	);

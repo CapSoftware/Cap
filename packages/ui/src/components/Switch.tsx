@@ -9,6 +9,7 @@ const Switch = React.forwardRef<
 	React.ComponentPropsWithoutRef<typeof SwitchPrimitives.Root>
 >(({ className, ...props }, ref) => (
 	<SwitchPrimitives.Root
+		data-cap-switch=""
 		className={classNames(
 			"peer inline-flex shrink-0 cursor-pointer items-center rounded-full border-transparent transition-colors",
 			"w-11 h-6 p-0.5",

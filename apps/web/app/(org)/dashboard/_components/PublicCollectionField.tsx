@@ -1,12 +1,10 @@
 "use client";
 
 import { Button, Switch } from "@cap/ui";
-import { faCheck } from "@fortawesome/free-solid-svg-icons/faCheck";
-import { faCopy } from "@fortawesome/free-solid-svg-icons/faCopy";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import clsx from "clsx";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Check, Copy, Globe } from "lucide-react";
+import { useId } from "react";
+import { Icon } from "@/components/app-ui/icon";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
 
 interface PublicCollectionFieldProps {
@@ -29,44 +27,54 @@ export const PublicCollectionField = ({
 	disabled,
 }: PublicCollectionFieldProps) => {
 	const { copied, copy } = useCopyCollectionLink(collectionId);
+	const id = useId();
+
+	// Space settings show this beside the password card, so it takes the same
+	// frame there. The folder dialogs list it as a plain row under the name.
+	const framed = kind === "space";
 
 	return (
 		<div
-			className={clsx(
-				"rounded-xl border transition-colors",
-				enabled ? "border-blue-9 bg-gray-1" : "border-gray-4 bg-gray-1",
-			)}
+			className={
+				framed
+					? "rounded-xl border border-app-line bg-app-surface"
+					: "pt-4 border-t border-app-line"
+			}
 		>
-			<div className="flex gap-3 justify-between items-center p-3.5">
-				<div className="flex gap-3 items-center min-w-0">
-					<div
-						className={clsx(
-							"flex justify-center items-center rounded-full transition-colors size-9 shrink-0",
-							enabled ? "text-blue-9 bg-blue-3" : "text-gray-11 bg-gray-3",
-						)}
-					>
-						<FontAwesomeIcon
-							icon={enabled ? faGlobe : faLock}
-							className="size-3.5"
-						/>
-					</div>
-					<div className="min-w-0">
-						<div className="flex gap-1.5 items-center">
-							<p className="text-sm font-medium text-gray-12">
+			{/* The whole row is the label, so clicking the text toggles the switch. */}
+			<label
+				htmlFor={`${id}-switch`}
+				className={clsx(
+					"flex gap-3 justify-between items-center",
+					framed && "p-3.5",
+					disabled ? "cursor-not-allowed" : "cursor-pointer",
+				)}
+			>
+				<span className="flex gap-3 items-start min-w-0">
+					<Icon icon={Globe} size={16} className="mt-px shrink-0 text-fg-3" />
+					<span className="flex flex-col min-w-0">
+						<span className="flex gap-1.5 items-center">
+							<span
+								id={`${id}-label`}
+								className="font-medium text-ui text-fg-1"
+							>
 								Public collection link
-							</p>
+							</span>
 							{!isPro && (
-								<span className="rounded-full bg-blue-11 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white">
+								<span className="inline-flex items-center px-1.5 h-[18px] font-medium rounded-full text-micro bg-app-accent-soft text-app-accent-text">
 									Pro
 								</span>
 							)}
-						</div>
-						<p className="text-xs text-gray-10">
-							Anyone with the link can browse public caps in this {kind}.
-						</p>
-					</div>
-				</div>
+						</span>
+						<span id={`${id}-desc`} className="text-caption text-fg-2">
+							Anyone with the link can watch the public Caps in this {kind}.
+						</span>
+					</span>
+				</span>
 				<Switch
+					id={`${id}-switch`}
+					aria-labelledby={`${id}-label`}
+					aria-describedby={`${id}-desc`}
 					checked={enabled}
 					disabled={disabled}
 					onCheckedChange={(checked) => {
@@ -77,9 +85,9 @@ export const PublicCollectionField = ({
 						onChange(checked);
 					}}
 				/>
-			</div>
+			</label>
 			{enabled && collectionId && (
-				<div className="px-3.5 pb-3.5">
+				<div className={framed ? "px-3.5 pb-3.5" : "pt-3"}>
 					<Button
 						type="button"
 						size="sm"
@@ -87,9 +95,10 @@ export const PublicCollectionField = ({
 						className="w-full"
 						onClick={copy}
 					>
-						<FontAwesomeIcon
-							icon={copied ? faCheck : faCopy}
-							className={copied ? "size-3 text-blue-11" : "size-3"}
+						<Icon
+							icon={copied ? Check : Copy}
+							size={14}
+							className={copied ? "text-app-accent-text" : undefined}
 						/>
 						{copied ? "Copied" : "Copy public link"}
 					</Button>

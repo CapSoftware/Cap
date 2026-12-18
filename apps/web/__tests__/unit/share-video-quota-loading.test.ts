@@ -1,6 +1,7 @@
 import { type ComponentProps, createElement } from "react";
 import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { UploadStatusOverlay } from "@/app/s/[videoId]/_components/PlayerStatusOverlays";
 import { ShareableLinkLimitOverlay } from "@/app/s/[videoId]/_components/ShareableLinkLimitOverlay";
 import { ShareVideo } from "@/app/s/[videoId]/_components/ShareVideo";
 
@@ -47,11 +48,19 @@ vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 }));
 
 vi.mock("@/app/s/[videoId]/_components/CapVideoPlayer", () => ({
-	CapVideoPlayer: () => createElement("video", { "data-player": "mp4" }),
+	CapVideoPlayer: ({ disablePreviewGif }: { disablePreviewGif?: boolean }) =>
+		createElement("video", {
+			"data-player": "mp4",
+			"data-still": disablePreviewGif,
+		}),
 }));
 
 vi.mock("@/app/s/[videoId]/_components/HLSVideoPlayer", () => ({
-	HLSVideoPlayer: () => createElement("video", { "data-player": "hls" }),
+	HLSVideoPlayer: ({ disablePreviewGif }: { disablePreviewGif?: boolean }) =>
+		createElement("video", {
+			"data-player": "hls",
+			"data-still": disablePreviewGif,
+		}),
 }));
 
 vi.mock("@/app/s/[videoId]/_components/RecordingInProgress", () => ({
@@ -85,6 +94,27 @@ async function render(props: ShareVideoProps) {
 	return new Response(stream).text();
 }
 
+describe("share video progress", () => {
+	it.each([undefined, null, 0, Number.NaN])(
+		"keeps the phase label without an empty progress bar for %s",
+		(progress) => {
+			const html = renderToStaticMarkup(
+				createElement(UploadStatusOverlay, { phase: "processing", progress }),
+			);
+			expect(html).toContain("Processing");
+			expect(html).not.toContain('role="progressbar"');
+		},
+	);
+
+	it("exposes measured upload progress", () => {
+		const html = renderToStaticMarkup(
+			createElement(UploadStatusOverlay, { phase: "uploading", progress: 41 }),
+		);
+		expect(html).toContain('aria-valuenow="41"');
+		expect(html).toContain("41%");
+	});
+});
+
 describe("share video quota loading", () => {
 	it.each([false, true])(
 		"preserves the quota HTML for owner=%s",
@@ -113,6 +143,7 @@ describe("share video quota loading", () => {
 		async (type, player) => {
 			const html = await render(props({ source: { type } }));
 			expect(html).toContain(`data-player="${player}"`);
+			expect(html).toContain('data-still="true"');
 			expect(html).not.toContain("free limit");
 			expect(html).not.toContain("Upgrade to Cap Pro");
 		},

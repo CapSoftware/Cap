@@ -398,6 +398,7 @@ export class VideoRpcs extends RpcGroup.make(
 	}).middleware(RpcAuthMiddleware),
 	Rpc.make("VideoDuplicate", {
 		payload: VideoId,
+		success: VideoId,
 		error: Schema.Union(NotFoundError, InternalError, PolicyDeniedError),
 	}).middleware(RpcAuthMiddleware),
 	Rpc.make("GetUploadProgress", {

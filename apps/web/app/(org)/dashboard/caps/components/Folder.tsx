@@ -1,8 +1,8 @@
 "use client";
 import type { Folder, Space } from "@cap/web-domain";
-import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import clsx from "clsx";
+import { Globe, Trash2 } from "lucide-react";
+import { useReducedMotion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -12,7 +12,7 @@ import {
 	moveVideosToFolder,
 	moveVideoToFolder,
 } from "@/actions/folders/moveVideoToFolder";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {
 	CAP_DRAG_TYPE,
@@ -28,7 +28,7 @@ import { useCopyCollectionLink } from "@/lib/public-collection-client";
 import { Fit, Layout, useRive } from "@/lib/rive";
 import { ConfirmationDialog } from "../../_components/ConfirmationDialog";
 import { libraryDoodleStyles } from "../../_components/library-doodles";
-import { useDashboardContext, useTheme } from "../../Contexts";
+import { useDashboardContext } from "../../Contexts";
 import { registerDropTarget } from "../../folder/[id]/components/ClientCapCard";
 import { FoldersDropdown } from "./FoldersDropdown";
 import { MoveItemsDialog } from "./MoveItemsDialog";
@@ -66,13 +66,14 @@ const FolderCard = ({
 }: FolderDataType) => {
 	const isList = layout === "list";
 	const router = useRouter();
-	const { theme } = useTheme();
+	const reduceMotion = useReducedMotion() ?? false;
 	const [confirmDeleteFolderOpen, setConfirmDeleteFolderOpen] = useState(false);
 	const [isRenaming, setIsRenaming] = useState(false);
 	const [updateName, setUpdateName] = useState(name);
 	const [publicEnabled, setPublicEnabled] = useState(isPublic);
-	const nameRef = useRef<HTMLTextAreaElement>(null);
-	const folderRef = useRef<HTMLFieldSetElement>(null);
+	const nameRef = useRef<HTMLInputElement>(null);
+	const renameClosedRef = useRef(false);
+	const folderRef = useRef<HTMLDivElement>(null);
 	const [isDragOver, setIsDragOver] = useState(false);
 	const [isMovingVideo, setIsMovingVideo] = useState(false);
 	const [isDraggingSelf, setIsDraggingSelf] = useState(false);
@@ -98,12 +99,8 @@ const FolderCard = ({
 
 	const animationTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-	const artboard =
-		theme === "dark" && color === "normal"
-			? "folder"
-			: color === "normal"
-				? "folder-dark"
-				: `folder-${color}`;
+	// The mid-grey folder reads on both grounds; the light one glares in dark.
+	const artboard = color === "normal" ? "folder-dark" : `folder-${color}`;
 
 	const { rive, RiveComponent: FolderRive } = useRive({
 		src: "/rive/dashboard.riv",
@@ -122,18 +119,29 @@ const FolderCard = ({
 		mutationFn: (id: Folder.FolderId) => rpc.FolderDelete(id),
 		onSuccess: () => {
 			router.refresh();
-			toast.success("Folder deleted successfully");
+			toast.success("Folder deleted");
 			setConfirmDeleteFolderOpen(false);
 		},
 		onError: () => {
-			toast.error("Failed to delete folder");
+			toast.error("Couldn't delete folder");
 		},
 	});
 
 	const updateFolder = useEffectMutation({
 		mutationFn: (data: Folder.FolderUpdate) => rpc.FolderUpdate(data),
-		onSuccess: () => {
-			toast.success("Folder updated successfully");
+		onSuccess: (_result, variables) => {
+			if (variables.public === true) {
+				toast.success("Folder is public", {
+					action: {
+						label: "Copy link",
+						onClick: () => void copyPublicLink(),
+					},
+				});
+			} else if (variables.public === false) {
+				toast.success("Folder is private");
+			} else if (variables.name !== undefined) {
+				toast.success("Folder renamed");
+			}
 			router.refresh();
 		},
 		onError: (_error, variables) => {
@@ -142,12 +150,20 @@ const FolderCard = ({
 			// Only undo the rename that failed, not one typed since.
 			if (failedName !== undefined)
 				setUpdateName((current) => (current === failedName ? name : current));
-			toast.error("Failed to update folder");
+			toast.error(
+				variables.public !== undefined
+					? "Couldn't change sharing"
+					: "Couldn't rename folder",
+			);
 		},
 		onSettled: () => setIsRenaming(false),
 	});
 
 	const commitRename = () => {
+		// Enter or Escape already closed the field; ignore the blur that
+		// follows when it unmounts.
+		if (renameClosedRef.current) return;
+		renameClosedRef.current = true;
 		setIsRenaming(false);
 		const nextName = updateName.trim();
 		if (!nextName) {
@@ -158,7 +174,17 @@ const FolderCard = ({
 		if (nextName !== name) updateFolder.mutate({ id, name: nextName });
 	};
 
+	const cancelRename = () => {
+		renameClosedRef.current = true;
+		setUpdateName(name);
+		setIsRenaming(false);
+		folderRef.current
+			?.querySelector<HTMLElement>('[aria-haspopup="menu"]')
+			?.focus();
+	};
+
 	useEffect(() => {
+		if (isRenaming) renameClosedRef.current = false;
 		if (isRenaming && nameRef.current) {
 			nameRef.current.focus();
 			nameRef.current.select();
@@ -184,11 +210,11 @@ const FolderCard = ({
 						folderId: id,
 						spaceId,
 					});
-					toast.success(`"${data.name}" moved to "${name}" folder`);
+					toast.success(`Moved to ${name}`);
 					router.refresh();
 				} catch (error) {
 					console.error("Error moving video to folder:", error);
-					toast.error("Failed to move video to folder");
+					toast.error(`Couldn't move to ${name}`);
 				} finally {
 					setIsMovingVideo(false);
 					dragStateRef.current.isDragging = false;
@@ -254,7 +280,7 @@ const FolderCard = ({
 		};
 	}, [id, name, rive, isDragOver, spaceId, moveEnabled, router]);
 
-	const handleDragStart = (e: React.DragEvent<HTMLFieldSetElement>) => {
+	const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
 		if (!moveEnabled || isRenaming) return;
 
 		e.dataTransfer.setData(
@@ -285,7 +311,7 @@ const FolderCard = ({
 		setIsDraggingSelf(true);
 	};
 
-	const handleDragOver = (e: React.DragEvent<HTMLFieldSetElement>) => {
+	const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
 		if (!moveEnabled || isDraggingSelf) return;
 		const types = e.dataTransfer.types;
 		if (!types.includes(CAP_DRAG_TYPE) && !types.includes(FOLDER_DRAG_TYPE))
@@ -310,7 +336,7 @@ const FolderCard = ({
 		}
 	};
 
-	const handleDragLeave = (e: React.DragEvent<HTMLFieldSetElement>) => {
+	const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 
@@ -332,7 +358,7 @@ const FolderCard = ({
 		}
 	};
 
-	const handleDrop = async (e: React.DragEvent<HTMLFieldSetElement>) => {
+	const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
 		if (!moveEnabled) return;
 		e.preventDefault();
 		e.stopPropagation();
@@ -368,11 +394,11 @@ const FolderCard = ({
 					parentId: id,
 					spaceId,
 				});
-				toast.success(`"${folderPayload.name}" moved into "${name}"`);
+				toast.success(`Moved to ${name}`);
 				router.refresh();
 			} catch (error) {
 				console.error("Error moving folder:", error);
-				toast.error("Failed to move folder");
+				toast.error(`Couldn't move to ${name}`);
 			} finally {
 				setIsMovingVideo(false);
 			}
@@ -390,53 +416,38 @@ const FolderCard = ({
 				spaceId,
 			});
 			toast.success(
-				`${describeDraggedCaps(capPayload)} moved to "${name}" folder`,
+				capPayload.ids.length > 1
+					? `${describeDraggedCaps(capPayload)} moved to ${name}`
+					: `Moved to ${name}`,
 			);
 			notifyCapsMoved(capPayload.ids);
 			router.refresh();
 		} catch (error) {
 			console.error("Error moving video to folder:", error);
-			toast.error(
-				capPayload.ids.length > 1
-					? "Failed to move Caps to folder"
-					: "Failed to move video to folder",
-			);
+			toast.error(`Couldn't move to ${name}`);
 		} finally {
 			setIsMovingVideo(false);
 		}
 	};
 
+	const playHover = (animation: "folder-open" | "folder-close") => {
+		if (reduceMotion || dragStateRef.current.isDragging || !rive) return;
+		if (animationTimerRef.current) {
+			clearTimeout(animationTimerRef.current);
+			animationTimerRef.current = null;
+		}
+		animationTimerRef.current = setTimeout(() => {
+			rive.stop();
+			rive.play(animation);
+		}, 50);
+	};
+
 	return (
-		<fieldset
+		// biome-ignore lint/a11y/noStaticElementInteractions: drag and drop target; the controls inside are real buttons.
+		<div
 			ref={folderRef}
-			onMouseEnter={() => {
-				if (dragStateRef.current.isDragging) return;
-				if (!rive) return;
-
-				if (animationTimerRef.current) {
-					clearTimeout(animationTimerRef.current);
-					animationTimerRef.current = null;
-				}
-
-				animationTimerRef.current = setTimeout(() => {
-					rive.stop();
-					rive.play("folder-open");
-				}, 50);
-			}}
-			onMouseLeave={() => {
-				if (dragStateRef.current.isDragging) return;
-				if (!rive) return;
-
-				if (animationTimerRef.current) {
-					clearTimeout(animationTimerRef.current);
-					animationTimerRef.current = null;
-				}
-
-				animationTimerRef.current = setTimeout(() => {
-					rive.stop();
-					rive.play("folder-close");
-				}, 50);
-			}}
+			onMouseEnter={() => playHover("folder-open")}
+			onMouseLeave={() => playHover("folder-close")}
 			draggable={moveEnabled && !isRenaming}
 			onDragStart={handleDragStart}
 			onDragEnd={() => setIsDraggingSelf(false)}
@@ -444,9 +455,18 @@ const FolderCard = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 			className={clsx(
-				"flex relative justify-between items-center w-full h-auto min-w-0 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-200 bg-gray-1 hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)]",
-				isList ? "gap-3 px-3 py-2" : "gap-2 px-4 py-3.5 min-h-[94px]",
-				isDragOver ? "border-transparent bg-gray-2" : "border-gray-3",
+				"flex relative justify-between items-center w-full min-w-0 transition-[border-color,background-color,opacity] duration-150 ease-snap",
+				isList
+					? clsx(
+							"gap-3 px-3 h-10 rounded-none",
+							isDragOver ? "bg-app-accent-soft" : "hover:bg-app-hover",
+						)
+					: clsx(
+							"gap-2 pr-1.5 pl-3 h-14 rounded-xl border",
+							isDragOver
+								? "border-transparent bg-app-accent-soft"
+								: "border-app-line bg-app-surface hover:bg-app-hover hover:border-app-line-strong",
+						),
 				isMovingVideo && "opacity-70",
 				isDraggingSelf && "opacity-50",
 			)}
@@ -456,7 +476,7 @@ const FolderCard = ({
 					<rect
 						x="1"
 						y="1"
-						rx="11"
+						rx={isList ? 0 : 11}
 						className={clsx(
 							libraryDoodleStyles.accent,
 							libraryDoodleStyles.march,
@@ -470,7 +490,13 @@ const FolderCard = ({
 					href={folderHref}
 					prefetch={false}
 					aria-label={`Open folder ${updateName}`}
-					className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 focus-visible:ring-offset-1"
+					className={clsx(
+						"absolute inset-0",
+						// List rows sit in a clipped container, so their ring is inset.
+						isList
+							? "outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
+							: "rounded-xl focus-ring",
+					)}
 				/>
 			)}
 			{moveEnabled && (
@@ -488,21 +514,20 @@ const FolderCard = ({
 			)}
 			<div className="flex flex-1 gap-3 items-center min-w-0">
 				<div className="shrink-0 pointer-events-none">
-					<FolderRive
-						key={`${theme}folder${id}`}
-						className={isList ? "size-9" : "w-[50px] h-[50px]"}
-					/>
+					<FolderRive key={`${color}folder${id}`} className="size-8" />
 				</div>
 				<div
 					className={clsx(
 						"flex flex-1 min-w-0",
-						isList ? "gap-3 items-center" : "flex-col justify-center",
+						isList ? "gap-3 items-center" : "flex-col gap-0.5 justify-center",
 					)}
 				>
 					{isRenaming ? (
-						<textarea
+						<input
 							ref={nameRef}
-							rows={1}
+							type="text"
+							aria-label="Folder name"
+							maxLength={255}
 							value={updateName}
 							onClick={(e) => {
 								e.preventDefault();
@@ -511,56 +536,52 @@ const FolderCard = ({
 							onChange={(e) => setUpdateName(e.target.value)}
 							onBlur={commitRename}
 							onKeyDown={(e) => {
-								if (e.key === "Enter") commitRename();
+								if (e.key === "Enter") {
+									e.preventDefault();
+									commitRename();
+								} else if (e.key === "Escape") {
+									e.preventDefault();
+									e.stopPropagation();
+									cancelRename();
+								}
 							}}
 							className={clsx(
-								"relative z-10 flex-1 w-full min-w-0 resize-none bg-transparent border-none focus:outline-none focus:ring-0 focus:border-none text-gray-12 truncate p-0 m-0 h-[22px] leading-[22px] overflow-hidden font-normal tracking-normal",
-								isList ? "text-[14px]" : "text-[15px]",
+								"relative z-10 px-1.5 -mx-1.5 min-w-0 h-6 font-medium rounded-md outline-none w-[calc(100%+12px)] max-w-none bg-app-surface text-ui text-fg-1 shadow-[0_0_0_1px_var(--app-accent),0_0_0_3px_var(--app-accent-soft)]",
+								isList && "flex-1",
 							)}
 						/>
 					) : (
-						<div
+						<span
 							title={updateName}
 							className={clsx(
-								"block min-w-0 text-left",
-								isList ? "flex-1" : "w-full",
+								"block min-w-0 font-medium truncate text-ui text-fg-1",
+								isList && "flex-1",
 							)}
 						>
-							<span
-								className={clsx(
-									"text-gray-12 m-0 p-0 font-normal tracking-normal",
-									isList
-										? "block text-[14px] truncate h-[22px] leading-[22px]"
-										: "text-[15px] leading-[22px] line-clamp-2 break-words",
-								)}
-							>
-								{updateName}
-							</span>
-						</div>
+							{updateName}
+						</span>
 					)}
 					<div
 						className={clsx(
-							"flex gap-2 items-center",
-							isList && "shrink-0 justify-end w-32",
+							"flex gap-1.5 items-center h-4 leading-4",
+							isList && "justify-end shrink-0",
 						)}
 					>
-						{publicEnabled && isList && (
-							<span className="inline-flex gap-1 items-center text-[11px] font-medium text-blue-9">
-								<FontAwesomeIcon icon={faGlobe} className="size-2.5" />
-								Public
-							</span>
-						)}
-						<p
-							className={clsx(
-								"text-sm truncate text-gray-10 w-fit",
-								isList && "tabular-nums",
-							)}
-						>{`${videoCount} ${videoCount === 1 ? "video" : "videos"}`}</p>
-						{publicEnabled && !isList && (
-							<span className="inline-flex gap-1 items-center text-[11px] font-medium text-blue-9">
-								<FontAwesomeIcon icon={faGlobe} className="size-2.5" />
-								Public
-							</span>
+						<span className="leading-4 whitespace-nowrap tabular-nums text-caption text-fg-2">{`${videoCount} ${videoCount === 1 ? "video" : "videos"}`}</span>
+						{publicEnabled && (
+							<>
+								<span aria-hidden className="leading-4 text-caption text-fg-3">
+									·
+								</span>
+								<span className="inline-flex gap-1 items-center font-medium leading-4 text-caption text-app-accent-text">
+									<Icon icon={Globe} size={12} />
+									<span
+										className={clsx("leading-4", isList && "max-sm:sr-only")}
+									>
+										Public
+									</span>
+								</span>
+							</>
 						)}
 					</div>
 				</div>
@@ -568,16 +589,18 @@ const FolderCard = ({
 			<ConfirmationDialog
 				loading={deleteFolder.isPending}
 				open={confirmDeleteFolderOpen}
-				icon={<FontAwesomeIcon icon={faTrash} />}
+				icon={<Icon icon={Trash2} size={16} />}
 				onConfirm={() => deleteFolder.mutate(id)}
 				onCancel={() => setConfirmDeleteFolderOpen(false)}
-				confirmLabel={deleteFolder.isPending ? "Deleting..." : "Delete"}
-				title="Delete Folder"
-				description={`Are you sure you want to delete the folder "${name}"? This action cannot be undone.`}
+				confirmLabel="Delete folder"
+				confirmVariant="destructive"
+				title="Delete folder?"
+				description={`"${name}" and its subfolders will be removed. Caps inside move to ${parentId ? "the parent folder" : effectiveMoveRootLabel}.`}
 			/>
 			<div className="relative z-10 shrink-0">
 				<FoldersDropdown
 					id={id}
+					name={updateName}
 					parentId={parentId}
 					public={publicEnabled}
 					setIsRenaming={setIsRenaming}
@@ -603,7 +626,7 @@ const FolderCard = ({
 					onMove={() => setIsMoveDialogOpen(true)}
 				/>
 			</div>
-		</fieldset>
+		</div>
 	);
 };
 

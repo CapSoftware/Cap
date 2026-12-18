@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, FOCUS, MONO } from "./ui";
 
-function useCopy(value: string) {
+function useCopy(value: string, copyError = "Could not copy to the clipboard") {
 	const [copied, setCopied] = useState(false);
 	const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -21,7 +21,8 @@ function useCopy(value: string) {
 		try {
 			await navigator.clipboard.writeText(value);
 		} catch {
-			toast.error("Could not copy to the clipboard");
+			setCopied(false);
+			toast.error(copyError);
 			return;
 		}
 		setCopied(true);
@@ -33,7 +34,7 @@ function useCopy(value: string) {
 }
 
 const ICON_BUTTON = clsx(
-	"inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-[rgba(232,236,244,0.46)] transition-colors duration-200 hover:bg-[rgba(222,230,246,0.07)] hover:text-[#E8ECF4]",
+	"inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] [@media(pointer:coarse)]:size-10 text-[rgba(232,236,244,0.46)] transition-colors duration-150 hover:bg-[rgba(222,230,246,0.07)] hover:text-[#E8ECF4]",
 	FOCUS,
 );
 
@@ -45,12 +46,14 @@ export function CopyButton({
 	value,
 	label = "Copy",
 	className,
+	copyError,
 }: {
 	value: string;
 	label?: string;
 	className?: string;
+	copyError?: string;
 }) {
-	const { copied, copy } = useCopy(value);
+	const { copied, copy } = useCopy(value, copyError);
 	return (
 		<span className="relative inline-flex shrink-0">
 			<button
@@ -79,12 +82,14 @@ export function CopyTextButton({
 	value,
 	label,
 	variant = "ghost",
+	copyError,
 }: {
 	value: string;
 	label: string;
 	variant?: "primary" | "ghost";
+	copyError?: string;
 }) {
-	const { copied, copy } = useCopy(value);
+	const { copied, copy } = useCopy(value, copyError);
 	return (
 		<>
 			<Button variant={variant} size="sm" onClick={copy}>
@@ -94,6 +99,10 @@ export function CopyTextButton({
 			<Announce copied={copied} />
 		</>
 	);
+}
+
+function focusCredential(field: HTMLTextAreaElement | null) {
+	field?.focus();
 }
 
 export function KeyRow({
@@ -109,11 +118,14 @@ export function KeyRow({
 	sensitive?: boolean;
 	copyable?: boolean;
 }) {
-	const [visible, setVisible] = useState(!sensitive);
-	const shown = visible ? value : `${value.slice(0, 8)}${"•".repeat(24)}`;
+	const [revealed, setRevealed] = useState<string | null>(null);
+	const visible = sensitive && revealed === value;
+	const copyError = visible
+		? "Could not copy. Select the text in the field and copy it manually."
+		: `Could not copy. Choose “Show ${label}” to select it for manual copying.`;
 
 	return (
-		<div className="flex items-center gap-4 border-b border-[rgba(222,230,246,0.07)] py-3.5">
+		<div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[rgba(222,230,246,0.07)] py-3.5">
 			<div className="w-[104px] shrink-0">
 				<p className="m-0 text-[13.5px] leading-[1.3] text-[#E8ECF4]">
 					{label}
@@ -124,27 +136,53 @@ export function KeyRow({
 					</p>
 				)}
 			</div>
-			<code
-				className={clsx(
-					MONO,
-					"min-w-0 flex-1 truncate text-[13px] text-[rgba(232,236,244,0.86)]",
-				)}
-			>
-				{shown}
-			</code>
-			<div className="flex shrink-0 items-center gap-0.5">
+			{!visible && (
+				<code
+					className={clsx(
+						MONO,
+						"min-w-0 flex-1 truncate text-[13px] text-[rgba(232,236,244,0.86)]",
+					)}
+				>
+					{sensitive ? `${value.slice(0, 8)}${"•".repeat(24)}` : value}
+				</code>
+			)}
+			<div className="ml-auto flex shrink-0 items-center gap-0.5">
 				{sensitive && (
 					<button
 						type="button"
-						onClick={() => setVisible((v) => !v)}
+						onClick={() => setRevealed(visible ? null : value)}
 						aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+						title={visible ? `Hide ${label}` : `Show ${label}`}
 						className={ICON_BUTTON}
 					>
 						{visible ? <EyeOff size={14} /> : <Eye size={14} />}
 					</button>
 				)}
-				{copyable && <CopyButton value={value} label={`Copy ${label}`} />}
+				{copyable && (
+					<CopyButton
+						value={value}
+						label={`Copy ${label}`}
+						copyError={sensitive ? copyError : undefined}
+					/>
+				)}
 			</div>
+			{visible && (
+				<textarea
+					ref={focusCredential}
+					readOnly
+					spellCheck={false}
+					autoComplete="off"
+					aria-label={label}
+					value={value}
+					rows={3}
+					onFocus={(event) => event.currentTarget.select()}
+					className={clsx(
+						FOCUS,
+						MONO,
+						"w-full min-w-0 resize-y rounded-[8px] bg-[rgba(5,6,8,0.5)] p-2.5 text-[13px] leading-5 text-[#E8ECF4] [overflow-wrap:anywhere]",
+					)}
+				/>
+			)}
 		</div>
 	);
 }

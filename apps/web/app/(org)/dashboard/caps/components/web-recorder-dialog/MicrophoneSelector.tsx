@@ -11,6 +11,11 @@ import clsx from "clsx";
 import { MicIcon, MicOffIcon } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { toast } from "sonner";
+import {
+	type DeviceStatus,
+	devicePillClassName,
+	deviceRowClassName,
+} from "./device-row-styles";
 import { useMediaPermission } from "./useMediaPermission";
 import { NO_MICROPHONE, NO_MICROPHONE_VALUE } from "./web-recorder-constants";
 
@@ -40,7 +45,7 @@ export const MicrophoneSelector = ({
 
 	// Device availability is the reliable cross-browser signal for microphone
 	// access: a deviceId is only exposed once permission is actually active.
-	// permissions.query state is not dependable here — Safari and Firefox < 118
+	// permissions.query state is not dependable here: Safari and Firefox < 118
 	// can't report it, and Firefox can report "granted" after a restart while
 	// still exposing no usable devices until access is re-requested. Driving the
 	// re-grant affordance off device availability keeps the user from getting
@@ -50,15 +55,21 @@ export const MicrophoneSelector = ({
 	const statusPillDisabled =
 		disabled || (!shouldRequestPermission && !micEnabled && !onOpenChange);
 
-	const statusPillClassName = clsx(
-		"px-[0.375rem] h-[1.25rem] min-w-[2.5rem] rounded-full text-[0.75rem] leading-[1.25rem] flex items-center justify-center font-normal transition-colors duration-200 disabled:opacity-100 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-offset-1 focus-visible:ring-[var(--blue-8)]",
-		statusPillDisabled ? "cursor-default" : "cursor-pointer",
-		shouldRequestPermission
-			? "bg-[var(--red-3)] text-[var(--red-11)] dark:bg-[var(--red-4)] dark:text-[var(--red-12)]"
-			: micEnabled
-				? "bg-[var(--blue-3)] text-[var(--blue-11)] dark:bg-[var(--blue-4)] dark:text-[var(--blue-12)] hover:bg-[var(--blue-4)] dark:hover:bg-[var(--blue-5)]"
-				: "bg-[var(--red-3)] text-[var(--red-11)] dark:bg-[var(--red-4)] dark:text-[var(--red-12)]",
-	);
+	const pillStatus: DeviceStatus = shouldRequestPermission
+		? "blocked"
+		: micEnabled
+			? "on"
+			: "off";
+	const pillLabel = shouldRequestPermission
+		? "Allow"
+		: micEnabled
+			? "On"
+			: "Off";
+	const pillAccessibleName = shouldRequestPermission
+		? "Allow microphone access"
+		: micEnabled
+			? "Turn microphone off"
+			: "Choose a microphone";
 
 	const handleStatusPillClick = async (
 		event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>,
@@ -116,7 +127,7 @@ export const MicrophoneSelector = ({
 	};
 
 	return (
-		<div className="flex flex-col gap-[0.25rem] items-stretch text-[--text-primary]">
+		<div className="flex flex-col gap-1 items-stretch text-fg-1">
 			<SelectRoot
 				value={selectedMicId ?? NO_MICROPHONE_VALUE}
 				onValueChange={(value) => {
@@ -129,7 +140,8 @@ export const MicrophoneSelector = ({
 				<div className="relative w-full">
 					<SelectTrigger
 						className={clsx(
-							"relative flex flex-row items-center h-[2rem] pl-[0.375rem] pr-[3.5rem] gap-[0.375rem] border border-gray-3 rounded-lg w-full transition-colors overflow-hidden z-10 font-normal text-[0.875rem] bg-transparent hover:bg-transparent focus:bg-transparent focus:border-gray-3 hover:border-gray-3 text-[--text-primary] disabled:text-gray-11 [&>svg]:hidden",
+							deviceRowClassName,
+							shouldRequestPermission ? "!pr-[4.5rem]" : "!pr-14",
 							disabled || shouldRequestPermission
 								? "cursor-default"
 								: undefined,
@@ -153,38 +165,42 @@ export const MicrophoneSelector = ({
 					>
 						<SelectValue
 							placeholder={NO_MICROPHONE}
-							className="flex-1 flex items-center gap-[0.375rem] truncate"
+							className="flex flex-1 gap-2 items-center truncate"
 						/>
 					</SelectTrigger>
 					<button
 						type="button"
+						aria-label={pillAccessibleName}
 						className={clsx(
-							statusPillClassName,
-							"absolute right-[0.375rem] top-1/2 -translate-y-1/2 z-20",
+							devicePillClassName(pillStatus, statusPillDisabled),
+							"hit absolute right-1.5 top-1/2 z-20 -translate-y-1/2",
 						)}
 						disabled={statusPillDisabled}
-						aria-disabled={statusPillDisabled}
 						onClick={handleStatusPillClick}
 						onKeyDown={handleStatusPillKeyDown}
 					>
-						{shouldRequestPermission
-							? "Request permission"
-							: micEnabled
-								? "On"
-								: "Off"}
+						{pillLabel}
 					</button>
 				</div>
 				<SelectContent className="z-[502]">
 					<SelectItem value={NO_MICROPHONE_VALUE}>
 						<span className="flex items-center gap-2 truncate">
-							<MicOffIcon className="size-4 text-gray-11" />
+							<MicOffIcon
+								aria-hidden
+								strokeWidth={1.5}
+								className="size-4 text-fg-3"
+							/>
 							{NO_MICROPHONE}
 						</span>
 					</SelectItem>
 					{availableMics.map((mic, index) => (
 						<SelectItem key={mic.deviceId} value={mic.deviceId}>
 							<span className="flex items-center gap-2 truncate">
-								<MicIcon className="size-4 text-gray-11" />
+								<MicIcon
+									aria-hidden
+									strokeWidth={1.5}
+									className="size-4 text-fg-3"
+								/>
 								{mic.label?.trim() || `Microphone ${index + 1}`}
 							</span>
 						</SelectItem>

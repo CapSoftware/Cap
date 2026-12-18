@@ -2,7 +2,6 @@
 
 import React, { useImperativeHandle } from "react";
 import { Fit, Layout, type RiveFile, useRive } from "@/lib/rive";
-import { useTheme } from "../../Contexts";
 
 export interface FolderHandle {
 	play: (animationName: string) => void;
@@ -13,10 +12,10 @@ export const NormalFolder = React.forwardRef<
 	FolderHandle,
 	{ riveFile: RiveFile | undefined }
 >((props, ref) => {
-	const { theme } = useTheme();
+	// The mid-grey folder reads on both grounds; the light one glares in dark.
 	const { rive, RiveComponent: NormalFolderRive } = useRive({
 		riveFile: props.riveFile,
-		artboard: theme === "dark" ? "folder" : "folder-dark",
+		artboard: "folder-dark",
 		animations: "idle",
 		autoplay: false,
 		layout: new Layout({
@@ -39,12 +38,7 @@ export const NormalFolder = React.forwardRef<
 		[rive],
 	);
 
-	return (
-		<NormalFolderRive
-			key={`${theme}folder-normal`}
-			className="w-[50px] h-[50px]"
-		/>
-	);
+	return <NormalFolderRive className="w-[50px] h-[50px]" />;
 });
 
 export const BlueFolder = React.forwardRef<
@@ -150,18 +144,8 @@ interface AllFoldersProps {
 
 export const AllFolders = React.forwardRef<FolderHandle, AllFoldersProps>(
 	(props, ref) => {
-		const { theme } = useTheme();
-
 		const artboard =
-			theme === "dark" && props.color === "normal"
-				? "folder"
-				: props.color === "blue"
-					? "folder-blue"
-					: props.color === "red"
-						? "folder-red"
-						: props.color === "yellow"
-							? "folder-yellow"
-							: "folder-dark";
+			props.color === "normal" ? "folder-dark" : `folder-${props.color}`;
 		const { rive, RiveComponent: AllFoldersRive } = useRive({
 			src: "/rive/dashboard.riv",
 			artboard,
@@ -187,8 +171,6 @@ export const AllFolders = React.forwardRef<FolderHandle, AllFoldersProps>(
 			[rive],
 		);
 
-		return (
-			<AllFoldersRive key={theme + props.color} className={props.className} />
-		);
+		return <AllFoldersRive key={props.color} className={props.className} />;
 	},
 );

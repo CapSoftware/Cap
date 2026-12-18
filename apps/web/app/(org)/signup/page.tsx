@@ -1,9 +1,8 @@
 import { getCurrentUser } from "@cap/database/auth/session";
 import { serverEnv } from "@cap/env";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { EntrySurface } from "../entry-surface";
+import { EntryHomeLink, entryPageClass } from "../entry-ui";
 import { getSafeNextPath } from "../safe-next";
 import { SignupForm } from "./form";
 
@@ -45,17 +44,12 @@ export default async function SignupPage(props: {
 		redirect(getSafeNextPath(searchParams.next, serverEnv().WEB_URL));
 	}
 	return (
-		<div className="flex relative justify-center items-center w-full h-screen bg-gray-2">
-			<div className="flex absolute top-10 left-10 gap-2 justify-center items-center transition-opacity hover:opacity-75">
-				<FontAwesomeIcon
-					className="opacity-75 size-3 text-gray-12"
-					icon={faArrowLeft}
-				/>
-				<Link className="text-gray-12" href="/">
-					Home
-				</Link>
+		<div data-app-surface="" className={entryPageClass}>
+			<EntrySurface />
+			<EntryHomeLink />
+			<div className="flex justify-center my-auto w-full">
+				<SignupForm />
 			</div>
-			<SignupForm />
 		</div>
 	);
 }

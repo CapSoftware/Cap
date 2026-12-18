@@ -5,7 +5,11 @@ import { Context, Effect } from "effect";
 import { type ComponentProps, isValidElement, type ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), userId: "viewer" }));
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	userId: "viewer",
+	activeOrganizationId: "org-1",
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", async () => {
@@ -16,7 +20,7 @@ vi.mock("@cap/database", async () => {
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => ({
 		id: mocks.userId,
-		activeOrganizationId: "org-1",
+		activeOrganizationId: mocks.activeOrganizationId,
 	}),
 }));
 vi.mock("@cap/env", () => ({
@@ -251,15 +255,16 @@ async function loadPage() {
 		>
 	)(authorized.props);
 	const props = content.props.children.props;
-	const { header, comments, views, initialPlaybackUrl, ...data } = props;
+	const { header, titleBlock, comments, initialPlaybackUrl, ...data } = props;
+	const title = titleBlock as ReactElement<ComponentProps<typeof ShareHeader>>;
 	const headerElement = header as ReactElement<
 		ComponentProps<typeof ShareHeader>
 	>;
 	return {
 		...data,
+		canViewAnalytics: title.props.canViewAnalytics,
 		header: { ...headerElement.props, views: await headerElement.props.views },
 		comments: await comments,
-		views: await views,
 		initialPlaybackUrl: await initialPlaybackUrl,
 	};
 }
@@ -267,6 +272,7 @@ async function loadPage() {
 beforeEach(() => {
 	mocks.query.mockReset();
 	mocks.userId = "viewer";
+	mocks.activeOrganizationId = "org-1";
 });
 
 describe("share page database round trips", () => {
@@ -300,11 +306,20 @@ describe("share page database round trips", () => {
 		expect(result.comments).toHaveLength(30);
 		expect(result.data).toMatchObject({ duration: 600 });
 		expect(result.header.spacesData).toBeNull();
+		expect(result.canViewAnalytics).toBe(true);
 		expect(result.header).toMatchObject({ canDownload: true, hasEdits: false });
 		expect({ roundTrips, queries: mocks.query.mock.calls.length }).toEqual({
 			roundTrips: 3,
 			queries: 11,
 		});
+	});
+
+	it("omits the analytics shortcut outside the viewing member's active organization", async () => {
+		mocks.activeOrganizationId = "another-org";
+		mocks.query.mockImplementation(async (query: string) => ({
+			rows: rowsFor(query),
+		}));
+		expect((await loadPage()).canViewAnalytics).toBe(false);
 	});
 
 	it("loads the sharing dialog spaces only for the owner", async () => {
@@ -314,6 +329,7 @@ describe("share page database round trips", () => {
 		}));
 		const result = await loadPage();
 		expect(result.header.spacesData).toHaveLength(4);
+		expect(result.canViewAnalytics).toBe(true);
 	});
 
 	it.skipIf(!process.env.CAP_SHARE_PAGE_BENCH)(
