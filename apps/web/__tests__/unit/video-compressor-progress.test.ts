@@ -141,9 +141,9 @@ describe("VideoCompressor", () => {
 			input.dispatchEvent(new Event("change", { bubbles: true }));
 		});
 
-		const compressButton = Array.from(container.querySelectorAll("button")).find(
-			(el) => el.textContent?.includes("Compress"),
-		);
+		const compressButton = Array.from(
+			container.querySelectorAll("button"),
+		).find((el) => el.textContent?.includes("Compress"));
 		expect(compressButton).toBeDefined();
 
 		await act(async () => {

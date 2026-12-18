@@ -714,7 +714,9 @@ export const MediaFormatConverter = ({
 				});
 				gifEncoder.on("error", (err: unknown) => {
 					finishWith(() =>
-						reject(err instanceof Error ? err : new Error("GIF encoding failed")),
+						reject(
+							err instanceof Error ? err : new Error("GIF encoding failed"),
+						),
 					);
 				});
 				gifEncoder.render();
@@ -736,7 +738,10 @@ export const MediaFormatConverter = ({
 			console.error("Error converting video to GIF:", error);
 
 			if (!run.isStale()) {
-				if (MediaParser.hasBeenAborted?.(error) || isConversionCancelled(error)) {
+				if (
+					MediaParser.hasBeenAborted?.(error) ||
+					isConversionCancelled(error)
+				) {
 					setError("Conversion was cancelled");
 				} else {
 					let errorMessage = "GIF conversion failed: ";
@@ -851,7 +856,10 @@ export const MediaFormatConverter = ({
 			console.error("Error converting video format:", error);
 
 			if (!run.isStale()) {
-				if (MediaParser.hasBeenAborted?.(error) || isConversionCancelled(error)) {
+				if (
+					MediaParser.hasBeenAborted?.(error) ||
+					isConversionCancelled(error)
+				) {
 					setError("Conversion was cancelled");
 				} else {
 					let errorMessage = "Conversion failed: ";
