@@ -133,6 +133,17 @@ struct BuiltAudio {
 }
 
 impl BuiltAudio {
+    fn for_startup(
+        decoded_project: Arc<ProjectConfiguration>,
+        sounds_project: &Arc<ProjectConfiguration>,
+        cached_project: &Arc<ProjectConfiguration>,
+    ) -> Self {
+        Self {
+            project: decoded_project,
+            sounds_stale: crate::input_sounds::input_sounds_changed(sounds_project, cached_project),
+        }
+    }
+
     fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
         self.project = Arc::new(project.clone());
         self.sounds_stale = false;
@@ -1260,6 +1271,7 @@ impl Playback {
         diagnostic.stage("decoding_audio_ranges");
         let audio_wait_start = Instant::now();
         let audio_project = self.project.borrow().clone();
+        let decoded_audio_project = Arc::new(audio_project.clone());
         let mut audio_segments = if audio_enabled {
             get_audio_segments_for_project(&self.segment_medias, &audio_project, None).await
         } else {
@@ -1461,13 +1473,11 @@ impl Playback {
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
-            let mut built_audio = BuiltAudio {
-                project: Arc::clone(&cached_project),
-                sounds_stale: crate::input_sounds::input_sounds_changed(
-                    &sounds_project,
-                    &cached_project,
-                ),
-            };
+            let mut built_audio = BuiltAudio::for_startup(
+                Arc::clone(&decoded_audio_project),
+                &sounds_project,
+                &cached_project,
+            );
             let mut speed = if adopted.is_some() {
                 PreviewSpeed::NORMAL
             } else {
@@ -1943,8 +1953,9 @@ impl Playback {
                     );
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if audio_enabled && adopted.is_none() && audio_changed {
-                        if required_ranges != requested_audio_ranges {
+                    let ranges_changed = required_ranges != requested_audio_ranges;
+                    if audio_enabled && adopted.is_none() && (audio_changed || ranges_changed) {
+                        if ranges_changed {
                             requested_audio_ranges = required_ranges.clone();
                             recording_revision += 1;
                             recording_rebuild.request(RecordingAudioRebuild {
@@ -3094,6 +3105,24 @@ mod tests {
         });
         project.cursor.click_sounds = false;
         project
+    }
+
+    #[test]
+    fn startup_audio_compares_decode_and_latest_projects() {
+        let decoded = Arc::new(silent_input_project());
+        let mut edited_project = (*decoded).clone();
+        edited_project.audio.mute = true;
+        let edited = Arc::new(edited_project);
+        let mut built = BuiltAudio::for_startup(Arc::clone(&decoded), &decoded, &edited);
+
+        assert!(built.changed_by(&edited));
+        assert!(!built.changed_by(&edited));
+
+        let repairs = [crate::SegmentAudioTimingRepair::default()];
+        assert_ne!(
+            crate::segments::recording_track_ranges(&decoded, &repairs),
+            crate::segments::recording_track_ranges(&edited, &repairs)
+        );
     }
 
     #[test]
