@@ -56,22 +56,26 @@ afterEach(() => {
 	queryClient.clear();
 	focusManager.setFocused(undefined);
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
-it("keeps an unseeded thumbnail URL when the window regains focus", async () => {
-	const videoId = Video.VideoId.make("focus-video");
-	const loaded = Promise.withResolvers<void>();
+function waitForFetches(count: number) {
+	const done = Promise.withResolvers<void>();
 	const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-		if (event.query.state.status === "success") loaded.resolve();
+		if (event.query.state.dataUpdateCount >= count) done.resolve();
 		if (event.query.state.status === "error")
-			loaded.reject(event.query.state.error);
+			done.reject(event.query.state.error);
 	});
+	return done.promise.finally(unsubscribe);
+}
 
+async function renderThumbnail(videoId: Video.VideoId) {
 	function Thumbnail() {
 		useThumnailQuery(videoId);
 		return null;
 	}
 
+	const loaded = waitForFetches(1);
 	act(() => {
 		root.render(
 			createElement(
@@ -81,14 +85,14 @@ it("keeps an unseeded thumbnail URL when the window regains focus", async () => 
 			),
 		);
 	});
-	await act(() => loaded.promise);
-	unsubscribe();
-	expect(resolverCalls.count).toBe(1);
+	await act(() => loaded);
+}
 
+async function regainFocus() {
 	const focusHandled = Promise.withResolvers<void>();
 	// QueryClient refetches on focus after awaiting resumePausedMutations, so a
 	// later listener that awaits the same call runs after that refetch starts.
-	const unsubscribeFocus = focusManager.subscribe(async (focused) => {
+	const unsubscribe = focusManager.subscribe(async (focused) => {
 		if (!focused) return;
 		await queryClient.resumePausedMutations();
 		focusHandled.resolve();
@@ -98,8 +102,27 @@ it("keeps an unseeded thumbnail URL when the window regains focus", async () => 
 		focusManager.setFocused(true);
 		await focusHandled.promise;
 	});
-	unsubscribeFocus();
+	unsubscribe();
+}
+
+it("keeps a fresh thumbnail URL when the window regains focus", async () => {
+	await renderThumbnail(Video.VideoId.make("focus-video"));
+	expect(resolverCalls.count).toBe(1);
+
+	await regainFocus();
 
 	expect(queryClient.isFetching()).toBe(0);
 	expect(resolverCalls.count).toBe(1);
+});
+
+it("re-signs a thumbnail URL on focus before it expires", async () => {
+	await renderThumbnail(Video.VideoId.make("expiring-video"));
+	expect(resolverCalls.count).toBe(1);
+
+	const refetched = waitForFetches(2);
+	vi.spyOn(Date, "now").mockReturnValue(Date.now() + 51 * 60 * 1000);
+	await regainFocus();
+	await act(() => refetched);
+
+	expect(resolverCalls.count).toBe(2);
 });
