@@ -154,12 +154,17 @@ pub(super) struct WriterGuard {
 }
 
 /// How long a guarded write may stay blocked while cap-muxer says nothing
-/// before the writer counts as frozen. A writer that reports progress (a
-/// slow disk) is waited for, and frames are dropped in front of the encoder
-/// as they are without protection.
-#[cfg(target_os = "macos")]
-pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(120);
+/// before the writer counts as frozen, so a whole-process pause under load is
+/// waited for. A writer that exits or closes its input is replaced at once,
+/// and one that reports progress (a slow disk) is waited for, frames dropping
+/// in front of the encoder as they do without protection. On Linux as long as
+/// a capture helper may stay silent (`standby::HEARTBEAT_TIMEOUT`). On macOS
+/// frames wait in the encoder's queue (about 1 s at 60 fps), so a frozen
+/// writer must be replaced inside it; on Windows they wait as copies in
+/// memory, so it stays shorter there too.
 #[cfg(target_os = "linux")]
+pub(super) const WRITER_SILENT_LIMIT: Duration = crate::standby::HEARTBEAT_TIMEOUT;
+#[cfg(target_os = "macos")]
 pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(500);
 #[cfg(windows)]
 pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_secs(1);
@@ -1485,7 +1490,28 @@ pub fn output_path_from_dir(dir: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    /// Writes an executable stand-in script through a child shell: a file
+    /// this process wrote could still be open in another test's child between
+    /// its fork and exec, and the system refuses to run a file open for
+    /// writing ("text file busy").
+    fn write_script(path: &Path, contents: &str) {
+        let mut shell = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("cat > \"$1\" && chmod 700 \"$1\"")
+            .arg("sh")
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        shell
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(shell.wait().unwrap().success());
+    }
 
     fn exited_subprocess(
         exit_code: u8,
@@ -1508,14 +1534,12 @@ mod tests {
         } else {
             String::new()
         };
-        std::fs::write(
+        write_script(
             &binary,
-            format!(
+            &format!(
                 "#!/bin/sh\n{ready}while [ ! -f \"$0.exit\" ]; do sleep 0.01; done\nexit {exit_code}\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let config = MuxerSubprocessConfig {
             output_directory: directory.path().join("video"),
             init_segment_name: "init.mp4".into(),
@@ -1550,8 +1574,7 @@ mod tests {
     fn script_subprocess(script: &str) -> (tempfile::TempDir, MuxerSubprocess, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("muxer");
-        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&binary, &format!("#!/bin/sh\n{script}\n"));
         let config = MuxerSubprocessConfig {
             output_directory: directory.path().join("video"),
             init_segment_name: "init.mp4".into(),
@@ -1581,8 +1604,7 @@ mod tests {
         startup_timeout: Duration,
     ) -> Result<RespawningMuxerSubprocess, MuxerSubprocessError> {
         let binary = root.join("writer");
-        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&binary, &format!("#!/bin/sh\n{script}\n"));
         let output_directory = root.join("video");
         let config = MuxerSubprocessConfig {
             output_directory,
@@ -1785,7 +1807,34 @@ mod tests {
             writer.write_video_packet(0, 0, 3000, true, &vec![7; 2 * 1024 * 1024]),
             Err(MuxerSubprocessError::RespawnExhausted { attempts: 0 })
         ));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() >= WRITER_SILENT_LIMIT);
+        assert!(started.elapsed() < WRITER_SILENT_LIMIT + Duration::from_secs(2));
+    }
+
+    /// A whole-process pause shorter than the limit (a scheduling or swap
+    /// stall under load) is waited for, not taken for a frozen writer.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_writer_paused_for_less_than_the_limit_is_waited_for() {
+        let root = tempfile::tempdir().unwrap();
+        let pause = WRITER_SILENT_LIMIT * 2 / 3;
+        let mut writer = guarded_writer_starting_within(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\n( sleep {:.3}; kill -CONT $$ ) &\nkill -STOP $$\nexec cat > /dev/null",
+                cap_muxer_protocol::OUTPUT_READY,
+                pause.as_secs_f64(),
+            ),
+            0,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let started = Instant::now();
+        writer
+            .write_video_packet(0, 0, 3000, true, &vec![7; 2 * 1024 * 1024])
+            .unwrap();
+        assert!(started.elapsed() >= pause / 2);
+        assert_eq!(writer.respawn_attempts(), 0);
     }
 
     #[test]
