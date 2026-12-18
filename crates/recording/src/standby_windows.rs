@@ -72,6 +72,9 @@ const TARGET_LOST: &str = "target-lost: ";
 /// A helper whose capture device was removed (a GPU reset or driver update)
 /// or sits on another adapter than the pipeline's.
 const DEVICE_LOST: &str = "device-lost: ";
+/// A helper that could not create even the fewest shared textures it runs
+/// with (the GPU is short of memory).
+const NO_TEXTURES: &str = "no-textures: ";
 /// First wait before a standby that could not find the target tries again;
 /// doubles on each failure up to `STANDBY_RETRY_MAX`.
 const STANDBY_RETRY: Duration = Duration::from_secs(1);
@@ -523,7 +526,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
                 );
                 break;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(anyhow!("{NO_TEXTURES}{error:#}")),
         }
     }
     let kept = slots.len() as u32;
@@ -1029,6 +1032,10 @@ struct Helpers {
     copies: Arc<CopyPool>,
     copied: u64,
     stalls: usize,
+    /// A helper started since the last one that shared all its textures
+    /// could not get them: the GPU is short of memory, so replacements keep
+    /// failing whatever ends the next one.
+    textures_short: bool,
     /// When a standby that could not find the target tries again, and the
     /// wait after that.
     standby_retry: Option<(Instant, Duration)>,
@@ -1209,6 +1216,9 @@ impl Helpers {
             self.take_back(why);
             return;
         }
+        if why.starts_with(NO_TEXTURES) {
+            self.textures_short = true;
+        }
         let now = Instant::now();
         warn!(helper = id, ?role, why, "Capture helper lost");
         self.lost_role(id, role, why, now);
@@ -1364,9 +1374,16 @@ impl Helpers {
                             warn!(%error, "Could not start a new standby capture helper");
                         }
                     }
-                    // Helpers that keep losing their device: the in-app
-                    // capture carries on, as without protection.
-                    Decision::GiveUp if why.starts_with(DEVICE_LOST) => self.take_back(why),
+                    // Helpers that keep losing their device, or cannot get
+                    // their textures: the in-app capture carries on, as
+                    // without protection.
+                    Decision::GiveUp
+                        if why.starts_with(DEVICE_LOST)
+                            || why.starts_with(NO_TEXTURES)
+                            || self.textures_short =>
+                    {
+                        self.take_back(why)
+                    }
                     Decision::GiveUp => {
                         self.fail(anyhow!(
                             "Windows screen capture helpers stopped too often: {why}"
@@ -1399,6 +1416,7 @@ impl Helpers {
                         let helper = &mut self.helpers[index];
                         helper.slots = slots;
                         helper.hello = true;
+                        self.textures_short = false;
                         debug!(
                             helper = id,
                             start_ms = helper.spawned.elapsed().as_millis() as u64,
@@ -1860,6 +1878,7 @@ pub(crate) fn begin(
         )),
         copied: 0,
         stalls: 0,
+        textures_short: false,
         standby_retry: None,
         taken_back: false,
     };
