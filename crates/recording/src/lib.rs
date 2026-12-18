@@ -78,7 +78,7 @@ pub enum RecordingMode {
     Screenshot,
 }
 
-#[derive(Clone, Debug, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudioQuality {
     Compatibility,
     #[default]

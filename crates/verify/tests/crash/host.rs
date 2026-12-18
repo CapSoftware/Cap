@@ -299,6 +299,7 @@ fn drive(role: &str, path: &Path, scenario: &str) -> Result<()> {
                 identity: (scenario.starts_with("host-") || scenario == "silent-controller")
                     .then_some([0, 1, 2, 3]),
                 excluded_windows: Vec::new(),
+                settings: None,
             },
         )?;
         controller.arm()?;

@@ -123,12 +123,14 @@ pub(super) async fn start(
     project: PathBuf,
 ) -> anyhow::Result<ActiveRecording> {
     let in_progress = Arc::new(crate::library::RecordingInProgress::begin(&project));
+    let settings = take_settings(&config);
     let take = Take {
         project: project.clone(),
         identity: identity(&config.target),
         target: config.target,
         system_audio: config.system_audio,
         excluded_windows: config.excluded_windows,
+        settings: Some(settings),
     };
     let controller = tokio::task::spawn_blocking(move || Controller::start(host_command, take))
         .await
@@ -275,6 +277,7 @@ impl HostedTake<'_> {
             self.take.project.clone(),
             None,
             continuation,
+            self.take.settings.clone(),
         ))?;
         Ok(State::Recording { active, gate })
     }

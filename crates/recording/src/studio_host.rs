@@ -55,6 +55,17 @@ pub struct Take {
     /// continues the take while it still finds the same one.
     pub identity: Option<[u32; 4]>,
     pub excluded_windows: Vec<scap_targets::WindowId>,
+    /// The recording settings the take started with. Every host that records
+    /// the take uses these, whatever the settings say by then.
+    #[serde(default)]
+    pub settings: Option<TakeSettings>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TakeSettings {
+    pub defaults: crate::RecordingDefaults,
+    pub window_only: bool,
+    pub excluded_windows: Vec<scap_targets::WindowId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -871,6 +882,7 @@ mod tests {
                 system_audio: true,
                 identity: Some([1, 2, 3, 4]),
                 excluded_windows: Vec::new(),
+                settings: None,
             },
             command: || panic!("a refused replacement cannot launch capture"),
             armed: false,
