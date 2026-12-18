@@ -199,7 +199,7 @@ impl DecodedAudio {
         }
         let frames = windows
             .iter()
-            .map(|window| window.covered_source_end_sample())
+            .map(|window| window.source_start_sample() + window.sample_count())
             .max()
             .unwrap_or(0);
         Ok(Self {
@@ -1242,6 +1242,13 @@ mod tests {
             );
         }
         assert!(audio.sample(rate + rate / 10).is_none());
+
+        let eof = full.sample_count();
+        let eof_range = eof - 100..eof + 100;
+        let eof_audio = decode_audio_windows(&path, std::slice::from_ref(&eof_range), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(eof_audio.sample_count(), full.sample_count());
     }
 
     #[test]
