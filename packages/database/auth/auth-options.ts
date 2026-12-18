@@ -486,6 +486,9 @@ export const authOptions = (
 							return "/login?error=OidcEmailUnverified";
 						}
 
+						// The provider allows email-based linking for verified addresses, so
+						// unknown-verification sign-ins must stop before next-auth can link
+						// them to an existing unlinked account with the same address.
 						const [linkedAccount] = await db()
 							.select({ userId: accounts.userId })
 							.from(accounts)
