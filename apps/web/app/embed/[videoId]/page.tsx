@@ -206,7 +206,7 @@ export default async function EmbedVideoPage(
 
 		if (!video) return Option.none();
 		const viewerHasMemberAccess =
-			video.linkExpiresAt !== null && video.linkExpiryAction !== "delete"
+			video.linkExpiresAt instanceof Date && video.linkExpiryAction !== "delete"
 				? yield* videosPolicy.hasExplicitMemberAccess({
 						id: video.id,
 						ownerId: video.ownerId,
