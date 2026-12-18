@@ -60,6 +60,9 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media", "Win32_Security", "Win32_System_Threading"] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_WindowsProgramming"] }
+
 [dev-dependencies]
 cap-audio = { path = "../audio", features = ["test-support"] }
 cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
