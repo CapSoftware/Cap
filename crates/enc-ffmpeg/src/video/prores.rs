@@ -180,10 +180,9 @@ impl ProResEncoderBuilder {
         Ok(ProResEncoder {
             base: EncoderBase::new(stream_index),
             encoder,
+            input_config,
             converter,
             converted_frames: Vec::new(),
-            output_format,
-            output_size: (output_width, output_height),
         })
     }
 }
@@ -191,10 +190,9 @@ impl ProResEncoderBuilder {
 pub struct ProResEncoder {
     base: EncoderBase,
     encoder: encoder::Video,
+    input_config: VideoInfo,
     converter: Option<ffmpeg::software::scaling::Context>,
     converted_frames: Vec<frame::Video>,
-    output_format: format::Pixel,
-    output_size: (u32, u32),
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -220,6 +218,13 @@ impl ProResEncoder {
         timestamp: Duration,
         output: &mut format::context::Output,
     ) -> Result<(), QueueFrameError> {
+        if frame.format() != self.input_config.pixel_format
+            || frame.width() != self.input_config.width
+            || frame.height() != self.input_config.height
+        {
+            return Err(QueueFrameError::Converter(ffmpeg::Error::InputChanged));
+        }
+
         self.base.update_pts(frame, timestamp, &mut self.encoder);
 
         let Some(converter) = &mut self.converter else {
@@ -233,7 +238,10 @@ impl ProResEncoder {
             |pooled| unsafe { ffmpeg::ffi::av_frame_is_writable(pooled.as_mut_ptr()) } != 0,
         ) {
             Some(index) => self.converted_frames.swap_remove(index),
-            None => frame::Video::new(self.output_format, self.output_size.0, self.output_size.1),
+            None => {
+                let target = converter.output();
+                frame::Video::new(target.format, target.width, target.height)
+            }
         };
         converter
             .run(frame, &mut converted)
@@ -262,7 +270,7 @@ mod frame_thread_tests {
     use cap_media_info::{RawVideoFormat, VideoInfo};
     use ffmpeg::{format, frame};
 
-    use super::{ProResEncoder, frame_thread_count};
+    use super::{ProResEncoder, QueueFrameError, frame_thread_count};
 
     fn decode_prores_active_planes(path: &std::path::Path) -> Vec<Vec<u8>> {
         let mut input = format::input(path).unwrap();
@@ -277,7 +285,14 @@ mod frame_thread_tests {
         let mut frames = Vec::new();
         let mut decoded = frame::Video::empty();
         let mut drain = |decoder: &mut ffmpeg::decoder::Video, frames: &mut Vec<Vec<u8>>| {
-            while decoder.receive_frame(&mut decoded).is_ok() {
+            loop {
+                match decoder.receive_frame(&mut decoded) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                    Err(error) => panic!("receive decoded ProRes frame: {error}"),
+                }
+
                 let width = decoded.width() as usize;
                 let height = decoded.height() as usize;
                 let row_bytes = width * 2;
@@ -303,6 +318,46 @@ mod frame_thread_tests {
         decoder.send_eof().unwrap();
         drain(&mut decoder, &mut frames);
         frames
+    }
+
+    #[test]
+    fn rejected_frames_do_not_shift_the_first_prores_sample() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scaled.mov");
+        let mut output = format::output(&path).unwrap();
+        let info = VideoInfo::from_raw(RawVideoFormat::Rgba, 16, 16, 30);
+        let mut encoder = ProResEncoder::builder(info)
+            .with_output_size(32, 32)
+            .unwrap()
+            .build(&mut output)
+            .unwrap();
+        output.write_header().unwrap();
+
+        for mut invalid in [
+            frame::Video::new(format::Pixel::RGBA, 64, 64),
+            frame::Video::new(format::Pixel::RGBA, 32, 16),
+            frame::Video::new(format::Pixel::RGBA, 16, 32),
+            frame::Video::new(format::Pixel::BGRA, 16, 16),
+        ] {
+            assert!(matches!(
+                encoder.queue_frame(&mut invalid, Duration::ZERO, &mut output),
+                Err(QueueFrameError::Converter(ffmpeg::Error::InputChanged))
+            ));
+        }
+
+        let mut valid = frame::Video::new(format::Pixel::RGBA, 16, 16);
+        valid.data_mut(0).fill(255);
+        encoder
+            .queue_frame(&mut valid, Duration::from_secs(1), &mut output)
+            .unwrap();
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+
+        let mut input = format::input(&path).unwrap();
+        let mut packets = input.packets();
+        assert_eq!(packets.next().unwrap().1.pts(), Some(0));
+        assert!(packets.next().is_none());
     }
 
     #[test]
