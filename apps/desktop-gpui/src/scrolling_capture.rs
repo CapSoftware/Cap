@@ -1708,7 +1708,7 @@ impl Grabber {
                 .and_then(|grabbed| grabbed)
                 .inspect_err(|error| tracing::info!("scrolling capture grab failed: {error:#}"))
                 .ok()?
-                .to_rgba8();
+                .into_rgba8();
             tracing::debug!(
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "scrolling capture grabbed a frame"
@@ -1721,7 +1721,7 @@ impl Grabber {
             .block_on(crate::screenshot::capture_screen(target.clone()))
             .inspect_err(|error| tracing::debug!("scrolling capture grab failed: {error:#}"))
             .ok()?
-            .to_rgba8();
+            .into_rgba8();
         let (width, height) = image.dimensions();
         Frame::new(width, height, image.into_raw())
     }
