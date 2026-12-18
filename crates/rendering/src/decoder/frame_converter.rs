@@ -85,11 +85,201 @@ pub struct FrameConverter {
 }
 
 struct ScalerState {
-    context: software::scaling::Context,
+    context: FrameScaler,
     input_format: format::Pixel,
     matrix: YuvMatrix,
     width: u32,
     height: u32,
+}
+
+struct FrameScaler {
+    context: *mut ffmpeg::ffi::SwsContext,
+}
+
+// SAFETY: `SwsContext` is only accessed through `&mut self` (including its
+// internal slice-threading pool, which synchronizes before returning).
+unsafe impl Send for FrameScaler {}
+
+impl Drop for FrameScaler {
+    fn drop(&mut self) {
+        unsafe { ffmpeg::ffi::sws_freeContext(self.context) };
+    }
+}
+
+unsafe extern "C" fn noop_buffer_free(_opaque: *mut std::ffi::c_void, _data: *mut u8) {}
+
+fn is_planar_8bit_420_or_422(format: format::Pixel) -> bool {
+    matches!(
+        format,
+        format::Pixel::YUV420P
+            | format::Pixel::YUVJ420P
+            | format::Pixel::YUV422P
+            | format::Pixel::YUVJ422P
+    )
+}
+
+fn can_write_direct_rgba(width: u32) -> bool {
+    // FFmpeg 7.1's unscaled 8-bit yuv2rgb fast path requires 16-pixel-aligned
+    // rows when given a tightly packed output buffer; narrower widths can skip
+    // trailing columns or write past the end of the row.
+    width.is_multiple_of(16)
+}
+
+fn scaler_thread_count(input_format: format::Pixel, width: u32, height: u32) -> i64 {
+    if u64::from(width) * u64::from(height) < 128 * 128 {
+        return 1;
+    }
+    // FFmpeg 7.1's slice-threaded 8-bit planar yuv2rgb produces slice-boundary
+    // mismatches when the width is not a multiple of 16 (e.g. 1366x768).
+    if is_planar_8bit_420_or_422(input_format) && !width.is_multiple_of(16) {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, 8) as i64
+}
+
+impl FrameScaler {
+    fn new(
+        input_format: format::Pixel,
+        width: u32,
+        height: u32,
+        flags: software::scaling::Flags,
+        matrix: YuvMatrix,
+    ) -> Result<Self, ffmpeg::Error> {
+        let context = unsafe { ffmpeg::ffi::sws_alloc_context() };
+        if context.is_null() {
+            return Err(ffmpeg::Error::Other {
+                errno: ffmpeg::ffi::ENOMEM,
+            });
+        }
+        let scaler = Self { context };
+        let options: [(&std::ffi::CStr, i64); 8] = [
+            (c"srcw", i64::from(width)),
+            (c"srch", i64::from(height)),
+            (
+                c"src_format",
+                ffmpeg::ffi::AVPixelFormat::from(input_format) as i64,
+            ),
+            (c"dstw", i64::from(width)),
+            (c"dsth", i64::from(height)),
+            (
+                c"dst_format",
+                ffmpeg::ffi::AVPixelFormat::from(format::Pixel::RGBA) as i64,
+            ),
+            (c"sws_flags", i64::from(flags.bits())),
+            (c"threads", scaler_thread_count(input_format, width, height)),
+        ];
+        for (name, value) in options {
+            let status =
+                unsafe { ffmpeg::ffi::av_opt_set_int(context.cast(), name.as_ptr(), value, 0) };
+            if status < 0 {
+                return Err(ffmpeg::Error::from(status));
+            }
+        }
+        let status = unsafe {
+            ffmpeg::ffi::sws_init_context(context, std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        if status < 0 {
+            return Err(ffmpeg::Error::from(status));
+        }
+        if matrix == YuvMatrix::Bt709 {
+            use_bt709_source(context);
+        }
+        Ok(scaler)
+    }
+
+    fn run_into_frame(
+        &mut self,
+        source: &frame::Video,
+        dst: &mut frame::Video,
+    ) -> Result<(), ffmpeg::Error> {
+        let status = unsafe { ffmpeg::ffi::av_frame_make_writable(dst.as_mut_ptr()) };
+        if status < 0 {
+            return Err(ffmpeg::Error::from(status));
+        }
+        let status = unsafe {
+            ffmpeg::ffi::sws_scale_frame(self.context, dst.as_mut_ptr(), source.as_ptr())
+        };
+        if status < 0 {
+            return Err(ffmpeg::Error::from(status));
+        }
+        Ok(())
+    }
+
+    fn run_into_vec(
+        &mut self,
+        source: &frame::Video,
+        output: &mut Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ffmpeg::Error> {
+        let row_bytes = (width as usize)
+            .checked_mul(4)
+            .expect("RGBA row bytes overflow");
+        let total = row_bytes
+            .checked_mul(height as usize)
+            .expect("RGBA frame bytes overflow");
+        let linesize = i32::try_from(row_bytes).expect("RGBA linesize exceeds i32::MAX");
+        output.clear();
+        if total == 0 {
+            return Ok(());
+        }
+        output.reserve(total);
+
+        let mut dst = frame::Video::empty();
+        // SAFETY: `output` stays alive and unmoved for the entire lifetime of
+        // `dst`; `av_frame_unref` releases the non-owning buffer wrapper before
+        // returning (and `dst` drops before `output` on unwind).
+        let result = unsafe {
+            let orig_ptr = output.as_mut_ptr();
+            let buf_ref = ffmpeg::ffi::av_buffer_create(
+                orig_ptr,
+                total,
+                Some(noop_buffer_free),
+                std::ptr::null_mut(),
+                0,
+            );
+            if buf_ref.is_null() {
+                return Err(ffmpeg::Error::Other {
+                    errno: ffmpeg::ffi::ENOMEM,
+                });
+            }
+            let raw = dst.as_mut_ptr();
+            (*raw).buf[0] = buf_ref;
+            (*raw).data[0] = orig_ptr;
+            (*raw).linesize[0] = linesize;
+            (*raw).width = width as i32;
+            (*raw).height = height as i32;
+            (*raw).format = ffmpeg::ffi::AVPixelFormat::from(format::Pixel::RGBA) as i32;
+
+            let status = ffmpeg::ffi::sws_scale_frame(self.context, raw, source.as_ptr());
+            if status >= 0 {
+                let active_buf = (*raw).buf[0];
+                let same_ptr = !active_buf.is_null() && (*raw).data[0] == orig_ptr;
+                if same_ptr {
+                    assert_eq!(
+                        ffmpeg::ffi::av_buffer_get_ref_count(active_buf),
+                        1,
+                        "sws_scale_frame retained a reference to output buffer"
+                    );
+                    output.set_len(total);
+                } else {
+                    let stride = usize::try_from((*raw).linesize[0])
+                        .expect("sws_scale_frame produced non-positive linesize");
+                    let data = std::slice::from_raw_parts((*raw).data[0], stride * height as usize);
+                    fill_rgba_plane(output, data, stride, width as usize, height as usize);
+                }
+            }
+            ffmpeg::ffi::av_frame_unref(raw);
+            status
+        };
+        if result < 0 {
+            return Err(ffmpeg::Error::from(result));
+        }
+        Ok(())
+    }
 }
 
 impl FrameConverter {
@@ -141,18 +331,28 @@ impl FrameConverter {
             width,
             height,
         );
-        self.ensure_rgba_frame(width, height);
 
+        if can_write_direct_rgba(width) {
+            let mut output = self.planes.take(width as usize * height as usize * 4);
+            self.scaler
+                .as_mut()
+                .expect("scaler must be initialised")
+                .context
+                .run_into_vec(frame, &mut output, width, height)
+                .expect("frame conversion should succeed");
+            return output;
+        }
+
+        self.ensure_rgba_frame(width, height);
         {
             let rgba_frame = &mut self.rgba_frame;
             self.scaler
                 .as_mut()
                 .expect("scaler must be initialised")
                 .context
-                .run(frame, rgba_frame)
+                .run_into_frame(frame, rgba_frame)
                 .expect("frame conversion should succeed");
         }
-
         let rgba_frame = &self.rgba_frame;
         copy_rgba_plane_pooled(
             &self.planes,
@@ -161,6 +361,12 @@ impl FrameConverter {
             rgba_frame.width() as usize,
             rgba_frame.height() as usize,
         )
+    }
+
+    fn ensure_rgba_frame(&mut self, width: u32, height: u32) {
+        if self.rgba_frame.width() != width || self.rgba_frame.height() != height {
+            self.rgba_frame = frame::Video::new(format::Pixel::RGBA, width, height);
+        }
     }
 
     fn ensure_scaler(
@@ -184,19 +390,8 @@ impl FrameConverter {
             // BILINEAR converts it exactly; other layouts, and frames above
             // the full-chroma limit, keep the flags they always had.
             let flags = scaler_flags(input_format, width, height);
-            let mut context = software::scaling::Context::get(
-                input_format,
-                width,
-                height,
-                format::Pixel::RGBA,
-                width,
-                height,
-                flags,
-            )
-            .expect("failed to create frame scaler");
-            if matrix == YuvMatrix::Bt709 {
-                use_bt709_source(&mut context);
-            }
+            let context = FrameScaler::new(input_format, width, height, flags, matrix)
+                .expect("failed to create frame scaler");
             self.scaler = Some(ScalerState {
                 context,
                 input_format,
@@ -204,13 +399,6 @@ impl FrameConverter {
                 width,
                 height,
             });
-            self.ensure_rgba_frame(width, height);
-        }
-    }
-
-    fn ensure_rgba_frame(&mut self, width: u32, height: u32) {
-        if self.rgba_frame.width() != width || self.rgba_frame.height() != height {
-            self.rgba_frame = frame::Video::new(format::Pixel::RGBA, width, height);
         }
     }
 }
@@ -244,14 +432,14 @@ fn is_rgb(input_format: format::Pixel) -> bool {
 
 /// swscale converts YUV with BT.601 unless told otherwise: switch the source
 /// matrix to BT.709 and keep the ranges and adjustments it chose.
-fn use_bt709_source(context: &mut software::scaling::Context) {
+fn use_bt709_source(context: *mut ffmpeg::ffi::SwsContext) {
     unsafe {
         let mut inv_table = std::ptr::null_mut();
         let mut table = std::ptr::null_mut();
         let (mut src_range, mut dst_range) = (0, 0);
         let (mut brightness, mut contrast, mut saturation) = (0, 0, 0);
         if ffmpeg::ffi::sws_getColorspaceDetails(
-            context.as_mut_ptr(),
+            context,
             &mut inv_table,
             &mut src_range,
             &mut table,
@@ -265,14 +453,7 @@ fn use_bt709_source(context: &mut software::scaling::Context) {
         }
         let bt709 = ffmpeg::ffi::sws_getCoefficients(ffmpeg::ffi::SWS_CS_ITU709);
         ffmpeg::ffi::sws_setColorspaceDetails(
-            context.as_mut_ptr(),
-            bt709,
-            src_range,
-            table,
-            dst_range,
-            brightness,
-            contrast,
-            saturation,
+            context, bt709, src_range, table, dst_range, brightness, contrast, saturation,
         );
     }
 }
@@ -508,5 +689,270 @@ mod tests {
         assert_eq!(pool.spare_count(), 0);
         pool.recycle(Vec::with_capacity(limit));
         assert_eq!(pool.spare_count(), 1);
+    }
+
+    fn reference_convert(source: &frame::Video) -> Vec<u8> {
+        let (width, height) = (source.width(), source.height());
+        let flags = scaler_flags(source.format(), width, height);
+        let mut context = software::scaling::Context::get(
+            source.format(),
+            width,
+            height,
+            format::Pixel::RGBA,
+            width,
+            height,
+            flags,
+        )
+        .unwrap();
+        if YuvMatrix::from_color_space(source.color_space()) == YuvMatrix::Bt709 {
+            unsafe { use_bt709_source(context.as_mut_ptr()) };
+        }
+        let mut rgba = frame::Video::new(format::Pixel::RGBA, width, height);
+        context.run(source, &mut rgba).unwrap();
+        copy_rgba_plane(
+            rgba.data(0),
+            rgba.stride(0),
+            width as usize,
+            height as usize,
+        )
+    }
+
+    fn fill_test_frame(frame: &mut frame::Video, fmt: format::Pixel, seed: usize) {
+        let is_10bit = matches!(fmt, format::Pixel::YUV420P10LE | format::Pixel::P010LE);
+        for plane in 0..frame.planes() {
+            let data = frame.data_mut(plane);
+            if is_10bit {
+                for (i, ch) in data.chunks_exact_mut(2).enumerate() {
+                    let v = if fmt == format::Pixel::P010LE {
+                        (((i * 37 + plane * 73 + seed) % 900) as u16) << 6
+                    } else {
+                        ((i * 37 + plane * 73 + seed) % 940) as u16
+                    };
+                    ch.copy_from_slice(&v.to_le_bytes());
+                }
+            } else {
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b = ((i * 37 + plane * 73 + seed) & 0xff) as u8;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn threaded_direct_scaler_matches_swscale_across_formats_and_sizes() {
+        ffmpeg::init().unwrap();
+        let cases = [
+            (
+                format::Pixel::NV12,
+                320,
+                180,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::YUV420P,
+                322,
+                182,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT470BG,
+            ),
+            (
+                format::Pixel::YUV420P,
+                1366,
+                768,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT470BG,
+            ),
+            (
+                format::Pixel::YUV420P,
+                328,
+                182,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT470BG,
+            ),
+            (
+                format::Pixel::YUV420P,
+                320,
+                182,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT470BG,
+            ),
+            (
+                format::Pixel::YUV420P,
+                336,
+                182,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT470BG,
+            ),
+            (
+                format::Pixel::YUV420P,
+                320,
+                180,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::YUV420P10LE,
+                320,
+                180,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::P010LE,
+                320,
+                180,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::YUV422P,
+                320,
+                180,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::YUV422P,
+                63,
+                17,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::Unspecified,
+            ),
+            (
+                format::Pixel::YUV444P,
+                320,
+                180,
+                ffmpeg::color::Range::JPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+            (
+                format::Pixel::BGRA,
+                320,
+                180,
+                ffmpeg::color::Range::Unspecified,
+                ffmpeg::color::Space::Unspecified,
+            ),
+            (
+                format::Pixel::YUV420P10LE,
+                65,
+                19,
+                ffmpeg::color::Range::MPEG,
+                ffmpeg::color::Space::BT709,
+            ),
+        ];
+
+        let mut converter = FrameConverter::new();
+        for (fmt, width, height, range, space) in cases {
+            let mut source = frame::Video::new(fmt, width, height);
+            source.set_color_range(range);
+            source.set_color_space(space);
+            fill_test_frame(&mut source, fmt, 64);
+
+            // Seed the pool with sentinel bytes so any unwritten pixel shows up.
+            let total = width as usize * height as usize * 4;
+            let mut dirty = vec![0xAAu8; total];
+            dirty.clear();
+            converter.plane_pool().recycle(dirty);
+
+            let expected = reference_convert(&source);
+            let actual = converter.convert(&mut source);
+            assert_eq!(
+                actual, expected,
+                "{fmt:?} {width}x{height} {range:?} {space:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn threaded_direct_scaler_preserves_reused_color_details_and_writes_full_buffer() {
+        ffmpeg::init().unwrap();
+        let (width, height) = (320u32, 180u32);
+        let mut scaler = FrameScaler::new(
+            format::Pixel::YUV444P,
+            width,
+            height,
+            scaler_flags(format::Pixel::YUV444P, width, height),
+            YuvMatrix::Bt709,
+        )
+        .unwrap();
+        let mut reference_scaler = software::scaling::Context::get(
+            format::Pixel::YUV444P,
+            width,
+            height,
+            format::Pixel::RGBA,
+            width,
+            height,
+            scaler_flags(format::Pixel::YUV444P, width, height),
+        )
+        .unwrap();
+        unsafe { use_bt709_source(reference_scaler.as_mut_ptr()) };
+
+        for (step, range) in [
+            ffmpeg::color::Range::MPEG,
+            ffmpeg::color::Range::JPEG,
+            ffmpeg::color::Range::MPEG,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut source = frame::Video::new(format::Pixel::YUV444P, width, height);
+            source.set_color_range(range);
+            source.set_color_space(ffmpeg::color::Space::BT709);
+            fill_test_frame(&mut source, format::Pixel::YUV444P, 19 + step * 11);
+
+            let mut ref_rgba = frame::Video::new(format::Pixel::RGBA, width, height);
+            reference_scaler.run(&source, &mut ref_rgba).unwrap();
+            let expected = copy_rgba_plane(
+                ref_rgba.data(0),
+                ref_rgba.stride(0),
+                width as usize,
+                height as usize,
+            );
+
+            let mut output = vec![if step % 2 == 0 { 0xAAu8 } else { 0x55u8 }; expected.len()];
+            output.clear();
+            scaler
+                .run_into_vec(&source, &mut output, width, height)
+                .unwrap();
+            assert_eq!(output, expected, "step {step} range {range:?}");
+        }
+    }
+
+    #[test]
+    fn frame_scaler_handles_odd_1x1_and_does_not_write_past_buffer() {
+        ffmpeg::init().unwrap();
+        for (width, height) in [(16u32, 16u32), (320, 180), (336, 182)] {
+            let mut source = frame::Video::new(format::Pixel::YUV420P, width, height);
+            fill_test_frame(&mut source, format::Pixel::YUV420P, 31);
+            let expected = reference_convert(&source);
+            let total = width as usize * height as usize * 4;
+            let mut output = vec![0xCCu8; total + 64];
+            let mut scaler = FrameScaler::new(
+                format::Pixel::YUV420P,
+                width,
+                height,
+                scaler_flags(format::Pixel::YUV420P, width, height),
+                YuvMatrix::Bt601,
+            )
+            .unwrap();
+            scaler
+                .run_into_vec(&source, &mut output, width, height)
+                .unwrap();
+            assert_eq!(&output[..total], expected.as_slice(), "{width}x{height}");
+            assert!(
+                output.spare_capacity_mut()[..64]
+                    .iter()
+                    .all(|b| unsafe { b.assume_init() } == 0xCC),
+                "buffer overrun past {total} bytes for {width}x{height}"
+            );
+        }
+        // Non-16-aligned widths fall back to `rgba_frame` cleanly.
+        let mut converter = FrameConverter::new();
+        for (width, height) in [(1u32, 1u32), (3, 3), (63, 17), (129, 131)] {
+            let mut source = frame::Video::new(format::Pixel::BGRA, width, height);
+            fill_test_frame(&mut source, format::Pixel::BGRA, 31);
+            assert_eq!(converter.convert(&mut source), reference_convert(&source));
+        }
     }
 }
