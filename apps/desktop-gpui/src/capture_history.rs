@@ -2290,11 +2290,12 @@ impl HistoryView {
                 continue;
             }
             let generation = self.tile_generation;
+            let cache_generation = tile_cache_generation();
             cx.spawn(async move |this, cx| {
                 let source = path.clone();
-                let image = cx
+                let result = cx
                     .background_executor()
-                    .spawn(async move { load_thumbnail(&source) })
+                    .spawn(async move { load_thumbnail(&source, cache_generation) })
                     .await;
                 this.update(cx, |view, cx| {
                     if generation != view.tile_generation {
@@ -2302,10 +2303,17 @@ impl HistoryView {
                     }
                     // A file that fails to decode stays marked, so it is not
                     // retried every frame.
-                    if let Some(image) = image {
-                        view.decoding.remove(&path);
-                        view.thumbs.insert(path, image);
-                        cx.notify();
+                    match result {
+                        TileLoad::Ready(image) => {
+                            view.decoding.remove(&path);
+                            view.thumbs.insert(path, image);
+                            cx.notify();
+                        }
+                        TileLoad::Retry => {
+                            view.decoding.remove(&path);
+                            cx.notify();
+                        }
+                        TileLoad::Failed => {}
                     }
                 })
                 .ok();
@@ -3447,29 +3455,50 @@ static TILE_CACHE: Mutex<TileCache> = Mutex::new(TileCache {
     entries: VecDeque::new(),
 });
 
+enum TileLoad {
+    Ready(Arc<RenderImage>),
+    Retry,
+    Failed,
+}
+
+fn tile_cache_generation() -> u64 {
+    TILE_CACHE.lock().unwrap().generation
+}
+
 fn retain_cached_tiles(keep: impl Fn(&Path) -> bool) {
     let mut cache = TILE_CACHE.lock().unwrap();
     cache.generation = cache.generation.wrapping_add(1);
     cache.entries.retain(|(path, _, _)| keep(path));
 }
 
-fn load_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
-    let version = library::source_version(path)?;
-    let generation = {
+fn load_thumbnail(path: &Path, generation: u64) -> TileLoad {
+    let Some(version) = library::source_version(path) else {
+        return TileLoad::Failed;
+    };
+    {
         let mut cache = TILE_CACHE.lock().unwrap();
+        if cache.generation != generation {
+            return TileLoad::Failed;
+        }
         if let Some(i) = cache.entries.iter().position(|(p, _, _)| p == path) {
             let entry = cache.entries.remove(i).unwrap();
             if entry.1 == version {
                 let image = entry.2.clone();
                 cache.entries.push_front(entry);
-                return Some(image);
+                return TileLoad::Ready(image);
             }
         }
-        cache.generation
+    }
+    let Some(image) = decode_thumbnail(path) else {
+        return TileLoad::Failed;
     };
-    let image = decode_thumbnail(path)?;
-    if library::source_version(path) != Some(version) {
-        return None;
+    let current = library::source_version(path);
+    if current != Some(version) {
+        return if current.is_some() {
+            TileLoad::Retry
+        } else {
+            TileLoad::Failed
+        };
     }
     let mut cache = TILE_CACHE.lock().unwrap();
     if cache.generation == generation {
@@ -3479,7 +3508,7 @@ fn load_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
             .push_front((path.to_owned(), version, image.clone()));
         cache.entries.truncate(THUMB_CACHE);
     }
-    Some(image)
+    TileLoad::Ready(image)
 }
 
 /// A card's image, already cut to the card's shape, because a cover-fit
@@ -4563,11 +4592,15 @@ mod tests {
 
     #[test]
     fn cached_thumbnails_reuse_current_sources_and_evict_when_retained_out() {
+        let load = |path: &Path| match load_thumbnail(path, tile_cache_generation()) {
+            TileLoad::Ready(image) => image,
+            _ => panic!("expected decoded tile"),
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("original.png");
         image::RgbaImage::new(8, 8).save(&path).unwrap();
-        let first = load_thumbnail(&path).unwrap();
-        assert!(Arc::ptr_eq(&first, &load_thumbnail(&path).unwrap()));
+        let first = load(&path);
+        assert!(Arc::ptr_eq(&first, &load(&path)));
         let time = path.metadata().unwrap().modified().unwrap();
         image::RgbaImage::new(128, 128).save(&path).unwrap();
         std::fs::File::options()
@@ -4576,17 +4609,19 @@ mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
-        let updated = load_thumbnail(&path).unwrap();
+        let updated = load(&path);
         assert!(!Arc::ptr_eq(&first, &updated));
+        let stale_gen = tile_cache_generation();
         retain_cached_tiles(|p| p != path);
-        let reloaded = load_thumbnail(&path).unwrap();
+        assert!(matches!(load_thumbnail(&path, stale_gen), TileLoad::Failed));
+        let reloaded = load(&path);
         assert!(!Arc::ptr_eq(&updated, &reloaded));
         for i in 0..THUMB_CACHE {
             let extra = dir.path().join(format!("{i}.png"));
             image::RgbaImage::new(4, 4).save(&extra).unwrap();
-            load_thumbnail(&extra).unwrap();
+            load(&extra);
         }
-        assert!(!Arc::ptr_eq(&reloaded, &load_thumbnail(&path).unwrap()));
+        assert!(!Arc::ptr_eq(&reloaded, &load(&path)));
     }
 
     #[test]
