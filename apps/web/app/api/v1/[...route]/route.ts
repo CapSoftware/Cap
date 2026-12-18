@@ -76,6 +76,7 @@ import {
 } from "@/lib/agent-access-grant";
 import {
 	agentCapabilities,
+	agentCapComments,
 	agentStatus,
 	agentTranscriptRevision,
 	decodeAgentCursor,
@@ -113,6 +114,7 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
@@ -394,8 +396,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 
@@ -1026,6 +1026,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
@@ -1054,6 +1055,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
 				updatedAt: Db.comments.updatedAt,
@@ -1206,6 +1208,22 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 		},
 		requestId,
 	};
+});
+
+const getComments = Effect.fn("Agent.getComments")(function* (
+	videoId: Video.VideoId,
+	requestId: string,
+) {
+	const { cap } = yield* getViewableCap(videoId);
+	const feedback = cap.capabilities.comments.allowed
+		? yield* getFeedback(videoId)
+		: [];
+	return agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
 });
 
 const unlockCap = Effect.fn("Agent.unlockCap")(function* (
@@ -2864,6 +2882,10 @@ const AgentHandlersLive = HttpApiBuilder.group(
 			.handle("getContext", ({ path }) => {
 				const requestId = makeRequestId();
 				return withMappedErrors(getContext(path.id, requestId), requestId);
+			})
+			.handle("getComments", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(getComments(path.id, requestId), requestId);
 			})
 			.handle("getStatus", ({ path }) => {
 				const requestId = makeRequestId();

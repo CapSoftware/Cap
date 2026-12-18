@@ -3,7 +3,7 @@ use super::{
     OutputFrame, restart_for_exact_frame,
 };
 use crate::decoder::{
-    DecodedFrame, in_requested_cell, matches_presentation_time, presented_by, pts_secs,
+    DecodedFrame, matches_presentation_time, prefer_next_clip_sample, presented_by, pts_secs,
 };
 use cap_video_decode::FFmpegDecoder;
 use std::collections::VecDeque;
@@ -164,15 +164,15 @@ impl ClipSamples {
             .frames
             .partition_point(|sample| request.includes(sample.secs));
         let current = next.checked_sub(1);
-        // Keep the first picture assigned to a grid cell unless a picture
-        // from that cell is already on screen. Never round across a cut.
         let index = if self.frames.get(next).is_some_and(|sample| {
-            sample.secs < request.end
-                && (sample.verified_start
-                    || (in_requested_cell(sample.secs, request.time, request.fps)
-                        && current.is_some_and(|index| {
-                            !in_requested_cell(self.frames[index].secs, request.time, request.fps)
-                        })))
+            (sample.verified_start && sample.secs < request.end)
+                || prefer_next_clip_sample(
+                    current.map(|index| self.frames[index].secs),
+                    sample.secs,
+                    request.time,
+                    request.fps,
+                    request.end,
+                )
         }) {
             next
         } else {

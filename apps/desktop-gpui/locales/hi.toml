@@ -216,6 +216,10 @@ label = "बिना माइक्रोफ़ोन रिकॉर्ड �
 description = "माइक्रोफ़ोन ऑडियो को अपने-आप साफ़ करें। आप एडिटर में किसी भी रिकॉर्डिंग के लिए इसे बंद कर सकते हैं।"
 label = "नई रिकॉर्डिंग में Studio Sound"
 
+[settings.general.recording.stereo_mic]
+description = "Loopback या मिक्सर जैसे स्टीरियो स्रोत के दोनों चैनल रखें। सामान्य माइक्रोफ़ोन के लिए इसे बंद रखें।"
+label = "माइक्रोफ़ोन को स्टीरियो में रिकॉर्ड करें"
+
 [settings.general.recording.main_window_start]
 description = "रिकॉर्डिंग शुरू होने पर मुख्य विंडो के साथ क्या होता है।"
 label = "रिकॉर्डिंग शुरू होने पर मुख्य विंडो"
@@ -4422,6 +4426,7 @@ replace = "बदलें"
 [documents.toast]
 moved_line = "{name} को दी गई"
 renamed = "नाम बदलकर {name} किया गया"
+merged = "{name} के साथ मिलाया गया"
 copied = "कॉपी हो गया"
 nothing_to_copy = "अभी कॉपी करने को कुछ नहीं है"
 exported = "एक्सपोर्ट हो गया"

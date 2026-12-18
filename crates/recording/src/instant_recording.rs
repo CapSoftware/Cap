@@ -1191,6 +1191,7 @@ impl ActorBuilder {
                 cursor_mode: self.cursor_mode,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
+                stereo_mic: false,
                 camera_feed: self.camera_feed,
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]

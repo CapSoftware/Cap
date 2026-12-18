@@ -216,6 +216,10 @@ label = "Vor Aufnahmen ohne Mikrofon nachfragen"
 description = "Bereinigt das Mikrofon-Audio automatisch. Im Editor können Sie es für jede Aufnahme wieder ausschalten."
 label = "Studio Sound für neue Aufnahmen"
 
+[settings.general.recording.stereo_mic]
+description = "Behält beide Kanäle einer Stereoquelle wie Loopback oder einem Mischpult. Für ein normales Mikrofon ausgeschaltet lassen."
+label = "Mikrofon in Stereo aufnehmen"
+
 [settings.general.recording.main_window_start]
 description = "Was mit dem Hauptfenster passiert, sobald eine Aufnahme beginnt."
 label = "Hauptfenster beim Aufnahmestart"
@@ -4422,6 +4426,7 @@ replace = "Ersetzen"
 [documents.toast]
 moved_line = "Zu {name} verschoben"
 renamed = "Umbenannt in {name}"
+merged = "Mit {name} zusammengeführt"
 copied = "Kopiert"
 nothing_to_copy = "Noch nichts zum Kopieren"
 exported = "Exportiert"

@@ -3271,6 +3271,19 @@ impl MainWindow {
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
                         .unwrap_or(1500);
+                    let open_deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(wait.max(15_000));
+                    while std::time::Instant::now() < open_deadline {
+                        if cx
+                            .update(|_, cx| app_windows::has_overlay(auto_display(), cx))
+                            .unwrap_or(false)
+                        {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                    }
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(wait))
                         .await;

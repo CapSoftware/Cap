@@ -216,6 +216,10 @@ label = "マイクなしで録画する前に確認"
 description = "マイク音声を自動でクリーンアップします。エディタで録画ごとにオフにすることもできます。"
 label = "新しい録画でStudio Soundを使用"
 
+[settings.general.recording.stereo_mic]
+description = "Loopbackやミキサーなどのステレオ音源の両チャンネルを保持します。通常のマイクではオフのままにしてください。"
+label = "マイクをステレオで録音"
+
 [settings.general.recording.main_window_start]
 description = "録画が始まったときのメインウィンドウの動作。"
 label = "録画開始時のメインウィンドウ"
@@ -4422,6 +4426,7 @@ replace = "置き換える"
 [documents.toast]
 moved_line = "{name} に移動しました"
 renamed = "{name} に名前を変更しました"
+merged = "{name} と統合しました"
 copied = "コピーしました"
 nothing_to_copy = "コピーするものはまだありません"
 exported = "書き出しました"

@@ -216,6 +216,10 @@ label = "Confirmer avant d'enregistrer sans micro"
 description = "Nettoie automatiquement l'audio du micro. Vous pouvez toujours le désactiver pour n'importe quel enregistrement dans l'éditeur."
 label = "Studio Sound sur les nouveaux enregistrements"
 
+[settings.general.recording.stereo_mic]
+description = "Conserve les deux canaux d'une source stéréo comme Loopback ou une table de mixage. Laissez désactivé pour un micro classique."
+label = "Enregistrer le micro en stéréo"
+
 [settings.general.recording.main_window_start]
 description = "Ce que devient la fenêtre principale lorsqu'un enregistrement commence."
 label = "Fenêtre principale au début de l'enregistrement"
@@ -4422,6 +4426,7 @@ replace = "Remplacer"
 [documents.toast]
 moved_line = "Attribuée à {name}"
 renamed = "Renommé en {name}"
+merged = "Fusionné avec {name}"
 copied = "Copié"
 nothing_to_copy = "Rien à copier pour l'instant"
 exported = "Exporté"

@@ -56,11 +56,14 @@ use cap_meetings::apps::AppInfo;
 
 pub const TITLE: &str = "Cap Library";
 const WINDOWS_CAPTION_HEIGHT: f32 = 32.;
-const CAPTION_HEIGHT: f32 = if cfg!(windows) {
-    WINDOWS_CAPTION_HEIGHT
-} else {
-    0.
-};
+
+fn caption_height(window: &Window) -> f32 {
+    if crate::ui::needs_client_caption_controls(window) {
+        WINDOWS_CAPTION_HEIGHT
+    } else {
+        0.
+    }
+}
 
 fn windows_caption(theme: crate::theme::Theme, window: &Window) -> gpui::Div {
     div()
@@ -71,7 +74,12 @@ fn windows_caption(theme: crate::theme::Theme, window: &Window) -> gpui::Div {
         .h(px(WINDOWS_CAPTION_HEIGHT))
         .flex()
         .justify_end()
-        .window_control_area(gpui::WindowControlArea::Drag)
+        .when(cfg!(target_os = "windows"), |bar| {
+            bar.window_control_area(gpui::WindowControlArea::Drag)
+        })
+        .when(cfg!(target_os = "linux"), |bar| {
+            crate::ui::attach_client_titlebar_drag(bar, true)
+        })
         .child(crate::ui::windows_caption_controls(
             theme,
             window.is_window_active(),
@@ -1047,6 +1055,7 @@ impl LibraryWindow {
                         event,
                         crate::meetings::MeetingEvent::LibraryChanged
                             | crate::meetings::MeetingEvent::SpeakerRenamed { .. }
+                            | crate::meetings::MeetingEvent::MergeUndone { .. }
                     ) {
                         this.reload(cx);
                     }
@@ -1709,7 +1718,7 @@ impl LibraryWindow {
         let right = f32::from(window.viewport_size().width) - inset - (style::CONTENT_PAD - 6.);
         gpui::point(
             px(right - 200.),
-            px(CAPTION_HEIGHT + inset + style::TOOLBAR_HEIGHT - 6.),
+            px(caption_height(window) + inset + style::TOOLBAR_HEIGHT - 6.),
         )
     }
 
@@ -2172,7 +2181,7 @@ impl LibraryWindow {
                                 let width = f32::from(window.viewport_size().width);
                                 let at = gpui::point(
                                     px(width - 250.),
-                                    px(CAPTION_HEIGHT + style::TOOLBAR_HEIGHT + 44.),
+                                    px(caption_height(window) + style::TOOLBAR_HEIGHT + 44.),
                                 );
                                 this.open_item_menu(index, at, window, cx);
                             })
@@ -4467,10 +4476,11 @@ impl Render for LibraryWindow {
         for image in self.thumbs.take_evicted().into_iter().chain(waves) {
             window.drop_image(image).ok();
         }
+        let client_caption = crate::ui::needs_client_caption_controls(window);
         div()
             .id("library-window")
-            .pt(px(CAPTION_HEIGHT))
-            .when(cfg!(windows), |el| {
+            .pt(px(caption_height(window)))
+            .when(client_caption, |el| {
                 el.child(windows_caption(self.theme, window))
             })
             .track_focus(&self.focus)
