@@ -385,14 +385,16 @@ impl Capture for HostedTake<'_> {
                 return Ok(None);
             }
             State::Held { .. } => {
-                if let Some(completed) = studio_host::recover_held(&self.take.project)? {
-                    self.runtime.block_on(finalize_studio(
-                        completed,
-                        self.take.target.clone(),
-                        None,
-                        None,
-                    ))?;
-                }
+                // Also for a take an earlier host saved before it died: its
+                // project defaults may not have been applied yet, and
+                // applying them again changes nothing.
+                let completed = studio_host::recover_held(&self.take.project)?;
+                self.runtime.block_on(finalize_studio(
+                    completed,
+                    self.take.target.clone(),
+                    None,
+                    None,
+                ))?;
                 return Ok(None);
             }
         };
