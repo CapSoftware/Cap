@@ -57,19 +57,31 @@ impl CropView {
         )
     }
 
-    fn device_size(self, image: (u32, u32), scale_factor: f32) -> (u32, u32) {
+    fn device_rect(self, rect: IRect, scale_factor: f32) -> IRect {
         let (viewport, span) = self.fit_axis;
         let factor = f64::from(scale_factor);
         // At 125% the two margins total 172.5 px. Recover the snapped viewport
         // before subtracting them so f32 fit error cannot flip a half-pixel tie.
         let extent = (f64::from(f32::from(viewport)) * factor).round();
         let available = (extent - 2. * f64::from(CANVAS_MARGIN) * factor).max(40. * factor);
-        let pixels = |side: u32| {
-            let side = f64::from(side);
-            let drawn = (side * available / f64::from(span)).min(side * factor);
-            (drawn - 0.5).ceil().max(1.) as u32
+        let edge = |position: i64| {
+            let distance = position.unsigned_abs() as f64;
+            let drawn = (distance * available / f64::from(span)).min(distance * factor);
+            position.signum() * (drawn - 0.5).ceil() as i64
         };
-        (pixels(image.0), pixels(image.1))
+        let left = edge(rect.x);
+        let top = edge(rect.y);
+        IRect::new(
+            left,
+            top,
+            (edge(rect.right()) - left).max(1) as u32,
+            (edge(rect.bottom()) - top).max(1) as u32,
+        )
+    }
+
+    fn device_size(self, image: (u32, u32), scale_factor: f32) -> (u32, u32) {
+        let bounds = self.device_rect(IRect::of_size(image), scale_factor);
+        (bounds.width, bounds.height)
     }
 
     fn preview_size(self, source: (u32, u32), scale_factor: f32) -> (u32, u32) {
@@ -1227,13 +1239,16 @@ impl ScreenshotEditorWindow {
         let Some(area) = mode.area.get() else {
             return root.into_any_element();
         };
-        let local = |(x, y): (f32, f32)| (x - f32::from(area.origin.x), y - f32::from(area.origin.y));
-        let rect = mode.rect;
-        let (rx, ry) = local(view.to_screen(rect.x as f64, rect.y as f64));
-        let (rw, rh) = (rect.width as f32 * view.scale, rect.height as f32 * view.scale);
-        let (ix, iy) = local(view.to_screen(0., 0.));
         let factor = window.scale_factor();
+        let (x, y) = view.to_screen(0., 0.);
+        let ix = f32::from(window.pixel_snap(px(x) - area.origin.x));
+        let iy = f32::from(window.pixel_snap(px(y) - area.origin.y));
         let (iw, ih) = view.device_size(image_size, factor);
+        let frame = view.device_rect(mode.rect, factor);
+        let rx = ix + frame.x as f32 / factor;
+        let ry = iy + frame.y as f32 / factor;
+        let rw = frame.width as f32 / factor;
+        let rh = frame.height as f32 / factor;
 
         let fill = match mode.fill {
             CanvasFill::Transparent => None,
@@ -1741,6 +1756,29 @@ mod tests {
         let size = image.size(0);
         assert_eq!(view.device_size(rotated, 1.25), (900, 1600));
         assert_eq!((u32::from(size.width), u32::from(size.height)), (900, 1600));
+    }
+
+    #[test]
+    fn fractional_crop_edges_share_the_preview_pixel_grid() {
+        let source = (2560, 1440);
+        let full = IRect::of_size(source);
+        for factor in [1., 1.25, 1.5, 2.] {
+            for width in 1760..=1800 {
+                let viewport = area(width as f32 / factor, 1200. / factor);
+                let view = fit_view(viewport, source, full);
+                let preview = view.preview_size(source, factor);
+                let frame = view.device_rect(full, factor);
+                assert_eq!(frame, IRect::of_size(preview));
+
+                let inset = view.device_rect(IRect::new(21, 13, 2539, 1427), factor);
+                assert_eq!(inset.right(), frame.right());
+                assert_eq!(inset.bottom(), frame.bottom());
+                let expanded = view.device_rect(IRect::new(-21, -13, 2581, 1453), factor);
+                assert_eq!(expanded.right(), frame.right());
+                assert_eq!(expanded.bottom(), frame.bottom());
+                assert_eq!((expanded.x, expanded.y), (-inset.x, -inset.y));
+            }
+        }
     }
 
     #[test]
