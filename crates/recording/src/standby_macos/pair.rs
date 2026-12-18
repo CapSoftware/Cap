@@ -860,7 +860,8 @@ fn supervise(
                 // start: on the failure schedule, within the same budget.
                 Err(error) if role == ACTIVE => {
                     let now = Instant::now();
-                    let free = note_failure(&mut failures, &mut failure_run, &mut launch_after, now);
+                    let free =
+                        note_failure(&mut failures, &mut failure_run, &mut launch_after, now);
                     if !free && supervisor.active_lost(false, now) == Decision::GiveUp {
                         gave_up = true;
                         let _ = pair_tx.send(PairEvent::Failed(format!(
@@ -993,12 +994,32 @@ mod tests {
         let mut after = None;
         assert!(!note_failure(&mut failures, &mut run, &mut after, s));
         assert_eq!(after, Some(s));
-        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(40)));
+        assert!(note_failure(
+            &mut failures,
+            &mut run,
+            &mut after,
+            s + ms(40)
+        ));
         assert_eq!(after, Some(s + ms(40) + FAST_RETRY_STEP));
-        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(4_000)));
-        assert!(note_failure(&mut failures, &mut run, &mut after, s + ms(8_000)));
+        assert!(note_failure(
+            &mut failures,
+            &mut run,
+            &mut after,
+            s + ms(4_000)
+        ));
+        assert!(note_failure(
+            &mut failures,
+            &mut run,
+            &mut after,
+            s + ms(8_000)
+        ));
         // Still one run, now past the free retries: charged again.
-        assert!(!note_failure(&mut failures, &mut run, &mut after, s + ms(10_000)));
+        assert!(!note_failure(
+            &mut failures,
+            &mut run,
+            &mut after,
+            s + ms(10_000)
+        ));
         assert_eq!(run, Some(s));
         // A failure a whole window after the last starts a new run.
         let fresh = s + ms(10_000) + FAILURE_WINDOW;

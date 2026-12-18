@@ -362,9 +362,7 @@ mod tests {
         assert!(!path.join("content/segments/segment-1").exists());
         assert_eq!(
             std::fs::read(
-                path.join(
-                    "content/empty-segments/segment-0-unfinished-0/display/segment_0.m4s"
-                )
+                path.join("content/empty-segments/segment-0-unfinished-0/display/segment_0.m4s")
             )
             .unwrap(),
             b"original"
@@ -456,7 +454,10 @@ mod tests {
         meta.save_for_project().unwrap();
         let saved = recover_held(path).unwrap();
         assert_eq!(saved.project_path, path);
-        assert!(matches!(saved.meta.status(), StudioRecordingStatus::Complete));
+        assert!(matches!(
+            saved.meta.status(),
+            StudioRecordingStatus::Complete
+        ));
 
         let empty = project();
         let path = empty.path();

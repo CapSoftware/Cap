@@ -277,7 +277,9 @@ impl HostedTake<'_> {
         let gate = cap_recording::RecordingStartGate::new();
         gate.hold_failsafe();
         config.start_gate = Some(gate.clone());
-        let markers = continuation.as_ref().map(studio_host::Continuation::marker_count);
+        let markers = continuation
+            .as_ref()
+            .map(studio_host::Continuation::marker_count);
         let active = self.runtime.block_on(start_attempt_with_upload(
             config,
             self.take.project.clone(),
