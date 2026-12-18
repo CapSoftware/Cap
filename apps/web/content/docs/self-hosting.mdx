@@ -238,6 +238,31 @@ APPLE_CLIENT_SECRET=your-client-secret-jwt
 Apple client-secret JWTs expire, so rotate the secret before its configured
 expiration date.
 
+### Generic OIDC
+
+```bash
+OIDC_ISSUER=https://login.microsoftonline.com/your-tenant-id/v2.0
+OIDC_CLIENT_ID=your-client-id
+OIDC_CLIENT_SECRET=your-client-secret
+OIDC_NAME=SSO
+```
+
+Cap requires a verified email before an OIDC sign-in can use or link an
+account. Providers that emit `email_verified` as the string `"true"` are
+accepted, while explicit `false` values are always rejected.
+
+Some identity providers, including Microsoft Entra ID, omit `email_verified`.
+If you trust the email addresses issued by your provider, opt in to accepting
+a missing claim:
+
+```bash
+OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION=true
+```
+
+In this mode a missing claim can create a new account or sign in to an
+already-linked OIDC account, but it cannot automatically link to an existing
+Cap account that only shares the same email address.
+
 ## Production Checklist
 
 <Warning title="Critical: Change Default Secrets Before Going Public">
