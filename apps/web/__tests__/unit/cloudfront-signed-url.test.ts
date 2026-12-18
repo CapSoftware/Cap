@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
 	cloudFrontExpiresAt,
 	cloudFrontSigningAlgorithm,
+	createCloudFrontSignedPrefixSigner,
 	createCloudFrontSignedUrl,
 	getCloudFrontObjectUrl,
 	isCloudFrontSignedUrl,
@@ -214,5 +215,119 @@ describe("CloudFront signing algorithm", () => {
 		expect(signed.searchParams.get("Policy")).toBe(
 			signWith().searchParams.get("Policy"),
 		);
+	});
+});
+
+describe("createCloudFrontSignedPrefixSigner", () => {
+	const verifies = (signed: URL, algorithm: string) => {
+		const policy = Buffer.from(
+			(signed.searchParams.get("Policy") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		const signature = Buffer.from(
+			(signed.searchParams.get("Signature") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		return createVerify(algorithm).update(policy).verify(publicKey, signature);
+	};
+
+	it.each([undefined, "SHA256"] as const)(
+		"matches per-object URLs apart from Policy and Signature (algorithm=%s)",
+		(algorithm) => {
+			const prefix = "user/video/segments/video/";
+			const key = `${prefix}segment_001.m4s`;
+			const signPrefix = createCloudFrontSignedPrefixSigner({
+				bucketUrl,
+				keyPrefix: prefix,
+				keyPairId: "K2JCJMDEHXQW5F",
+				privateKey,
+				expiresAt: 1_900_000_000,
+				algorithm,
+			});
+			const prefixUrl = new URL(signPrefix(key));
+			const objectUrl = new URL(
+				createCloudFrontSignedUrl({
+					bucketUrl,
+					key,
+					keyPairId: "K2JCJMDEHXQW5F",
+					privateKey,
+					expiresAt: 1_900_000_000,
+					algorithm,
+				}),
+			);
+
+			expect(isCloudFrontSignedUrl(prefixUrl.toString())).toBe(true);
+			expect(resourceOf(prefixUrl.toString())).toBe(`${bucketUrl}/${prefix}*`);
+			expect(
+				verifies(prefixUrl, algorithm === "SHA256" ? "RSA-SHA256" : "RSA-SHA1"),
+			).toBe(true);
+
+			for (const url of [prefixUrl, objectUrl]) {
+				url.searchParams.delete("Policy");
+				url.searchParams.delete("Signature");
+			}
+			expect(prefixUrl.toString()).toBe(objectUrl.toString());
+
+			const secondUrl = new URL(signPrefix(`${prefix}segment_002.m4s`));
+			expect(secondUrl.searchParams.get("Policy")).toBe(
+				new URL(signPrefix(key)).searchParams.get("Policy"),
+			);
+			expect(secondUrl.searchParams.get("Signature")).toBe(
+				new URL(signPrefix(key)).searchParams.get("Signature"),
+			);
+		},
+	);
+
+	it("percent-encodes wildcard characters inside the prefix before appending *", () => {
+		const prefix = "user*/vid?1/segments/video/";
+		const signPrefix = createCloudFrontSignedPrefixSigner({
+			bucketUrl,
+			keyPrefix: prefix,
+			keyPairId: "K2JCJMDEHXQW5F",
+			privateKey,
+			expiresAt: 1_900_000_000,
+		});
+		const signedUrl = signPrefix(`${prefix}init.mp4`);
+		expect(resourceOf(signedUrl)).toBe(
+			`${bucketUrl}/user%2A/vid%3F1/segments/video/*`,
+		);
+		expect(baseOf(signedUrl)).toBe(
+			`${bucketUrl}/user%2A/vid%3F1/segments/video/init.mp4`,
+		);
+	});
+
+	it("rejects invalid prefixes, parent keys, and nested remainders", () => {
+		for (const badPrefix of ["", "user/video/segments/video"]) {
+			expect(() =>
+				createCloudFrontSignedPrefixSigner({
+					bucketUrl,
+					keyPrefix: badPrefix,
+					keyPairId: "K2JCJMDEHXQW5F",
+					privateKey,
+					expiresAt: 1_900_000_000,
+				}),
+			).toThrow();
+		}
+		const signPrefix = createCloudFrontSignedPrefixSigner({
+			bucketUrl,
+			keyPrefix: "user/video/segments/video/",
+			keyPairId: "K2JCJMDEHXQW5F",
+			privateKey,
+			expiresAt: 1_900_000_000,
+		});
+		for (const badKey of [
+			"user/video/segments/video/",
+			"user/video/segments/manifest.json",
+			"user/video/result.mp4",
+			"user/video/segments/video/nested/segment_001.m4s",
+		]) {
+			expect(() => signPrefix(badKey)).toThrow();
+		}
 	});
 });

@@ -56,6 +56,9 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
+const FLAT_PLAYLIST_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+const isFlatPlaylistSegment = (value: string) =>
+	value !== "." && value !== ".." && FLAT_PLAYLIST_SEGMENT_PATTERN.test(value);
 
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
@@ -510,34 +513,52 @@ const getPlaylistResponse = (
 			}
 
 			const streamValidity = streamUrlValidity();
-			const signedInitUrl = yield* bucket.getSignedObjectUrl(
-				initKey,
-				streamValidity,
-			);
+			const trackPrefix = `${video.ownerId}/${video.id}/segments/${isVideo ? "video" : "audio"}/`;
+			const signWithPrefix =
+				manifest.is_complete &&
+				earlyTracks === null &&
+				bucket.provider === "s3" &&
+				bucket.getSignedPrefixSigner
+					? yield* bucket.getSignedPrefixSigner(trackPrefix, streamValidity)
+					: undefined;
+			const signedInitUrl = signWithPrefix
+				? signWithPrefix(initKey)
+				: yield* bucket.getSignedObjectUrl(initKey, streamValidity);
 			const initUrl = resolveMobileWebResourceUrl(
 				signedInitUrl,
 				serverEnv().WEB_URL,
 				publicOrigin,
 			);
-			const segmentUrls = yield* Effect.all(
-				segments.map((seg) => {
-					const key = isVideo
-						? segSource.getVideoSegmentKey(seg.index)
-						: segSource.getAudioSegmentKey(seg.index);
-					return bucket
-						.getSignedObjectUrl(key, streamValidity)
-						.pipe(
-							Effect.map((url) =>
-								resolveMobileWebResourceUrl(
-									url,
-									serverEnv().WEB_URL,
-									publicOrigin,
-								),
-							),
+			const segmentUrls = signWithPrefix
+				? segments.map((seg) => {
+						const key = isVideo
+							? segSource.getVideoSegmentKey(seg.index)
+							: segSource.getAudioSegmentKey(seg.index);
+						return resolveMobileWebResourceUrl(
+							signWithPrefix(key),
+							serverEnv().WEB_URL,
+							publicOrigin,
 						);
-				}),
-				{ concurrency: "unbounded" },
-			);
+					})
+				: yield* Effect.all(
+						segments.map((seg) => {
+							const key = isVideo
+								? segSource.getVideoSegmentKey(seg.index)
+								: segSource.getAudioSegmentKey(seg.index);
+							return bucket
+								.getSignedObjectUrl(key, streamValidity)
+								.pipe(
+									Effect.map((url) =>
+										resolveMobileWebResourceUrl(
+											url,
+											serverEnv().WEB_URL,
+											publicOrigin,
+										),
+									),
+								);
+						}),
+						{ concurrency: "unbounded" },
+					);
 
 			const targetDuration = Math.ceil(
 				segments.reduce((max, seg) => Math.max(max, seg.duration), 0),
@@ -650,26 +671,59 @@ const getPlaylistResponse = (
 			);
 
 			const playlistLines = playlist.text.split("\n");
+			const uriLines = playlistLines
+				.map((line) => line.trim())
+				.filter(isUriLine);
 			// Legacy segments run 3-4 s, so this covers recordings of several
 			// hours while bounding the signing work a single request can cause.
-			if (
-				playlistLines.filter((line) => isUriLine(line.trim())).length >
-				MAX_LEGACY_PLAYLIST_URIS
-			) {
+			if (uriLines.length > MAX_LEGACY_PLAYLIST_URIS) {
 				return yield* Effect.fail(new HttpApiError.BadRequest());
 			}
 
 			const streamValidity = streamUrlValidity();
-			const lines = yield* Effect.forEach(
-				playlistLines,
-				(line) => {
-					const uri = line.trim();
-					return isUriLine(uri)
-						? bucket.getSignedObjectUrl(resolveUri(uri), streamValidity)
-						: Effect.succeed(line);
-				},
-				{ concurrency: 16 },
+			const playlistPrefix = playlist.key.slice(
+				0,
+				playlist.key.lastIndexOf("/") + 1,
 			);
+			const videoRoot = `${video.ownerId}/${video.id}/`;
+			const allowedLegacyPrefix =
+				(playlistPrefix.startsWith(`${videoRoot}output/`) ||
+					playlistPrefix.startsWith(`${videoRoot}combined-source/`)) &&
+				!playlistPrefix.includes("/../") &&
+				!playlistPrefix.includes("/./");
+			const hasTagUri = playlistLines.some((line) => {
+				const trimmed = line.trim();
+				return (
+					(trimmed.startsWith("#EXT-X-MAP:") ||
+						trimmed.startsWith("#EXT-X-KEY:")) &&
+					trimmed.includes("URI=")
+				);
+			});
+			const legacyPrefixSigner =
+				bucket.getSignedPrefixSigner &&
+				allowedLegacyPrefix &&
+				playlistLines.some((line) => line.trim() === "#EXT-X-ENDLIST") &&
+				!playlist.text.includes("#EXT-X-STREAM-INF") &&
+				!hasTagUri &&
+				uriLines.length > 0 &&
+				uriLines.every(isFlatPlaylistSegment)
+					? yield* bucket.getSignedPrefixSigner(playlistPrefix, streamValidity)
+					: undefined;
+			const lines = legacyPrefixSigner
+				? playlistLines.map((line) => {
+						const uri = line.trim();
+						return isUriLine(uri) ? legacyPrefixSigner(resolveUri(uri)) : line;
+					})
+				: yield* Effect.forEach(
+						playlistLines,
+						(line) => {
+							const uri = line.trim();
+							return isUriLine(uri)
+								? bucket.getSignedObjectUrl(resolveUri(uri), streamValidity)
+								: Effect.succeed(line);
+						},
+						{ concurrency: 16 },
+					);
 
 			return HttpServerResponse.text(lines.join("\n"), {
 				headers: {
