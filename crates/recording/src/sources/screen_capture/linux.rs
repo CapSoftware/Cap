@@ -2806,17 +2806,17 @@ struct DamageJournal {
 
 impl DamageJournal {
     /// Only KWin's damage is known to describe each buffer against the one
-    /// before it, so only a KWin session keeps a journal.
+    /// before it, so only a KWin session keeps a journal, and only on a KWin
+    /// release whose damage was proven exact in buffer pixels.
     fn for_session() -> Option<Self> {
-        std::env::var("XDG_CURRENT_DESKTOP")
-            .is_ok_and(|desktop| {
-                desktop
-                    .split(':')
-                    .any(|part| part.eq_ignore_ascii_case("KDE"))
-            })
-            .then(|| Self {
-                entries: Default::default(),
-            })
+        (std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|part| part.eq_ignore_ascii_case("KDE"))
+        }) && kwin_damage_proven())
+        .then(|| Self {
+            entries: Default::default(),
+        })
     }
 
     fn reset(&mut self) {
@@ -2903,6 +2903,74 @@ fn buffer_damage(buffer: &RawPipewireBuffer) -> (Option<u64>, Option<Vec<DamageR
                     .collect()
             });
         (seq, rects)
+    }
+}
+
+/// The oldest KWin whose screencast damage was proven exact in buffer
+/// pixels at fractional and integer scales. Older KWin scales damage from
+/// logical pixels, which can leave changed pixels outside it, so it gets
+/// whole-frame copies.
+const KWIN_DAMAGE_PROVEN: (u32, u32) = (6, 8);
+
+/// Whether this session's KWin is `KWIN_DAMAGE_PROVEN` or newer, asked once
+/// over D-Bus. No answer within half a second counts as no.
+fn kwin_damage_proven() -> bool {
+    static PROVEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROVEN.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = std::thread::Builder::new()
+            .name("kwin-version".into())
+            .spawn(move || {
+                let info = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            let connection = ashpd::zbus::Connection::session().await.ok()?;
+                            let reply = connection
+                                .call_method(
+                                    Some("org.kde.KWin"),
+                                    "/KWin",
+                                    Some("org.kde.KWin"),
+                                    "supportInformation",
+                                    &(),
+                                )
+                                .await
+                                .ok()?;
+                            reply.body().deserialize::<String>().ok()
+                        })
+                    });
+                let _ = tx.send(info);
+            });
+        let info = asked
+            .ok()
+            .and_then(|_| rx.recv_timeout(Duration::from_millis(500)).ok())
+            .flatten();
+        let proven = info.as_deref().is_some_and(kwin_version_proven);
+        tracing::info!(
+            proven,
+            version = ?info.as_deref().and_then(kwin_version_line),
+            "KWin damage copies"
+        );
+        proven
+    })
+}
+
+fn kwin_version_line(info: &str) -> Option<&str> {
+    info.lines()
+        .find_map(|line| line.trim().strip_prefix("KWin version:"))
+        .map(str::trim)
+}
+
+fn kwin_version_proven(info: &str) -> bool {
+    let Some(version) = kwin_version_line(info) else {
+        return false;
+    };
+    let mut parts = version.split('.').map(|part| part.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= KWIN_DAMAGE_PROVEN,
+        _ => false,
     }
 }
 
@@ -3110,6 +3178,20 @@ fn damaged_pipewire_frame(
 #[cfg(test)]
 mod damage_journal_tests {
     use super::{DamageJournal, DamageRect};
+
+    #[test]
+    fn damage_copies_only_on_a_proven_kwin() {
+        let info = |version: &str| {
+            format!("==========\nVersion\n=======\nKWin version: {version}\nQt Version: 6.9.1\n")
+        };
+        assert!(super::kwin_version_proven(&info("6.8.4")));
+        assert!(super::kwin_version_proven(&info("6.10.0")));
+        assert!(super::kwin_version_proven(&info("7.0.1")));
+        assert!(!super::kwin_version_proven(&info("6.4.5")));
+        assert!(!super::kwin_version_proven(&info("6.7.90")));
+        assert!(!super::kwin_version_proven(&info("garbage")));
+        assert!(!super::kwin_version_proven("no version here"));
+    }
 
     fn rect(x: i64) -> DamageRect {
         DamageRect {
