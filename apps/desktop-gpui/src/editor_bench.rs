@@ -233,6 +233,10 @@ fn seed_caption_fields(
 }
 
 pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
+    if std::env::var("CAP_GPUI_AUTO_MULTISELECT_BENCH").is_ok_and(|value| value == "1") {
+        run_multiselect_bench(handle, cx).await;
+        return;
+    }
     if !std::env::var("CAP_GPUI_AUTO_TIMELINE_BENCH").is_ok_and(|value| value == "1") {
         return;
     }
@@ -466,5 +470,235 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
         &mut visible_sync_us,
     );
 
+    std::process::exit(0);
+}
+
+async fn run_multiselect_bench(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
+    const COLD_WARMUP: usize = 2;
+    const COLD_TRIALS: usize = 11;
+    const WARM_WARMUP: usize = 5;
+    const WARM_TRIALS: usize = 40;
+
+    let started = Instant::now();
+    loop {
+        let ready = handle
+            .update(cx, |view, _, _| view.visual_ready())
+            .unwrap_or(false);
+        if ready {
+            break;
+        }
+        if started.elapsed() > READY_TIMEOUT {
+            eprintln!(
+                "multiselect-bench: editor not visual_ready within {}s",
+                READY_TIMEOUT.as_secs()
+            );
+            std::process::exit(1);
+        }
+        cx.background_executor().timer(READY_POLL).await;
+    }
+
+    let Ok(header) = handle.update(cx, |view, window, cx| {
+        if view.playing {
+            view.stop_for_measurement(cx);
+        }
+        view.bench_zoom_to(view.total_duration(), cx);
+        view.set_selection(None, cx);
+        let size = window.viewport_size();
+        format!(
+            "multiselect-bench: viewport {:.0}x{:.0}px, clip {:.1}s",
+            f32::from(size.width),
+            f32::from(size.height),
+            view.total_duration(),
+        )
+    }) else {
+        std::process::exit(1);
+    };
+    println!("{header}");
+    let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+
+    let clear_segment_fields = |view: &mut EditorWindow| {
+        view.fields.retain(|key, _| {
+            !matches!(
+                key,
+                FieldKey::CaptionText(_)
+                    | FieldKey::CaptionStart(_)
+                    | FieldKey::CaptionEnd(_)
+                    | FieldKey::KeyboardText(_)
+                    | FieldKey::KeyboardStart(_)
+                    | FieldKey::KeyboardEnd(_)
+            )
+        });
+    };
+
+    for (label, track, count) in [
+        ("caption-50", TrackKind::Caption, 50usize),
+        ("caption-200", TrackKind::Caption, 200usize),
+        ("caption-300", TrackKind::Caption, 300usize),
+        ("keyboard-200", TrackKind::Keyboard, 200usize),
+    ] {
+        let mut cold_us = Vec::with_capacity(COLD_TRIALS);
+        let mut cold_fields = 0usize;
+        for trial in 0..COLD_WARMUP + COLD_TRIALS {
+            let _ = handle.update(cx, |view, _, cx| {
+                let total = view.total_duration();
+                let step = total / count as f64;
+                if let Some(timeline) = view.project.timeline.as_mut() {
+                    match track {
+                        TrackKind::Caption => {
+                            timeline.caption_segments = (0..count)
+                                .map(|index| cap_project::CaptionTrackSegment {
+                                    id: format!("bench-cap-{index}"),
+                                    start: index as f64 * step,
+                                    end: (index as f64 + 0.8) * step,
+                                    text: format!("Caption line {index} with a handful of words"),
+                                    words: Vec::new(),
+                                    fade_duration_override: None,
+                                    linger_duration_override: None,
+                                    position_override: None,
+                                    color_override: None,
+                                    background_color_override: None,
+                                    font_size_override: None,
+                                })
+                                .collect();
+                        }
+                        TrackKind::Keyboard => {
+                            timeline.keyboard_segments = (0..count)
+                                .map(|index| cap_project::KeyboardTrackSegment {
+                                    id: format!("bench-key-{index}"),
+                                    start: index as f64 * step,
+                                    end: (index as f64 + 0.8) * step,
+                                    display_text: "⌘S".to_string(),
+                                    keys: vec![
+                                        cap_project::KeyPressDisplay {
+                                            key: "Meta".to_string(),
+                                            time_offset: 0.,
+                                        },
+                                        cap_project::KeyPressDisplay {
+                                            key: "s".to_string(),
+                                            time_offset: 20.,
+                                        },
+                                    ],
+                                    fade_duration_override: None,
+                                    position_override: None,
+                                    color_override: None,
+                                    background_color_override: None,
+                                    font_size_override: None,
+                                    uppercase_override: None,
+                                })
+                                .collect();
+                        }
+                        _ => {}
+                    }
+                }
+                view.set_selection(None, cx);
+                clear_segment_fields(view);
+                view.pending_save().borrow_mut().discard();
+            });
+            let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+
+            let t0 = Instant::now();
+            let _ = handle.update(cx, |view, _, cx| {
+                view.set_selection(
+                    Some(crate::editor_edits::Selection {
+                        track,
+                        indices: (0..count).collect(),
+                    }),
+                    cx,
+                );
+            });
+            let select_elapsed = t0.elapsed();
+            let draw_elapsed = cx
+                .update(|cx| draw_bench::timed_draw(handle.into(), cx))
+                .expect("multiselect-bench: draw failed");
+            cold_fields = handle
+                .update(cx, |view, _, _| view.fields.len())
+                .unwrap_or(0);
+            if trial >= COLD_WARMUP {
+                cold_us.push((select_elapsed + draw_elapsed).as_secs_f64() * 1e6);
+            }
+        }
+        draw_bench::report("multiselect-bench", &format!("{label}-cold"), &mut cold_us);
+
+        let mut warm_us = Vec::with_capacity(WARM_TRIALS);
+        for trial in 0..WARM_WARMUP + WARM_TRIALS {
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+            let draw_elapsed = cx
+                .update(|cx| draw_bench::timed_draw(handle.into(), cx))
+                .expect("multiselect-bench: draw failed");
+            if trial >= WARM_WARMUP {
+                warm_us.push(draw_elapsed.as_secs_f64() * 1e6);
+            }
+        }
+        let warm_fields = handle
+            .update(cx, |view, _, _| view.fields.len())
+            .unwrap_or(0);
+        draw_bench::report("multiselect-bench", &format!("{label}-warm"), &mut warm_us);
+        println!("multiselect-bench: {label} fields_cold={cold_fields} fields_warm={warm_fields}");
+    }
+
+    let _ = handle.update(cx, |view, window, cx| {
+        if let Some(input) = view.fields.get(&FieldKey::KeyboardText(0)).cloned() {
+            window.focus(&input.read(cx).focus_handle(), cx);
+            cx.notify();
+        }
+    });
+    let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+    let _ = handle.update(cx, |view, _, cx| {
+        view.sidebar.selection_list.scroll_to_end();
+        cx.notify();
+    });
+    let _ = cx.update(|cx| draw_bench::timed_draw(handle.into(), cx));
+    let (
+        tail_text,
+        fields_after_scroll,
+        list_items,
+        head_still_focused,
+        row_contains_focused,
+        vp,
+        max_off,
+    ) = handle
+        .update(cx, |view, window, cx| {
+            let text = view
+                .fields
+                .get(&FieldKey::KeyboardText(199))
+                .map(|input| input.read(cx).text().to_string());
+            let focused = view
+                .fields
+                .get(&FieldKey::KeyboardText(0))
+                .is_some_and(|input| input.read(cx).is_focused(window));
+            let row_focused = view
+                .sidebar
+                .selection_focus_handles
+                .first()
+                .is_some_and(|handle| handle.contains_focused(window, cx));
+            let vp = view.sidebar.selection_list.viewport_bounds();
+            let max_off = view.sidebar.selection_list.max_offset_for_scrollbar();
+            (
+                text,
+                view.fields.len(),
+                view.sidebar.selection_list.item_count(),
+                focused,
+                row_focused,
+                vp,
+                max_off,
+            )
+        })
+        .unwrap_or_default();
+    let _ = handle.update(cx, |view, _, cx| {
+        view.set_selection(None, cx);
+    });
+    let reset_items = handle
+        .update(cx, |view, _, _| view.sidebar.selection_list.item_count())
+        .unwrap_or(usize::MAX);
+    println!(
+        "multiselect-bench: scroll-check keyboard-199={tail_text:?} fields_after_scroll={fields_after_scroll} list_items={list_items} head_still_focused={head_still_focused} row_contains_focused={row_contains_focused} reset_items={reset_items} vp={:.0}x{:.0} max_y={:.0}",
+        f32::from(vp.size.width),
+        f32::from(vp.size.height),
+        f32::from(max_off.y),
+    );
+
+    let _ = handle.update(cx, |view, _, _| {
+        view.pending_save().borrow_mut().discard();
+    });
     std::process::exit(0);
 }

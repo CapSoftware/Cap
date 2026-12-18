@@ -4476,6 +4476,159 @@ const SELECTION_SCROLL_INSET: f32 = 16.;
 const SELECTION_SCROLL_PADDING_TOP: f32 = 14.;
 const SELECTION_SCROLL_PADDING_BOTTOM: f32 = 16.;
 
+fn is_stacked_track(track: TrackKind) -> bool {
+    stacked_panel_spec(track).is_some()
+}
+
+fn track_segment_len(timeline: &TimelineConfiguration, track: TrackKind) -> usize {
+    match track {
+        TrackKind::Style => timeline.style_segments.len(),
+        TrackKind::Image => timeline.image_segments.len(),
+        TrackKind::Zoom => timeline.zoom_segments.len(),
+        TrackKind::Text => timeline.text_segments.len(),
+        TrackKind::Caption => timeline.caption_segments.len(),
+        TrackKind::Audio => timeline.audio_segments.len(),
+        TrackKind::Mask => timeline.mask_segments.len(),
+        TrackKind::Shape => timeline.shape_segments.len(),
+        TrackKind::Keyboard => timeline.keyboard_segments.len(),
+        TrackKind::ThreeD => timeline.camera3d_segments.len(),
+        TrackKind::Scene => timeline.scene_segments.len(),
+        TrackKind::Clip => 0,
+    }
+}
+
+fn valid_sorted_indices(raw: &[usize], length: usize) -> Vec<usize> {
+    let mut indices: Vec<usize> = raw
+        .iter()
+        .copied()
+        .filter(|index| *index < length)
+        .collect();
+    indices.sort_unstable();
+    indices
+}
+
+type SegmentRenderer = fn(&EditorWindow, usize, &mut Context<EditorWindow>) -> AnyElement;
+
+#[derive(Clone, Copy)]
+struct StackedPanelSpec {
+    id: &'static str,
+    noun: &'static str,
+    presets: Option<crate::style_presets::PresetKind>,
+    render: SegmentRenderer,
+}
+
+fn stacked_panel_spec(track: TrackKind) -> Option<StackedPanelSpec> {
+    let spec = |id, noun, presets, render| {
+        Some(StackedPanelSpec {
+            id,
+            noun,
+            presets,
+            render,
+        })
+    };
+    match track {
+        TrackKind::Style => spec(
+            "style",
+            "style",
+            Some(crate::style_presets::PresetKind::Style),
+            EditorWindow::render_style_panel,
+        ),
+        TrackKind::Image => spec("image", "image", None, EditorWindow::render_image_panel),
+        TrackKind::Text => spec(
+            "text",
+            "text",
+            Some(crate::style_presets::PresetKind::Text),
+            EditorWindow::render_text_panel,
+        ),
+        TrackKind::Caption => spec(
+            "caption",
+            "caption",
+            None,
+            EditorWindow::render_caption_panel,
+        ),
+        TrackKind::Audio => spec("audio", "audio", None, EditorWindow::render_audio_panel),
+        TrackKind::Mask => spec(
+            "mask",
+            "mask",
+            Some(crate::style_presets::PresetKind::Mask),
+            EditorWindow::render_mask_panel,
+        ),
+        TrackKind::Shape => spec(
+            "shape",
+            "shape",
+            Some(crate::style_presets::PresetKind::Shape),
+            EditorWindow::render_shape_panel,
+        ),
+        TrackKind::Keyboard => spec(
+            "keyboard",
+            "keyboard",
+            None,
+            EditorWindow::render_keyboard_panel,
+        ),
+        _ => None,
+    }
+}
+
+fn collect_segment_fields(
+    timeline: &TimelineConfiguration,
+    track: TrackKind,
+    index: usize,
+    fields: &mut Vec<FieldKey>,
+    colors: &mut Vec<ColorTarget>,
+) {
+    match track {
+        TrackKind::Style => {
+            fields.push(FieldKey::StyleName(index));
+            if timeline.style_segments[index]
+                .overrides
+                .background
+                .is_some()
+            {
+                for axis in 0..4 {
+                    fields.push(FieldKey::StyleCrop(index, axis));
+                }
+            }
+        }
+        TrackKind::Image => {
+            fields.push(FieldKey::ImageName(index));
+        }
+        TrackKind::Text => {
+            let segment = &timeline.text_segments[index];
+            fields.push(FieldKey::TextContent(index));
+            colors.push(ColorTarget::TextColor(index));
+            if segment.background_color.is_some() {
+                colors.push(ColorTarget::TextBackground(index));
+            }
+            if segment.gradient_color.is_some() {
+                colors.push(ColorTarget::TextGradient(index));
+            }
+            if segment.stroke_width > 0. {
+                colors.push(ColorTarget::TextStroke(index));
+            }
+        }
+        TrackKind::Shape => {
+            colors.push(ColorTarget::ShapeStroke(index));
+            if timeline.shape_segments[index].fill {
+                colors.push(ColorTarget::ShapeFill(index));
+            }
+        }
+        TrackKind::Caption => {
+            fields.push(FieldKey::CaptionText(index));
+            fields.push(FieldKey::CaptionStart(index));
+            fields.push(FieldKey::CaptionEnd(index));
+        }
+        TrackKind::Audio => {
+            fields.push(FieldKey::AudioName(index));
+        }
+        TrackKind::Keyboard => {
+            fields.push(FieldKey::KeyboardText(index));
+            fields.push(FieldKey::KeyboardStart(index));
+            fields.push(FieldKey::KeyboardEnd(index));
+        }
+        _ => {}
+    }
+}
+
 impl EditorWindow {
     /// The selection panel region (`:1077-1093`): `custom-scroll p-4 top-16
     /// left-0 right-0 bottom-0 text-[0.875rem] space-y-4`.
@@ -4499,16 +4652,21 @@ impl EditorWindow {
         // `.map(...).filter(item => item.segment !== undefined)` -- an index
         // the config no longer has is dropped, and an empty result clears the
         // selection (handled by `apply_history`).
-        let count = |length: usize| {
-            let mut indices: Vec<usize> = selection
-                .indices
-                .iter()
-                .copied()
-                .filter(|index| *index < length)
-                .collect();
-            indices.sort_unstable();
-            indices
-        };
+        let count = |length: usize| valid_sorted_indices(&selection.indices, length);
+
+        if let Some(spec) = stacked_panel_spec(selection.track) {
+            let indices = count(track_segment_len(timeline, selection.track));
+            if indices.len() > 1
+                && self
+                    .sidebar
+                    .selection_list_key
+                    .as_ref()
+                    .is_some_and(|(track, key)| *track == selection.track && key == &indices)
+                && self.sidebar.selection_list.item_count() == indices.len() + 1
+            {
+                return self.virtualized_stacked_panel(selection.track, spec, indices, cx);
+            }
+        }
 
         let body: AnyElement = match selection.track {
             TrackKind::Style => self.stacked_panel(
@@ -4729,6 +4887,91 @@ impl EditorWindow {
             column = column.child(self.panel_card(content));
         }
         column.into_any_element()
+    }
+
+    fn virtualized_stacked_panel(
+        &self,
+        track: TrackKind,
+        spec: StackedPanelSpec,
+        indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let StackedPanelSpec {
+            id,
+            noun,
+            presets,
+            render,
+        } = spec;
+        let list = self.sidebar.selection_list.clone();
+        let list_for_fade = list.clone();
+        let last_item = indices.len();
+        let item_view = gpui::list(
+            list,
+            cx.processor(move |this, item_ix: usize, window, cx| {
+                if item_ix == 0 {
+                    let header = this.with_style_controls(|this| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(16.))
+                            .child(this.panel_header(id, noun, indices.len(), cx))
+                            .children(
+                                presets
+                                    .filter(|_| !indices.is_empty())
+                                    .map(|kind| this.render_style_presets_bar(kind, &indices, cx)),
+                            )
+                    });
+                    return div()
+                        .w_full()
+                        .pt(px(SELECTION_SCROLL_PADDING_TOP))
+                        .px(px(SELECTION_SCROLL_INSET))
+                        .pb(px(16.))
+                        .child(header)
+                        .into_any_element();
+                }
+                let Some(segment_index) = indices.get(item_ix - 1).copied() else {
+                    return div().into_any_element();
+                };
+                // List callbacks run during layout outside `EditorSection::Sidebar`'s scope.
+                let card = this.with_style_controls(|this| {
+                    this.prepare_segment_fields(track, segment_index, window, cx);
+                    let content = render(this, segment_index, cx);
+                    this.panel_card(content)
+                });
+                let bottom = if item_ix == last_item {
+                    SELECTION_SCROLL_PADDING_BOTTOM
+                } else {
+                    16.
+                };
+                let mut row = div().w_full().px(px(SELECTION_SCROLL_INSET)).pb(px(bottom));
+                if let Some(handle) = this.sidebar.selection_focus_handles.get(item_ix - 1) {
+                    row = row.track_focus(handle);
+                }
+                row.child(card).into_any_element()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full();
+
+        div()
+            .id("sidebar-selection")
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .text_size(px(13.))
+            .child(item_view)
+            .child(crate::editor_sidebar::list_scroll_edge_fade_layer(
+                list_for_fade,
+                (
+                    SELECTION_SCROLL_PADDING_TOP,
+                    SELECTION_SCROLL_PADDING_BOTTOM,
+                ),
+                self.panel_bg(),
+            ))
+            .into_any_element()
     }
 
     /// `projectActions.delete*Segments(indices)` -- the same per-track delete
@@ -8876,129 +9119,97 @@ impl EditorWindow {
                 if selection.track == TrackKind::Text {
                     warm_installed_fonts();
                 }
-                let Some(timeline) = self.timeline() else {
-                    // The crop dialog does not need the timeline, and its
-                    // fields were already ensured above.
+                let Some(length) = self
+                    .timeline()
+                    .map(|timeline| track_segment_len(timeline, selection.track))
+                else {
+                    self.sidebar.reset_selection_list();
                     self.sync_visible_fields(&fields, window, cx);
                     return;
                 };
-                let indices = |length: usize| -> Vec<usize> {
-                    selection
-                        .indices
-                        .iter()
-                        .copied()
-                        .filter(|index| *index < length)
-                        .collect()
-                };
-                match selection.track {
-                    TrackKind::Style => {
-                        for index in indices(timeline.style_segments.len()) {
-                            fields.push(FieldKey::StyleName(index));
-                            if timeline.style_segments[index]
-                                .overrides
-                                .background
-                                .is_some()
-                            {
-                                for axis in 0..4 {
-                                    fields.push(FieldKey::StyleCrop(index, axis));
+                let indices = valid_sorted_indices(&selection.indices, length);
+                if is_stacked_track(selection.track) && indices.len() > 1 {
+                    let needs_sync = self
+                        .sidebar
+                        .selection_list_key
+                        .as_ref()
+                        .is_none_or(|(track, key)| *track != selection.track || key != &indices);
+                    if needs_sync {
+                        // Register a focus handle per card so gpui keeps rendering a focused card
+                        // while it is scrolled outside the viewport instead of blurring the edit.
+                        let handles: Vec<gpui::FocusHandle> =
+                            (0..indices.len()).map(|_| cx.focus_handle()).collect();
+                        self.sidebar.selection_list.reset(0);
+                        self.sidebar.selection_list.splice_focusable(
+                            0..0,
+                            std::iter::once(None).chain(handles.iter().cloned().map(Some)),
+                        );
+                        self.sidebar.selection_focus_handles = handles;
+                        self.sidebar.selection_list_key = Some((selection.track, indices));
+                    }
+                } else {
+                    self.sidebar.reset_selection_list();
+                    if let Some(timeline) = self.timeline() {
+                        for index in indices {
+                            collect_segment_fields(
+                                timeline,
+                                selection.track,
+                                index,
+                                &mut fields,
+                                &mut colors,
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                self.sidebar.reset_selection_list();
+                match self.sidebar.tab {
+                    crate::editor_sidebar::SidebarTab::Captions => {
+                        colors.extend([
+                            ColorTarget::CaptionColor,
+                            ColorTarget::CaptionBackground,
+                            ColorTarget::CaptionHighlight,
+                        ]);
+                        if self
+                            .project
+                            .captions
+                            .as_ref()
+                            .is_some_and(|captions| captions.settings.position == "manual")
+                        {
+                            fields.extend([FieldKey::CaptionManualX, FieldKey::CaptionManualY]);
+                        }
+                    }
+                    crate::editor_sidebar::SidebarTab::Keyboard => {
+                        colors
+                            .extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground]);
+                        fields.push(FieldKey::KeyComposer);
+                    }
+                    crate::editor_sidebar::SidebarTab::Audio => {
+                        if let Some(summary) = self.summary() {
+                            let clips = summary.recording_clips.max(1);
+                            let (system, mic, camera) = (
+                                summary.has_system_audio,
+                                summary.has_microphone,
+                                summary.has_camera,
+                            );
+                            for clip in 0..clips {
+                                if system {
+                                    fields
+                                        .push(FieldKey::SyncOffset(clip, OffsetKind::SystemAudio));
+                                }
+                                if mic {
+                                    fields.push(FieldKey::SyncOffset(clip, OffsetKind::Mic));
+                                }
+                                if camera {
+                                    fields.push(FieldKey::SyncOffset(clip, OffsetKind::Camera));
                                 }
                             }
-                        }
-                    }
-                    TrackKind::Image => {
-                        for index in indices(timeline.image_segments.len()) {
-                            fields.push(FieldKey::ImageName(index));
-                        }
-                    }
-                    TrackKind::Text => {
-                        for index in indices(timeline.text_segments.len()) {
-                            let segment = &timeline.text_segments[index];
-                            fields.push(FieldKey::TextContent(index));
-                            colors.push(ColorTarget::TextColor(index));
-                            if segment.background_color.is_some() {
-                                colors.push(ColorTarget::TextBackground(index));
-                            }
-                            if segment.gradient_color.is_some() {
-                                colors.push(ColorTarget::TextGradient(index));
-                            }
-                            if segment.stroke_width > 0. {
-                                colors.push(ColorTarget::TextStroke(index));
-                            }
-                        }
-                    }
-                    TrackKind::Shape => {
-                        for index in indices(timeline.shape_segments.len()) {
-                            colors.push(ColorTarget::ShapeStroke(index));
-                            if timeline.shape_segments[index].fill {
-                                colors.push(ColorTarget::ShapeFill(index));
-                            }
-                        }
-                    }
-                    TrackKind::Caption => {
-                        for index in indices(timeline.caption_segments.len()) {
-                            fields.push(FieldKey::CaptionText(index));
-                            fields.push(FieldKey::CaptionStart(index));
-                            fields.push(FieldKey::CaptionEnd(index));
-                        }
-                    }
-                    TrackKind::Audio => {
-                        for index in indices(timeline.audio_segments.len()) {
-                            fields.push(FieldKey::AudioName(index));
-                        }
-                    }
-                    TrackKind::Keyboard => {
-                        for index in indices(timeline.keyboard_segments.len()) {
-                            fields.push(FieldKey::KeyboardText(index));
-                            fields.push(FieldKey::KeyboardStart(index));
-                            fields.push(FieldKey::KeyboardEnd(index));
                         }
                     }
                     _ => {}
                 }
             }
-            None => match self.sidebar.tab {
-                crate::editor_sidebar::SidebarTab::Captions => {
-                    colors.extend([
-                        ColorTarget::CaptionColor,
-                        ColorTarget::CaptionBackground,
-                        ColorTarget::CaptionHighlight,
-                    ]);
-                    if self
-                        .project
-                        .captions
-                        .as_ref()
-                        .is_some_and(|captions| captions.settings.position == "manual")
-                    {
-                        fields.extend([FieldKey::CaptionManualX, FieldKey::CaptionManualY]);
-                    }
-                }
-                crate::editor_sidebar::SidebarTab::Keyboard => {
-                    colors.extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground]);
-                    fields.push(FieldKey::KeyComposer);
-                }
-                crate::editor_sidebar::SidebarTab::Audio => {
-                    if let Some(summary) = self.summary() {
-                        let clips = summary.recording_clips.max(1);
-                        let (system, mic, camera) = (
-                            summary.has_system_audio,
-                            summary.has_microphone,
-                            summary.has_camera,
-                        );
-                        for clip in 0..clips {
-                            if system {
-                                fields.push(FieldKey::SyncOffset(clip, OffsetKind::SystemAudio));
-                            }
-                            if mic {
-                                fields.push(FieldKey::SyncOffset(clip, OffsetKind::Mic));
-                            }
-                            if camera {
-                                fields.push(FieldKey::SyncOffset(clip, OffsetKind::Camera));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            },
         }
 
         for &key in &fields {
@@ -9006,6 +9217,32 @@ impl EditorWindow {
         }
         for target in colors {
             self.ensure_hex_input(target, window, cx);
+        }
+        self.sync_visible_fields(&fields, window, cx);
+    }
+
+    fn prepare_segment_fields(
+        &mut self,
+        track: TrackKind,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut fields = Vec::new();
+        let mut colors = Vec::new();
+        if let Some(timeline) = self.timeline()
+            && index < track_segment_len(timeline, track)
+        {
+            collect_segment_fields(timeline, track, index, &mut fields, &mut colors);
+        }
+        for &key in &fields {
+            self.ensure_field(key, window, cx);
+        }
+        for target in colors {
+            self.ensure_hex_input(target, window, cx);
+            if let Some(input) = self.hex_inputs.get(&target).cloned() {
+                self.sync_hex_input(target, &input, window, cx);
+            }
         }
         self.sync_visible_fields(&fields, window, cx);
     }
@@ -9048,6 +9285,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn valid_sorted_indices_drops_out_of_range_and_sorts() {
+        assert_eq!(
+            valid_sorted_indices(&[4, 1, 9, 0, 1, 5], 5),
+            vec![0, 1, 1, 4]
+        );
+        assert_eq!(valid_sorted_indices(&[5, 6], 5), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn stacked_track_classification_matches_panel_routing() {
+        for track in [
+            TrackKind::Style,
+            TrackKind::Image,
+            TrackKind::Text,
+            TrackKind::Caption,
+            TrackKind::Audio,
+            TrackKind::Mask,
+            TrackKind::Shape,
+            TrackKind::Keyboard,
+        ] {
+            assert!(is_stacked_track(track));
+        }
+        for track in [
+            TrackKind::Zoom,
+            TrackKind::ThreeD,
+            TrackKind::Scene,
+            TrackKind::Clip,
+        ] {
+            assert!(!is_stacked_track(track));
+        }
+    }
 
     #[test]
     fn the_selection_panel_fades_an_edge_only_once_its_content_runs_past_it() {
