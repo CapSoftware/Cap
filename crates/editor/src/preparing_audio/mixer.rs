@@ -208,6 +208,8 @@ pub(crate) enum PreparingAudioRead {
 pub(crate) struct PreparingAudioMixer {
     sources: PreparingAudioSources,
     clips: Vec<ClipLayout>,
+    joins: Vec<usize>,
+    clip_cursor: usize,
     position: usize,
     voice_profiles: Vec<Option<VoiceProfile>>,
     voice_enhancer: Option<(usize, VoiceEnhancer)>,
@@ -231,11 +233,20 @@ impl PreparingAudioMixer {
             return Err("Preparing audio start is outside the timeline".into());
         }
         let position = (start_seconds * RATE).round() as usize;
+        let joins = sources
+            .project
+            .timeline
+            .as_ref()
+            .map(|timeline| crate::join_fade::hard_cut_joins(timeline, AudioData::SAMPLE_RATE))
+            .unwrap_or_default();
+        let clip_cursor = clips.partition_point(|clip| clip.end <= position);
         Ok(Self {
             voice_profiles: vec![None; clips.len()],
             voice_enhancer: None,
             sources,
             clips,
+            joins,
+            clip_cursor,
             position,
         })
     }
@@ -259,7 +270,15 @@ impl PreparingAudioMixer {
         let improve = self.sources.project.audio.improve
             && !self.sources.project.audio.mute
             && self.sources.project.audio.mic_volume_db > -30.0;
-        for (index, clip) in self.clips.iter().enumerate() {
+        while self.clip_cursor < self.clips.len()
+            && self.clips[self.clip_cursor].end <= self.position
+        {
+            self.clip_cursor += 1;
+        }
+        for (index, clip) in self.clips.iter().enumerate().skip(self.clip_cursor) {
+            if clip.start >= end {
+                break;
+            }
             let start = self.position.max(clip.start);
             let until = end.min(clip.end);
             if start >= until {
@@ -373,64 +392,55 @@ impl PreparingAudioMixer {
                 } else {
                     None
                 };
-            let sources = span
-                .windows
-                .iter()
-                .enumerate()
-                .map(|(track, window)| {
-                    window.as_ref().map(|window| {
-                        if track == 0 {
-                            enhanced
-                                .as_ref()
-                                .map_or(VoiceSource::Original(window), VoiceSource::Enhanced)
-                        } else {
-                            VoiceSource::Original(window)
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
-            let tracks = sources
-                .iter()
-                .enumerate()
-                .filter_map(|(track, window)| {
-                    let data = window.as_ref()?;
-                    let audio = &self.sources.project.audio;
-                    let gain = if track == 0 {
-                        audio.mic_volume_db
-                    } else {
-                        audio.system_volume_db
-                    };
-                    Some(AudioRendererTrack {
-                        data,
-                        gain: if audio.mute || gain < -30.0 {
-                            f32::NEG_INFINITY
-                        } else {
-                            gain
-                        },
-                        stereo_mode: if track == 0 {
-                            match audio.mic_stereo_mode {
-                                cap_project::StereoMode::Stereo => cap_audio::StereoMode::Stereo,
-                                cap_project::StereoMode::MonoL => cap_audio::StereoMode::MonoL,
-                                cap_project::StereoMode::MonoR => cap_audio::StereoMode::MonoR,
-                            }
-                        } else {
-                            cap_audio::StereoMode::Stereo
-                        },
-                        offset: self.clips[span.clip].offsets[track],
-                    })
-                })
-                .collect::<Vec<_>>();
-            cap_audio::render_audio(
-                &tracks,
-                span.local,
-                span.frames,
-                span.output * 2,
-                &mut samples,
-            );
+            let sources = [
+                span.windows[0].as_ref().map(|window| {
+                    enhanced
+                        .as_ref()
+                        .map_or(VoiceSource::Original(window), VoiceSource::Enhanced)
+                }),
+                span.windows[1].as_ref().map(VoiceSource::Original),
+            ];
+            let audio = &self.sources.project.audio;
+            let offsets = self.clips[span.clip].offsets;
+            match (&sources[0], &sources[1]) {
+                (Some(mic), Some(sys)) => {
+                    let tracks = [
+                        preparing_track(audio, 0, mic, offsets[0]),
+                        preparing_track(audio, 1, sys, offsets[1]),
+                    ];
+                    cap_audio::render_audio(
+                        &tracks,
+                        span.local,
+                        span.frames,
+                        span.output * 2,
+                        &mut samples,
+                    );
+                }
+                (Some(mic), None) => {
+                    let tracks = [preparing_track(audio, 0, mic, offsets[0])];
+                    cap_audio::render_audio(
+                        &tracks,
+                        span.local,
+                        span.frames,
+                        span.output * 2,
+                        &mut samples,
+                    );
+                }
+                (None, Some(sys)) => {
+                    let tracks = [preparing_track(audio, 1, sys, offsets[1])];
+                    cap_audio::render_audio(
+                        &tracks,
+                        span.local,
+                        span.frames,
+                        span.output * 2,
+                        &mut samples,
+                    );
+                }
+                (None, None) => {}
+            }
         }
-        if let Some(timeline) = self.sources.project.timeline.as_ref() {
-            let joins = crate::join_fade::hard_cut_joins(timeline, AudioData::SAMPLE_RATE);
-            crate::join_fade::apply_join_fades(&mut samples, self.position, &joins);
+        if !self.joins.is_empty() {
+            crate::join_fade::apply_join_fades(&mut samples, self.position, &self.joins);
         }
         self.sources.check_terminal()?;
         let start_frame = self.position;
@@ -440,6 +450,37 @@ impl PreparingAudioMixer {
             frames,
             samples,
         })
+    }
+}
+
+fn preparing_track<'a, 'b>(
+    audio: &cap_project::AudioConfiguration,
+    track: usize,
+    data: &'a VoiceSource<'b, AudioSampleWindow>,
+    offset: isize,
+) -> AudioRendererTrack<'a, VoiceSource<'b, AudioSampleWindow>> {
+    let gain = if track == 0 {
+        audio.mic_volume_db
+    } else {
+        audio.system_volume_db
+    };
+    AudioRendererTrack {
+        data,
+        gain: if audio.mute || gain < -30.0 {
+            f32::NEG_INFINITY
+        } else {
+            gain
+        },
+        stereo_mode: if track == 0 {
+            match audio.mic_stereo_mode {
+                cap_project::StereoMode::Stereo => cap_audio::StereoMode::Stereo,
+                cap_project::StereoMode::MonoL => cap_audio::StereoMode::MonoL,
+                cap_project::StereoMode::MonoR => cap_audio::StereoMode::MonoR,
+            }
+        } else {
+            cap_audio::StereoMode::Stereo
+        },
+        offset,
     }
 }
 

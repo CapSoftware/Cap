@@ -14,6 +14,17 @@ pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32)
         return Vec::new();
     }
     let holds = timeline.hold_windows();
+    hard_cut_joins_with_holds(timeline, &holds, sample_rate)
+}
+
+pub(crate) fn hard_cut_joins_with_holds(
+    timeline: &TimelineConfiguration,
+    holds: &[(f64, f64)],
+    sample_rate: u32,
+) -> Vec<usize> {
+    if timeline.segments.len() < 2 {
+        return Vec::new();
+    }
     let mut joins = Vec::new();
     let mut effective = 0.0;
     for (index, segment) in timeline.segments.iter().enumerate() {
@@ -27,7 +38,7 @@ pub(crate) fn hard_cut_joins(timeline: &TimelineConfiguration, sample_rate: u32)
                 && (previous.end - segment.start).abs() < 1e-6;
             if !continues {
                 let mut output = effective;
-                for (start, end) in &holds {
+                for (start, end) in holds {
                     if output >= *start {
                         output += end - start;
                     } else {

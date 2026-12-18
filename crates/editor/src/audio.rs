@@ -9,8 +9,8 @@ use cap_media::MediaError;
 use cap_media_info::AudioInfo;
 use cap_project::{
     AudioConfiguration, ClipOffsets, ClipSpeedAudioMode, ClipTransitionType, ProjectConfiguration,
-    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick,
-    VoiceIsolation,
+    TimelineConfiguration, TimelineFrameIndex, TimelineFrameMapping, TimelineSegment,
+    TimelineSource, VoiceDeclick, VoiceIsolation,
 };
 use ffmpeg::{
     ChannelLayout, filter, format as avformat, frame::Audio as FFAudio, software::resampling,
@@ -35,12 +35,90 @@ pub type MusicTracks = HashMap<String, Arc<AudioData>>;
 
 type PlaybackInputs = (Vec<AudioSegment>, MusicTracks, Option<Arc<InputSounds>>);
 
+pub(crate) struct TimelineAudioPlan {
+    joins: Vec<usize>,
+    frame_index: TimelineFrameIndex,
+    has_transitions_or_holds: bool,
+    segment_end_samples: Vec<usize>,
+    segment_ends_monotonic: bool,
+    video_duration_samples: usize,
+    total_duration_samples: usize,
+}
+
+impl TimelineAudioPlan {
+    pub(crate) fn new(timeline: &TimelineConfiguration) -> Self {
+        let frame_index = timeline.frame_index();
+        let joins = crate::join_fade::hard_cut_joins_with_holds(
+            timeline,
+            frame_index.holds(),
+            AudioRenderer::SAMPLE_RATE,
+        );
+        let has_transitions_or_holds =
+            !timeline.transitions.is_empty() || !frame_index.holds().is_empty();
+        let mut segment_end_samples = Vec::new();
+        let mut segment_ends_monotonic = true;
+        if !has_transitions_or_holds {
+            segment_end_samples.reserve(timeline.segments.len());
+            let mut accumulated_duration = 0.0;
+            let mut prev_end = 0usize;
+            for segment in &timeline.segments {
+                accumulated_duration += segment.duration();
+                let end = playhead_to_samples(accumulated_duration);
+                if end < prev_end {
+                    segment_ends_monotonic = false;
+                    segment_end_samples.clear();
+                    break;
+                }
+                segment_end_samples.push(end);
+                prev_end = end;
+            }
+        }
+        let video_duration_samples = playhead_to_samples(timeline.video_duration());
+        let total_duration_samples = playhead_to_samples(timeline.duration());
+        Self {
+            joins,
+            frame_index,
+            has_transitions_or_holds,
+            segment_end_samples,
+            segment_ends_monotonic,
+            video_duration_samples,
+            total_duration_samples,
+        }
+    }
+}
+
+pub struct PreparedAudioProject<'a> {
+    project: &'a ProjectConfiguration,
+    plan: Option<TimelineAudioPlan>,
+}
+
+impl<'a> PreparedAudioProject<'a> {
+    pub fn new(project: &'a ProjectConfiguration) -> Self {
+        let plan = project.timeline.as_ref().map(TimelineAudioPlan::new);
+        Self { project, plan }
+    }
+
+    pub(crate) fn project(&self) -> &'a ProjectConfiguration {
+        self.project
+    }
+
+    pub(crate) fn plan(&self) -> Option<&TimelineAudioPlan> {
+        self.plan.as_ref()
+    }
+}
+
+fn playhead_to_samples(playhead: f64) -> usize {
+    (playhead * AudioData::SAMPLE_RATE as f64).round() as usize
+}
+
 pub struct AudioRenderer {
     data: Vec<AudioSegment>,
     cursor: AudioRendererCursor,
     // sum of `frame.samples()` that have elapsed
     // this * channel count = cursor
     elapsed_samples: usize,
+    segment_hint: usize,
+    frame_span_hint: usize,
     music: MusicTracks,
     transition_outgoing: Vec<f32>,
     transition_incoming: Vec<f32>,
@@ -215,6 +293,8 @@ impl AudioRenderer {
                 timescale: 1.0,
             },
             elapsed_samples: 0,
+            segment_hint: 0,
+            frame_span_hint: 0,
             music: MusicTracks::new(),
             transition_outgoing: Vec::new(),
             transition_incoming: Vec::new(),
@@ -237,6 +317,8 @@ impl AudioRenderer {
 
     pub fn set_playhead(&mut self, playhead: f64, project: &ProjectConfiguration) {
         self.elapsed_samples = self.playhead_to_samples(playhead);
+        self.segment_hint = 0;
+        self.frame_span_hint = 0;
         self.speed_audio_processors = [None, None];
         self.voice_enhancement = VoiceEnhancementCache::default();
 
@@ -255,7 +337,7 @@ impl AudioRenderer {
     }
 
     fn playhead_to_samples(&self, playhead: f64) -> usize {
-        (playhead * AudioData::SAMPLE_RATE as f64).round() as usize
+        playhead_to_samples(playhead)
     }
 
     pub fn elapsed_samples_to_playhead(&self) -> f64 {
@@ -267,16 +349,32 @@ impl AudioRenderer {
         requested_samples: usize,
         project: &ProjectConfiguration,
     ) -> Option<FFAudio> {
-        self.render_frame_raw(requested_samples, project)
-            .map(move |(samples, data)| {
-                let mut raw_frame =
-                    FFAudio::new(AudioData::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
-                raw_frame.set_rate(AudioData::SAMPLE_RATE);
-                raw_frame.data_mut(0)[0..data.len() * f32::BYTE_SIZE]
-                    .copy_from_slice(unsafe { cast_f32_slice_to_bytes(&data) });
+        self.render_frame_inner(requested_samples, project, None)
+    }
 
-                raw_frame
-            })
+    pub fn render_frame_prepared(
+        &mut self,
+        requested_samples: usize,
+        prepared: &PreparedAudioProject<'_>,
+    ) -> Option<FFAudio> {
+        self.render_frame_inner(requested_samples, prepared.project(), prepared.plan())
+    }
+
+    fn render_frame_inner(
+        &mut self,
+        requested_samples: usize,
+        project: &ProjectConfiguration,
+        plan: Option<&TimelineAudioPlan>,
+    ) -> Option<FFAudio> {
+        let mut buf = Vec::new();
+        let samples =
+            self.render_frame_raw_into_with_plan(requested_samples, project, plan, &mut buf)?;
+        let mut raw_frame = FFAudio::new(AudioData::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
+        raw_frame.set_rate(AudioData::SAMPLE_RATE);
+        raw_frame.data_mut(0)[0..buf.len() * f32::BYTE_SIZE]
+            .copy_from_slice(unsafe { cast_f32_slice_to_bytes(&buf) });
+
+        Some(raw_frame)
     }
 
     pub fn render_frame_raw(
@@ -285,23 +383,44 @@ impl AudioRenderer {
         project: &ProjectConfiguration,
     ) -> Option<(usize, Vec<f32>)> {
         let mut buf = Vec::new();
-        let written = self.render_frame_raw_into(samples, project, &mut buf)?;
+        let written = self.render_frame_raw_into_with_plan(samples, project, None, &mut buf)?;
         Some((written, buf))
     }
 
-    fn render_frame_raw_into(
+    pub fn render_frame_raw_prepared(
+        &mut self,
+        samples: usize,
+        prepared: &PreparedAudioProject<'_>,
+    ) -> Option<(usize, Vec<f32>)> {
+        let mut buf = Vec::new();
+        let written = self.render_frame_raw_into_with_plan(
+            samples,
+            prepared.project(),
+            prepared.plan(),
+            &mut buf,
+        )?;
+        Some((written, buf))
+    }
+
+    fn render_frame_raw_into_with_plan(
         &mut self,
         samples: usize,
         project: &ProjectConfiguration,
+        plan: Option<&TimelineAudioPlan>,
         buf: &mut Vec<f32>,
     ) -> Option<usize> {
         if let Some(timeline) = &project.timeline {
             // Capture the output-time playhead before the recording mix advances
             // it, so timeline-positioned music is aligned to the same grid.
             let frame_start = self.elapsed_samples;
-            let written = self.render_timeline_frame_raw_into(samples, project, timeline, buf)?;
-            let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
-            crate::join_fade::apply_join_fades(buf, frame_start, &joins);
+            let written =
+                self.render_timeline_frame_raw_into(samples, project, timeline, plan, buf)?;
+            if let Some(plan) = plan {
+                crate::join_fade::apply_join_fades(buf, frame_start, &plan.joins);
+            } else {
+                let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
+                crate::join_fade::apply_join_fades(buf, frame_start, &joins);
+            }
 
             if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
                 mix_music(&self.music, timeline, frame_start, written, buf);
@@ -316,11 +435,12 @@ impl AudioRenderer {
         self.render_linear_frame_raw_into(samples, project, buf)
     }
 
-    pub(crate) fn render_export_chunks(
+    pub(crate) fn render_export_chunks_with_plan(
         &mut self,
         sources: &mut ExportAudioSources,
         samples: usize,
         project: &ProjectConfiguration,
+        plan: Option<&TimelineAudioPlan>,
         mut emit: impl FnMut(usize, &[f32]) -> Result<(), ExportAudioError>,
     ) -> Result<Option<usize>, ExportAudioError> {
         if samples == 0 {
@@ -355,13 +475,23 @@ impl AudioRenderer {
             self.cursor.samples += written;
             return Ok((written != 0).then_some(written));
         };
-        let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
+        let owned_joins;
+        let joins: &[usize] = match plan {
+            Some(plan) => &plan.joins,
+            None => {
+                owned_joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
+                &owned_joins
+            }
+        };
+        let has_transitions_or_holds = match plan {
+            Some(plan) => plan.has_transitions_or_holds,
+            None => !timeline.transitions.is_empty() || !timeline.hold_windows().is_empty(),
+        };
         while written < samples {
             sources.check_cancelled()?;
-            let (mapping, span) = if !timeline.transitions.is_empty()
-                || !timeline.hold_windows().is_empty()
-            {
-                let Some((mapping, output_end_samples)) = self.next_transition_mapping(timeline)
+            let (mapping, span) = if has_transitions_or_holds {
+                let Some((mapping, output_end_samples)) =
+                    self.next_transition_mapping(timeline, plan)
                 else {
                     break;
                 };
@@ -372,7 +502,7 @@ impl AudioRenderer {
                         .min(samples - written),
                 )
             } else {
-                let Some(cursor) = self.timeline_cursor(timeline) else {
+                let Some(cursor) = self.timeline_cursor(timeline, plan) else {
                     break;
                 };
                 (
@@ -459,7 +589,7 @@ impl AudioRenderer {
                 crate::join_fade::apply_join_fades(
                     output,
                     self.elapsed_samples + span_offset,
-                    &joins,
+                    joins,
                 );
                 if let Some(input_sounds) = &self.input_sounds {
                     input_sounds.mix(output, self.elapsed_samples + span_offset);
@@ -482,7 +612,7 @@ impl AudioRenderer {
             self.elapsed_samples += span;
             written += span;
         }
-        let tail = self.timeline_tail_samples(timeline, samples - written);
+        let tail = self.timeline_tail_samples(timeline, plan, samples - written);
         let end = written + tail;
         while written < end {
             sources.check_cancelled()?;
@@ -499,13 +629,27 @@ impl AudioRenderer {
         Ok((written != 0).then_some(written))
     }
 
-    fn timeline_tail_samples(&self, timeline: &TimelineConfiguration, remaining: usize) -> usize {
-        if remaining == 0
-            || self.elapsed_samples < self.playhead_to_samples(timeline.video_duration())
-        {
+    fn timeline_tail_samples(
+        &self,
+        timeline: &TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
+        remaining: usize,
+    ) -> usize {
+        if remaining == 0 {
             return 0;
         }
-        self.playhead_to_samples(timeline.duration())
+        let video_duration_samples = match plan {
+            Some(plan) => plan.video_duration_samples,
+            None => self.playhead_to_samples(timeline.video_duration()),
+        };
+        if self.elapsed_samples < video_duration_samples {
+            return 0;
+        }
+        let total_duration_samples = match plan {
+            Some(plan) => plan.total_duration_samples,
+            None => self.playhead_to_samples(timeline.duration()),
+        };
+        total_duration_samples
             .saturating_sub(self.elapsed_samples)
             .min(remaining)
     }
@@ -513,10 +657,11 @@ impl AudioRenderer {
     fn finish_timeline_frame_into(
         &mut self,
         timeline: &TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
         written: usize,
         output: &mut Vec<f32>,
     ) -> Option<usize> {
-        let tail = self.timeline_tail_samples(timeline, output.len() / 2 - written);
+        let tail = self.timeline_tail_samples(timeline, plan, output.len() / 2 - written);
         self.elapsed_samples += tail;
         let total = written + tail;
         if total == 0 {
@@ -527,12 +672,20 @@ impl AudioRenderer {
     }
 
     fn next_transition_mapping<'a>(
-        &self,
+        &mut self,
         timeline: &'a TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
     ) -> Option<(TimelineFrameMapping<'a>, usize)> {
         let mut mapping_time = self.elapsed_samples_to_playhead();
         loop {
-            let mapping = timeline.get_frame_mapping(mapping_time)?;
+            let mapping = match plan {
+                Some(plan) => plan.frame_index.get_frame_mapping_with_hint(
+                    timeline,
+                    mapping_time,
+                    &mut self.frame_span_hint,
+                )?,
+                None => timeline.get_frame_mapping(mapping_time)?,
+            };
             let output_end = match mapping {
                 TimelineFrameMapping::Single { output_end, .. }
                 | TimelineFrameMapping::Transition { output_end, .. }
@@ -554,12 +707,18 @@ impl AudioRenderer {
         samples: usize,
         project: &ProjectConfiguration,
         timeline: &TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
         ret: &mut Vec<f32>,
     ) -> Option<usize> {
+        let has_transitions_or_holds = match plan {
+            Some(plan) => plan.has_transitions_or_holds,
+            None => !timeline.transitions.is_empty() || !timeline.hold_windows().is_empty(),
+        };
         // Transitions and fullscreen-text holds both need the mapping-driven
         // path; the accumulation fast path below knows nothing about either.
-        if !timeline.transitions.is_empty() || !timeline.hold_windows().is_empty() {
-            return self.render_timeline_transition_frame_raw_into(samples, project, timeline, ret);
+        if has_transitions_or_holds {
+            return self
+                .render_timeline_transition_frame_raw_into(samples, project, timeline, plan, ret);
         }
 
         if samples == 0 {
@@ -570,7 +729,7 @@ impl AudioRenderer {
         let mut written = 0usize;
 
         while written < samples {
-            let Some(cursor) = self.timeline_cursor(timeline) else {
+            let Some(cursor) = self.timeline_cursor(timeline, plan) else {
                 break;
             };
 
@@ -605,7 +764,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        self.finish_timeline_frame_into(timeline, written, ret)
+        self.finish_timeline_frame_into(timeline, plan, written, ret)
     }
 
     fn render_timeline_transition_frame_raw_into(
@@ -613,6 +772,7 @@ impl AudioRenderer {
         samples: usize,
         project: &ProjectConfiguration,
         timeline: &TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
         output: &mut Vec<f32>,
     ) -> Option<usize> {
         if samples == 0 {
@@ -622,7 +782,8 @@ impl AudioRenderer {
         zero_f32_buf(output, samples * 2);
         let mut written = 0usize;
         while written < samples {
-            let Some((mapping, output_end_samples)) = self.next_transition_mapping(timeline) else {
+            let Some((mapping, output_end_samples)) = self.next_transition_mapping(timeline, plan)
+            else {
                 break;
             };
             let chunk_samples = output_end_samples
@@ -690,7 +851,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        self.finish_timeline_frame_into(timeline, written, output)
+        self.finish_timeline_frame_into(timeline, plan, written, output)
     }
 
     fn render_linear_frame_raw_into(
@@ -724,9 +885,52 @@ impl AudioRenderer {
     }
 
     fn timeline_cursor<'a>(
-        &self,
+        &mut self,
         timeline: &'a TimelineConfiguration,
+        plan: Option<&TimelineAudioPlan>,
     ) -> Option<TimelineCursor<'a>> {
+        if let Some(plan) = plan
+            && plan.segment_ends_monotonic
+            && plan.segment_end_samples.len() == timeline.segments.len()
+        {
+            let ends = &plan.segment_end_samples;
+            let elapsed = self.elapsed_samples;
+            let segment_index = if let Some(&end) = ends.get(self.segment_hint)
+                && elapsed < end
+                && (self.segment_hint == 0 || ends[self.segment_hint - 1] <= elapsed)
+            {
+                self.segment_hint
+            } else if let Some(&end) = ends.get(self.segment_hint + 1)
+                && elapsed < end
+                && ends[self.segment_hint] <= elapsed
+            {
+                self.segment_hint += 1;
+                self.segment_hint
+            } else {
+                let index = ends.partition_point(|&end| end <= elapsed);
+                if index >= ends.len() {
+                    return None;
+                }
+                self.segment_hint = index;
+                index
+            };
+            let segment_start_samples = if segment_index == 0 {
+                0
+            } else {
+                ends[segment_index - 1]
+            };
+            let segment_end_samples = ends[segment_index];
+            let segment = &timeline.segments[segment_index];
+            let local_samples = elapsed - segment_start_samples;
+            let local_time = local_samples as f64 / Self::SAMPLE_RATE as f64;
+            return Some(TimelineCursor {
+                segment_end_samples,
+                segment_time: segment.start + local_time * segment.timescale,
+                segment_index,
+                segment,
+            });
+        }
+
         let mut segment_start_samples = 0usize;
         let mut accumulated_duration = 0.0;
 
@@ -3593,6 +3797,7 @@ struct StreamingAudioProducer<T: FromSampleBytes> {
     resampler: Option<AudioResampler>,
     resampled_buffer: HeapRb<T>,
     project: ProjectConfiguration,
+    timeline_plan: Option<TimelineAudioPlan>,
     scratch: Vec<f32>,
     typed_scratch: Vec<T>,
     input_frame: Option<FFAudio>,
@@ -3625,6 +3830,7 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             Some(AudioResampler::new(output_info)?)
         };
 
+        let timeline_plan = project.timeline.as_ref().map(TimelineAudioPlan::new);
         let mut buffer = Self {
             renderer: AudioRenderer::new(segments)
                 .with_music(music)
@@ -3632,6 +3838,7 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
             resampler,
             resampled_buffer: HeapRb::new(capacity),
             project,
+            timeline_plan,
             scratch: Vec::with_capacity(Self::PROCESSING_SAMPLES_COUNT * 2),
             typed_scratch: Vec::with_capacity(
                 Self::PROCESSING_SAMPLES_COUNT * output_info.channels,
@@ -3701,9 +3908,10 @@ impl<T: FromSampleBytes> StreamingAudioProducer<T> {
 
         if self
             .renderer
-            .render_frame_raw_into(
+            .render_frame_raw_into_with_plan(
                 Self::PROCESSING_SAMPLES_COUNT,
                 &self.project,
+                self.timeline_plan.as_ref(),
                 &mut self.scratch,
             )
             .is_none()
@@ -3846,6 +4054,8 @@ fn spawn_progressive_render(
                 }
             };
 
+            let timeline_plan = project.timeline.as_ref().map(TimelineAudioPlan::new);
+
             // Renders source samples [from_source, to_source) into the shared
             // buffer starting at out_idx, bounded by out_limit. Mirrors the
             // original blocking pre-render loop chunk for chunk so the sample
@@ -3872,9 +4082,12 @@ fn spawn_progressive_render(
                             return Ok(false);
                         }
 
-                        if let Some(written) =
-                            renderer.render_frame_raw_into(chunk_size, &project, scratch)
-                        {
+                        if let Some(written) = renderer.render_frame_raw_into_with_plan(
+                            chunk_size,
+                            &project,
+                            timeline_plan.as_ref(),
+                            scratch,
+                        ) {
                             out_idx = store_progressive_f32_samples(
                                 &timeline,
                                 &scratch[..written * 2],
@@ -3910,7 +4123,12 @@ fn spawn_progressive_render(
                     }
 
                     if renderer
-                        .render_frame_raw_into(chunk_size, &project, scratch)
+                        .render_frame_raw_into_with_plan(
+                            chunk_size,
+                            &project,
+                            timeline_plan.as_ref(),
+                            scratch,
+                        )
                         .is_none()
                     {
                         zero_f32_buf(scratch, chunk_size * 2);
@@ -7638,5 +7856,89 @@ mod tests {
             total.abs_diff(expected) <= 2,
             "{rate} Hz: resampled {total} frames, expected {expected}"
         );
+    }
+
+    #[test]
+    fn prepared_audio_project_matches_unprepared_across_cuts_transitions_holds_and_seeks() {
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let mic_samples: Vec<f32> = (0..rate * 20 * 2)
+            .map(|i| {
+                (((i.wrapping_mul(1_103_515_245).wrapping_add(12_345)) >> 16) & 0x7fff) as f32
+                    / 32768.0
+                    - 0.5
+            })
+            .collect();
+        let mic = Arc::new(DecodedAudio::from(Arc::new(AudioData::from_raw_f32(
+            mic_samples,
+            2,
+        ))));
+        let segments = vec![crate::segments::audio_segment_from_decoded(
+            Some(mic),
+            None,
+            crate::SegmentAudioTimingRepair::default(),
+        )];
+
+        let cuts_project = ProjectConfiguration {
+            timeline: Some(TimelineConfiguration {
+                segments: vec![
+                    segment(0, 0.0, 2.0, 1.0),
+                    segment(0, 3.0, 5.5, 1.0),
+                    segment(0, 6.0, 8.0, 1.25),
+                    segment(0, 9.0, 11.0, 1.0),
+                ],
+                transitions: Vec::new(),
+                zoom_segments: Vec::new(),
+                scene_segments: Vec::new(),
+                style_segments: Vec::new(),
+                image_segments: Vec::new(),
+                shape_segments: Vec::new(),
+                mask_segments: Vec::new(),
+                text_segments: Vec::new(),
+                caption_segments: Vec::new(),
+                keyboard_segments: Vec::new(),
+                audio_segments: Vec::new(),
+                camera3d_segments: Vec::new(),
+            }),
+            clips: vec![ClipConfiguration {
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut trans_hold_project = cuts_project.clone();
+        let timeline = trans_hold_project.timeline.as_mut().unwrap();
+        timeline.transitions.push(cap_project::ClipTransition {
+            segment_index: 1,
+            kind: ClipTransitionType::CrossFade,
+            duration: 0.4,
+        });
+        timeline.text_segments.push(
+            serde_json::from_value::<cap_project::TextSegment>(serde_json::json!({
+                "start": 1.0,
+                "end": 1.8,
+                "layout": "fullscreen",
+                "enabled": true,
+            }))
+            .unwrap(),
+        );
+
+        for project in [&cuts_project, &trans_hold_project] {
+            let prepared = PreparedAudioProject::new(project);
+            for start_secs in [0.0, 2.25, 0.5] {
+                let mut baseline = AudioRenderer::new(segments.clone());
+                let mut cached = AudioRenderer::new(segments.clone());
+                baseline.set_playhead(start_secs, project);
+                cached.set_playhead(start_secs, project);
+                loop {
+                    let expected = baseline.render_frame_raw(800, project);
+                    let actual = cached.render_frame_raw_prepared(800, &prepared);
+                    assert_eq!(actual, expected);
+                    if expected.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use cap_editor::{
-    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
+    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds, PreparedAudioProject,
     audio_segment_from_decoded,
 };
 use cap_enc_ffmpeg::mp3::Mp3Encoder;
@@ -237,6 +237,7 @@ pub async fn export_audio(
     on_progress(TrackProgress { done: 0, total });
 
     run_blocking(|| {
+        let prepared_audio = PreparedAudioProject::new(&project);
         let mut sink = AudioSink::create(format, &staged)?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
         let steps_per_second = u64::from(RENDER_STEPS_PER_SECOND);
@@ -252,7 +253,7 @@ pub async fn export_audio(
             {
                 let samples = (samples as u64).min(total_samples - cursor) as usize;
                 cursor = pts as u64 + samples as u64;
-                let written = source.render(samples, &project, &mut sink)?;
+                let written = source.render(samples, &prepared_audio, &mut sink)?;
                 sink.write_silence(samples.saturating_sub(written))?;
             }
             on_progress(TrackProgress {
@@ -281,11 +282,12 @@ impl AudioSource {
     fn render(
         &mut self,
         samples: usize,
-        project: &ProjectConfiguration,
+        prepared: &PreparedAudioProject<'_>,
         sink: &mut AudioSink,
     ) -> Result<usize, TrackExportError> {
         match self {
-            Self::Renderer(renderer) => match renderer.render_frame_raw(samples, project) {
+            Self::Renderer(renderer) => match renderer.render_frame_raw_prepared(samples, prepared)
+            {
                 Some((count, data)) => {
                     let count = count.min(samples).min(data.len() / 2);
                     sink.write(&data[..count * 2])?;
@@ -297,7 +299,7 @@ impl AudioSource {
                 let mut written = 0usize;
                 let mut sink_error = None;
                 let rendered = renderer
-                    .render_chunks(samples, project, |offset, data| {
+                    .render_chunks_prepared(samples, prepared, |offset, data| {
                         if offset > written {
                             if let Err(error) = sink.write_silence(offset - written) {
                                 sink_error = Some(error);

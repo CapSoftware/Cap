@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use cap_editor::{AudioRenderer, SegmentMedia, audio_segment_from_decoded};
+use cap_editor::{AudioRenderer, PreparedAudioProject, SegmentMedia, audio_segment_from_decoded};
 use cap_enc_ffmpeg::{h264::H264Encoder, mp4::MP4File};
 use cap_media_info::VideoInfo;
 use cap_project::{ProjectConfiguration, RecordingMeta};
@@ -1099,6 +1099,7 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
     renderer.set_playhead(0.0, &project);
 
     run_blocking(|| {
+        let prepared_audio = PreparedAudioProject::new(&project);
         let mut wav = WavWriter::create(path)?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
         let fps = u64::from(fps);
@@ -1110,7 +1111,7 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
             if let Some((pts, samples)) = audio_frame_budget(frame_number, sample_rate, fps, cursor)
             {
                 cursor = pts as u64 + samples as u64;
-                let written = match renderer.render_frame_raw(samples, &project) {
+                let written = match renderer.render_frame_raw_prepared(samples, &prepared_audio) {
                     Some((count, data)) => {
                         let count = count.min(samples).min(data.len() / 2);
                         wav.write(&data[..count * 2])?;
