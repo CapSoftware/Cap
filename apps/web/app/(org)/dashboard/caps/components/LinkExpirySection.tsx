@@ -2,6 +2,7 @@
 
 import { Switch } from "@cap/ui";
 import clsx from "clsx";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import {
 	AlertTriangle,
 	Archive,
@@ -83,9 +84,12 @@ export function LinkExpirySection({
 }: LinkExpirySectionProps) {
 	const id = useId();
 	const activeMeta = LINK_EXPIRY_ACTION_META[action];
+	const expiryNow = useExpiryNow(
+		Boolean(enabled && expiresAt && !pendingDelete && !validationError),
+	);
 	const liveBadge =
 		enabled && expiresAt && !validationError
-			? formatExpiryBadge(expiresAt, action)
+			? formatExpiryBadge(expiresAt, action, expiryNow)
 			: null;
 
 	const headerDescription = pendingDelete
@@ -97,7 +101,9 @@ export function LinkExpirySection({
 				: "Automatically make private, archive, or delete after a set time";
 
 	const minDateTimeLocal = toDateTimeLocalValue(
-		new Date(Date.now() + MIN_LINK_EXPIRY_LEAD_MS),
+		new Date(
+			(expiryNow ? expiryNow.getTime() : Date.now()) + MIN_LINK_EXPIRY_LEAD_MS,
+		),
 	);
 
 	return (
@@ -366,7 +372,7 @@ export function LinkExpirySection({
 									{activeMeta.sentenceVerb}
 								</span>{" "}
 								on {formatExpiryDateTime(expiresAt)} ·{" "}
-								{formatExpiryCountdownLong(expiresAt)}
+								{formatExpiryCountdownLong(expiresAt, expiryNow)}
 								{action === "delete" ? " · Cannot be undone" : ""}
 							</p>
 						</div>

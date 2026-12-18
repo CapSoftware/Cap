@@ -106,4 +106,36 @@ describe("opening a single link to anyone", () => {
 			),
 		).toBe(false);
 	});
+
+	it("updates link expiry fields conditionally in SQL to avoid clobbering concurrent schedules", async () => {
+		await expect(
+			shareCap({ capId, spaceIds: [], public: false }),
+		).resolves.toEqual({ success: true });
+		const privateUpdateSql = writes()[0]?.[0] ?? "";
+		expect(privateUpdateSql).toContain(
+			"CASE WHEN `videos`.`linkExpiryAction` = 'private' THEN NULL ELSE `videos`.`linkExpiresAt` END",
+		);
+		expect(privateUpdateSql).toContain(
+			"CASE WHEN `videos`.`linkExpiryAction` = 'private' THEN NULL ELSE `videos`.`linkExpiryAction` END",
+		);
+		expect(privateUpdateSql.indexOf("`linkExpiresAt` =")).toBeLessThan(
+			privateUpdateSql.indexOf("`linkExpiryAction` ="),
+		);
+
+		mocks.query.mockClear();
+		await expect(
+			shareCap({ capId, spaceIds: [], public: true }),
+		).resolves.toEqual({ success: true });
+		const publicUpdateSql = writes()[0]?.[0] ?? "";
+		expect(publicUpdateSql).toContain("`linkExpiredAt` = ?");
+		expect(publicUpdateSql).toContain(
+			"CASE WHEN `videos`.`linkExpiresAt` IS NOT NULL AND `videos`.`linkExpiresAt` <= ? AND (`videos`.`linkExpiryAction` IS NULL OR `videos`.`linkExpiryAction` <> 'delete') THEN NULL ELSE `videos`.`linkExpiresAt` END",
+		);
+		expect(publicUpdateSql).toContain(
+			"CASE WHEN `videos`.`linkExpiresAt` IS NULL OR (`videos`.`linkExpiresAt` <= ? AND (`videos`.`linkExpiryAction` IS NULL OR `videos`.`linkExpiryAction` <> 'delete')) THEN NULL ELSE `videos`.`linkExpiryAction` END",
+		);
+		expect(publicUpdateSql.indexOf("`linkExpiresAt` =")).toBeLessThan(
+			publicUpdateSql.indexOf("`linkExpiryAction` ="),
+		);
+	});
 });

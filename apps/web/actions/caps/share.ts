@@ -12,7 +12,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Organisation, Space, Video } from "@cap/web-domain";
-import { and, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
 import {
@@ -193,24 +193,23 @@ export async function shareCap({
 			nextLinkAccess === undefined
 				? {}
 				: { settings: linkAccessSettingsPatch(nextLinkAccess) };
-		const clearDueNonDelete =
-			isPublic === true &&
-			cap.linkExpiresAt !== null &&
-			cap.linkExpiresAt.getTime() <= nowMs &&
-			cap.linkExpiryAction !== "delete";
+		const now = new Date();
+		// Drizzle emits SET columns in schema order (linkExpiresAt before
+		// linkExpiryAction) and MySQL evaluates SET left-to-right, so the
+		// linkExpiryAction CASE also clears when linkExpiresAt just became NULL.
 		const expiryPatch =
 			isPublic === true
 				? {
 						linkExpiredAt: null,
-						...(clearDueNonDelete
-							? { linkExpiresAt: null, linkExpiryAction: null }
-							: {}),
+						linkExpiresAt: sql<Date | null>`CASE WHEN ${videos.linkExpiresAt} IS NOT NULL AND ${videos.linkExpiresAt} <= ${now} AND (${videos.linkExpiryAction} IS NULL OR ${videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${videos.linkExpiresAt} END`,
+						linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${videos.linkExpiresAt} IS NULL OR (${videos.linkExpiresAt} <= ${now} AND (${videos.linkExpiryAction} IS NULL OR ${videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${videos.linkExpiryAction} END`,
 					}
-				: isPublic === false && cap.linkExpiryAction === "private"
-					? { linkExpiresAt: null, linkExpiryAction: null }
+				: isPublic === false
+					? {
+							linkExpiresAt: sql<Date | null>`CASE WHEN ${videos.linkExpiryAction} = 'private' THEN NULL ELSE ${videos.linkExpiresAt} END`,
+							linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${videos.linkExpiryAction} = 'private' THEN NULL ELSE ${videos.linkExpiryAction} END`,
+						}
 					: {};
-
-		const now = new Date(nowMs);
 		const notDueDelete = or(
 			isNull(videos.linkExpiresAt),
 			gt(videos.linkExpiresAt, now),

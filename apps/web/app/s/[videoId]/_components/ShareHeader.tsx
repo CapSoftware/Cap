@@ -14,6 +14,7 @@ import { getCustomThumbnailMetadata } from "@cap/web-backend/src/Storage/custom-
 import { Video } from "@cap/web-domain";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import {
 	Archive,
 	ChartColumn,
@@ -575,23 +576,38 @@ export const ShareHeader = ({
 		refresh();
 	};
 
-	const expiryBadge = formatExpiryBadge(linkExpiresAt, linkExpiryAction);
-	const expiryTooltip = formatExpiryTooltip(linkExpiresAt, linkExpiryAction);
+	const expiryNow = useExpiryNow(Boolean(linkExpiresAt));
+	const expiryBadge = formatExpiryBadge(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
+	const expiryTooltip = formatExpiryTooltip(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
 	const viewerExpiryCountdown =
-		!isOwner && linkExpiresAt ? formatExpiryCountdown(linkExpiresAt) : null;
+		!isOwner && linkExpiresAt
+			? formatExpiryCountdown(linkExpiresAt, expiryNow)
+			: null;
 	const viewerExpiryBadge =
 		viewerExpiryCountdown && viewerExpiryCountdown !== "now"
 			? `Expires in ${viewerExpiryCountdown}`
-			: null;
+			: !isOwner && linkExpiresAt && viewerExpiryCountdown === "now"
+				? "Link expired"
+				: null;
 	const viewerExpiryTooltip =
 		!isOwner && linkExpiresAt
-			? `This shareable link expires on ${formatExpiryDateTime(linkExpiresAt)}`
+			? viewerExpiryCountdown === "now"
+				? "This shareable link has expired."
+				: `This shareable link expires on ${formatExpiryDateTime(linkExpiresAt, expiryNow)}`
 			: null;
 	const expiryCountdown =
 		linkExpiresAt && linkExpiryAction
-			? formatExpiryCountdown(linkExpiresAt)
+			? formatExpiryCountdown(linkExpiresAt, expiryNow)
 			: null;
-	const expiryUrgent = isExpiryUrgent(linkExpiresAt);
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt, expiryNow);
 	const ExpiryIcon =
 		linkExpiryAction === "delete"
 			? Trash2

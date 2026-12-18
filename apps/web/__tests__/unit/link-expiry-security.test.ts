@@ -168,34 +168,52 @@ describe("signed URL TTL capping for expiring links", () => {
 		expect(cappedStream?.signingDate).toBeUndefined();
 	});
 
-	it("refuses signing for non-owners once a delete deadline has passed", () => {
+	it("refuses signing for non-owners without member access in the final sub-second window and past deadline", () => {
+		const halfSecondLeft = new Date(now + 500);
 		const past = new Date(now - 1000);
+		for (const action of ["private", "archive", "delete"] as const) {
+			for (const deadline of [halfSecondLeft, past]) {
+				expect(
+					capValidityToLinkExpiry(
+						{ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS },
+						{
+							linkExpiresAt: deadline,
+							linkExpiryAction: action,
+							viewerIsOwner: false,
+						},
+						now,
+					),
+				).toBeNull();
+				expect(
+					capSecondsToLinkExpiry(
+						3600,
+						{
+							linkExpiresAt: deadline,
+							linkExpiryAction: action,
+							viewerIsOwner: false,
+						},
+						now,
+					),
+				).toBeNull();
+			}
+		}
 		expect(
 			capValidityToLinkExpiry(
 				{ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS },
 				{
-					linkExpiresAt: past,
+					linkExpiresAt: halfSecondLeft,
 					linkExpiryAction: "delete",
 					viewerIsOwner: false,
-				},
-				now,
-			),
-		).toBeNull();
-		expect(
-			capSecondsToLinkExpiry(
-				3600,
-				{
-					linkExpiresAt: past,
-					linkExpiryAction: "delete",
-					viewerIsOwner: false,
+					viewerHasMemberAccess: true,
 				},
 				now,
 			),
 		).toBeNull();
 	});
 
-	it("preserves full TTL for owners and for already-authorized members after non-delete revoke", () => {
+	it("preserves full TTL for owners and for explicit members on non-delete links", () => {
 		const past = new Date(now - 1000);
+		const halfSecondLeft = new Date(now + 500);
 		expect(
 			capValidityToLinkExpiry(
 				{ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS },
@@ -208,17 +226,22 @@ describe("signed URL TTL capping for expiring links", () => {
 			),
 		).toEqual({ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS });
 
-		expect(
-			capValidityToLinkExpiry(
-				{ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS },
-				{
-					linkExpiresAt: past,
-					linkExpiryAction: "private",
-					viewerIsOwner: false,
-				},
-				now,
-			),
-		).toEqual({ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS });
+		for (const action of ["private", "archive"] as const) {
+			for (const deadline of [halfSecondLeft, past]) {
+				expect(
+					capValidityToLinkExpiry(
+						{ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS },
+						{
+							linkExpiresAt: deadline,
+							linkExpiryAction: action,
+							viewerIsOwner: false,
+							viewerHasMemberAccess: true,
+						},
+						now,
+					),
+				).toEqual({ expiresIn: PLAYBACK_URL_EXPIRES_SECONDS });
+			}
+		}
 	});
 });
 

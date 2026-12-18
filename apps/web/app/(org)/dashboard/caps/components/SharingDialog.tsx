@@ -218,6 +218,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			? toDateTimeLocalValue(savedExpiresAt)
 			: "",
 	);
+	const [expiryPresetPicked, setExpiryPresetPicked] = useState(false);
 	const expirySectionRef = useRef<HTMLElement>(null);
 	const [activeTab, setActiveTab] = useState<Tab>("Share");
 	const [viewerEmail, setViewerEmail] = useState("");
@@ -572,6 +573,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					? toDateTimeLocalValue(savedExpiresAt)
 					: "",
 			);
+			setExpiryPresetPicked(false);
 			setSearchTerm("");
 			setViewerEmail("");
 			setActiveTab("Share");
@@ -614,6 +616,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			if (defaultPreset) {
 				const nextDate = new Date(Date.now() + defaultPreset.durationMs);
 				setExpiryPreset(defaultPreset.id);
+				setExpiryPresetPicked(true);
 				setExpiryExpiresAt(nextDate);
 				setExpiryCustomValue(toDateTimeLocalValue(nextDate));
 			}
@@ -628,6 +631,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	) => {
 		setExpiryPreset(nextPreset);
 		if (nextPreset === "custom") {
+			setExpiryPresetPicked(false);
 			if (!expiryCustomValue) {
 				const seed =
 					expiryExpiresAt && !isExpiryDue(expiryExpiresAt)
@@ -642,12 +646,14 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			(preset) => preset.id === nextPreset,
 		);
 		if (!match) return;
+		setExpiryPresetPicked(true);
 		const nextDate = new Date(Date.now() + match.durationMs);
 		setExpiryExpiresAt(nextDate);
 		setExpiryCustomValue(toDateTimeLocalValue(nextDate));
 	};
 
 	const handleCustomExpiryChange = (value: string) => {
+		setExpiryPresetPicked(false);
 		setExpiryCustomValue(value);
 		setExpiryExpiresAt(parseDateTimeLocalValue(value));
 	};
@@ -705,7 +711,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		}
 		let resolvedExpiryExpiresAt = expiryExpiresAt;
 		if (expiryDirty && expiryEnabled) {
-			if (expiryPreset !== "custom") {
+			if (expiryPresetPicked && expiryPreset !== "custom") {
 				const matchedPreset = LINK_EXPIRY_PRESETS.find(
 					(candidate) => candidate.id === expiryPreset,
 				);

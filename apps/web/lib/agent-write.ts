@@ -689,21 +689,18 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				await releaseIdempotency(tx, idempotency.record.id);
 				return { state: "not_found" as const };
 			}
-			const clearDueNonDelete =
-				input.public === true &&
-				video.linkExpiresAt !== null &&
-				video.linkExpiresAt.getTime() <= now.getTime() &&
-				video.linkExpiryAction !== "delete";
 			const expiryPatch =
 				input.public === true
 					? {
 							linkExpiredAt: null,
-							...(clearDueNonDelete
-								? { linkExpiresAt: null, linkExpiryAction: null }
-								: {}),
+							linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NOT NULL AND ${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+							linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NULL OR (${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
 						}
-					: input.public === false && video.linkExpiryAction === "private"
-						? { linkExpiresAt: null, linkExpiryAction: null }
+					: input.public === false
+						? {
+								linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+								linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+							}
 						: {};
 			const metadata =
 				video.metadata &&

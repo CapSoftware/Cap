@@ -353,10 +353,23 @@ export async function GET(request: NextRequest) {
 				internalRead ||
 				Option.exists(viewer, (user) => user.id === video.ownerId);
 			const expiresAt = unwrapOptionalValue(video.linkExpiresAt);
+			const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+			let viewerHasMemberAccess = false;
+			if (
+				!viewerIsOwner &&
+				expiresAt !== null &&
+				linkExpiryAction !== "delete" &&
+				Option.isSome(viewer)
+			) {
+				const videosPolicy = yield* VideosPolicy;
+				viewerHasMemberAccess =
+					yield* videosPolicy.hasExplicitMemberAccess(video);
+			}
 			const signingContext = {
 				linkExpiresAt: expiresAt,
-				linkExpiryAction: unwrapOptionalValue(video.linkExpiryAction),
+				linkExpiryAction,
 				viewerIsOwner,
+				viewerHasMemberAccess,
 			};
 			const validity = capValidityToLinkExpiry(
 				downloadName

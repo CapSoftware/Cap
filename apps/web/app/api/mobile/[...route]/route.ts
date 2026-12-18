@@ -109,6 +109,7 @@ import {
 	capValidityToLinkExpiry,
 	DEFAULT_SIGNED_URL_EXPIRES_SECONDS,
 	playbackUrlValidity,
+	unwrapOptionalValue,
 } from "@/lib/signed-url-validity";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
@@ -497,12 +498,25 @@ const getMobileThumbnailUrl = Effect.fn("Mobile.getThumbnailUrl")(function* (
 		viewer,
 		(user) => user.id === video.ownerId,
 	);
+	const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+	const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+	let viewerHasMemberAccess = false;
+	if (
+		!viewerIsOwner &&
+		linkExpiresAt !== null &&
+		linkExpiryAction !== "delete" &&
+		Option.isSome(viewer)
+	) {
+		const videosPolicy = yield* VideosPolicy;
+		viewerHasMemberAccess = yield* videosPolicy.hasExplicitMemberAccess(video);
+	}
 	const validity = capValidityToLinkExpiry(
 		{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
 		{
-			linkExpiresAt: video.linkExpiresAt,
-			linkExpiryAction: video.linkExpiryAction,
+			linkExpiresAt,
+			linkExpiryAction,
 			viewerIsOwner,
+			viewerHasMemberAccess,
 		},
 	);
 	if (!validity) return null;
@@ -3130,10 +3144,22 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 	const [video] = maybeVideo.value;
 	const viewer = yield* CurrentUser;
 	const viewerIsOwner = viewer.id === video.ownerId;
+	const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+	const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+	let viewerHasMemberAccess = false;
+	if (
+		!viewerIsOwner &&
+		linkExpiresAt !== null &&
+		linkExpiryAction !== "delete"
+	) {
+		const videosPolicy = yield* VideosPolicy;
+		viewerHasMemberAccess = yield* videosPolicy.hasExplicitMemberAccess(video);
+	}
 	const expiryContext = {
-		linkExpiresAt: video.linkExpiresAt,
-		linkExpiryAction: video.linkExpiryAction,
+		linkExpiresAt,
+		linkExpiryAction,
 		viewerIsOwner,
+		viewerHasMemberAccess,
 	};
 	const transcriptValidity = capValidityToLinkExpiry(
 		{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
@@ -4056,24 +4082,17 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 									payload.public,
 									payload.linkAccess,
 								);
-								const clearDueNonDelete =
-									payload.public === true &&
-									owned.linkExpiresAt instanceof Date &&
-									owned.linkExpiresAt.getTime() <= now.getTime() &&
-									owned.linkExpiryAction !== "delete";
 								const expiryPatch =
 									payload.public === true
 										? {
-												...(owned.linkExpiredAt instanceof Date
-													? { linkExpiredAt: null }
-													: {}),
-												...(clearDueNonDelete
-													? { linkExpiresAt: null, linkExpiryAction: null }
-													: {}),
+												linkExpiredAt: null,
+												linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NOT NULL AND ${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+												linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NULL OR (${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
 											}
-										: owned.linkExpiryAction === "private"
-											? { linkExpiresAt: null, linkExpiryAction: null }
-											: {};
+										: {
+												linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+												linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+											};
 								yield* database.use((db) =>
 									db
 										.update(Db.videos)

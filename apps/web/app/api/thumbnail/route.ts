@@ -74,6 +74,18 @@ export async function GET(request: NextRequest) {
 	const hasExpiry = query.linkExpiresAt instanceof Date;
 	const viewer = hasExpiry ? await getCurrentUser().catch(() => null) : null;
 	const viewerIsOwner = viewer?.id === query.ownerId;
+	const viewerHasMemberAccess =
+		hasExpiry &&
+		!viewerIsOwner &&
+		query.linkExpiryAction !== "delete" &&
+		Boolean(viewer)
+			? await Effect.gen(function* () {
+					const videosPolicy = yield* VideosPolicy;
+					return yield* videosPolicy.hasExplicitMemberAccess(query);
+				})
+					.pipe(provideOptionalAuth, EffectRuntime.runPromise)
+					.catch(() => false)
+			: false;
 	const validity = hasExpiry
 		? capValidityToLinkExpiry(
 				{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
@@ -81,6 +93,7 @@ export async function GET(request: NextRequest) {
 					linkExpiresAt: query.linkExpiresAt,
 					linkExpiryAction: query.linkExpiryAction,
 					viewerIsOwner,
+					viewerHasMemberAccess,
 				},
 			)
 		: undefined;

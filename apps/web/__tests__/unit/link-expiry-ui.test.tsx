@@ -2,11 +2,13 @@
 
 import { Video } from "@cap/web-domain";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SharingDialog } from "@/app/(org)/dashboard/caps/components/SharingDialog";
 import { LinkExpiredState } from "@/app/s/[videoId]/_components/AccessStates";
+import { formatExpiryCountdown } from "@/lib/link-expiry";
 
 const mocks = vi.hoisted(() => ({
 	share: vi.fn(),
@@ -289,6 +291,37 @@ describe("SharingDialog auto-expire controls", () => {
 		});
 	});
 
+	it("preserves the existing deadline when reopening a saved schedule and changing only the action", async () => {
+		const savedDeadline = new Date(
+			Date.now() + 7 * 24 * 60 * 60 * 1000 - 2 * 60 * 1000,
+		);
+		await renderDialog({
+			isPublic: true,
+			linkExpiresAt: savedDeadline,
+			linkExpiryAction: "private",
+		});
+
+		const archiveRadio = findRadioByLabel("Archive");
+		expect(archiveRadio).toBeTruthy();
+		await act(async () => {
+			archiveRadio?.click();
+		});
+		await flush();
+
+		const saveButton = findButtonByText("Save");
+		expect(saveButton?.disabled).toBe(false);
+		await act(async () => {
+			saveButton?.click();
+		});
+		await flush();
+
+		expect(mocks.setExpiry).toHaveBeenCalledWith({
+			videoId: "cap-exp-1",
+			expiresAt: savedDeadline.toISOString(),
+			action: "archive",
+		});
+	});
+
 	it("reverts domain link override when saving link expiration fails on an already-public Cap", async () => {
 		mocks.setExpiry.mockResolvedValueOnce({
 			success: false,
@@ -358,5 +391,42 @@ describe("LinkExpiredState", () => {
 		});
 		expect(container.textContent).toContain("viewer@cap.so");
 		expect(container.textContent).toContain("Go to my Caps");
+	});
+});
+
+describe("useExpiryNow live countdown updates", () => {
+	it("advances displayed countdowns as time passes without reloading", async () => {
+		vi.useFakeTimers();
+		try {
+			const start = new Date("2026-12-18T12:00:00.000Z");
+			vi.setSystemTime(start);
+			const deadline = new Date(start.getTime() + 90_000);
+
+			function CountdownProbe() {
+				const now = useExpiryNow(true);
+				return createElement(
+					"span",
+					null,
+					formatExpiryCountdown(deadline, now),
+				);
+			}
+
+			await act(async () => {
+				root.render(createElement(CountdownProbe));
+			});
+			expect(container.textContent).toBe("2m");
+
+			await act(async () => {
+				vi.advanceTimersByTime(60_000);
+			});
+			expect(container.textContent).toBe("< 1m");
+
+			await act(async () => {
+				vi.advanceTimersByTime(30_000);
+			});
+			expect(container.textContent).toBe("now");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -736,6 +736,7 @@ async function getPublicSpaceFolderVideoCounts(
 	folderIds: Folder.FolderId[],
 	verifiedPasswordHashes: readonly string[],
 ) {
+	const now = new Date();
 	return db()
 		.select({
 			folderId: spaceVideos.folderId,
@@ -748,6 +749,7 @@ async function getPublicSpaceFolderVideoCounts(
 			and(
 				inArray(spaceVideos.folderId, folderIds),
 				eq(videos.public, true),
+				notExpiredLinkPredicate(now),
 				isNull(organizations.tombstoneAt),
 				videoPasswordPredicate(
 					sql`${videos.id}`,
@@ -763,6 +765,7 @@ async function getPublicOrgFolderVideoCounts(
 	folderIds: Folder.FolderId[],
 	verifiedPasswordHashes: readonly string[],
 ) {
+	const now = new Date();
 	return db()
 		.select({
 			folderId: sharedVideos.folderId,
@@ -775,6 +778,7 @@ async function getPublicOrgFolderVideoCounts(
 			and(
 				inArray(sharedVideos.folderId, folderIds),
 				eq(videos.public, true),
+				notExpiredLinkPredicate(now),
 				isNull(organizations.tombstoneAt),
 				videoPasswordPredicate(
 					sql`${videos.id}`,
@@ -790,6 +794,7 @@ async function getPublicUserFolderVideoCounts(
 	folderIds: Folder.FolderId[],
 	verifiedPasswordHashes: readonly string[],
 ) {
+	const now = new Date();
 	return db()
 		.select({
 			folderId: videos.folderId,
@@ -801,6 +806,7 @@ async function getPublicUserFolderVideoCounts(
 			and(
 				inArray(videos.folderId, folderIds),
 				eq(videos.public, true),
+				notExpiredLinkPredicate(now),
 				isNull(organizations.tombstoneAt),
 				videoPasswordPredicate(
 					sql`${videos.id}`,

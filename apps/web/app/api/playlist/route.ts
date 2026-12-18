@@ -5,6 +5,7 @@ import {
 	provideOptionalAuth,
 	Storage,
 	Videos,
+	VideosPolicy,
 } from "@cap/web-backend";
 import { CurrentUser, Video } from "@cap/web-domain";
 import {
@@ -46,6 +47,7 @@ import {
 	capValidityToLinkExpiry,
 	playbackUrlValidity,
 	streamUrlValidity,
+	unwrapOptionalValue,
 } from "@/lib/signed-url-validity";
 import { isEditSourceObjectKey } from "@/lib/video-edit-processing";
 import { CACHE_CONTROL_HEADERS } from "@/utils/helpers";
@@ -311,10 +313,26 @@ const getPlaylistResponse = (
 	viewerIsOwner: boolean,
 ) =>
 	Effect.gen(function* () {
+		const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+		const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+		let viewerHasMemberAccess = false;
+		if (
+			!viewerIsOwner &&
+			linkExpiresAt !== null &&
+			linkExpiryAction !== "delete"
+		) {
+			const viewer = yield* Effect.serviceOption(CurrentUser);
+			if (Option.isSome(viewer)) {
+				const videosPolicy = yield* VideosPolicy;
+				viewerHasMemberAccess =
+					yield* videosPolicy.hasExplicitMemberAccess(video);
+			}
+		}
 		const expirySigningContext = {
-			linkExpiresAt: video.linkExpiresAt,
-			linkExpiryAction: video.linkExpiryAction,
+			linkExpiresAt,
+			linkExpiryAction,
 			viewerIsOwner,
+			viewerHasMemberAccess,
 		};
 		const resolvedPlaybackValidity = () => {
 			const capped = capValidityToLinkExpiry(

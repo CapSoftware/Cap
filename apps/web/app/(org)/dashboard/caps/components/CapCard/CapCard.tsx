@@ -17,6 +17,7 @@ import type { Folder, ImageUpload, Video } from "@cap/web-domain";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Effect, Option } from "effect";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import {
 	Archive,
 	ArchiveRestore,
@@ -350,13 +351,22 @@ export const CapCard = ({
 		router.refresh();
 	};
 
-	const expiryBadge = formatExpiryBadge(linkExpiresAt, linkExpiryAction);
-	const expiryTooltip = formatExpiryTooltip(linkExpiresAt, linkExpiryAction);
+	const expiryNow = useExpiryNow(Boolean(linkExpiresAt && linkExpiryAction));
+	const expiryBadge = formatExpiryBadge(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
+	const expiryTooltip = formatExpiryTooltip(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
 	const expiryCountdown =
 		linkExpiresAt && linkExpiryAction
-			? formatExpiryCountdown(linkExpiresAt)
+			? formatExpiryCountdown(linkExpiresAt, expiryNow)
 			: null;
-	const expiryUrgent = isExpiryUrgent(linkExpiresAt);
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt, expiryNow);
 	const ExpiryIcon =
 		linkExpiryAction === "delete"
 			? Trash2

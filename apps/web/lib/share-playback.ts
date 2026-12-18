@@ -27,6 +27,7 @@ type SharePlaybackVideo = Omit<
 
 export type SharePlaybackSigningOptions = {
 	viewerIsOwner?: boolean;
+	viewerHasMemberAccess?: boolean;
 };
 
 export type SharePlaybackSource = {
@@ -44,6 +45,7 @@ export const getSharePlaybackSource = (
 			linkExpiresAt: video.linkExpiresAt,
 			linkExpiryAction: video.linkExpiryAction,
 			viewerIsOwner: options?.viewerIsOwner,
+			viewerHasMemberAccess: options?.viewerHasMemberAccess,
 		});
 		if (!validity) return null;
 		const loadedVideo = yield* Schema.decodeUnknown(Video.Video)({
@@ -87,6 +89,7 @@ export const getCustomThumbnailUrl = (
 				linkExpiresAt: video.linkExpiresAt,
 				linkExpiryAction: video.linkExpiryAction,
 				viewerIsOwner: options?.viewerIsOwner,
+				viewerHasMemberAccess: options?.viewerHasMemberAccess,
 			},
 		);
 		if (!validity) return null;

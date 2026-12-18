@@ -744,26 +744,45 @@ async function AuthorizedContent({
 	]).then(([overShareLimit, overDurationLimit, playbackPending]) =>
 		Boolean(overShareLimit || overDurationLimit || playbackPending),
 	);
+	const viewerIsOwnerForSigning = user?.id === video.owner.id;
+	const expiryMemberAccessPromise =
+		user &&
+		!viewerIsOwnerForSigning &&
+		video.linkExpiresAt instanceof Date &&
+		video.linkExpiryAction !== "delete"
+			? Effect.gen(function* () {
+					const videosPolicy = yield* VideosPolicy;
+					return yield* videosPolicy.hasExplicitMemberAccess({
+						id: videoId,
+						ownerId: video.owner.id,
+					});
+				})
+					.pipe(provideOptionalAuth, EffectRuntime.runPromise)
+					.catch(() => false)
+			: Promise.resolve(false);
 	const initialPlaybackSourcePromise =
 		!video.isScreenshot &&
 		!hasActiveUpload &&
 		(video.source.type === "desktopMP4" || video.source.type === "webMP4")
-			? playbackLockedPromise.then(async (locked) => {
-					if (locked) return null;
-					const source = await getSharePlaybackSource(video, {
-						viewerIsOwner: user?.id === video.owner.id,
-					});
-					if (source && !ownerIsPro)
-						measureFreePlanObjectIfNeeded(
-							{
-								id: videoId,
-								createdAt: video.createdAt,
-								metadata: video.metadata,
-							},
-							source.key,
-						);
-					return source;
-				})
+			? Promise.all([playbackLockedPromise, expiryMemberAccessPromise]).then(
+					async ([locked, viewerHasMemberAccess]) => {
+						if (locked) return null;
+						const source = await getSharePlaybackSource(video, {
+							viewerIsOwner: viewerIsOwnerForSigning,
+							viewerHasMemberAccess,
+						});
+						if (source && !ownerIsPro)
+							measureFreePlanObjectIfNeeded(
+								{
+									id: videoId,
+									createdAt: video.createdAt,
+									metadata: video.metadata,
+								},
+								source.key,
+							);
+						return source;
+					},
+				)
 			: undefined;
 	const initialPlaybackUrlPromise = initialPlaybackSourcePromise?.then(
 		(source) => source?.url ?? null,
@@ -791,9 +810,12 @@ async function AuthorizedContent({
 				metadata: video.metadata,
 			});
 	const posterUrlPromise = customThumbnailKey
-		? getCustomThumbnailUrl(video, customThumbnailKey, {
-				viewerIsOwner: user?.id === video.owner.id,
-			})
+		? expiryMemberAccessPromise.then((viewerHasMemberAccess) =>
+				getCustomThumbnailUrl(video, customThumbnailKey, {
+					viewerIsOwner: viewerIsOwnerForSigning,
+					viewerHasMemberAccess,
+				}),
+			)
 		: Promise.resolve(null);
 
 	const aiGenerationEnabledPromise = isAiGenerationEnabled(video.owner);

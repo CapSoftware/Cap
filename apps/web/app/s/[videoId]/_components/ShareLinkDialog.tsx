@@ -8,6 +8,7 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import clsx from "clsx";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import { Check, Clock, CodeXml, Link2, Lock } from "lucide-react";
 import {
 	type KeyboardEvent,
@@ -196,11 +197,16 @@ export const ShareLinkDialog = ({
 
 	const canShareFromTime = !isScreenshot && startTime > 0;
 	const timestamp = canShareFromTime && withTimestamp ? startTime : null;
-	const expiryBadge = formatExpiryBadge(linkExpiresAt, linkExpiryAction);
+	const expiryNow = useExpiryNow(Boolean(open && linkExpiresAt));
+	const expiryBadge = formatExpiryBadge(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
 	const expiryDateLabel = linkExpiresAt
-		? formatExpiryDateTime(linkExpiresAt)
+		? formatExpiryDateTime(linkExpiresAt, expiryNow)
 		: "";
-	const expiryUrgent = isExpiryUrgent(linkExpiresAt);
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt, expiryNow);
 	const handleManageExpiry = onManageExpiry ?? onManageAccess;
 
 	const targetUrl = useMemo(

@@ -355,10 +355,34 @@ export class VideosPolicy extends Effect.Service<VideosPolicy>()(
 					),
 				);
 
+			const hasExplicitMemberAccess = (
+				video: Pick<ViewableVideo, "id" | "ownerId">,
+			) =>
+				Effect.gen(function* () {
+					const user = yield* Effect.serviceOption(CurrentUser);
+					if (Option.isNone(user)) return false;
+					if (user.value.id === video.ownerId) return true;
+					const [orgMemberships, spaceMembership, viewerGrant] =
+						yield* Effect.all(
+							[
+								orgsRepo.membershipForVideo(user.value.id, video.id),
+								spacesRepo.membershipForVideo(user.value.id, video.id),
+								repo.hasViewerGrant(video.id, user.value.email),
+							],
+							{ concurrency: "unbounded" },
+						);
+					return (
+						orgMemberships.length > 0 ||
+						Option.isSome(spaceMembership) ||
+						viewerGrant
+					);
+				});
+
 			return {
 				canView,
 				canViewLoaded,
 				canViewLoadedBulk,
+				hasExplicitMemberAccess,
 				isOwner,
 				isOwnerLoaded,
 				getViewableById,

@@ -204,10 +204,24 @@ export default async function EmbedVideoPage(
 				.where(and(eq(videos.id, videoId), isNull(organizations.tombstoneAt))),
 		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
 
-		return Option.fromNullable(video ? withoutCreatorClient(video) : null);
+		if (!video) return Option.none();
+		const viewerHasMemberAccess =
+			video.linkExpiresAt !== null && video.linkExpiryAction !== "delete"
+				? yield* videosPolicy.hasExplicitMemberAccess({
+						id: video.id,
+						ownerId: video.ownerId,
+					})
+				: false;
+		return Option.some({
+			video: withoutCreatorClient(video),
+			viewerHasMemberAccess,
+		});
 	}).pipe(
 		Effect.flatten,
-		Effect.map((video) => ({ needsPassword: false, video }) as const),
+		Effect.map(
+			({ video, viewerHasMemberAccess }) =>
+				({ needsPassword: false, video, viewerHasMemberAccess }) as const,
+		),
 		Effect.catchTag("VerifyVideoPasswordError", () =>
 			Effect.succeed({ needsPassword: true } as const),
 		),
@@ -224,6 +238,7 @@ export default async function EmbedVideoPage(
 				{!data.needsPassword && (
 					<EmbedContent
 						video={data.video}
+						viewerHasMemberAccess={data.viewerHasMemberAccess}
 						options={embedOptions}
 						minimal={minimal}
 					/>
@@ -241,6 +256,7 @@ export default async function EmbedVideoPage(
 
 async function EmbedContent({
 	video: { organizationMetadata, ...video },
+	viewerHasMemberAccess,
 	options,
 	minimal,
 }: {
@@ -258,6 +274,7 @@ async function EmbedContent({
 			| (typeof organizations.$inferSelect)["metadata"]
 			| null;
 	};
+	viewerHasMemberAccess: boolean;
 	options: EmbedOptions;
 	minimal: boolean;
 }) {
@@ -486,7 +503,10 @@ async function EmbedContent({
 				? getCustomThumbnailUrl(
 						{ ...video, owner: { id: video.ownerId } },
 						customThumbnailKey,
-						{ viewerIsOwner: user?.id === video.ownerId },
+						{
+							viewerIsOwner: user?.id === video.ownerId,
+							viewerHasMemberAccess,
+						},
 					)
 				: Promise.resolve(null),
 		],

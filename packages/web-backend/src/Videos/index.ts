@@ -191,17 +191,17 @@ const DEFAULT_SIGNED_URL_EXPIRES_SECONDS = 60 * 60;
 const resolveLinkExpirySigningOptions = (
 	video: Video.Video,
 	viewerIsOwner: boolean,
+	viewerHasMemberAccess: boolean,
 ): { expiresIn: number } | undefined | null => {
 	if (viewerIsOwner) return undefined;
 	const expiresAt = Option.getOrNull(video.linkExpiresAt);
 	if (!expiresAt) return undefined;
 	const action = Option.getOrNull(video.linkExpiryAction);
+	if (action !== "delete" && viewerHasMemberAccess) return undefined;
 	const remainingSeconds = Math.floor(
 		(expiresAt.getTime() - Date.now()) / 1000,
 	);
-	if (remainingSeconds <= 0) {
-		return action === "delete" ? null : undefined;
-	}
+	if (remainingSeconds <= 0) return null;
 	return {
 		expiresIn: Math.max(
 			1,
@@ -353,17 +353,38 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 			},
 		);
 
-		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
-			function* (video: Video.Video) {
+		const resolveSigningOptionsForCurrentViewer = (video: Video.Video) =>
+			Effect.gen(function* () {
 				const viewer = yield* Effect.serviceOption(CurrentUser);
 				const viewerIsOwner = Option.exists(
 					viewer,
 					(user) => user.id === video.ownerId,
 				);
-				const signingOptions = resolveLinkExpirySigningOptions(
+				if (
+					viewerIsOwner ||
+					!Option.isOption(video.linkExpiresAt) ||
+					Option.isNone(video.linkExpiresAt)
+				) {
+					return undefined;
+				}
+				const action = Option.isOption(video.linkExpiryAction)
+					? Option.getOrNull(video.linkExpiryAction)
+					: null;
+				const viewerHasMemberAccess =
+					action !== "delete" && Option.isSome(viewer)
+						? yield* policy.hasExplicitMemberAccess(video)
+						: false;
+				return resolveLinkExpirySigningOptions(
 					video,
 					viewerIsOwner,
+					viewerHasMemberAccess,
 				);
+			});
+
+		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
+			function* (video: Video.Video) {
+				const signingOptions =
+					yield* resolveSigningOptionsForCurrentViewer(video);
 				if (signingOptions === null) return Option.none<string>();
 
 				const [bucket] = yield* storage.getAccessForVideo(video);
@@ -977,15 +998,8 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo))
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video] = maybeVideo.value;
-				const viewer = yield* Effect.serviceOption(CurrentUser);
-				const viewerIsOwner = Option.exists(
-					viewer,
-					(user) => user.id === video.ownerId,
-				);
-				const signingOptions = resolveLinkExpirySigningOptions(
-					video,
-					viewerIsOwner,
-				);
+				const signingOptions =
+					yield* resolveSigningOptionsForCurrentViewer(video);
 				if (signingOptions === null) {
 					return yield* Effect.fail(new Video.NotFoundError());
 				}

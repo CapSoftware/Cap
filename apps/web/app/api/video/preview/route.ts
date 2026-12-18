@@ -1,4 +1,9 @@
-import { provideOptionalAuth, Storage, Videos } from "@cap/web-backend";
+import {
+	provideOptionalAuth,
+	Storage,
+	Videos,
+	VideosPolicy,
+} from "@cap/web-backend";
 import { CurrentUser, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import { type NextRequest, NextResponse } from "next/server";
@@ -51,12 +56,25 @@ export async function GET(request: NextRequest) {
 				(user) => user.id === video.ownerId,
 			);
 			const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+			const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+			let viewerHasMemberAccess = false;
+			if (
+				!viewerIsOwner &&
+				linkExpiresAt !== null &&
+				linkExpiryAction !== "delete" &&
+				Option.isSome(viewer)
+			) {
+				const videosPolicy = yield* VideosPolicy;
+				viewerHasMemberAccess =
+					yield* videosPolicy.hasExplicitMemberAccess(video);
+			}
 			const validity = capValidityToLinkExpiry(
 				{ expiresIn: PREVIEW_GIF_EXPIRES_SECONDS },
 				{
 					linkExpiresAt,
-					linkExpiryAction: video.linkExpiryAction,
+					linkExpiryAction,
 					viewerIsOwner,
+					viewerHasMemberAccess,
 				},
 			);
 			if (!validity) return null;

@@ -21,6 +21,7 @@ export type LinkExpirySigningContext = {
 		| null
 		| undefined;
 	viewerIsOwner?: boolean;
+	viewerHasMemberAccess?: boolean;
 };
 
 export function unwrapOptionalValue<T>(
@@ -51,7 +52,8 @@ export const streamUrlValidity = (now: number = Date.now()) =>
 	windowedUrlValidity(now, STREAM_URL_MIN_SECONDS, STREAM_URL_WINDOW_SECONDS);
 
 // Signed S3/CloudFront/Drive URLs bypass VideosPolicy once minted, so a
-// non-owner must never receive a URL that outlives `linkExpiresAt`.
+// non-owner without explicit continued member access must never receive a URL
+// that outlives `linkExpiresAt`, including during the final sub-second window.
 export function capValidityToLinkExpiry(
 	base: SignedUrlValidity,
 	context: LinkExpirySigningContext,
@@ -62,13 +64,13 @@ export function capValidityToLinkExpiry(
 	if (!expiresAt) return base;
 
 	const action = unwrapOptionalValue(context.linkExpiryAction);
+	if (action !== "delete" && context.viewerHasMemberAccess === true) {
+		return base;
+	}
+
 	const remainingSeconds = Math.floor((expiresAt.getTime() - now) / 1000);
 	if (remainingSeconds <= 0) {
-		if (action === "delete") return null;
-		// Callers already ran VideosPolicy.canView before signing: the only
-		// non-owners who reach signing after a non-delete deadline are explicit
-		// org/space/email-grant members whose access continues after revoke.
-		return base;
+		return null;
 	}
 
 	return {
