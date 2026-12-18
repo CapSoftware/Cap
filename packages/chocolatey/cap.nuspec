@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>cap</id>
+    <version>0.7.1</version>
+    <title>Cap</title>
+    <authors>Cap Software, Inc.</authors>
+    <owners>CapSoftware</owners>
+    <projectUrl>https://cap.so/</projectUrl>
+    <packageSourceUrl>https://github.com/CapSoftware/Cap/tree/main/packages/chocolatey</packageSourceUrl>
+    <licenseUrl>https://github.com/CapSoftware/Cap/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <summary>Screen recording and video editing for Windows</summary>
+    <description>Record your screen, camera and audio, edit recordings and share videos with Cap. Installs the official x64 desktop application for the current user.</description>
+    <tags>cap screen recorder video editor</tags>
+    <dependencies>
+      <dependency id="vcredist140" />
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="tools\*.ps1" target="tools" />
+  </files>
+</package>
