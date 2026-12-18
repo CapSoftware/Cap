@@ -155,6 +155,12 @@ pub struct PresentedPicture {
     secs_bits: u64,
 }
 
+impl PresentedPicture {
+    pub fn recording_segment(self) -> Option<usize> {
+        self.recording_segment
+    }
+}
+
 #[derive(Clone)]
 pub struct DecodedFrame {
     data: Arc<Vec<u8>>,

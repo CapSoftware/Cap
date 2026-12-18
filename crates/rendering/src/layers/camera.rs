@@ -17,6 +17,15 @@ pub enum CameraPicture {
     Uploaded(u64),
 }
 
+impl CameraPicture {
+    pub fn recording_segment(self) -> Option<usize> {
+        match self {
+            Self::Presented(picture) => picture.recording_segment(),
+            Self::Uploaded(_) => None,
+        }
+    }
+}
+
 pub struct CameraLayer {
     frame_textures: [wgpu::Texture; 2],
     frame_texture_views: [wgpu::TextureView; 2],
@@ -140,9 +149,7 @@ impl CameraLayer {
             .last_frame_storage
             .as_ref()
             .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            || self.shows_picture_at(recording_time, camera_frame.presented_picture());
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;
@@ -415,9 +422,7 @@ impl CameraLayer {
             .last_frame_storage
             .as_ref()
             .is_some_and(|last| last.matches(&frame_storage))
-            || self
-                .last_recording_time
-                .is_some_and(|last| (last - recording_time).abs() < 0.001);
+            || self.shows_picture_at(recording_time, camera_frame.presented_picture());
 
         if !is_same_frame {
             let next_texture = 1 - self.current_texture;
@@ -588,6 +593,13 @@ impl CameraLayer {
             Some(picture) => CameraPicture::Presented(picture),
             None => CameraPicture::Uploaded(self.uploads),
         };
+    }
+
+    fn shows_picture_at(&self, recording_time: f32, presented: Option<PresentedPicture>) -> bool {
+        self.last_recording_time
+            .is_some_and(|last| (last - recording_time).abs() < 0.001)
+            && presented
+                .is_none_or(|picture| self.shown_picture == CameraPicture::Presented(picture))
     }
 
     pub fn shown_picture(&self) -> CameraPicture {

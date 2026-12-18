@@ -7936,7 +7936,7 @@ mod style_image_tests {
                 (60, warm, held_at, 0, 0.0),
                 (61, warm, held_at, 0, 0.0),
                 (62, cool, next_at, 0, 0.0),
-                (63, warm, next_at, 1, 0.0),
+                (62, warm, next_at, 1, 0.0),
                 (64, warm, next_at, 1, 0.5),
             ] {
                 let time = frame_number as f32 / 60.0;
@@ -8002,6 +8002,10 @@ mod style_image_tests {
             assert!(
                 blurred[3].0 > blurred[2].0,
                 "another segment's picture at the same time kept the old blur"
+            );
+            assert!(
+                blurred[3].1 > blurred[2].1,
+                "another segment's picture at the same time kept the old mask"
             );
             assert_eq!(
                 blurred[4], blurred[3],
@@ -10247,6 +10251,7 @@ pub struct RendererLayers {
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
     exact_camera_blur_source: Option<CameraBlurSource>,
+    camera_blur_segment: Option<usize>,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10305,6 +10310,7 @@ impl RendererLayers {
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
         self.exact_camera_blur_source = None;
+        self.camera_blur_segment = None;
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
@@ -10565,6 +10571,7 @@ impl RendererLayers {
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
                 exact_camera_blur_source: None,
+                camera_blur_segment: None,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10684,6 +10691,11 @@ impl RendererLayers {
         }
     }
 
+    fn follow_camera_blur_segment(&mut self, picture: layers::CameraPicture) -> bool {
+        let segment = picture.recording_segment();
+        std::mem::replace(&mut self.camera_blur_segment, segment) != segment
+    }
+
     fn run_shared_camera_blur(
         &mut self,
         device: &wgpu::Device,
@@ -10698,7 +10710,9 @@ impl RendererLayers {
 
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
-        let exact_source = (!self.realtime_camera_effects).then(|| self.camera_blur_source(mode));
+        let blur_source = self.camera_blur_source(mode);
+        let segment_changed = self.follow_camera_blur_segment(blur_source.picture);
+        let exact_source = (!self.realtime_camera_effects).then_some(blur_source);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10713,6 +10727,9 @@ impl RendererLayers {
 
         let dimensions = (source_texture.width(), source_texture.height());
         reset_camera_blur_for_dimensions(processor, dimensions);
+        if segment_changed {
+            processor.reset_mask_history();
+        }
         if let Some(time) = self
             .camera
             .source_time_for_blur()
@@ -10763,7 +10780,9 @@ impl RendererLayers {
         let mut guard = gl.lock();
         self.camera_blur_unavailable = true;
         self.ensure_camera_blur_processor(device);
-        let exact_source = (!self.realtime_camera_effects).then(|| self.camera_blur_source(mode));
+        let blur_source = self.camera_blur_source(mode);
+        let segment_changed = self.follow_camera_blur_segment(blur_source.picture);
+        let exact_source = (!self.realtime_camera_effects).then_some(blur_source);
         let Some(processor) = self.camera_blur_processor.as_mut() else {
             return;
         };
@@ -10778,6 +10797,9 @@ impl RendererLayers {
 
         let dimensions = (source_texture.width(), source_texture.height());
         reset_camera_blur_for_dimensions(processor, dimensions);
+        if segment_changed {
+            processor.reset_mask_history();
+        }
         if let Some(time) = self
             .camera
             .source_time_for_blur()
