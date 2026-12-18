@@ -116,6 +116,7 @@ jobs:
       # Every database suite skips itself when its database variable is
       # missing, so the run fails if any file ran no tests.
       - name: Run database suites
+        id: db_tests
         working-directory: apps/web
         env:
           CAP_INFRA_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
@@ -141,7 +142,7 @@ jobs:
             exit 1
           fi
       - name: Summarize database suites
-        if: ${{ !cancelled() && hashFiles('db-tests.json') != '' }}
+        if: ${{ !cancelled() && steps.db_tests.outcome == 'failure' && hashFiles('db-tests.json') != '' }}
         continue-on-error: true
         uses: Mattbusel/throng/actions/test-summary@5fc62f88f474d9072680c1f35a4ecf9566f3611a
         with:
