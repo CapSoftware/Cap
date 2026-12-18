@@ -453,14 +453,7 @@ impl PreparedUpdate {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         std::process::Command::new(powershell)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                INSTALL_WATCHER,
-            ])
+            .args(["-NoProfile", "-NonInteractive", "-Command", INSTALL_WATCHER])
             .env("CAP_UPDATE_INSTALLER", &self.0)
             .env(
                 "CAP_UPDATE_ARGUMENTS",
