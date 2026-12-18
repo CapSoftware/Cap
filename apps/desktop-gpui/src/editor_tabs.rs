@@ -1905,6 +1905,14 @@ impl EditorWindow {
 
     // -- Camera --------------------------------------------------------------
 
+    fn release_replaced_camera_picture(&self, picture: Option<&str>, cx: &mut gpui::App) {
+        let drawn = picture.map(|relative| self.project_path.join(relative));
+        let previous = self.camera_picture_drawn.replace(drawn.clone());
+        if let Some(previous) = previous.filter(|previous| drawn.as_ref() != Some(previous)) {
+            crate::screenshot_card::evict_images(vec![previous], cx);
+        }
+    }
+
     /// `CameraConfig` (`ConfigSidebar.tsx:2978-3330`).
     fn render_camera_picture(&self, picture: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         use gpui::StyledImage as _;
@@ -2097,6 +2105,7 @@ impl EditorWindow {
         let picture = (!recorded)
             .then(|| self.project.camera_picture.clone())
             .flatten();
+        self.release_replaced_camera_picture(picture.as_deref(), cx);
         if !recorded && picture.is_none() {
             return div()
                 .flex()
@@ -6774,5 +6783,51 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_camera_tab_lets_go_of_a_replaced_or_removed_picture(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("content/images")).unwrap();
+        let pictures = ["content/images/first.png", "content/images/second.png"];
+        for relative in pictures {
+            image::RgbImage::new(4, 4)
+                .save(project.path().join(relative))
+                .unwrap();
+        }
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            EditorWindow::new(project_path.clone(), window, cx)
+        });
+        cx.run_until_parked();
+        let source = |relative: &str| gpui::Resource::Path(project.path().join(relative).into());
+        let show = |picture: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                editor.project.camera_picture = picture.map(str::to_string);
+                let _ = editor.render_camera_tab(cx);
+            });
+            if let Some(relative) = picture {
+                cx.update(|_, cx| {
+                    cx.fetch_asset::<gpui::ImgResourceLoader>(&source(relative));
+                });
+            }
+            cx.run_until_parked();
+        };
+        let decoded = |relative: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.peek_asset::<gpui::ImgResourceLoader>(&source(relative))
+                    .is_some()
+            })
+        };
+
+        show(Some(pictures[0]), cx);
+        assert!(decoded(pictures[0], cx));
+        show(Some(pictures[0]), cx);
+        assert!(decoded(pictures[0], cx), "kept while it is still drawn");
+        show(Some(pictures[1]), cx);
+        assert!(!decoded(pictures[0], cx));
+        assert!(decoded(pictures[1], cx));
+        show(None, cx);
+        assert!(!decoded(pictures[1], cx));
     }
 }
