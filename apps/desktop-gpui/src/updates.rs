@@ -489,6 +489,9 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         automatic_install: None,
         upload_pause: None,
     });
+    if let Ok(current) = current_version() {
+        automatic::clear_finished_attempt(&current);
+    }
     #[cfg(unix)]
     cx.background_executor()
         .spawn(async { automatic::remove_stale_staging() })

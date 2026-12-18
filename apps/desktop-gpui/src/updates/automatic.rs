@@ -85,6 +85,15 @@ pub(super) fn schedule(cx: &mut App) {
         return;
     }
     let version = version.clone();
+    if attempted(&version) {
+        ask_instead(
+            &version,
+            epoch,
+            "an earlier automatic install did not finish",
+            cx,
+        );
+        return;
+    }
     let task = cx.spawn(async move |cx| {
         // Verified and unpacked once, then kept while Cap waits to be idle.
         let mut prepared = None;
@@ -150,6 +159,45 @@ pub(super) fn schedule(cx: &mut App) {
     cx.global_mut::<UpdateScheduler>().automatic_install = Some(task);
 }
 
+/// Store section with the version Cap last tried to install by itself.
+const ATTEMPT_SECTION: &str = "auto_update_attempt";
+
+/// One automatic install per version. If Cap still runs below a version it
+/// already tried to install by itself, that install failed (an installer that
+/// stopped, a declined administrator prompt, a full disk), and trying again
+/// would quit and reopen Cap in a loop, so it asks instead.
+fn attempted(version: &Version) -> bool {
+    crate::store::store_section(ATTEMPT_SECTION)
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        == Some(version.to_string().as_str())
+}
+
+fn record_attempt(version: &Version) -> bool {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    crate::store::set_store_value(
+        ATTEMPT_SECTION,
+        serde_json::json!({ "version": version.to_string(), "at": at }),
+    )
+}
+
+/// Drops the record once Cap runs that version or a later one.
+pub(super) fn clear_finished_attempt(current: &Version) {
+    let recorded = crate::store::store_section(ATTEMPT_SECTION)
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .map(Version::parse);
+    match recorded {
+        None => {}
+        Some(Ok(version)) if *current < version => {}
+        Some(_) => {
+            crate::store::set_store_value(ATTEMPT_SECTION, serde_json::Value::Null);
+        }
+    }
+}
+
 /// When Cap can't install by itself (an app folder it can't write to, a
 /// signing mismatch, an installer that won't start), it falls back to the
 /// restart prompt the other policies use. Accepting it takes the regular
@@ -173,6 +221,11 @@ fn install(
     pause: tokio::sync::OwnedRwLockWriteGuard<()>,
     cx: &mut App,
 ) {
+    if !record_attempt(&version) {
+        drop(pause);
+        ask_instead(&version, epoch, "could not record the install attempt", cx);
+        return;
+    }
     let executable = match update.install() {
         Ok(executable) => executable,
         Err(error) => {
@@ -554,6 +607,59 @@ mod tests {
             assert!(scheduler.automatic_install.is_none());
             assert!(scheduler.staged.is_none());
             assert!(!eligible(scheduler, &version, epoch));
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_version_cap_already_tried_to_install_asks_instead_of_trying_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        if !supports_auto_install() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        cx.update(|cx| {
+            super::super::schedule_startup_check(cx);
+            // Busy, so a restart prompt waits instead of opening a dialog.
+            let session = crate::session::RecordingSession::init(cx);
+            session.update(cx, |session, _| {
+                session.phase = crate::session::Phase::Recording { paused: false }
+            });
+            let version = Version::new(8, 1, 2);
+            for (recorded, already_tried) in
+                [(Version::new(8, 1, 1), false), (version.clone(), true)]
+            {
+                assert!(record_attempt(&recorded));
+                let scheduler = cx.global_mut::<UpdateScheduler>();
+                scheduler.automatic_install = None;
+                scheduler.restart_prompt = super::super::RestartPromptState::default();
+                scheduler.download_policy = UpdateDownloadPolicy::AutoInstall;
+                scheduler.staged = Some(StagedUpdate {
+                    kind: ArtifactKind::AppArchive,
+                    package: directory.path().join("no-package"),
+                    signature: String::new(),
+                });
+                scheduler.status = UpdateStatus::Ready {
+                    version: version.clone(),
+                };
+                schedule(cx);
+                let scheduler = cx.global::<UpdateScheduler>();
+                assert_eq!(scheduler.automatic_install.is_some(), !already_tried);
+                assert_eq!(
+                    matches!(
+                        scheduler.restart_prompt.prompt,
+                        RestartPrompt::Waiting { manual: false, .. }
+                    ),
+                    already_tried
+                );
+            }
+            cx.global_mut::<UpdateScheduler>().automatic_install = None;
+            clear_finished_attempt(&Version::new(8, 1, 1));
+            assert!(attempted(&version));
+            clear_finished_attempt(&version);
+            assert!(!attempted(&version));
         });
         crate::store::set_test_tauri_store_path(None);
     }

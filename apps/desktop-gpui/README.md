@@ -138,7 +138,8 @@ updates. Cap checks at startup and every 15 minutes while it stays open.
 It waits for you to close the windows and finish work, including choosing a
 display, taking a screenshot, recording a meeting, uploading, exporting,
 importing and transcribing. Cap then restarts in the background. The new
-native code takes effect in the new process.
+native code takes effect in the new process. Cap tries each version once on
+its own. If that install doesn't finish, it asks you to restart instead.
 
 Turning the switch off leaves downloads on **Auto**. Choosing **Ask first**
 or **Never** also turns the switch off. You can still check for updates or
