@@ -16,6 +16,7 @@ import {
 	acceptRetentionDiscount,
 	type CancelFlowOffer,
 	type CancelFlowResult,
+	type CancelResult,
 	cancelSubscription,
 	type DiscountQuote,
 	getCancelOffer,
@@ -92,6 +93,7 @@ export function CancelPlanDialog({
 	const [error, setError] = useState<string | null>(null);
 	const [changed, setChanged] = useState(false);
 	const ids = useId();
+	const endsNow = details.status === "past_due" || details.status === "unpaid";
 
 	const reset = () => {
 		setStep({ name: "reason" });
@@ -139,7 +141,7 @@ export function CancelPlanDialog({
 				)
 			: [];
 
-	const run = async <T extends CancelFlowResult | PauseResult>(
+	const run = async <T extends CancelFlowResult | CancelResult | PauseResult>(
 		key: string,
 		action: () => Promise<T>,
 	): Promise<T | null> => {
@@ -278,11 +280,15 @@ export function CancelPlanDialog({
 				comment: comment.slice(0, CANCEL_COMMENT_MAX_LENGTH),
 			}),
 		);
-		if (!result) return;
+		if (!result?.ok) return;
 		trackEvent("cancel_flow_cancelled", { reason });
 		finish(
 			"Your plan is canceled",
-			`You keep Cap Pro until ${formatDate(details.currentPeriodEnd)}. If you change your mind before then, use Manage billing to resume.`,
+			result.endedNow
+				? result.invoiceVoided
+					? "Cap Pro has ended and you won't be charged for the payment that failed. Your account is now on the free plan."
+					: "Cap Pro has ended and your account is now on the free plan."
+				: `You keep Cap Pro until ${formatDate(details.currentPeriodEnd)}. If you change your mind before then, use Manage billing to resume.`,
 		);
 	};
 
@@ -558,8 +564,9 @@ export function CancelPlanDialog({
 						</DialogHeader>
 						<div className="flex flex-col gap-3 p-5 text-sm leading-6 text-gray-11">
 							<p>
-								You keep Cap Pro until {formatDate(details.currentPeriodEnd)}.
-								After that your account moves to the free plan.
+								{endsNow
+									? "Your last payment didn't go through, so canceling ends Cap Pro now and you won't be charged for it. Your account moves to the free plan."
+									: `You keep Cap Pro until ${formatDate(details.currentPeriodEnd)}. After that your account moves to the free plan.`}
 							</p>
 							<ul className="flex flex-col gap-2 pl-5 list-disc">
 								<li>
