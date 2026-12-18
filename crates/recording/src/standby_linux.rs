@@ -2152,6 +2152,13 @@ fn stall_end_arrival(now_ns: u64) -> u64 {
     now_ns.saturating_sub((standby::HEARTBEAT_TIMEOUT - STALL_END_GRACE).as_nanos() as u64)
 }
 
+/// Gives a helper that already spoke `STALL_END_GRACE` after a shared stall
+/// by raising its arrival time to `fresh`, and returns the time its watchdog
+/// takes. A helper that has not spoken yet keeps its start budget.
+fn stall_end_grace(spoke: bool, arrived_ns: &AtomicU64, fresh: u64) -> Option<u64> {
+    spoke.then(|| arrived_ns.fetch_max(fresh, Ordering::AcqRel).max(fresh))
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -2742,12 +2749,11 @@ pub(crate) fn run(
                 // tick copies into the watchdog.
                 let fresh = stall_end_arrival(mono_now_ns());
                 for helper in active.iter_mut().chain(standby.iter_mut()) {
-                    let arrived = helper
-                        .link
-                        .arrived_ns
-                        .fetch_max(fresh, Ordering::AcqRel)
-                        .max(fresh);
-                    helper.dog.seen(ns_to_instant(arrived));
+                    if let Some(arrived) =
+                        stall_end_grace(helper.spoke, &helper.link.arrived_ns, fresh)
+                    {
+                        helper.dog.seen(ns_to_instant(arrived));
+                    }
                 }
                 last_stall_switch = Some(now);
             }
@@ -3129,6 +3135,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(gone(), "the helper was reaped, not left a zombie");
+    }
+
+    #[test]
+    fn a_helper_that_has_not_spoken_keeps_its_start_budget_after_a_shared_stall() {
+        let fresh = 5_000_000_000;
+        let unspoken = AtomicU64::new(0);
+        assert_eq!(stall_end_grace(false, &unspoken, fresh), None);
+        assert_eq!(unspoken.load(Ordering::Acquire), 0, "no arrival is made up");
+        let spoke = AtomicU64::new(1_000);
+        assert_eq!(stall_end_grace(true, &spoke, fresh), Some(fresh));
+        let newer = AtomicU64::new(fresh + 7);
+        assert_eq!(stall_end_grace(true, &newer, fresh), Some(fresh + 7));
     }
 
     #[test]
