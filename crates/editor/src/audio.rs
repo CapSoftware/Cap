@@ -309,7 +309,11 @@ impl AudioRenderer {
             // it, so timeline-positioned music is aligned to the same grid.
             let frame_start = self.elapsed_samples;
             let written = self.render_timeline_frame_raw_into(samples, project, timeline, buf)?;
-            let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
+            let joins = crate::join_fade::hard_cut_joins(
+                timeline,
+                Self::SAMPLE_RATE,
+                frame_start..frame_start + written,
+            );
             crate::join_fade::apply_join_fades(buf, frame_start, &joins);
 
             if !self.music.is_empty() && !timeline.audio_segments.is_empty() {
@@ -364,7 +368,11 @@ impl AudioRenderer {
             self.cursor.samples += written;
             return Ok((written != 0).then_some(written));
         };
-        let joins = crate::join_fade::hard_cut_joins(timeline, Self::SAMPLE_RATE);
+        let joins = crate::join_fade::hard_cut_joins(
+            timeline,
+            Self::SAMPLE_RATE,
+            self.elapsed_samples..self.elapsed_samples.saturating_add(samples),
+        );
         while written < samples {
             sources.check_cancelled()?;
             let (mapping, span) = if !timeline.transitions.is_empty()
