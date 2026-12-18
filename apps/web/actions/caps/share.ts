@@ -12,7 +12,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Organisation, Space, Video } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
 import {
@@ -45,6 +45,18 @@ export async function shareCap({
 		const [cap] = await db().select().from(videos).where(eq(videos.id, capId));
 		if (!cap || cap.ownerId !== user.id) {
 			return { success: false, error: "Unauthorized" };
+		}
+
+		const nowMs = Date.now();
+		if (
+			cap.linkExpiryAction === "delete" &&
+			cap.linkExpiresAt !== null &&
+			cap.linkExpiresAt.getTime() <= nowMs
+		) {
+			return {
+				success: false,
+				error: "This Cap has already expired and is scheduled for deletion.",
+			};
 		}
 
 		if (linkAccess === "anyone") {
@@ -181,21 +193,46 @@ export async function shareCap({
 			nextLinkAccess === undefined
 				? {}
 				: { settings: linkAccessSettingsPatch(nextLinkAccess) };
+		const now = new Date();
+		// Drizzle emits SET columns in schema order (linkExpiresAt before
+		// linkExpiryAction) and MySQL evaluates SET left-to-right, so the
+		// linkExpiryAction CASE also clears when linkExpiresAt just became NULL.
+		const expiryPatch =
+			isPublic === true
+				? {
+						linkExpiredAt: null,
+						linkExpiresAt: sql<Date | null>`CASE WHEN ${videos.linkExpiresAt} IS NOT NULL AND ${videos.linkExpiresAt} <= ${now} AND (${videos.linkExpiryAction} IS NULL OR ${videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${videos.linkExpiresAt} END`,
+						linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${videos.linkExpiresAt} IS NULL OR (${videos.linkExpiresAt} <= ${now} AND (${videos.linkExpiryAction} IS NULL OR ${videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${videos.linkExpiryAction} END`,
+					}
+				: isPublic === false
+					? {
+							linkExpiresAt: sql<Date | null>`CASE WHEN ${videos.linkExpiryAction} = 'private' THEN NULL ELSE ${videos.linkExpiresAt} END`,
+							linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${videos.linkExpiryAction} = 'private' THEN NULL ELSE ${videos.linkExpiryAction} END`,
+						}
+					: {};
+		const notDueDelete = or(
+			isNull(videos.linkExpiresAt),
+			gt(videos.linkExpiresAt, now),
+			isNull(videos.linkExpiryAction),
+			ne(videos.linkExpiryAction, "delete"),
+		);
 
 		if (typeof isPublic === "boolean") {
 			await db()
 				.update(videos)
-				.set({ public: isPublic, ...linkAccessPatch })
-				.where(eq(videos.id, capId));
+				.set({ public: isPublic, ...linkAccessPatch, ...expiryPatch })
+				.where(and(eq(videos.id, capId), notDueDelete));
 		} else if (nextLinkAccess !== undefined) {
 			await db()
 				.update(videos)
 				.set(linkAccessPatch)
-				.where(eq(videos.id, capId));
+				.where(and(eq(videos.id, capId), notDueDelete));
 		}
 
 		revalidatePath("/dashboard/caps");
 		revalidatePath(`/dashboard/caps/${capId}`);
+		revalidatePath(`/s/${capId}`);
+		revalidatePath(`/embed/${capId}`);
 		return { success: true };
 	} catch (error) {
 		console.error("Error sharing cap:", error);

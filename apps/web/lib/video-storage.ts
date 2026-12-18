@@ -15,4 +15,7 @@ export const decodeStorageVideo = (video: DbVideo) =>
 		width: Option.fromNullable(video.width),
 		height: Option.fromNullable(video.height),
 		duration: Option.fromNullable(video.duration),
+		linkExpiresAt: Option.fromNullable(video.linkExpiresAt),
+		linkExpiryAction: Option.fromNullable(video.linkExpiryAction),
+		linkExpiredAt: Option.fromNullable(video.linkExpiredAt),
 	});

@@ -1,9 +1,18 @@
-import { provideOptionalAuth, Storage, Videos } from "@cap/web-backend";
-import { Video } from "@cap/web-domain";
+import {
+	provideOptionalAuth,
+	Storage,
+	Videos,
+	VideosPolicy,
+} from "@cap/web-backend";
+import { CurrentUser, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import { type NextRequest, NextResponse } from "next/server";
 import { ensureLoomPreviewGif } from "@/lib/loom-preview-gif";
 import { runPromise } from "@/lib/server";
+import {
+	capValidityToLinkExpiry,
+	unwrapOptionalValue,
+} from "@/lib/signed-url-validity";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -33,14 +42,43 @@ export async function GET(request: NextRequest) {
 	}
 
 	const videoId = Video.VideoId.make(rawVideoId);
-	let previewUrl: string | null;
+	let preview: { url: string; noStore: boolean } | null;
 	try {
-		previewUrl = await Effect.gen(function* () {
+		preview = await Effect.gen(function* () {
 			const videos = yield* Videos;
 			const maybeVideo = yield* videos.getByIdForViewing(videoId);
 			if (Option.isNone(maybeVideo)) return null;
 
 			const [video] = maybeVideo.value;
+			const viewer = yield* Effect.serviceOption(CurrentUser);
+			const viewerIsOwner = Option.exists(
+				viewer,
+				(user) => user.id === video.ownerId,
+			);
+			const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+			const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+			let viewerHasMemberAccess = false;
+			if (
+				!viewerIsOwner &&
+				linkExpiresAt !== null &&
+				linkExpiryAction !== "delete" &&
+				Option.isSome(viewer)
+			) {
+				const videosPolicy = yield* VideosPolicy;
+				viewerHasMemberAccess =
+					yield* videosPolicy.hasExplicitMemberAccess(video);
+			}
+			const validity = capValidityToLinkExpiry(
+				{ expiresIn: PREVIEW_GIF_EXPIRES_SECONDS },
+				{
+					linkExpiresAt,
+					linkExpiryAction,
+					viewerIsOwner,
+					viewerHasMemberAccess,
+				},
+			);
+			if (!validity) return null;
+
 			const [bucket] = yield* Storage.getAccessForVideo(video);
 			const previewKey = getPreviewGifKey(video.ownerId, video.id);
 			const hasPreview = yield* bucket.headObject(previewKey).pipe(
@@ -57,21 +95,27 @@ export async function GET(request: NextRequest) {
 			)
 				return null;
 
-			return yield* bucket.getSignedObjectUrl(previewKey, {
-				expiresIn: PREVIEW_GIF_EXPIRES_SECONDS,
-			});
+			const url = yield* bucket.getSignedObjectUrl(previewKey, validity);
+			const noStore =
+				!video.public ||
+				linkExpiresAt !== null ||
+				unwrapOptionalValue(video.linkExpiredAt) !== null;
+			return { url, noStore };
 		}).pipe(provideOptionalAuth, runPromise);
 	} catch (error) {
 		console.warn("[video/preview] Failed to resolve preview GIF:", error);
 		return new NextResponse(null, { status: 404 });
 	}
 
-	if (!previewUrl) {
+	if (!preview) {
 		return getFallbackResponse(request, rawVideoId);
 	}
 
-	const response = NextResponse.redirect(previewUrl, 302);
-	response.headers.set("Cache-Control", "public, max-age=300");
+	const response = NextResponse.redirect(preview.url, 302);
+	response.headers.set(
+		"Cache-Control",
+		preview.noStore ? "private, no-store, max-age=0" : "public, max-age=300",
+	);
 	return response;
 }
 

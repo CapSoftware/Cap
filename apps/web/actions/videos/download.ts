@@ -14,6 +14,10 @@ import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { runPromise } from "@/lib/server";
 import {
+	capValidityToLinkExpiry,
+	DEFAULT_SIGNED_URL_EXPIRES_SECONDS,
+} from "@/lib/signed-url-validity";
+import {
 	resolveVideoDownloadAccess,
 	type VideoDownloadVariant,
 } from "@/lib/video-download-access";
@@ -183,6 +187,10 @@ export async function getVideoDownloadInfo(
 	}
 
 	try {
+		const viewerIsOwner = Option.exists(
+			viewer,
+			(current) => current.id === video.ownerId,
+		);
 		const decodedVideo = decodeStorageVideo(video);
 		if (variant === "current") {
 			const source = Video.Video.getSource(decodedVideo);
@@ -196,13 +204,34 @@ export async function getVideoDownloadInfo(
 				decodedVideo,
 				Option.fromNullable(video.password),
 			);
+			const viewerHasMemberAccess =
+				!viewerIsOwner &&
+				video.linkExpiresAt instanceof Date &&
+				video.linkExpiryAction !== "delete" &&
+				Option.isSome(viewer)
+					? yield* videosPolicy.hasExplicitMemberAccess(decodedVideo)
+					: false;
+			const validity = capValidityToLinkExpiry(
+				{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
+				{
+					linkExpiresAt: video.linkExpiresAt,
+					linkExpiryAction: video.linkExpiryAction,
+					viewerIsOwner,
+					viewerHasMemberAccess,
+				},
+			);
+			if (!validity) return "expired" as const;
 			const [bucket] = yield* Storage.getAccessForVideo(decodedVideo);
 			const exists = yield* bucket.headObject(downloadKey).pipe(
 				Effect.as(true),
 				Effect.catchAll(() => Effect.succeed(false)),
 			);
 			if (!exists) return null;
-			return yield* bucket.getSignedDownloadUrl(downloadKey, filename);
+			return yield* video.linkExpiresAt &&
+			!viewerIsOwner &&
+			!viewerHasMemberAccess
+				? bucket.getSignedDownloadUrl(downloadKey, filename, validity)
+				: bucket.getSignedDownloadUrl(downloadKey, filename);
 		}).pipe(
 			(effect) =>
 				Option.isSome(viewer)
@@ -210,6 +239,13 @@ export async function getVideoDownloadInfo(
 					: effect,
 			runPromise,
 		);
+
+		if (downloadUrl === "expired") {
+			return {
+				success: false,
+				error: "This shareable link has expired.",
+			};
+		}
 
 		if (!downloadUrl) {
 			return {
@@ -236,6 +272,10 @@ async function getScreenshotDownloadInfo(
 	viewer: Option.Option<CurrentUser["Type"]>,
 ): Promise<VideoDownloadInfo> {
 	try {
+		const viewerIsOwner = Option.exists(
+			viewer,
+			(current) => current.id === video.ownerId,
+		);
 		const decodedVideo = decodeStorageVideo(video);
 		const download = await Effect.gen(function* () {
 			const videosPolicy = yield* VideosPolicy;
@@ -243,6 +283,23 @@ async function getScreenshotDownloadInfo(
 				decodedVideo,
 				Option.fromNullable(video.password),
 			);
+			const viewerHasMemberAccess =
+				!viewerIsOwner &&
+				video.linkExpiresAt instanceof Date &&
+				video.linkExpiryAction !== "delete" &&
+				Option.isSome(viewer)
+					? yield* videosPolicy.hasExplicitMemberAccess(decodedVideo)
+					: false;
+			const validity = capValidityToLinkExpiry(
+				{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
+				{
+					linkExpiresAt: video.linkExpiresAt,
+					linkExpiryAction: video.linkExpiryAction,
+					viewerIsOwner,
+					viewerHasMemberAccess,
+				},
+			);
+			if (!validity) return "expired" as const;
 			const [bucket] = yield* Storage.getAccessForVideo(decodedVideo);
 			const key = yield* findStoredScreenshotKey(
 				bucket,
@@ -251,7 +308,11 @@ async function getScreenshotDownloadInfo(
 			if (!key) return null;
 			const extension = key.split(".").pop()?.toLowerCase() || "png";
 			const filename = `${video.name}.${extension}`;
-			const downloadUrl = yield* bucket.getSignedDownloadUrl(key, filename);
+			const downloadUrl = yield* video.linkExpiresAt &&
+			!viewerIsOwner &&
+			!viewerHasMemberAccess
+				? bucket.getSignedDownloadUrl(key, filename, validity)
+				: bucket.getSignedDownloadUrl(key, filename);
 			return { downloadUrl, filename };
 		}).pipe(
 			(effect) =>
@@ -260,6 +321,10 @@ async function getScreenshotDownloadInfo(
 					: effect,
 			runPromise,
 		);
+
+		if (download === "expired") {
+			return { success: false, error: "This shareable link has expired." };
+		}
 
 		if (!download) {
 			return { success: false, error: "Image is not available to download." };

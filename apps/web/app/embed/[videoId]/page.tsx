@@ -80,12 +80,20 @@ export async function generateMetadata(
 			}),
 		),
 		Effect.catchTags({
-			PolicyDenied: () =>
-				Effect.succeed({
-					title: "Cap: This video is private",
-					description: "This video is private and cannot be shared.",
-					robots: "noindex, nofollow",
-				}),
+			PolicyDenied: (error) =>
+				Effect.succeed(
+					error.reason === Video.LINK_EXPIRED_POLICY_REASON
+						? {
+								title: "Cap: This link has expired",
+								description: "This shareable link has expired.",
+								robots: "noindex, nofollow",
+							}
+						: {
+								title: "Cap: This video is private",
+								description: "This video is private and cannot be shared.",
+								robots: "noindex, nofollow",
+							},
+				),
 			VerifyVideoPasswordError: () =>
 				Effect.succeed({
 					title: "Cap: Password Protected Video",
@@ -98,16 +106,32 @@ export async function generateMetadata(
 	);
 }
 
-const renderEmbedPolicyDenied = () =>
-	Effect.succeed(
-		<div className="flex flex-col justify-center items-center min-h-screen text-center text-white bg-black">
-			<h1 className="mb-4 text-2xl font-bold">This video is private</h1>
-			<p className="text-gray-400">
-				If you own this video, please <Link href="/login">sign in</Link> to
-				manage sharing.
+const renderEmbedPolicyDenied = (error: Policy.PolicyDeniedError) => {
+	const isExpired = error.reason === Video.LINK_EXPIRED_POLICY_REASON;
+	return Effect.succeed(
+		<div className="flex flex-col justify-center items-center px-6 min-h-screen text-center text-white bg-black">
+			<h1 className="mb-3 text-2xl font-bold">
+				{isExpired ? "This link has expired" : "This video is private"}
+			</h1>
+			<p className="max-w-sm text-gray-400">
+				{isExpired ? (
+					<>
+						This shareable link is no longer active. If you own this Cap,{" "}
+						<Link href="/login" className="underline text-white">
+							sign in
+						</Link>{" "}
+						to view or update its sharing settings.
+					</>
+				) : (
+					<>
+						If you own this video, please <Link href="/login">sign in</Link> to
+						manage sharing.
+					</>
+				)}
 			</p>
 		</div>,
 	);
+};
 
 const renderNoSuchElement = () => Effect.sync(() => notFound());
 
@@ -140,6 +164,8 @@ export default async function EmbedVideoPage(
 					storageIntegrationId: videos.storageIntegrationId,
 					metadata: videos.metadata,
 					public: videos.public,
+					linkExpiresAt: videos.linkExpiresAt,
+					linkExpiryAction: videos.linkExpiryAction,
 					videoStartTime: videos.videoStartTime,
 					audioStartTime: videos.audioStartTime,
 					awsRegion: videos.awsRegion,
@@ -178,10 +204,24 @@ export default async function EmbedVideoPage(
 				.where(and(eq(videos.id, videoId), isNull(organizations.tombstoneAt))),
 		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
 
-		return Option.fromNullable(video ? withoutCreatorClient(video) : null);
+		if (!video) return Option.none();
+		const viewerHasMemberAccess =
+			video.linkExpiresAt instanceof Date && video.linkExpiryAction !== "delete"
+				? yield* videosPolicy.hasExplicitMemberAccess({
+						id: video.id,
+						ownerId: video.ownerId,
+					})
+				: false;
+		return Option.some({
+			video: withoutCreatorClient(video),
+			viewerHasMemberAccess,
+		});
 	}).pipe(
 		Effect.flatten,
-		Effect.map((video) => ({ needsPassword: false, video }) as const),
+		Effect.map(
+			({ video, viewerHasMemberAccess }) =>
+				({ needsPassword: false, video, viewerHasMemberAccess }) as const,
+		),
 		Effect.catchTag("VerifyVideoPasswordError", () =>
 			Effect.succeed({ needsPassword: true } as const),
 		),
@@ -198,6 +238,7 @@ export default async function EmbedVideoPage(
 				{!data.needsPassword && (
 					<EmbedContent
 						video={data.video}
+						viewerHasMemberAccess={data.viewerHasMemberAccess}
 						options={embedOptions}
 						minimal={minimal}
 					/>
@@ -215,10 +256,14 @@ export default async function EmbedVideoPage(
 
 async function EmbedContent({
 	video: { organizationMetadata, ...video },
+	viewerHasMemberAccess,
 	options,
 	minimal,
 }: {
-	video: Omit<typeof videos.$inferSelect, "password" | "archivedAt"> & {
+	video: Omit<
+		typeof videos.$inferSelect,
+		"password" | "archivedAt" | "linkExpiredAt"
+	> & {
 		sharedOrganization: { organizationId: Organisation.OrganisationId } | null;
 		hasActiveUpload: boolean | undefined;
 		orgSettings?: (typeof organizations.$inferSelect)["settings"] | null;
@@ -229,6 +274,7 @@ async function EmbedContent({
 			| (typeof organizations.$inferSelect)["metadata"]
 			| null;
 	};
+	viewerHasMemberAccess: boolean;
 	options: EmbedOptions;
 	minimal: boolean;
 }) {
@@ -457,6 +503,10 @@ async function EmbedContent({
 				? getCustomThumbnailUrl(
 						{ ...video, owner: { id: video.ownerId } },
 						customThumbnailKey,
+						{
+							viewerIsOwner: user?.id === video.ownerId,
+							viewerHasMemberAccess,
+						},
 					)
 				: Promise.resolve(null),
 		],
@@ -467,7 +517,12 @@ async function EmbedContent({
 		organizationMetadata,
 	});
 
-	const { orgSettings: _orgSettings, ...embedData } = video;
+	const {
+		orgSettings: _orgSettings,
+		linkExpiresAt: _linkExpiresAt,
+		linkExpiryAction: _linkExpiryAction,
+		...embedData
+	} = video;
 
 	return (
 		<EmbedVideo

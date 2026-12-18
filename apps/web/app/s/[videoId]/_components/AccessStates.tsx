@@ -6,6 +6,7 @@ import { signOut } from "next-auth/react";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import {
 	EnvelopeDoodle,
+	HourglassDoodle,
 	KeyDoodle,
 	LockDoodle,
 } from "@/components/paper-state/doodles";
@@ -136,6 +137,51 @@ export function AccessRestrictedState({ videoId }: { videoId: Video.VideoId }) {
 				<PaperActions>
 					<a className={styles.cta} href={urls.login}>
 						Sign in
+					</a>
+				</PaperActions>
+			)}
+		</PaperState>
+	);
+}
+
+export function LinkExpiredState({ videoId }: { videoId: Video.VideoId }) {
+	const user = useCurrentUser();
+	const urls = accessUrls(videoId);
+
+	return (
+		<PaperState
+			homeHref={buildEnv.NEXT_PUBLIC_WEB_URL}
+			doodle={<HourglassDoodle />}
+			title="This link has expired"
+			lede={
+				user ? (
+					<>
+						The shareable link for this Cap is no longer active. You're signed
+						in as <strong>{user.email}</strong>. Ask the owner for a new link,
+						or switch accounts if you were invited directly.
+					</>
+				) : (
+					"The shareable link for this Cap is no longer active. If you own it or were invited directly, sign in to view it."
+				)
+			}
+		>
+			{user ? (
+				<PaperActions>
+					<SwitchAccountButton loginUrl={urls.login} />
+					<a
+						className={`${styles.cta} ${styles.ghost}`}
+						href={`${buildEnv.NEXT_PUBLIC_WEB_URL}/dashboard`}
+					>
+						Go to my Caps
+					</a>
+				</PaperActions>
+			) : (
+				<PaperActions>
+					<a className={styles.cta} href={urls.login}>
+						Sign in
+					</a>
+					<a className={`${styles.cta} ${styles.ghost}`} href={urls.signup}>
+						Create an account
 					</a>
 				</PaperActions>
 			)}

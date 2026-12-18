@@ -105,7 +105,12 @@ import { clientAddress, isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { apiToHandler } from "@/lib/server";
 import { acceptsClientEvents, sendClientEvents } from "@/lib/server-analytics";
 import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
-import { playbackUrlValidity } from "@/lib/signed-url-validity";
+import {
+	capValidityToLinkExpiry,
+	DEFAULT_SIGNED_URL_EXPIRES_SECONDS,
+	playbackUrlValidity,
+	unwrapOptionalValue,
+} from "@/lib/signed-url-validity";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { shouldRefuseTorExit, type TorExitSurface } from "@/lib/tor-exit-gate";
@@ -484,10 +489,37 @@ const getMobileThumbnailUrl = Effect.fn("Mobile.getThumbnailUrl")(function* (
 ) {
 	const repo = yield* VideosRepo;
 	const storage = yield* Storage;
+	const viewer = yield* Effect.serviceOption(CurrentUser);
 	const maybeVideo = yield* repo.getById(videoId);
 	if (Option.isNone(maybeVideo)) return null;
 
 	const [video] = maybeVideo.value;
+	const viewerIsOwner = Option.exists(
+		viewer,
+		(user) => user.id === video.ownerId,
+	);
+	const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+	const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+	let viewerHasMemberAccess = false;
+	if (
+		!viewerIsOwner &&
+		linkExpiresAt !== null &&
+		linkExpiryAction !== "delete" &&
+		Option.isSome(viewer)
+	) {
+		const videosPolicy = yield* VideosPolicy;
+		viewerHasMemberAccess = yield* videosPolicy.hasExplicitMemberAccess(video);
+	}
+	const validity = capValidityToLinkExpiry(
+		{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
+		{
+			linkExpiresAt,
+			linkExpiryAction,
+			viewerIsOwner,
+			viewerHasMemberAccess,
+		},
+	);
+	if (!validity) return null;
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const publishedThumbnail =
 		getCustomThumbnailKey({
@@ -496,14 +528,14 @@ const getMobileThumbnailUrl = Effect.fn("Mobile.getThumbnailUrl")(function* (
 			metadata: Option.getOrNull(video.metadata),
 		}) ?? getPublishedRecordingThumbnailKey(video);
 	if (publishedThumbnail) {
-		return yield* bucket.getSignedObjectUrl(publishedThumbnail);
+		return yield* bucket.getSignedObjectUrl(publishedThumbnail, validity);
 	}
 	const response = yield* bucket.listObjects({
 		prefix: `${video.ownerId}/${video.id}/`,
 	});
 	const thumbnailKey = findScreenshotObjectKey(response.Contents ?? []);
 	if (!thumbnailKey) return null;
-	return yield* bucket.getSignedObjectUrl(thumbnailKey);
+	return yield* bucket.getSignedObjectUrl(thumbnailKey, validity);
 });
 
 const ensureNotTorExit = Effect.fn("Mobile.ensureNotTorExit")(function* (
@@ -2147,6 +2179,9 @@ const resolveMobileVideoAccess = Effect.fn("Mobile.resolveVideoAccess")(
 				.select({
 					ownerId: Db.videos.ownerId,
 					ownerPreferences: Db.users.preferences,
+					linkExpiresAt: Db.videos.linkExpiresAt,
+					linkExpiryAction: Db.videos.linkExpiryAction,
+					linkExpiredAt: Db.videos.linkExpiredAt,
 					hasPassword: sql<boolean>`${Db.videos.password} IS NOT NULL`.mapWith(
 						Boolean,
 					),
@@ -2173,6 +2208,13 @@ const resolveMobileVideoAccess = Effect.fn("Mobile.resolveVideoAccess")(
 		}
 		if (row.ownerId === user.id) {
 			return { row, status: "granted" as MobileVideoAccessStatus };
+		}
+		if (
+			row.linkExpiresAt instanceof Date &&
+			row.linkExpiryAction === "delete" &&
+			row.linkExpiresAt.getTime() <= Date.now()
+		) {
+			return { row, status: "restricted" as MobileVideoAccessStatus };
 		}
 		if (
 			(row.sharedWithOrganization || row.sharedWithAccessibleSpace) &&
@@ -2362,6 +2404,7 @@ const assertMobileVideoOwner = Effect.fn("Mobile.assertVideoOwner")(function* (
 	if (video.ownerId !== user.id) {
 		return yield* Effect.fail(new HttpApiError.NotFound());
 	}
+	return video;
 });
 
 const MOBILE_EDIT_BUSY_UPLOAD_PHASES = new Set([
@@ -3099,16 +3142,49 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 		return yield* Effect.fail(new HttpApiError.NotFound());
 	}
 	const [video] = maybeVideo.value;
+	const viewer = yield* CurrentUser;
+	const viewerIsOwner = viewer.id === video.ownerId;
+	const linkExpiresAt = unwrapOptionalValue(video.linkExpiresAt);
+	const linkExpiryAction = unwrapOptionalValue(video.linkExpiryAction);
+	let viewerHasMemberAccess = false;
+	if (
+		!viewerIsOwner &&
+		linkExpiresAt !== null &&
+		linkExpiryAction !== "delete"
+	) {
+		const videosPolicy = yield* VideosPolicy;
+		viewerHasMemberAccess = yield* videosPolicy.hasExplicitMemberAccess(video);
+	}
+	const expiryContext = {
+		linkExpiresAt,
+		linkExpiryAction,
+		viewerIsOwner,
+		viewerHasMemberAccess,
+	};
+	const transcriptValidity = capValidityToLinkExpiry(
+		{ expiresIn: DEFAULT_SIGNED_URL_EXPIRES_SECONDS },
+		expiryContext,
+	);
+	const playbackValidity = capValidityToLinkExpiry(
+		playbackUrlValidity(),
+		expiryContext,
+	);
+	if (!playbackValidity) {
+		return yield* Effect.fail(new HttpApiError.Forbidden());
+	}
 
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const source = Video.Video.getSource(video);
 
 	const transcriptKey = `${video.ownerId}/${video.id}/transcription.vtt`;
 	const transcriptAllowed =
-		!rules.settings.disableTranscript || !rules.settings.disableCaptions;
+		(!rules.settings.disableTranscript || !rules.settings.disableCaptions) &&
+		transcriptValidity !== null;
 	const transcriptUrl = transcriptAllowed
 		? yield* bucket.headObject(transcriptKey).pipe(
-				Effect.flatMap(() => bucket.getSignedObjectUrl(transcriptKey)),
+				Effect.flatMap(() =>
+					bucket.getSignedObjectUrl(transcriptKey, transcriptValidity),
+				),
 				Effect.map((url) =>
 					resolveMobileWebResourceUrl(url, serverEnv().WEB_URL, publicOrigin),
 				),
@@ -3117,9 +3193,8 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 		: null;
 
 	if (source instanceof Video.Mp4Source) {
-		const viewer = yield* CurrentUser;
 		if (
-			viewer.id !== video.ownerId &&
+			!viewerIsOwner &&
 			(yield* Effect.promise(() =>
 				firstViewDecision(
 					{
@@ -3134,7 +3209,7 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 			return yield* Effect.fail(new HttpApiError.Forbidden());
 		const signedUrl = yield* bucket.getSignedObjectUrl(
 			source.getFileKey(),
-			playbackUrlValidity(),
+			playbackValidity,
 		);
 		const url = resolveMobileWebResourceUrl(
 			signedUrl,
@@ -3147,7 +3222,7 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 	if (source instanceof Video.M3U8Source) {
 		const signedUrl = yield* bucket.getSignedObjectUrl(
 			source.getPlaylistFileKey(),
-			playbackUrlValidity(),
+			playbackValidity,
 		);
 		const url = resolveMobileWebResourceUrl(
 			signedUrl,
@@ -3985,7 +4060,15 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 							Effect.gen(function* () {
 								const publicOrigin = getMobilePublicOrigin(request);
 								const user = yield* CurrentUser;
-								yield* assertMobileVideoOwner(path.id);
+								const owned = yield* assertMobileVideoOwner(path.id);
+								const now = new Date();
+								if (
+									owned.linkExpiresAt instanceof Date &&
+									owned.linkExpiryAction === "delete" &&
+									owned.linkExpiresAt.getTime() <= now.getTime()
+								) {
+									return yield* Effect.fail(new HttpApiError.Conflict());
+								}
 								if (payload.linkAccess === "anyone") {
 									const state = yield* getLinkAccessState(path.id);
 									if (
@@ -3999,6 +4082,17 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 									payload.public,
 									payload.linkAccess,
 								);
+								const expiryPatch =
+									payload.public === true
+										? {
+												linkExpiredAt: null,
+												linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NOT NULL AND ${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+												linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NULL OR (${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+											}
+										: {
+												linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+												linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+											};
 								yield* database.use((db) =>
 									db
 										.update(Db.videos)
@@ -4009,17 +4103,20 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 												: {
 														settings: linkAccessSettingsPatch(nextLinkAccess),
 													}),
+											...expiryPatch,
 										})
 										.where(
 											and(
 												eq(Db.videos.id, path.id),
 												eq(Db.videos.ownerId, user.id),
-												// A link access choice only exists on a public link. Without this an
-												// earlier "open to anyone" request landing after "make private" would
-												// publish the Cap again. The request is refused below instead.
 												payload.linkAccess === undefined
 													? undefined
 													: eq(Db.videos.public, true),
+												or(
+													isNull(Db.videos.linkExpiresAt),
+													ne(Db.videos.linkExpiryAction, "delete"),
+													sql`${Db.videos.linkExpiresAt} > ${now}`,
+												),
 											),
 										),
 								);

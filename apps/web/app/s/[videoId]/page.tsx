@@ -108,6 +108,7 @@ import { optionFromTOrFirst } from "@/utils/effect";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	AccessRestrictedState,
+	LinkExpiredState,
 	PrivateVideoState,
 	SignInRequiredState,
 } from "./_components/AccessStates";
@@ -250,6 +251,9 @@ function PolicyDeniedView({
 	reason?: string;
 	videoId: Video.VideoId;
 }) {
+	if (reason === Video.LINK_EXPIRED_POLICY_REASON) {
+		return <LinkExpiredState videoId={videoId} />;
+	}
 	if (reason === "email_restriction_login_required") {
 		return <SignInRequiredState videoId={videoId} />;
 	}
@@ -381,15 +385,26 @@ export async function generateMetadata(
 			}),
 		),
 		Effect.catchTags({
-			PolicyDenied: () =>
-				Effect.succeed({
-					title: "Cap: This video is restricted",
-					description: "This video has restricted access.",
-					openGraph: {
-						images: [{ url: ogImageUrl, width: 1200, height: 630 }],
-					},
-					robots: "noindex, nofollow",
-				}),
+			PolicyDenied: (error) =>
+				Effect.succeed(
+					error.reason === Video.LINK_EXPIRED_POLICY_REASON
+						? {
+								title: "Cap: This link has expired",
+								description: "This shareable link has expired.",
+								openGraph: {
+									images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+								},
+								robots: "noindex, nofollow",
+							}
+						: {
+								title: "Cap: This video is restricted",
+								description: "This video has restricted access.",
+								openGraph: {
+									images: [{ url: ogImageUrl, width: 1200, height: 630 }],
+								},
+								robots: "noindex, nofollow",
+							},
+				),
 			VerifyVideoPasswordError: () =>
 				Effect.succeed({
 					title: "Cap: Password protected",
@@ -452,6 +467,9 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 					storageIntegrationId: videos.storageIntegrationId,
 					metadata: videos.metadata,
 					public: videos.public,
+					linkExpiresAt: videos.linkExpiresAt,
+					linkExpiryAction: videos.linkExpiryAction,
+					linkExpiredAt: videos.linkExpiredAt,
 					videoStartTime: videos.videoStartTime,
 					audioStartTime: videos.audioStartTime,
 					awsRegion: videos.awsRegion,
@@ -726,24 +744,45 @@ async function AuthorizedContent({
 	]).then(([overShareLimit, overDurationLimit, playbackPending]) =>
 		Boolean(overShareLimit || overDurationLimit || playbackPending),
 	);
+	const viewerIsOwnerForSigning = user?.id === video.owner.id;
+	const expiryMemberAccessPromise =
+		user &&
+		!viewerIsOwnerForSigning &&
+		video.linkExpiresAt instanceof Date &&
+		video.linkExpiryAction !== "delete"
+			? Effect.gen(function* () {
+					const videosPolicy = yield* VideosPolicy;
+					return yield* videosPolicy.hasExplicitMemberAccess({
+						id: videoId,
+						ownerId: video.owner.id,
+					});
+				})
+					.pipe(provideOptionalAuth, EffectRuntime.runPromise)
+					.catch(() => false)
+			: Promise.resolve(false);
 	const initialPlaybackSourcePromise =
 		!video.isScreenshot &&
 		!hasActiveUpload &&
 		(video.source.type === "desktopMP4" || video.source.type === "webMP4")
-			? playbackLockedPromise.then(async (locked) => {
-					if (locked) return null;
-					const source = await getSharePlaybackSource(video);
-					if (source && !ownerIsPro)
-						measureFreePlanObjectIfNeeded(
-							{
-								id: videoId,
-								createdAt: video.createdAt,
-								metadata: video.metadata,
-							},
-							source.key,
-						);
-					return source;
-				})
+			? Promise.all([playbackLockedPromise, expiryMemberAccessPromise]).then(
+					async ([locked, viewerHasMemberAccess]) => {
+						if (locked) return null;
+						const source = await getSharePlaybackSource(video, {
+							viewerIsOwner: viewerIsOwnerForSigning,
+							viewerHasMemberAccess,
+						});
+						if (source && !ownerIsPro)
+							measureFreePlanObjectIfNeeded(
+								{
+									id: videoId,
+									createdAt: video.createdAt,
+									metadata: video.metadata,
+								},
+								source.key,
+							);
+						return source;
+					},
+				)
 			: undefined;
 	const initialPlaybackUrlPromise = initialPlaybackSourcePromise?.then(
 		(source) => source?.url ?? null,
@@ -771,7 +810,12 @@ async function AuthorizedContent({
 				metadata: video.metadata,
 			});
 	const posterUrlPromise = customThumbnailKey
-		? getCustomThumbnailUrl(video, customThumbnailKey)
+		? expiryMemberAccessPromise.then((viewerHasMemberAccess) =>
+				getCustomThumbnailUrl(video, customThumbnailKey, {
+					viewerIsOwner: viewerIsOwnerForSigning,
+					viewerHasMemberAccess,
+				}),
+			)
 		: Promise.resolve(null);
 
 	const aiGenerationEnabledPromise = isAiGenerationEnabled(video.owner);
@@ -1089,9 +1133,24 @@ async function AuthorizedContent({
 			})
 		: null;
 	const viewerIsOwner = user?.id === video.owner.id;
+	const viewerHasMemberAccess =
+		viewerIsOwner || (await memberCanDownloadPromise);
+	const viewerAffectedByExpiry =
+		!viewerIsOwner &&
+		video.linkExpiresAt instanceof Date &&
+		video.linkExpiresAt.getTime() > Date.now() &&
+		(video.linkExpiryAction === "delete" ||
+			(video.public && !viewerHasMemberAccess));
 
 	const videoWithOrganizationInfo = {
 		...video,
+		linkExpiresAt: viewerIsOwner
+			? video.linkExpiresAt
+			: viewerAffectedByExpiry
+				? video.linkExpiresAt
+				: null,
+		linkExpiryAction: viewerIsOwner ? video.linkExpiryAction : null,
+		linkExpiredAt: viewerIsOwner ? video.linkExpiredAt : null,
 		hasActiveUpload,
 		ownerIsOverShareLimit,
 		ownerIsOverDurationLimit,

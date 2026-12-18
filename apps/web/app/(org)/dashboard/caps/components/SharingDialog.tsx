@@ -1,5 +1,4 @@
 import {
-	Button,
 	Dialog,
 	DialogContent,
 	DialogDescription,
@@ -13,7 +12,7 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { type ImageUpload, Space, type Video } from "@cap/web-domain";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Copy, Lock, Search, X } from "lucide-react";
+import { Check, Copy, LoaderCircle, Lock, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
 	forwardRef,
@@ -26,6 +25,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { shareCap } from "@/actions/caps/share";
+import { setVideoLinkExpiry } from "@/actions/videos/link-expiry";
 import {
 	removeVideoPassword,
 	setVideoPassword,
@@ -48,8 +48,21 @@ import {
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { buildEmbedCode } from "@/lib/embed-code";
+import {
+	formatExpiryCountdownLong,
+	isExpiryDue,
+	LINK_EXPIRY_PRESETS,
+	type LinkExpiryAction,
+	type LinkExpiryPresetId,
+	matchPresetForDate,
+	normalizeExpiryDate,
+	parseDateTimeLocalValue,
+	toDateTimeLocalValue,
+	validateLinkExpiryInput,
+} from "@/lib/link-expiry";
 import { videoShareUrl } from "@/lib/video-share-url";
 import { usePublicEnv } from "@/utils/public-env";
+import { LinkExpirySection } from "./LinkExpirySection";
 
 interface SharingDialogProps {
 	isOpen: boolean;
@@ -74,6 +87,14 @@ interface SharingDialogProps {
 	linkOpenToAnyone?: boolean;
 	inheritedPasswordSources?: SpaceRuleSource[];
 	onPasswordUpdated?: (protectedStatus: boolean) => void;
+	linkExpiresAt?: Date | string | null;
+	linkExpiryAction?: LinkExpiryAction | null;
+	linkExpiredAt?: Date | string | null;
+	onLinkExpiryUpdated?: (next: {
+		linkExpiresAt: Date | null;
+		linkExpiryAction: LinkExpiryAction | null;
+	}) => void;
+	focusExpiry?: boolean;
 	user?: CurrentUser | null;
 	onUpgradeRequest?: (open: boolean) => void;
 	shareUrl?: string;
@@ -88,6 +109,11 @@ type SharingSave = {
 	linkAccess?: "anyone" | "restricted";
 	passwordEnabled: boolean;
 	passwordValue: string;
+	shareChanged: boolean;
+	expiryChanged: boolean;
+	expiryEnabled: boolean;
+	expiryExpiresAt: Date | null;
+	expiryAction: LinkExpiryAction | null;
 };
 
 const tabs = ["Share", "Embed"] as const;
@@ -108,6 +134,11 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	linkOpenToAnyone = false,
 	inheritedPasswordSources = [],
 	onPasswordUpdated,
+	linkExpiresAt = null,
+	linkExpiryAction = null,
+	linkExpiredAt = null,
+	onLinkExpiryUpdated,
+	focusExpiry = false,
 	user: propUser,
 	onUpgradeRequest: propOnUpgradeRequest,
 	shareUrl: propShareUrl,
@@ -147,6 +178,48 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const [passwordValue, setPasswordValue] = useState("");
 	const [initialPasswordEnabled, setInitialPasswordEnabled] =
 		useState(hasPassword);
+	const savedExpiresAt = useMemo(
+		() => normalizeExpiryDate(linkExpiresAt),
+		[linkExpiresAt],
+	);
+	const savedExpiredAt = useMemo(
+		() => normalizeExpiryDate(linkExpiredAt),
+		[linkExpiredAt],
+	);
+	const savedExpiryAction = linkExpiryAction ?? null;
+	const savedHasExpiry = Boolean(savedExpiresAt && savedExpiryAction);
+	const isPendingDelete = Boolean(
+		savedHasExpiry &&
+			savedExpiryAction === "delete" &&
+			savedExpiresAt &&
+			isExpiryDue(savedExpiresAt),
+	);
+	const [expiryEnabled, setExpiryEnabled] = useState(savedHasExpiry);
+	const [initialExpiryEnabled, setInitialExpiryEnabled] =
+		useState(savedHasExpiry);
+	const [expiryExpiresAt, setExpiryExpiresAt] = useState<Date | null>(
+		savedHasExpiry ? savedExpiresAt : null,
+	);
+	const [initialExpiryMs, setInitialExpiryMs] = useState<number | null>(
+		savedHasExpiry && savedExpiresAt ? savedExpiresAt.getTime() : null,
+	);
+	const [expiryAction, setExpiryAction] = useState<LinkExpiryAction>(
+		savedExpiryAction ?? (isPublic ? "private" : "archive"),
+	);
+	const [initialExpiryAction, setInitialExpiryAction] =
+		useState<LinkExpiryAction | null>(
+			savedHasExpiry ? savedExpiryAction : null,
+		);
+	const [expiryPreset, setExpiryPreset] = useState<
+		LinkExpiryPresetId | "custom"
+	>(savedHasExpiry ? (matchPresetForDate(savedExpiresAt) ?? "custom") : "7d");
+	const [expiryCustomValue, setExpiryCustomValue] = useState(
+		savedHasExpiry && savedExpiresAt
+			? toDateTimeLocalValue(savedExpiresAt)
+			: "",
+	);
+	const [expiryPresetPicked, setExpiryPresetPicked] = useState(false);
+	const expirySectionRef = useRef<HTMLElement>(null);
 	const [activeTab, setActiveTab] = useState<Tab>("Share");
 	const [viewerEmail, setViewerEmail] = useState("");
 	const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -211,15 +284,19 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	// onSharingUpdated describe what was sent, not what is on screen now.
 	const updateSharing = useMutation({
 		mutationFn: async (vars: SharingSave) => {
-			const result = await shareCap({
-				capId: vars.capId,
-				spaceIds: vars.spaceIds.map((id) => Space.SpaceId.make(id)),
-				public: vars.public,
-				...(vars.linkAccess ? { linkAccess: vars.linkAccess } : {}),
-			});
+			let shareCommitted = false;
+			if (vars.shareChanged || !vars.expiryChanged) {
+				const result = await shareCap({
+					capId: vars.capId,
+					spaceIds: vars.spaceIds.map((id) => Space.SpaceId.make(id)),
+					public: vars.public,
+					...(vars.linkAccess ? { linkAccess: vars.linkAccess } : {}),
+				});
 
-			if (!result.success) {
-				throw new Error(result.error || "Failed to update sharing settings");
+				if (!result.success) {
+					throw new Error(result.error || "Failed to update sharing settings");
+				}
+				shareCommitted = true;
 			}
 
 			if (vars.passwordEnabled && vars.passwordValue.trim()) {
@@ -233,8 +310,90 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 					throw new Error(pwResult.error || "Failed to remove password");
 				}
 			}
+
+			let savedExpiry: {
+				linkExpiresAt: Date | null;
+				linkExpiryAction: LinkExpiryAction | null;
+			} | null = null;
+
+			if (vars.expiryChanged) {
+				const revertShareIfNeeded = async () => {
+					if (!shareCommitted || !vars.shareChanged || !vars.expiryEnabled) {
+						return { reverted: false, revertFailed: false };
+					}
+					try {
+						const revertResult = await shareCap({
+							capId: vars.capId,
+							spaceIds: Array.from(initialSelectedSpaces).map((id) =>
+								Space.SpaceId.make(id),
+							),
+							public: initialPublicState,
+							...(vars.linkAccess
+								? {
+										linkAccess: linkOpenToAnyone ? "anyone" : "restricted",
+									}
+								: {}),
+						});
+						return {
+							reverted: revertResult.success,
+							revertFailed: !revertResult.success,
+						};
+					} catch {
+						return { reverted: false, revertFailed: true };
+					}
+				};
+
+				let expiryResult: Awaited<ReturnType<typeof setVideoLinkExpiry>>;
+				try {
+					expiryResult = await setVideoLinkExpiry({
+						videoId: vars.capId,
+						expiresAt:
+							vars.expiryEnabled && vars.expiryExpiresAt
+								? vars.expiryExpiresAt.toISOString()
+								: null,
+						action: vars.expiryEnabled ? vars.expiryAction : null,
+					});
+				} catch (error) {
+					const rollback = await revertShareIfNeeded();
+					if (rollback.revertFailed) {
+						throw new Error(
+							"Failed to save link expiration and could not revert sharing changes. Check sharing settings now.",
+						);
+					}
+					if (rollback.reverted) {
+						throw new Error(
+							"Failed to save link expiration. Sharing changes were not applied.",
+						);
+					}
+					throw error;
+				}
+				if (!expiryResult.success) {
+					const rollback = await revertShareIfNeeded();
+					if (rollback.revertFailed) {
+						throw new Error(
+							`${expiryResult.error || "Failed to update link expiration"} Sharing changes could not be reverted automatically.`,
+						);
+					}
+					if (rollback.reverted) {
+						throw new Error(
+							`${expiryResult.error || "Failed to update link expiration"} Sharing changes were not applied.`,
+						);
+					}
+					throw new Error(
+						expiryResult.error || "Failed to update link expiration",
+					);
+				}
+				savedExpiry = {
+					linkExpiresAt: expiryResult.linkExpiresAt
+						? new Date(expiryResult.linkExpiresAt)
+						: null,
+					linkExpiryAction: expiryResult.linkExpiryAction,
+				};
+			}
+
+			return { savedExpiry };
 		},
-		onSuccess: (_, vars) => {
+		onSuccess: (data, vars) => {
 			const newSelectedSpaces = vars.spaceIds;
 			const initialSpaces = Array.from(initialSelectedSpaces);
 
@@ -250,16 +409,44 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			const passwordChanged =
 				vars.passwordEnabled !== initialPasswordEnabled ||
 				(vars.passwordEnabled && vars.passwordValue.trim().length > 0);
+			const expiryChanged = vars.expiryChanged;
 
 			if (passwordChanged) {
 				onPasswordUpdated?.(vars.passwordEnabled);
 			}
+			if (data?.savedExpiry) {
+				onLinkExpiryUpdated?.(data.savedExpiry);
+			}
 
 			if (
-				publicChanged &&
+				expiryChanged &&
+				!publicChanged &&
 				addedSpaceIds.length === 0 &&
 				removedSpaceIds.length === 0 &&
 				!passwordChanged
+			) {
+				if (
+					!vars.expiryEnabled ||
+					!vars.expiryExpiresAt ||
+					!vars.expiryAction
+				) {
+					toast.success("Link expiration removed");
+				} else {
+					const countdown = formatExpiryCountdownLong(vars.expiryExpiresAt);
+					const prefix =
+						vars.expiryAction === "delete"
+							? "Cap will delete"
+							: vars.expiryAction === "archive"
+								? "Cap will archive"
+								: "Link will become private";
+					toast.success(`${prefix} ${countdown}`);
+				}
+			} else if (
+				publicChanged &&
+				addedSpaceIds.length === 0 &&
+				removedSpaceIds.length === 0 &&
+				!passwordChanged &&
+				!expiryChanged
 			) {
 				toast.success(
 					visibilityChanged
@@ -274,7 +461,8 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				passwordChanged &&
 				!publicChanged &&
 				addedSpaceIds.length === 0 &&
-				removedSpaceIds.length === 0
+				removedSpaceIds.length === 0 &&
+				!expiryChanged
 			) {
 				toast.success(
 					vars.passwordEnabled
@@ -285,14 +473,16 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				addedSpaceIds.length === 1 &&
 				removedSpaceIds.length === 0 &&
 				!publicChanged &&
-				!passwordChanged
+				!passwordChanged &&
+				!expiryChanged
 			) {
 				toast.success(`Shared to ${getSpaceName(addedSpaceIds[0] as string)}`);
 			} else if (
 				removedSpaceIds.length === 1 &&
 				addedSpaceIds.length === 0 &&
 				!publicChanged &&
-				!passwordChanged
+				!passwordChanged &&
+				!expiryChanged
 			) {
 				toast.success(
 					`Unshared from ${getSpaceName(removedSpaceIds[0] as string)}`,
@@ -301,14 +491,16 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				addedSpaceIds.length > 0 &&
 				removedSpaceIds.length === 0 &&
 				!publicChanged &&
-				!passwordChanged
+				!passwordChanged &&
+				!expiryChanged
 			) {
 				toast.success(`Shared to ${addedSpaceIds.length} spaces`);
 			} else if (
 				removedSpaceIds.length > 0 &&
 				addedSpaceIds.length === 0 &&
 				!publicChanged &&
-				!passwordChanged
+				!passwordChanged &&
+				!expiryChanged
 			) {
 				toast.success(`Unshared from ${removedSpaceIds.length} spaces`);
 			} else {
@@ -317,8 +509,13 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			onSharingUpdated(newSelectedSpaces);
 			onClose();
 		},
-		onError: () => {
-			toast.error("Failed to update sharing settings");
+		onError: (error, vars) => {
+			if (vars.shareChanged) {
+				router.refresh();
+			}
+			toast.error(
+				getClientErrorMessage(error, "Failed to update sharing settings"),
+			);
 		},
 	});
 
@@ -358,20 +555,137 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			setPasswordEnabled(hasPassword);
 			setPasswordValue("");
 			setInitialPasswordEnabled(hasPassword);
+			setExpiryEnabled(savedHasExpiry);
+			setInitialExpiryEnabled(savedHasExpiry);
+			setExpiryExpiresAt(savedHasExpiry ? savedExpiresAt : null);
+			setInitialExpiryMs(
+				savedHasExpiry && savedExpiresAt ? savedExpiresAt.getTime() : null,
+			);
+			setExpiryAction(savedExpiryAction ?? (isPublic ? "private" : "archive"));
+			setInitialExpiryAction(savedHasExpiry ? savedExpiryAction : null);
+			setExpiryPreset(
+				savedHasExpiry
+					? (matchPresetForDate(savedExpiresAt) ?? "custom")
+					: "7d",
+			);
+			setExpiryCustomValue(
+				savedHasExpiry && savedExpiresAt
+					? toDateTimeLocalValue(savedExpiresAt)
+					: "",
+			);
+			setExpiryPresetPicked(false);
 			setSearchTerm("");
 			setViewerEmail("");
 			setActiveTab("Share");
 			setConfirmDiscard(false);
 		}
-	}, [isOpen, sharedSpaces, isPublic, linkOpenToAnyone, hasPassword]);
+	}, [
+		isOpen,
+		sharedSpaces,
+		isPublic,
+		linkOpenToAnyone,
+		hasPassword,
+		savedHasExpiry,
+		savedExpiresAt,
+		savedExpiryAction,
+	]);
 
-	const isDirty =
+	useEffect(() => {
+		if (!isOpen || !focusExpiry) return;
+		setActiveTab("Share");
+		const frame = requestAnimationFrame(() => {
+			expirySectionRef.current?.scrollIntoView({
+				behavior: "smooth",
+				block: "center",
+			});
+			expirySectionRef.current
+				?.querySelector<HTMLButtonElement>('[role="switch"]')
+				?.focus();
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [isOpen, focusExpiry]);
+
+	const handleExpiryEnabledChange = (checked: boolean) => {
+		if (isPendingDelete) return;
+		setExpiryEnabled(checked);
+		if (!checked) return;
+		if (!expiryExpiresAt || isExpiryDue(expiryExpiresAt)) {
+			const defaultPreset =
+				LINK_EXPIRY_PRESETS.find((preset) => preset.id === "7d") ??
+				LINK_EXPIRY_PRESETS[0];
+			if (defaultPreset) {
+				const nextDate = new Date(Date.now() + defaultPreset.durationMs);
+				setExpiryPreset(defaultPreset.id);
+				setExpiryPresetPicked(true);
+				setExpiryExpiresAt(nextDate);
+				setExpiryCustomValue(toDateTimeLocalValue(nextDate));
+			}
+		}
+		if (!publicToggle && expiryAction === "private") {
+			setExpiryAction("archive");
+		}
+	};
+
+	const handleSelectExpiryPreset = (
+		nextPreset: LinkExpiryPresetId | "custom",
+	) => {
+		setExpiryPreset(nextPreset);
+		if (nextPreset === "custom") {
+			setExpiryPresetPicked(false);
+			if (!expiryCustomValue) {
+				const seed =
+					expiryExpiresAt && !isExpiryDue(expiryExpiresAt)
+						? expiryExpiresAt
+						: new Date(Date.now() + 24 * 60 * 60 * 1000);
+				setExpiryCustomValue(toDateTimeLocalValue(seed));
+				setExpiryExpiresAt(seed);
+			}
+			return;
+		}
+		const match = LINK_EXPIRY_PRESETS.find(
+			(preset) => preset.id === nextPreset,
+		);
+		if (!match) return;
+		setExpiryPresetPicked(true);
+		const nextDate = new Date(Date.now() + match.durationMs);
+		setExpiryExpiresAt(nextDate);
+		setExpiryCustomValue(toDateTimeLocalValue(nextDate));
+	};
+
+	const handleCustomExpiryChange = (value: string) => {
+		setExpiryPresetPicked(false);
+		setExpiryCustomValue(value);
+		setExpiryExpiresAt(parseDateTimeLocalValue(value));
+	};
+
+	const shareDirty =
 		publicToggle !== initialPublicState ||
 		linkAccessChanged ||
-		passwordEnabled !== initialPasswordEnabled ||
-		(passwordEnabled && passwordValue.trim().length > 0) ||
 		selectedSpaces.size !== initialSelectedSpaces.size ||
 		[...selectedSpaces].some((id) => !initialSelectedSpaces.has(id));
+
+	const expiryDirty =
+		!isPendingDelete &&
+		(expiryEnabled !== initialExpiryEnabled ||
+			(expiryEnabled &&
+				(expiryAction !== initialExpiryAction ||
+					(expiryExpiresAt?.getTime() ?? null) !== initialExpiryMs)));
+
+	const expiryValidation =
+		expiryEnabled && expiryDirty && !isPendingDelete
+			? validateLinkExpiryInput({
+					expiresAt: expiryExpiresAt,
+					action: expiryAction,
+				})
+			: null;
+	const expiryValidationError =
+		expiryValidation && !expiryValidation.ok ? expiryValidation.error : null;
+
+	const isDirty =
+		shareDirty ||
+		passwordEnabled !== initialPasswordEnabled ||
+		(passwordEnabled && passwordValue.trim().length > 0) ||
+		expiryDirty;
 
 	// Esc, the overlay and the close button ask before throwing away edits.
 	// Asked once, a second Esc or outside click discards.
@@ -395,6 +709,31 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			toast.error("Please enter a password");
 			return;
 		}
+		let resolvedExpiryExpiresAt = expiryExpiresAt;
+		if (expiryDirty && expiryEnabled) {
+			if (expiryPresetPicked && expiryPreset !== "custom") {
+				const matchedPreset = LINK_EXPIRY_PRESETS.find(
+					(candidate) => candidate.id === expiryPreset,
+				);
+				if (matchedPreset) {
+					resolvedExpiryExpiresAt = new Date(
+						Date.now() + matchedPreset.durationMs,
+					);
+				}
+			}
+			const validated = validateLinkExpiryInput({
+				expiresAt: resolvedExpiryExpiresAt,
+				action: expiryAction,
+			});
+			if (!validated.ok) {
+				toast.error(validated.error);
+				return;
+			}
+			if (validated.action === "private" && !publicToggle) {
+				toast.error("Turn on link sharing before setting auto-private.");
+				return;
+			}
+		}
 		const linkAccess: SharingSave["linkAccess"] = linkAccessChanged
 			? linkAnyone
 				? "anyone"
@@ -407,6 +746,11 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			linkAccess,
 			passwordEnabled,
 			passwordValue,
+			shareChanged: shareDirty,
+			expiryChanged: expiryDirty,
+			expiryEnabled,
+			expiryExpiresAt: resolvedExpiryExpiresAt,
+			expiryAction: expiryEnabled ? expiryAction : null,
 		});
 	};
 
@@ -532,6 +876,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const selectAccess = (key: AccessKey) => {
 		if (key === "private") {
 			setPublicToggle(false);
+			if (expiryEnabled && expiryAction === "private") {
+				setExpiryEnabled(false);
+			}
 			return;
 		}
 		setPublicToggle(true);
@@ -661,6 +1008,23 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 									</div>
 								</section>
 
+								<LinkExpirySection
+									sectionRef={expirySectionRef}
+									enabled={expiryEnabled}
+									onEnabledChange={handleExpiryEnabledChange}
+									preset={expiryPreset}
+									onSelectPreset={handleSelectExpiryPreset}
+									customValue={expiryCustomValue}
+									onCustomValueChange={handleCustomExpiryChange}
+									expiresAt={expiryExpiresAt}
+									action={expiryAction}
+									onActionChange={setExpiryAction}
+									isPublic={publicToggle}
+									previouslyExpiredAt={savedExpiredAt}
+									pendingDelete={isPendingDelete}
+									validationError={expiryValidationError}
+								/>
+
 								<section className="py-5">
 									<div className="flex gap-2 justify-between items-center mb-2">
 										<h3 className="font-medium text-ui text-fg-1">
@@ -688,12 +1052,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											disabled={inviteViewer.isPending}
 											onChange={(event) => setViewerEmail(event.target.value)}
 										/>
-										<Button
-											size="md"
-											variant="gray"
-											className="shrink-0"
-											spinner={inviteViewer.isPending}
-											spinnerColor="currentColor"
+										<AppButton
+											variant="secondary"
+											className="h-9 shrink-0"
 											disabled={
 												inviteViewer.isPending ||
 												!viewerEmail.trim() ||
@@ -701,8 +1062,15 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											}
 											onClick={() => inviteViewer.mutate()}
 										>
+											{inviteViewer.isPending && (
+												<Icon
+													icon={LoaderCircle}
+													size={14}
+													className="animate-spin"
+												/>
+											)}
 											Invite
-										</Button>
+										</AppButton>
 									</div>
 									{publicToggle !== initialPublicState && (
 										<p className="mt-2 text-caption text-fg-2">
@@ -861,43 +1229,70 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 						>
 							Discard changes?
 						</p>
-						<Button size="md" variant="gray" autoFocus onClick={keepEditing}>
+						<AppButton
+							variant="secondary"
+							className="h-9"
+							autoFocus
+							onClick={keepEditing}
+						>
 							Keep editing
-						</Button>
-						<Button size="md" variant="destructive" onClick={onClose}>
+						</AppButton>
+						<AppButton variant="danger" className="h-9" onClick={onClose}>
 							Discard
-						</Button>
+						</AppButton>
 					</DialogFooter>
 				) : (
 					<DialogFooter className="shrink-0">
 						{accessOnly || activeTab === "Share" ? (
 							<>
-								<Button size="md" variant="gray" onClick={onClose}>
+								<AppButton
+									variant="secondary"
+									className="h-9"
+									onClick={onClose}
+								>
 									Cancel
-								</Button>
-								<Button
+								</AppButton>
+								<AppButton
 									ref={saveButtonRef}
-									spinner={updateSharing.isPending}
-									spinnerColor="currentColor"
-									disabled={!isDirty}
+									disabled={!isDirty || updateSharing.isPending}
 									aria-busy={updateSharing.isPending || undefined}
-									size="md"
-									variant="dark"
-									className="aria-busy:pointer-events-none"
+									variant={
+										expiryDirty && expiryEnabled && expiryAction === "delete"
+											? "danger"
+											: "primary"
+									}
+									className="h-9 aria-busy:pointer-events-none"
 									onClick={handleSave}
 								>
-									Save
-								</Button>
+									{updateSharing.isPending && (
+										<Icon
+											icon={LoaderCircle}
+											size={14}
+											className="animate-spin"
+										/>
+									)}
+									{expiryDirty && expiryEnabled && expiryAction === "delete"
+										? "Schedule deletion"
+										: "Save"}
+								</AppButton>
 							</>
 						) : (
 							<>
-								<Button size="md" variant="gray" onClick={onClose}>
+								<AppButton
+									variant="secondary"
+									className="h-9"
+									onClick={onClose}
+								>
 									Close
-								</Button>
-								<Button size="md" variant="dark" onClick={handleCopyEmbedCode}>
+								</AppButton>
+								<AppButton
+									variant="primary"
+									className="h-9"
+									onClick={handleCopyEmbedCode}
+								>
 									<Icon icon={Copy} size={14} />
 									Copy embed code
-								</Button>
+								</AppButton>
 							</>
 						)}
 					</DialogFooter>

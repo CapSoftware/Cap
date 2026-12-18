@@ -8,7 +8,8 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import clsx from "clsx";
-import { Check, CodeXml, Link2, Lock } from "lucide-react";
+import { useExpiryNow } from "hooks/use-expiry-now";
+import { Check, Clock, CodeXml, Link2, Lock } from "lucide-react";
 import {
 	type KeyboardEvent,
 	useCallback,
@@ -32,6 +33,12 @@ import {
 	XIcon,
 } from "@/components/icons/Social";
 import { buildEmbedCode } from "@/lib/embed-code";
+import {
+	formatExpiryBadge,
+	formatExpiryDateTime,
+	isExpiryUrgent,
+	type LinkExpiryAction,
+} from "@/lib/link-expiry";
 import {
 	type ShareTargetId,
 	shareTargetHref,
@@ -117,6 +124,9 @@ export const ShareLinkDialog = ({
 	isPublic,
 	canManageAccess = false,
 	onManageAccess,
+	linkExpiresAt = null,
+	linkExpiryAction = null,
+	onManageExpiry,
 	ownerIsPro = false,
 	isScreenshot = false,
 }: {
@@ -129,6 +139,9 @@ export const ShareLinkDialog = ({
 	isPublic: boolean;
 	canManageAccess?: boolean;
 	onManageAccess?: () => void;
+	linkExpiresAt?: Date | string | null;
+	linkExpiryAction?: LinkExpiryAction | null;
+	onManageExpiry?: () => void;
 	ownerIsPro?: boolean;
 	/** Screenshots can't be embedded and have no playhead to share from. */
 	isScreenshot?: boolean;
@@ -184,6 +197,17 @@ export const ShareLinkDialog = ({
 
 	const canShareFromTime = !isScreenshot && startTime > 0;
 	const timestamp = canShareFromTime && withTimestamp ? startTime : null;
+	const expiryNow = useExpiryNow(Boolean(open && linkExpiresAt));
+	const expiryBadge = formatExpiryBadge(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
+	const expiryDateLabel = linkExpiresAt
+		? formatExpiryDateTime(linkExpiresAt, expiryNow)
+		: "";
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt, expiryNow);
+	const handleManageExpiry = onManageExpiry ?? onManageAccess;
 
 	const targetUrl = useMemo(
 		() => socialShareUrl({ url: shareUrl, timestamp }),
@@ -362,6 +386,65 @@ export const ShareLinkDialog = ({
 											</AppButton>
 										)}
 									</div>
+								)}
+								{expiryBadge ? (
+									<div className="flex gap-2 items-center min-h-8">
+										<Clock
+											className={clsx(
+												"size-3.5 shrink-0",
+												linkExpiryAction === "delete"
+													? "text-app-danger-text"
+													: expiryUrgent
+														? "text-amber-11"
+														: "text-fg-3",
+											)}
+											strokeWidth={1.5}
+											aria-hidden
+										/>
+										<p
+											className={clsx(
+												"flex-1 min-w-0 truncate tabular-nums text-caption",
+												linkExpiryAction === "delete"
+													? "text-app-danger-text"
+													: "text-fg-2",
+											)}
+										>
+											{expiryBadge}
+											{expiryDateLabel ? ` · ${expiryDateLabel}` : ""}
+										</p>
+										{canManageAccess && handleManageExpiry && (
+											<AppButton
+												variant="ghost"
+												size="sm"
+												className="hit -mr-2.5"
+												onClick={handleManageExpiry}
+											>
+												Edit
+											</AppButton>
+										)}
+									</div>
+								) : (
+									canManageAccess &&
+									handleManageExpiry && (
+										<div className="flex gap-2 items-center min-h-8">
+											<Clock
+												className="size-3.5 shrink-0 text-fg-3"
+												strokeWidth={1.5}
+												aria-hidden
+											/>
+											<p className="flex-1 min-w-0 text-caption text-fg-2">
+												Link does not expire.
+											</p>
+											<AppButton
+												variant="ghost"
+												size="sm"
+												className="hit -mr-2.5"
+												onClick={handleManageExpiry}
+											>
+												Auto-expire
+											</AppButton>
+										</div>
+									)
 								)}
 							</section>
 							<section className="pt-5">

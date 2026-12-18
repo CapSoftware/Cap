@@ -35,6 +35,7 @@ export type PublicShareVideoCandidate = {
 	height: number | null;
 	duration: number | null;
 	thumbnailVersion?: string | null;
+	linkExpiresAt?: Date | null;
 };
 
 export type PublicShareVideo = Omit<
@@ -47,12 +48,17 @@ export type PublicShareVideo = Omit<
 	| "hasActiveUpload"
 	| "jobStatus"
 	| "skipProcessing"
->;
+	| "linkExpiresAt"
+> & {
+	hasExpiringLink?: boolean;
+};
 
 export const isPublicShareVideoCandidateEligible = (
 	video: PublicShareVideoCandidate,
+	now = new Date(),
 ) =>
 	video.public &&
+	(!video.linkExpiresAt || video.linkExpiresAt.getTime() > now.getTime()) &&
 	!video.hasPassword &&
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
@@ -93,6 +99,7 @@ export async function getPublicShareVideo(
 			width: videos.width,
 			height: videos.height,
 			duration: videos.duration,
+			linkExpiresAt: videos.linkExpiresAt,
 			customThumbnailFile: sql<
 				string | null
 			>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.customThumbnail.file'))`,
@@ -146,5 +153,6 @@ export async function getPublicShareVideo(
 		height: candidate.height,
 		duration: candidate.duration,
 		thumbnailVersion: candidate.thumbnailVersion,
+		hasExpiringLink: Boolean(candidate.linkExpiresAt),
 	};
 }

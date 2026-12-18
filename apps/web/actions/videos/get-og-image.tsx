@@ -27,11 +27,21 @@ export async function generateVideoOgImage(
 	if (!videoData) return renderVideoOgStatus("not-found");
 
 	const { video, ownerName } = videoData;
+	const expiryCacheOptions =
+		video.linkExpiresAt || video.linkExpiredAt
+			? { cacheControl: "private, no-store, max-age=0" }
+			: undefined;
 
-	if (video.password) return renderVideoOgStatus("password");
-	if (video.public === false) return renderVideoOgStatus("locked");
+	if (video.linkExpiresAt && video.linkExpiresAt.getTime() <= Date.now()) {
+		return renderVideoOgStatus("locked", expiryCacheOptions);
+	}
+	if (video.password)
+		return renderVideoOgStatus("password", expiryCacheOptions);
+	if (video.public === false)
+		return renderVideoOgStatus("locked", expiryCacheOptions);
 	const access = await anonymousViewAccess(video);
-	if (access !== "allowed") return renderVideoOgStatus(access);
+	if (access !== "allowed")
+		return renderVideoOgStatus(access, expiryCacheOptions);
 
 	// A version only names an image that exists. Anything else goes to the
 	// current URL, so made-up versions cannot each cost a fresh render.
@@ -85,16 +95,19 @@ export async function generateVideoOgImage(
 		);
 	}
 
-	return renderVideoOg({
-		kind: "video",
-		video: {
-			title: video.name,
-			ownerName: ownerName ?? undefined,
-			duration: video.duration ?? undefined,
-			screenshotUrl,
-			isScreenshot: video.isScreenshot,
+	return renderVideoOg(
+		{
+			kind: "video",
+			video: {
+				title: video.name,
+				ownerName: ownerName ?? undefined,
+				duration: video.duration ?? undefined,
+				screenshotUrl,
+				isScreenshot: video.isScreenshot,
+			},
 		},
-	});
+		expiryCacheOptions,
+	);
 }
 
 // Link previews are cached publicly, so they only show what a signed-out

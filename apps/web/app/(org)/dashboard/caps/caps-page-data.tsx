@@ -246,6 +246,9 @@ export async function CapsPageView({
 				),
 			settings: videos.settings,
 			archivedAt: videos.archivedAt,
+			linkExpiresAt: videos.linkExpiresAt,
+			linkExpiryAction: videos.linkExpiryAction,
+			linkExpiredAt: videos.linkExpiredAt,
 		})
 		.from(videos)
 		.innerJoin(capsPage, eq(videos.id, capsPage.id))
@@ -267,6 +270,9 @@ export async function CapsPageView({
 			videos.settings,
 			videos.orgId,
 			videos.archivedAt,
+			videos.linkExpiresAt,
+			videos.linkExpiryAction,
+			videos.linkExpiredAt,
 			users.name,
 		)
 		.orderBy(

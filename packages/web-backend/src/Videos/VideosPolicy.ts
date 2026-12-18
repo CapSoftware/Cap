@@ -17,10 +17,27 @@ import { VideosRepo } from "./VideosRepo.ts";
 
 export type LoadedVideo = readonly [Video.Video, Option.Option<string>];
 
+export const LINK_EXPIRED_POLICY_REASON = Video.LINK_EXPIRED_POLICY_REASON;
+
 export type ViewableVideo = Pick<
 	Video.Video,
 	"id" | "ownerId" | "orgId" | "public"
->;
+> & {
+	linkExpiresAt?: Date | Option.Option<Date> | null;
+	linkExpiryAction?:
+		| Video.LinkExpiryAction
+		| Option.Option<Video.LinkExpiryAction>
+		| null;
+	linkExpiredAt?: Date | Option.Option<Date> | null;
+};
+
+const unwrapOptional = <T>(
+	value: T | Option.Option<T> | null | undefined,
+): T | null => {
+	if (value === null || value === undefined) return null;
+	if (Option.isOption(value)) return Option.getOrNull(value);
+	return value;
+};
 
 export type VideosPolicyDeps = {
 	repo: {
@@ -72,6 +89,24 @@ const decideCanView = (
 			if (userId === video.ownerId) return true;
 		}
 
+		const nowMs = Date.now();
+		const linkExpiresAt = unwrapOptional(video.linkExpiresAt);
+		const linkExpiryAction = unwrapOptional(video.linkExpiryAction);
+		const linkExpiredAt = unwrapOptional(video.linkExpiredAt);
+		const isDueForExpiry =
+			linkExpiresAt !== null && linkExpiresAt.getTime() <= nowMs;
+
+		if (isDueForExpiry && linkExpiryAction === "delete") {
+			yield* Effect.log("Video expired for deletion. Access denied.");
+			return yield* Effect.fail(
+				new Policy.PolicyDeniedError({ reason: LINK_EXPIRED_POLICY_REASON }),
+			);
+		}
+
+		const pendingLinkRevoke =
+			isDueForExpiry &&
+			(linkExpiryAction === "private" || linkExpiryAction === "archive");
+
 		const spacePasswords = yield* spacesRepo.passwordsForVideo(video.id);
 		const passwordHashes = collectPasswordHashes({
 			videoPassword: Option.getOrNull(password),
@@ -103,11 +138,21 @@ const decideCanView = (
 			}
 		}
 
-		if (!video.public) {
+		const effectivePublic = video.public && !pendingLinkRevoke;
+
+		if (!effectivePublic) {
 			if (
 				Option.isNone(user) ||
 				!(yield* repo.hasViewerGrant(video.id, user.value.email))
 			) {
+				if (pendingLinkRevoke || linkExpiredAt !== null) {
+					yield* Effect.log("Video shareable link has expired. Access denied.");
+					return yield* Effect.fail(
+						new Policy.PolicyDeniedError({
+							reason: LINK_EXPIRED_POLICY_REASON,
+						}),
+					);
+				}
 				yield* Effect.log(
 					"Video is private and user has no explicit access. Access denied.",
 				);
@@ -310,10 +355,34 @@ export class VideosPolicy extends Effect.Service<VideosPolicy>()(
 					),
 				);
 
+			const hasExplicitMemberAccess = (
+				video: Pick<ViewableVideo, "id" | "ownerId">,
+			) =>
+				Effect.gen(function* () {
+					const user = yield* Effect.serviceOption(CurrentUser);
+					if (Option.isNone(user)) return false;
+					if (user.value.id === video.ownerId) return true;
+					const [orgMemberships, spaceMembership, viewerGrant] =
+						yield* Effect.all(
+							[
+								orgsRepo.membershipForVideo(user.value.id, video.id),
+								spacesRepo.membershipForVideo(user.value.id, video.id),
+								repo.hasViewerGrant(video.id, user.value.email),
+							],
+							{ concurrency: "unbounded" },
+						);
+					return (
+						orgMemberships.length > 0 ||
+						Option.isSome(spaceMembership) ||
+						viewerGrant
+					);
+				});
+
 			return {
 				canView,
 				canViewLoaded,
 				canViewLoadedBulk,
+				hasExplicitMemberAccess,
 				isOwner,
 				isOwnerLoaded,
 				getViewableById,

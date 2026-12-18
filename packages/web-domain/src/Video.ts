@@ -13,6 +13,11 @@ import { UserId } from "./User.ts";
 export const VideoId = Schema.String.pipe(Schema.brand("VideoId"));
 export type VideoId = typeof VideoId.Type;
 
+export const LinkExpiryAction = Schema.Literal("private", "archive", "delete");
+export type LinkExpiryAction = typeof LinkExpiryAction.Type;
+
+export const LINK_EXPIRED_POLICY_REASON = "link_expired";
+
 export const FREE_PLAN_MAX_RECORDING_SECONDS = 5 * 60;
 
 export const FREE_PLAN_DURATION_ERROR_PREFIX = "free-plan-duration-exceeded";
@@ -68,6 +73,24 @@ export class Video extends Schema.Class<Video>("Video")({
 	width: Schema.OptionFromNullOr(Schema.Number),
 	height: Schema.OptionFromNullOr(Schema.Number),
 	duration: Schema.OptionFromNullOr(Schema.Number),
+	linkExpiresAt: Schema.optionalWith(
+		Schema.OptionFromNullOr(Schema.Union(Schema.Date, Schema.DateFromSelf)),
+		{
+			default: () => Option.none(),
+		},
+	),
+	linkExpiryAction: Schema.optionalWith(
+		Schema.OptionFromNullOr(LinkExpiryAction),
+		{
+			default: () => Option.none(),
+		},
+	),
+	linkExpiredAt: Schema.optionalWith(
+		Schema.OptionFromNullOr(Schema.Union(Schema.Date, Schema.DateFromSelf)),
+		{
+			default: () => Option.none(),
+		},
+	),
 	createdAt: Schema.Date,
 	updatedAt: Schema.Date,
 }) {

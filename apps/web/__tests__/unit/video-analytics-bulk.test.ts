@@ -102,6 +102,7 @@ function run(ids: string[]) {
 							check(video, password).pipe(Effect.exit),
 						),
 					canView: vi.fn(),
+					hasExplicitMemberAccess: vi.fn(() => Effect.succeed(false)),
 					isOwner: vi.fn(),
 					isOwnerLoaded: vi.fn(),
 					getViewableById: vi.fn(),

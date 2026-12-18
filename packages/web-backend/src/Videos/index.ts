@@ -153,6 +153,63 @@ const nextObjectPage = (
 	return Effect.succeed(next);
 };
 
+const purgeStoragePrefix = Effect.fn("Videos.purgeStoragePrefix")(function* (
+	bucket: StorageBucket,
+	prefix: string,
+) {
+	let continuationToken: string | undefined;
+	const seenTokens = new Set<string>();
+	do {
+		const listedObjects = yield* bucket.listObjects({
+			prefix,
+			continuationToken,
+		});
+		continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
+		if (listedObjects.Contents?.length) {
+			if (
+				listedObjects.Contents.some(
+					(content) => !content.Key?.startsWith(prefix),
+				)
+			) {
+				return yield* Effect.fail(
+					new StorageDomain.StorageError({
+						cause: new Error("Storage returned an unexpected recording key"),
+					}),
+				);
+			}
+			yield* bucket.deleteObjects(
+				listedObjects.Contents.map((content) => ({ Key: content.Key })),
+			);
+		}
+	} while (continuationToken);
+});
+
+const DEFAULT_SIGNED_URL_EXPIRES_SECONDS = 60 * 60;
+
+// Keep RPC and /api/v1 signed download/thumbnail URLs bounded by `linkExpiresAt`
+// for non-owners so previously minted URLs cannot outlive link revocation or deletion.
+const resolveLinkExpirySigningOptions = (
+	video: Video.Video,
+	viewerIsOwner: boolean,
+	viewerHasMemberAccess: boolean,
+): { expiresIn: number } | undefined | null => {
+	if (viewerIsOwner) return undefined;
+	const expiresAt = Option.getOrNull(video.linkExpiresAt);
+	if (!expiresAt) return undefined;
+	const action = Option.getOrNull(video.linkExpiryAction);
+	if (action !== "delete" && viewerHasMemberAccess) return undefined;
+	const remainingSeconds = Math.floor(
+		(expiresAt.getTime() - Date.now()) / 1000,
+	);
+	if (remainingSeconds <= 0) return null;
+	return {
+		expiresIn: Math.max(
+			1,
+			Math.min(DEFAULT_SIGNED_URL_EXPIRES_SECONDS, remainingSeconds),
+		),
+	};
+};
+
 export class Videos extends Effect.Service<Videos>()("Videos", {
 	effect: Effect.gen(function* () {
 		const db = yield* Database;
@@ -296,8 +353,40 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 			},
 		);
 
+		const resolveSigningOptionsForCurrentViewer = (video: Video.Video) =>
+			Effect.gen(function* () {
+				const viewer = yield* Effect.serviceOption(CurrentUser);
+				const viewerIsOwner = Option.exists(
+					viewer,
+					(user) => user.id === video.ownerId,
+				);
+				if (
+					viewerIsOwner ||
+					!Option.isOption(video.linkExpiresAt) ||
+					Option.isNone(video.linkExpiresAt)
+				) {
+					return undefined;
+				}
+				const action = Option.isOption(video.linkExpiryAction)
+					? Option.getOrNull(video.linkExpiryAction)
+					: null;
+				const viewerHasMemberAccess =
+					action !== "delete" && Option.isSome(viewer)
+						? yield* policy.hasExplicitMemberAccess(video)
+						: false;
+				return resolveLinkExpirySigningOptions(
+					video,
+					viewerIsOwner,
+					viewerHasMemberAccess,
+				);
+			});
+
 		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
 			function* (video: Video.Video) {
+				const signingOptions =
+					yield* resolveSigningOptionsForCurrentViewer(video);
+				if (signingOptions === null) return Option.none<string>();
+
 				const [bucket] = yield* storage.getAccessForVideo(video);
 				const customThumbnail = getCustomThumbnailKey({
 					id: video.id,
@@ -305,12 +394,18 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					metadata: Option.getOrNull(video.metadata),
 				});
 				if (customThumbnail) {
-					return Option.some(yield* bucket.getSignedObjectUrl(customThumbnail));
+					return Option.some(
+						yield* signingOptions
+							? bucket.getSignedObjectUrl(customThumbnail, signingOptions)
+							: bucket.getSignedObjectUrl(customThumbnail),
+					);
 				}
 				const publishedThumbnail = getPublishedRecordingThumbnailKey(video);
 				if (publishedThumbnail) {
 					return Option.some(
-						yield* bucket.getSignedObjectUrl(publishedThumbnail),
+						yield* signingOptions
+							? bucket.getSignedObjectUrl(publishedThumbnail, signingOptions)
+							: bucket.getSignedObjectUrl(publishedThumbnail),
 					);
 				}
 				const thumbnailKey = yield* findStoredScreenshotKey(
@@ -318,7 +413,9 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					`${video.ownerId}/${video.id}/`,
 				);
 				if (!thumbnailKey) return Option.none<string>();
-				const url = yield* bucket.getSignedObjectUrl(thumbnailKey);
+				const url = yield* signingOptions
+					? bucket.getSignedObjectUrl(thumbnailKey, signingOptions)
+					: bucket.getSignedObjectUrl(thumbnailKey);
 				return Option.some(url);
 			},
 		);
@@ -336,6 +433,9 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							ownerId: Db.videos.ownerId,
 							public: Db.videos.public,
 							password: Db.videos.password,
+							linkExpiresAt: Db.videos.linkExpiresAt,
+							linkExpiryAction: Db.videos.linkExpiryAction,
+							linkExpiredAt: Db.videos.linkExpiredAt,
 						})
 						.from(Db.videos)
 						.where(Dz.inArray(Db.videos.id, [...new Set(videoIds)])),
@@ -420,38 +520,40 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				const [bucket] = yield* storage.getAccessForVideo(video);
 
 				yield* repo.prepareDelete(video.id, video.ownerId);
-
-				const prefix = `${video.ownerId}/${video.id}/`;
-
-				let continuationToken: string | undefined;
-				const seenTokens = new Set<string>();
-				do {
-					const listedObjects = yield* bucket.listObjects({
-						prefix,
-						continuationToken,
-					});
-					continuationToken = yield* nextObjectPage(listedObjects, seenTokens);
-					if (listedObjects.Contents?.length) {
-						if (
-							listedObjects.Contents.some(
-								(content) => !content.Key?.startsWith(prefix),
-							)
-						) {
-							return yield* Effect.fail(
-								new StorageDomain.StorageError({
-									cause: new Error(
-										"Storage returned an unexpected recording key",
-									),
-								}),
-							);
-						}
-						yield* bucket.deleteObjects(
-							listedObjects.Contents.map((content) => ({ Key: content.Key })),
-						);
-					}
-				} while (continuationToken);
+				yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
 				yield* repo.delete(video.id, video.ownerId);
 				yield* Effect.log(`Deleted video ${video.id}`);
+			}),
+
+			deleteExpiredById: Effect.fn("Videos.deleteExpiredById")(function* (
+				videoId: Video.VideoId,
+				now: Date,
+			) {
+				const maybeVideo = yield* repo.getById(videoId);
+				if (Option.isNone(maybeVideo)) return false;
+				const [video] = maybeVideo.value;
+
+				const claimed = yield* repo.prepareDeleteExpired(
+					video.id,
+					video.ownerId,
+					now,
+				);
+				if (!claimed) return false;
+
+				const retryAt = new Date(now.getTime() + 15 * 60 * 1000);
+				yield* Effect.gen(function* () {
+					const [bucket] = yield* storage.getAccessForVideo(video);
+					yield* purgeStoragePrefix(bucket, `${video.ownerId}/${video.id}/`);
+					yield* repo.delete(video.id, video.ownerId);
+				}).pipe(
+					Effect.tapError(() =>
+						repo
+							.deferDeleteExpiredRetry(video.id, now, retryAt)
+							.pipe(Effect.ignore),
+					),
+				);
+				yield* Effect.log(`Expired and deleted video ${video.id}`);
+				return true;
 			}),
 
 			/*
@@ -896,8 +998,17 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo))
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video] = maybeVideo.value;
+				const signingOptions =
+					yield* resolveSigningOptionsForCurrentViewer(video);
+				if (signingOptions === null) {
+					return yield* Effect.fail(new Video.NotFoundError());
+				}
 
 				const [bucket] = yield* storage.getAccessForVideo(video);
+				const signDownload = (key: string, fileName: string) =>
+					signingOptions
+						? bucket.getSignedDownloadUrl(key, fileName, signingOptions)
+						: bucket.getSignedDownloadUrl(key, fileName);
 				const [videoRow] = yield* db.use((db) =>
 					db
 						.select({ isScreenshot: Db.videos.isScreenshot })
@@ -927,7 +1038,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					);
 					if (!exists) return Option.none();
 					const fileName = `${video.name}.mp4`;
-					const downloadUrl = yield* bucket.getSignedDownloadUrl(
+					const downloadUrl = yield* signDownload(
 						published.getFileKey(),
 						fileName,
 					);
@@ -944,10 +1055,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					if (!screenshotKey) return Option.none();
 					const extension = getFileExtensionFromKey(screenshotKey) ?? "jpg";
 					const fileName = `${video.name}.${extension}`;
-					const downloadUrl = yield* bucket.getSignedDownloadUrl(
-						screenshotKey,
-						fileName,
-					);
+					const downloadUrl = yield* signDownload(screenshotKey, fileName);
 					return Option.some({ fileName, downloadUrl });
 				}
 
@@ -963,10 +1071,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						(mp4Head.value.ContentLength ?? 0) > 0
 					) {
 						const fileName = `${video.name}.mp4`;
-						const downloadUrl = yield* bucket.getSignedDownloadUrl(
-							src.getFileKey(),
-							fileName,
-						);
+						const downloadUrl = yield* signDownload(src.getFileKey(), fileName);
 
 						return Option.some({ fileName, downloadUrl });
 					}
@@ -982,7 +1087,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						const extension =
 							getFileExtensionFromKey(upload.rawFileKey) ?? "mp4";
 						const fileName = `${video.name}.${extension}`;
-						const downloadUrl = yield* bucket.getSignedDownloadUrl(
+						const downloadUrl = yield* signDownload(
 							upload.rawFileKey,
 							fileName,
 						);
@@ -995,10 +1100,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (!(src instanceof Video.Mp4Source)) return Option.none();
 
 				const fileName = `${video.name}.mp4`;
-				const downloadUrl = yield* bucket.getSignedDownloadUrl(
-					src.getFileKey(),
-					fileName,
-				);
+				const downloadUrl = yield* signDownload(src.getFileKey(), fileName);
 				return Option.some({ fileName, downloadUrl });
 			}),
 

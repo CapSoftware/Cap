@@ -272,3 +272,59 @@ export function RecordingDoodle() {
 		</DoodleFrame>
 	);
 }
+
+export function HourglassDoodle() {
+	return (
+		<DoodleFrame>
+			<g className={styles.bob}>
+				<path
+					className={cx(styles.stroke, styles.draw)}
+					style={timing(0.15, 0.35)}
+					pathLength={1}
+					d="M 35 18 L 85 18"
+				/>
+				<path
+					className={cx(styles.stroke, styles.draw)}
+					style={timing(0.35, 0.35)}
+					pathLength={1}
+					d="M 35 88 L 85 88"
+				/>
+				<path
+					className={cx(styles.stroke, styles.draw)}
+					style={timing(0.45, 0.65)}
+					pathLength={1}
+					d="M 42 18 C 42 38 56 46 56 53 C 56 60 42 68 42 88"
+				/>
+				<path
+					className={cx(styles.stroke, styles.draw)}
+					style={timing(0.55, 0.65)}
+					pathLength={1}
+					d="M 78 18 C 78 38 64 46 64 53 C 64 60 78 68 78 88"
+				/>
+				<path
+					className={cx(styles.accentFill, styles.pop)}
+					style={timing(1.1)}
+					d="M 47 83 Q 60 67 73 83 Z"
+				/>
+				<circle
+					className={cx(styles.accentFill, styles.pop)}
+					style={timing(1.25)}
+					cx="60"
+					cy="59"
+					r="2.4"
+				/>
+				<circle
+					className={cx(styles.accentFill, styles.pop)}
+					style={timing(1.38)}
+					cx="60"
+					cy="66.5"
+					r="2"
+				/>
+			</g>
+			<Sparks
+				delay={1.5}
+				paths={["M 93 25 L 100 18", "M 26 26 L 19 20", "M 94 78 L 101 83"]}
+			/>
+		</DoodleFrame>
+	);
+}

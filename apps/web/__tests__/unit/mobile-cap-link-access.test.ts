@@ -236,7 +236,8 @@ describe("mobile Cap link access", () => {
 
 	it("leaves settings alone for an app that sends no link access", async () => {
 		expect((await share({ public: true })).status).toBe(200);
-		expect(mocks.update).toHaveBeenCalledWith({ public: true });
+		expect(mocks.update.mock.calls[0]?.[0]).toMatchObject({ public: true });
+		expect(mocks.update.mock.calls[0]?.[0]).not.toHaveProperty("settings");
 	});
 
 	const whereSql = () =>

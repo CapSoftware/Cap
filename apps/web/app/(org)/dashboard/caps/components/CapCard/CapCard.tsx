@@ -17,6 +17,7 @@ import type { Folder, ImageUpload, Video } from "@cap/web-domain";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Effect, Option } from "effect";
+import { useExpiryNow } from "hooks/use-expiry-now";
 import {
 	Archive,
 	ArchiveRestore,
@@ -25,6 +26,7 @@ import {
 	ChartColumn,
 	Check,
 	ChevronFirst,
+	Clock,
 	Copy,
 	Download,
 	Ellipsis,
@@ -70,6 +72,14 @@ import {
 } from "@/components/VideoThumbnail";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { rejectOnFailure } from "@/lib/effect-react-query";
+import {
+	formatExpiryBadge,
+	formatExpiryCountdown,
+	formatExpiryTooltip,
+	isExpiryUrgent,
+	type LinkExpiryAction,
+	normalizeExpiryDate,
+} from "@/lib/link-expiry";
 import {
 	CAP_DRAG_TYPE,
 	MAX_MOVE_ITEMS,
@@ -145,6 +155,9 @@ export interface CapCardProps extends PropsWithChildren {
 		source?: typeof videosSchema.$inferSelect.source;
 		isScreenshot?: boolean;
 		archivedAt?: Date | null;
+		linkExpiresAt?: Date | null;
+		linkExpiryAction?: Video.LinkExpiryAction | null;
+		linkExpiredAt?: Date | null;
 		hasPassword?: boolean;
 		hasInheritedPassword?: boolean;
 		inheritedPasswordSources?: SpaceRuleSource[];
@@ -218,6 +231,16 @@ export const CapCard = ({
 	const { activeOrganization } = useDashboardContext();
 
 	const [isSharingDialogOpen, setIsSharingDialogOpen] = useState(false);
+	const [focusSharingExpiry, setFocusSharingExpiry] = useState(false);
+	const [linkExpiresAt, setLinkExpiresAt] = useState<Date | null>(() =>
+		normalizeExpiryDate(cap.linkExpiresAt),
+	);
+	const [linkExpiryAction, setLinkExpiryAction] =
+		useState<LinkExpiryAction | null>(cap.linkExpiryAction ?? null);
+	const openSharingDialog = (focusExpiry = false) => {
+		setFocusSharingExpiry(focusExpiry);
+		setIsSharingDialogOpen(true);
+	};
 	const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
 	const [showLens, setShowLens] = useState(false);
 	const lensTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -313,6 +336,45 @@ export const CapCard = ({
 		setPasswordProtected(protectedStatus);
 		router.refresh();
 	};
+
+	useEffect(() => {
+		setLinkExpiresAt(normalizeExpiryDate(cap.linkExpiresAt));
+		setLinkExpiryAction(cap.linkExpiryAction ?? null);
+	}, [cap.linkExpiresAt, cap.linkExpiryAction]);
+
+	const handleLinkExpiryUpdated = (next: {
+		linkExpiresAt: Date | null;
+		linkExpiryAction: LinkExpiryAction | null;
+	}) => {
+		setLinkExpiresAt(next.linkExpiresAt);
+		setLinkExpiryAction(next.linkExpiryAction);
+		router.refresh();
+	};
+
+	const expiryNow = useExpiryNow(Boolean(linkExpiresAt && linkExpiryAction));
+	const expiryBadge = formatExpiryBadge(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
+	const expiryTooltip = formatExpiryTooltip(
+		linkExpiresAt,
+		linkExpiryAction,
+		expiryNow,
+	);
+	const expiryCountdown =
+		linkExpiresAt && linkExpiryAction
+			? formatExpiryCountdown(linkExpiresAt, expiryNow)
+			: null;
+	const expiryUrgent = isExpiryUrgent(linkExpiresAt, expiryNow);
+	const ExpiryIcon =
+		linkExpiryAction === "delete"
+			? Trash2
+			: linkExpiryAction === "archive"
+				? Archive
+				: linkExpiryAction === "private"
+					? Lock
+					: Clock;
 
 	const isOwner = userId === cap.ownerId;
 	const customThumbnail = getCustomThumbnailMetadata(cap.metadata);
@@ -508,11 +570,35 @@ export const CapCard = ({
 				key="manage-sharing"
 				onClick={(event) => {
 					event.stopPropagation();
-					setIsSharingDialogOpen(true);
+					openSharingDialog(false);
 				}}
 			>
 				<Icon icon={Share} size={14} className={iconClass} />
 				Manage sharing
+			</DropdownMenuItem>
+		),
+		isOwner && (
+			<DropdownMenuItem
+				key="auto-expire"
+				onClick={(event) => {
+					event.stopPropagation();
+					openSharingDialog(true);
+				}}
+			>
+				<Icon icon={Clock} size={14} className={iconClass} />
+				Auto-expire
+				{expiryCountdown && (
+					<span
+						className={clsx(
+							"ml-auto pl-3 tabular-nums text-caption",
+							linkExpiryAction === "delete"
+								? "text-app-danger-text"
+								: "text-fg-3",
+						)}
+					>
+						{expiryCountdown}
+					</span>
+				)}
 			</DropdownMenuItem>
 		),
 		<DropdownMenuItem
@@ -725,6 +811,7 @@ export const CapCard = ({
 					? formatDuration(cap.duration)
 					: null),
 		effectivePasswordProtected && "Password protected",
+		isOwner && expiryBadge,
 	]
 		.filter(Boolean)
 		.join(", ");
@@ -744,7 +831,10 @@ export const CapCard = ({
 			/>
 			<SharingDialog
 				isOpen={isSharingDialogOpen}
-				onClose={() => setIsSharingDialogOpen(false)}
+				onClose={() => {
+					setIsSharingDialogOpen(false);
+					setFocusSharingExpiry(false);
+				}}
 				capId={cap.id}
 				capName={cap.name}
 				sharedSpaces={cap.sharedSpaces || []}
@@ -754,6 +844,11 @@ export const CapCard = ({
 				hasPassword={passwordProtected}
 				inheritedPasswordSources={cap.inheritedPasswordSources}
 				onPasswordUpdated={handlePasswordUpdated}
+				linkExpiresAt={linkExpiresAt}
+				linkExpiryAction={linkExpiryAction}
+				linkExpiredAt={cap.linkExpiredAt}
+				onLinkExpiryUpdated={handleLinkExpiryUpdated}
+				focusExpiry={focusSharingExpiry}
 			/>
 			<SettingsDialog
 				isOpen={isSettingsDialogOpen}
@@ -996,22 +1091,48 @@ export const CapCard = ({
 							<span
 								aria-hidden
 								title="Screenshot"
-								className="flex absolute bottom-2 left-2 z-30 justify-center items-center rounded-full size-6 cap-media-badge"
+								className="flex absolute bottom-2.5 left-2.5 z-30 justify-center items-center rounded-md size-5 cap-media-badge"
 							>
-								<Icon icon={ImageIcon} size={14} />
+								<Icon icon={ImageIcon} size={12} />
 							</span>
 						)}
-						{effectivePasswordProtected && (
-							<div
-								aria-hidden
-								className="flex absolute right-2 bottom-2 z-10 justify-center items-center rounded-full size-6 cap-media-badge"
-								title={
-									cap.hasInheritedPassword
-										? "Password required by space"
-										: "Password protected"
-								}
-							>
-								<Icon icon={Lock} size={14} />
+						{((isOwner && expiryBadge && !hasVisibleUploadProgress) ||
+							effectivePasswordProtected) && (
+							<div className="flex absolute right-2.5 bottom-2.5 z-20 gap-1.5 items-center">
+								{isOwner && expiryBadge && !hasVisibleUploadProgress && (
+									<span
+										aria-hidden
+										title={expiryTooltip ?? expiryBadge}
+										className="inline-flex gap-1 items-center px-1.5 h-5 rounded-md text-micro tabular-nums cap-media-badge"
+									>
+										<Icon
+											icon={ExpiryIcon}
+											size={12}
+											className={clsx(
+												"shrink-0",
+												linkExpiryAction === "delete"
+													? "text-red-400"
+													: expiryUrgent
+														? "text-amber-300"
+														: "text-white/80",
+											)}
+										/>
+										<span>{expiryBadge}</span>
+									</span>
+								)}
+								{effectivePasswordProtected && (
+									<div
+										aria-hidden
+										className="flex justify-center items-center rounded-md size-5 cap-media-badge"
+										title={
+											cap.hasInheritedPassword
+												? "Password required by space"
+												: "Password protected"
+										}
+									>
+										<Icon icon={Lock} size={12} />
+									</div>
+								)}
 							</div>
 						)}
 					</Link>
@@ -1132,7 +1253,7 @@ export const CapCard = ({
 								tooltipContent="Share"
 								onClick={(e) => {
 									e.stopPropagation();
-									setIsSharingDialogOpen(true);
+									openSharingDialog(false);
 								}}
 								className="hit [@media(hover:none)]:hidden"
 								icon={<Icon icon={Share} size={16} />}
@@ -1177,7 +1298,13 @@ export const CapCard = ({
 						sharedCapCard={sharedCapCard}
 						hideSharedStatus={hideSharedStatus || uploadFailed}
 						isOwner={isOwner}
-						setIsSharingDialogOpen={setIsSharingDialogOpen}
+						setIsSharingDialogOpen={(open) => {
+							if (open) openSharingDialog(false);
+							else {
+								setIsSharingDialogOpen(false);
+								setFocusSharingExpiry(false);
+							}
+						}}
 						archivedAt={isArchived ? (cap.archivedAt ?? null) : undefined}
 						metaEnd={
 							uploadFailed ? undefined : (

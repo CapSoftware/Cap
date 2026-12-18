@@ -664,6 +664,8 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 					name: Db.videos.name,
 					public: Db.videos.public,
 					metadata: Db.videos.metadata,
+					linkExpiresAt: Db.videos.linkExpiresAt,
+					linkExpiryAction: Db.videos.linkExpiryAction,
 				})
 				.from(Db.videos)
 				.where(
@@ -679,6 +681,27 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				return { state: "not_found" as const };
 			}
 			const now = new Date();
+			const isDueDelete =
+				video.linkExpiryAction === "delete" &&
+				video.linkExpiresAt !== null &&
+				video.linkExpiresAt.getTime() <= now.getTime();
+			if (isDueDelete) {
+				await releaseIdempotency(tx, idempotency.record.id);
+				return { state: "not_found" as const };
+			}
+			const expiryPatch =
+				input.public === true
+					? {
+							linkExpiredAt: null,
+							linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NOT NULL AND ${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete') THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+							linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiresAt} IS NULL OR (${Db.videos.linkExpiresAt} <= ${now} AND (${Db.videos.linkExpiryAction} IS NULL OR ${Db.videos.linkExpiryAction} <> 'delete')) THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+						}
+					: input.public === false
+						? {
+								linkExpiresAt: sql<Date | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiresAt} END`,
+								linkExpiryAction: sql<Video.LinkExpiryAction | null>`CASE WHEN ${Db.videos.linkExpiryAction} = 'private' THEN NULL ELSE ${Db.videos.linkExpiryAction} END`,
+							}
+						: {};
 			const metadata =
 				video.metadata &&
 				typeof video.metadata === "object" &&
@@ -690,6 +713,7 @@ export const updateAgentCap = Effect.fn("Agent.updateCap")(function* (input: {
 				.set({
 					name: title ?? video.name,
 					public: input.public ?? video.public,
+					...expiryPatch,
 					updatedAt: now,
 					metadata:
 						title === undefined

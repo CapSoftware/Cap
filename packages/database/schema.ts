@@ -714,6 +714,11 @@ export const videos = mysqlTable(
 		firstViewEmailSentAt: timestamp("firstViewEmailSentAt"),
 		isScreenshot: boolean("isScreenshot").notNull().default(false),
 		archivedAt: timestamp("archivedAt"),
+		linkExpiresAt: timestamp("linkExpiresAt"),
+		linkExpiryAction: varchar("linkExpiryAction", {
+			length: 16,
+		}).$type<Video.LinkExpiryAction>(),
+		linkExpiredAt: timestamp("linkExpiredAt"),
 		// DEPRECATED
 		awsRegion: varchar("awsRegion", { length: 255 }),
 		awsBucket: varchar("awsBucket", { length: 255 }),
@@ -756,6 +761,7 @@ export const videos = mysqlTable(
 			table.transcriptionStatus,
 			table.createdAt,
 		),
+		index("link_expires_at_idx").on(table.linkExpiresAt),
 	],
 );
 
