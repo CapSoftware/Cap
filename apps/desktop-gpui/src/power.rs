@@ -139,9 +139,10 @@ mod windows {
 mod linux {
     use std::time::{Duration, Instant};
 
-    use ashpd::zbus::{self, zvariant::OwnedFd};
+    use ashpd::zbus::{self, fdo::DBusProxy, names::BusName, zvariant::OwnedFd};
     use futures_util::StreamExt;
     use gpui::{App, AppContext as _};
+    use tokio::time::timeout;
 
     use super::holds_off_idle_sleep;
     use crate::session::RecordingSession;
@@ -150,6 +151,8 @@ mod linux {
     const SLEEP_PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
     const WHO: &str = "Cap";
     const WHY: &str = "Cap is recording";
+    const SCREENSAVER: &str = "org.freedesktop.ScreenSaver";
+    const SCREENSAVER_TIMEOUT: Duration = Duration::from_secs(5);
 
     enum Input {
         Recording(bool),
@@ -205,20 +208,105 @@ mod linux {
         }
     }
 
+    /// logind's idle block stops logind's own idle action and nothing else.
+    /// GNOME and Omarchy's shell run the screensaver, screen blanking and
+    /// auto-lock off an idle timer of their own, which never reads it and
+    /// is held through this session bus name instead, so a recording nobody
+    /// touched had them captured into it. It holds idle alone: a person's
+    /// own Suspend still goes ahead.
+    ///
+    /// The owner is called by its unique name, so nothing is started where
+    /// no screensaver runs, and a cookie never reaches a service that
+    /// replaced the one that gave it: hypridle and KDE release by cookie
+    /// alone. Each hold has a connection of its own, since these services
+    /// drop what a caller held once it leaves the bus, which releases a
+    /// hold whose own release never landed.
+    struct ScreenSaverHold {
+        service: zbus::Proxy<'static>,
+        cookie: u32,
+    }
+
+    impl ScreenSaverHold {
+        async fn take(name: &str) -> Option<Self> {
+            let taking = async {
+                let connection = zbus::Connection::session().await?;
+                let owner = DBusProxy::new(&connection)
+                    .await?
+                    .get_name_owner(BusName::try_from(name)?)
+                    .await?;
+                let service = zbus::Proxy::new(
+                    &connection,
+                    owner,
+                    "/org/freedesktop/ScreenSaver",
+                    SCREENSAVER,
+                )
+                .await?;
+                let cookie = service.call("Inhibit", &(WHO, WHY)).await?;
+                Ok::<_, zbus::Error>(Self { service, cookie })
+            };
+            match timeout(SCREENSAVER_TIMEOUT, taking).await {
+                Ok(Ok(hold)) => {
+                    tracing::info!("holding off the screensaver while recording");
+                    Some(hold)
+                }
+                Ok(Err(error)) => {
+                    tracing::info!(%error, "no screensaver hold while recording");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("the screensaver service did not answer");
+                    None
+                }
+            }
+        }
+
+        async fn release(self) {
+            let asked = timeout(
+                SCREENSAVER_TIMEOUT,
+                self.service.call::<_, _, ()>("UnInhibit", &(self.cookie,)),
+            )
+            .await;
+            let _ = self.service.connection().clone().close().await;
+            match asked {
+                Ok(Ok(())) => tracing::info!("released the screensaver hold"),
+                _ => tracing::info!("released the screensaver hold by leaving the bus"),
+            }
+        }
+    }
+
+    async fn hold_off_screensaver(wanted: flume::Receiver<bool>, name: &str) {
+        let mut hold = None;
+        while let Ok(recording) = wanted.recv_async().await {
+            match (recording, hold.take()) {
+                (true, None) => hold = ScreenSaverHold::take(name).await,
+                (false, Some(held)) => held.release().await,
+                (_, kept) => hold = kept,
+            }
+        }
+        if let Some(held) = hold {
+            held.release().await;
+        }
+    }
+
     pub(super) fn install(cx: &mut App) {
         let session = RecordingSession::global(cx);
         let (inputs, received) = flume::unbounded();
+        let (screensaver, screensaver_wanted) = flume::unbounded();
         let mut recording = holds_off_idle_sleep(session.read(cx).phase);
         let _ = inputs.send(Input::Recording(recording));
+        let _ = screensaver.send(recording);
         let recording_inputs = inputs.clone();
         cx.observe(&session, move |session, cx| {
             let wanted = holds_off_idle_sleep(session.read(cx).phase);
             if wanted != recording {
                 recording = wanted;
                 let _ = recording_inputs.send(Input::Recording(wanted));
+                let _ = screensaver.send(wanted);
             }
         })
         .detach();
+        gpui_tokio::Tokio::spawn(cx, hold_off_screensaver(screensaver_wanted, SCREENSAVER))
+            .detach();
 
         let (events, events_received) = flume::unbounded();
         gpui_tokio::Tokio::spawn(cx, async move {
@@ -331,6 +419,8 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
         use super::*;
 
         /// logind drops an inhibitor when it sees its pipe close, a moment
@@ -389,6 +479,140 @@ mod linux {
             );
             holds.set(&manager, false).await;
             assert!(held(&manager, 0).await.is_empty(), "released when it ends");
+        }
+
+        #[derive(Debug, PartialEq)]
+        enum Call {
+            Inhibit(String, String),
+            UnInhibit(u32),
+        }
+
+        struct FakeScreenSaver {
+            calls: flume::Sender<Call>,
+            cookies: AtomicU32,
+        }
+
+        #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+        impl FakeScreenSaver {
+            fn inhibit(&self, application: &str, reason: &str) -> u32 {
+                let _ = self
+                    .calls
+                    .send(Call::Inhibit(application.into(), reason.into()));
+                self.cookies.fetch_add(1, Ordering::Relaxed)
+            }
+
+            fn un_inhibit(&self, cookie: u32) {
+                let _ = self.calls.send(Call::UnInhibit(cookie));
+            }
+        }
+
+        async fn fake_screensaver(name: &str) -> Option<(zbus::Connection, flume::Receiver<Call>)> {
+            if zbus::Connection::session().await.is_err() {
+                eprintln!("no session bus: skipped");
+                return None;
+            }
+            let (calls, called) = flume::unbounded();
+            let fake = FakeScreenSaver {
+                calls,
+                cookies: AtomicU32::new(41),
+            };
+            let connection = zbus::connection::Builder::session()
+                .unwrap()
+                .name(name.to_owned())
+                .unwrap()
+                .serve_at("/org/freedesktop/ScreenSaver", fake)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            Some((connection, called))
+        }
+
+        fn test_name(test: &str) -> String {
+            format!("so.cap.test.p{}.{test}", std::process::id())
+        }
+
+        #[tokio::test]
+        async fn a_recording_holds_off_the_screensaver_until_it_ends() {
+            let name = test_name("held");
+            let Some((_service, called)) = fake_screensaver(&name).await else {
+                return;
+            };
+            let (wanted, received) = flume::unbounded();
+            for recording in [false, true, true, false, false, true, false, true] {
+                wanted.send(recording).unwrap();
+            }
+            drop(wanted);
+            hold_off_screensaver(received, &name).await;
+            let taken = || Call::Inhibit(WHO.into(), WHY.into());
+            assert_eq!(
+                called.try_iter().collect::<Vec<_>>(),
+                [
+                    taken(),
+                    Call::UnInhibit(41),
+                    taken(),
+                    Call::UnInhibit(42),
+                    taken(),
+                    Call::UnInhibit(43),
+                ],
+                "one hold a recording, each released, the last when the app goes"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_hold_ends_when_its_connection_does() {
+            let name = test_name("left");
+            let Some((service, _called)) = fake_screensaver(&name).await else {
+                return;
+            };
+            let bus = DBusProxy::new(&service).await.unwrap();
+            let mut left = bus.receive_name_owner_changed().await.unwrap();
+            let hold = ScreenSaverHold::take(&name).await.unwrap();
+            let holder = hold.service.connection().unique_name().unwrap().to_owned();
+            drop(hold);
+            let gone = async {
+                while let Some(change) = left.next().await {
+                    let args = change.args().unwrap();
+                    if args.name().as_str() == holder.as_str() && args.new_owner().is_none() {
+                        return true;
+                    }
+                }
+                false
+            };
+            assert_eq!(timeout(SCREENSAVER_TIMEOUT, gone).await, Ok(true));
+        }
+
+        #[tokio::test]
+        async fn a_release_never_reaches_a_service_that_took_the_name_over() {
+            let name = test_name("replaced");
+            let Some((first, first_called)) = fake_screensaver(&name).await else {
+                return;
+            };
+            let hold = ScreenSaverHold::take(&name).await.unwrap();
+            assert!(first.release_name(name.as_str()).await.unwrap());
+            let (_second, second_called) = fake_screensaver(&name).await.unwrap();
+            hold.release().await;
+            assert_eq!(
+                first_called.try_iter().collect::<Vec<_>>(),
+                [Call::Inhibit(WHO.into(), WHY.into()), Call::UnInhibit(41)]
+            );
+            assert!(second_called.try_iter().next().is_none());
+        }
+
+        #[tokio::test]
+        async fn a_desktop_without_a_screensaver_service_is_left_alone() {
+            if zbus::Connection::session().await.is_err() {
+                eprintln!("no session bus: skipped");
+                return;
+            }
+            let name = test_name("absent");
+            assert!(ScreenSaverHold::take(&name).await.is_none());
+            let (wanted, received) = flume::unbounded();
+            for recording in [true, false, true] {
+                wanted.send(recording).unwrap();
+            }
+            drop(wanted);
+            hold_off_screensaver(received, &name).await;
         }
     }
 }
