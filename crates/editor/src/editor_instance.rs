@@ -417,7 +417,7 @@ pub struct EditorInstance {
     runtime_handle: tokio::runtime::Handle,
     audio_output: Arc<crate::AudioOutput>,
     preview_speed: crate::PreviewSpeedHandle,
-    hover_analysis_cancel: Arc<AtomicBool>,
+    background_cancel: Arc<AtomicBool>,
     hover_analysis_started: AtomicBool,
     preview_activity_ms: Arc<AtomicU64>,
 }
@@ -880,7 +880,7 @@ impl EditorInstance {
             runtime_handle: tokio::runtime::Handle::current(),
             audio_output,
             preview_speed: crate::PreviewSpeedHandle::default(),
-            hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
+            background_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
             preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
@@ -952,7 +952,7 @@ impl EditorInstance {
             return;
         }
 
-        let cancel = Arc::clone(&self.hover_analysis_cancel);
+        let cancel = Arc::clone(&self.background_cancel);
         let playback = self.playback_active_rx.clone();
         let export_preview = Arc::clone(&self.export_preview_active);
         let preview_activity = Arc::clone(&self.preview_activity_ms);
@@ -1133,7 +1133,7 @@ impl EditorInstance {
             runtime_handle: self.runtime_handle.clone(),
             audio_output: self.audio_output.clone(),
             preview_speed: self.preview_speed.clone(),
-            hover_analysis_cancel: Arc::new(AtomicBool::new(false)),
+            background_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
             preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
@@ -1147,6 +1147,10 @@ impl EditorInstance {
         &self.meta
     }
 
+    pub fn background_cancel(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.background_cancel)
+    }
+
     pub async fn dispose(&self) {
         self.dispose_inner(false).await;
     }
@@ -1156,7 +1160,7 @@ impl EditorInstance {
     }
 
     async fn dispose_inner(&self, refresh_thumbnail: bool) -> bool {
-        self.hover_analysis_cancel.store(true, Ordering::Relaxed);
+        self.background_cancel.store(true, Ordering::Relaxed);
         self.playback_epoch.fetch_add(1, Ordering::SeqCst);
         let mut state = self.state.lock().await;
 
@@ -2029,7 +2033,7 @@ impl EditorInstance {
 
 impl Drop for EditorInstance {
     fn drop(&mut self) {
-        self.hover_analysis_cancel.store(true, Ordering::Relaxed);
+        self.background_cancel.store(true, Ordering::Relaxed);
         let renderer = self.renderer.clone();
         let state = self.state.clone();
         let handle = self.runtime_handle.clone();

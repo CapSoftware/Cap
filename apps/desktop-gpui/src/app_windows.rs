@@ -9551,16 +9551,15 @@ fn load_editor_waveforms(
                         out.push(loader.source_path());
                     }
                 }
-                (mic, system)
+                (mic, system, instance.background_cancel())
             })
         });
-        let Ok((mic, system)) = task.await else {
+        let Ok((mic, system, cancel)) = task.await else {
             return;
         };
         let peaks = cx
             .background_executor()
             .spawn(async move {
-                let cancel = std::sync::atomic::AtomicBool::new(false);
                 let [mic, system] = [mic, system].map(|tracks| {
                     tracks
                         .into_iter()
@@ -10538,8 +10537,8 @@ async fn delete_after_editor_cleanup(
 const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Stops the editor engine and waits until nothing holds it. The transport
-/// driver, the engine-stop drain and the waveform loader each own a clone and
-/// drop it only after they notice the window is gone, and playback tasks own
+/// driver and the engine-stop drain each own a clone and drop it only after
+/// they notice the window is gone, and playback tasks own
 /// the segment media. The decoders inside keep the clip's media files open
 /// until the last clone is dropped, and Windows refuses to delete an open
 /// file, so deleting straight after `dispose` failed with a sharing violation.
