@@ -1,7 +1,7 @@
 use crate::{ExporterBase, Mp4ExporterBase};
 use cap_editor::{
-    AudioRenderer, ExportAudioError, ExportAudioRenderer, InputSounds, get_audio_segments,
-    load_music_tracks_uncached,
+    AudioRenderer, AudioSegment, ExportAudioError, ExportAudioRenderer, InputSounds, MusicTracks,
+    get_audio_segments, load_music_tracks_uncached,
 };
 use cap_enc_ffmpeg::{AudioEncoder, PacketQueue, aac::AACEncoder, h264::H264Encoder, mp4::*};
 use cap_media_info::{RawVideoFormat, VideoInfo};
@@ -446,7 +446,7 @@ impl Mp4ExportSettings {
         let sample_timing = base.sample_timing.clone();
         let output_path = base.output_path.clone();
         let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
-        let mut streaming_audio = base.take_mp4_audio(input_sounds.clone());
+        let mut streaming_audio = base.streaming_audio.take();
         let audio_control = base.audio_cancellation.take();
         let audio_cancellation = audio_control.as_ref().map(|control| control.stop.clone());
         let user_cancellation = audio_control.as_ref().map(|control| control.user.clone());
@@ -629,14 +629,12 @@ impl Mp4ExportSettings {
             }
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
-                    let source = match streaming_audio.take() {
-                        Some(audio) => ExportAudioSource::Streaming(audio.with_music(music)),
-                        None => ExportAudioSource::Renderer(
-                            AudioRenderer::new(audio_segments)
-                                .with_music(music)
-                                .with_input_sounds(input_sounds),
-                        ),
-                    };
+                    let source = ExportAudioSource::new(
+                        streaming_audio.take(),
+                        audio_segments,
+                        music,
+                        input_sounds,
+                    );
                     let worker_cancellation = encoder_cancellation.clone();
                     let worker_user_cancellation = encoder_user_cancellation.clone();
                     Some(ExportAudioWorker::spawn(
@@ -1115,6 +1113,31 @@ enum ExportAudioSource {
     Streaming(ExportAudioRenderer),
 }
 
+impl ExportAudioSource {
+    fn new(
+        streaming: Option<ExportAudioRenderer>,
+        segments: Vec<AudioSegment>,
+        music: MusicTracks,
+        input_sounds: Option<Arc<InputSounds>>,
+    ) -> Self {
+        match streaming {
+            Some(audio) => {
+                let audio = audio.with_input_sounds(input_sounds);
+                Self::Streaming(if music.is_empty() {
+                    audio
+                } else {
+                    audio.with_music(music)
+                })
+            }
+            None => Self::Renderer(
+                AudioRenderer::new(segments)
+                    .with_music(music)
+                    .with_input_sounds(input_sounds),
+            ),
+        }
+    }
+}
+
 struct ExportAudioTimeline {
     project: ProjectConfiguration,
     fps: u32,
@@ -1210,7 +1233,7 @@ impl ExportAudioWorker {
                                 cursor = pts as u64 + samples as u64;
                                 let rendered = audio
                                     .render_chunks(samples, &project, |offset, data| {
-                                        let mut frame = AudioRenderer::packed_stereo_frame(data);
+                                        let mut frame = packed_audio_frame(data);
                                         frame.set_pts(Some(pts + offset as i64));
                                         encoder
                                             .send_frame_to(frame, Duration::MAX, &mut queue)
@@ -1329,13 +1352,6 @@ fn join_audio_thread(
 }
 
 impl ExporterBase {
-    fn take_mp4_audio(
-        &mut self,
-        input_sounds: Option<Arc<InputSounds>>,
-    ) -> Option<ExportAudioRenderer> {
-        Some(self.streaming_audio.take()?.with_input_sounds(input_sounds))
-    }
-
     fn stage_mp4_output(&mut self) -> Result<(), String> {
         if self.reserved_encoder_path.is_none() {
             self.output_path.set_extension("mp4");
@@ -1701,6 +1717,23 @@ pub(crate) fn temporary_export_output(
         #[cfg(unix)]
         final_permissions,
     })
+}
+
+fn packed_audio_frame(data: &[f32]) -> ffmpeg::frame::Audio {
+    let mut frame = ffmpeg::frame::Audio::new(
+        AudioRenderer::SAMPLE_FORMAT,
+        data.len() / 2,
+        ffmpeg::ChannelLayout::STEREO,
+    );
+    frame.set_rate(AudioRenderer::SAMPLE_RATE);
+    for (sample, bytes) in data.iter().zip(
+        frame
+            .data_mut(0)
+            .chunks_exact_mut(std::mem::size_of::<f32>()),
+    ) {
+        bytes.copy_from_slice(&sample.to_ne_bytes());
+    }
+    frame
 }
 
 fn silent_audio_frame(samples: usize) -> ffmpeg::frame::Audio {

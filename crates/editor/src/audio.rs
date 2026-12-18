@@ -277,17 +277,15 @@ impl AudioRenderer {
         project: &ProjectConfiguration,
     ) -> Option<FFAudio> {
         self.render_frame_raw(requested_samples, project)
-            .map(|(_, data)| Self::packed_stereo_frame(&data))
-    }
+            .map(move |(samples, data)| {
+                let mut raw_frame =
+                    FFAudio::new(AudioData::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
+                raw_frame.set_rate(AudioData::SAMPLE_RATE);
+                raw_frame.data_mut(0)[0..data.len() * f32::BYTE_SIZE]
+                    .copy_from_slice(unsafe { cast_f32_slice_to_bytes(&data) });
 
-    pub fn packed_stereo_frame(data: &[f32]) -> FFAudio {
-        let samples = data.len() / usize::from(Self::CHANNELS);
-        debug_assert_eq!(data.len(), samples * usize::from(Self::CHANNELS));
-        let mut frame = FFAudio::new(Self::SAMPLE_FORMAT, samples, ChannelLayout::STEREO);
-        frame.set_rate(Self::SAMPLE_RATE);
-        let bytes = unsafe { cast_f32_slice_to_bytes(data) };
-        frame.data_mut(0)[..bytes.len()].copy_from_slice(bytes);
-        frame
+                raw_frame
+            })
     }
 
     pub fn render_frame_raw(

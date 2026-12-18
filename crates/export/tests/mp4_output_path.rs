@@ -358,15 +358,7 @@ async fn mp4_does_not_replace_a_file_created_while_encoding() {
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
 }
 
-#[cfg(feature = "test-hooks")]
-#[tokio::test]
-#[ignore = "requires ffmpeg and a wgpu adapter"]
-async fn turbo_fallback_keeps_the_previous_mp4_until_success() {
-    let directory = tempfile::tempdir().unwrap();
-    let project = directory.path().join("project.cap");
-    create_project(&project);
-    let output = directory.path().join("previous.mp4");
-    fs::write(&output, b"previous").unwrap();
+fn add_microphone(project: &Path) {
     let audio = Command::new("ffmpeg")
         .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
         .arg(project.join("mic.wav"))
@@ -382,6 +374,82 @@ async fn turbo_fallback_keeps_the_previous_mp4_until_success() {
         serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
     meta["audio"] = serde_json::json!({"path": "mic.wav"});
     fs::write(metadata, serde_json::to_vec(&meta).unwrap()).unwrap();
+}
+
+fn decoded_audio_frames(output: &Path) -> String {
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(output)
+        .args(["-map", "0:a:0", "-c:a", "pcm_f32le", "-f", "framemd5", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    let frames = String::from_utf8(decoded.stdout).unwrap();
+    assert!(frames.lines().any(|line| !line.starts_with('#')));
+    frames
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn recording_only_mp4_matches_full_audio_across_cuts_and_overwrites() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    add_microphone(&project);
+    let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+        "timeline": {
+            "segments": [
+                {"recordingSegment": 0, "start": 0.003, "end": 0.297, "timescale": 1.0},
+                {"recordingSegment": 0, "start": 0.328, "end": 0.613, "timescale": 1.0},
+                {"recordingSegment": 0, "start": 0.716, "end": 0.989, "timescale": 1.0}
+            ],
+            "zoomSegments": []
+        }
+    }))
+    .unwrap();
+    let settings = Mp4ExportSettings {
+        fps: 29,
+        ..settings()
+    };
+    let build = |path| {
+        ExporterBase::builder(project.clone())
+            .with_config(config.clone())
+            .with_output_path(path)
+    };
+    let reference = Box::pin(build(directory.path().join("full.mp4")).build())
+        .await
+        .unwrap();
+    let reference = Box::pin(settings.export(reference, |_| true))
+        .await
+        .unwrap();
+    let expected = decoded_audio_frames(&reference);
+    let output = directory.path().join("streamed.mp4");
+    for _ in 0..2 {
+        let base = Box::pin(build(output.clone()).build_for_mp4(Default::default()))
+            .await
+            .unwrap();
+        assert!(base.uses_streaming_audio());
+        Box::pin(settings.export_prepared(base, |_| true))
+            .await
+            .unwrap();
+        assert_eq!(decoded_audio_frames(&output), expected);
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn turbo_fallback_keeps_the_previous_mp4_until_success() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    create_project(&project);
+    add_microphone(&project);
+    let output = directory.path().join("previous.mp4");
+    fs::write(&output, b"previous").unwrap();
 
     for strict in [true, false] {
         let mut base = Box::pin(
