@@ -3206,6 +3206,25 @@ mod tests {
         assert_eq!(next.frame_number, 481);
     }
 
+    #[tokio::test]
+    async fn playback_keeps_waiting_for_the_due_frame_after_a_late_decode() {
+        let (sender, receiver) = prefetch_channel(1);
+        let capacity = Arc::clone(&receiver.capacity);
+        assert!(sender.try_send(prefetched_frame(2, 479)).is_ok());
+
+        let consumer = std::thread::spawn(move || {
+            let frame = receive_playback_frame(&receiver, 2, 480, Duration::from_secs(5));
+            (frame.map(|frame| frame.frame_number), receiver)
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), capacity.notified())
+            .await
+            .expect("receiver should consume the late frame");
+        assert!(sender.try_send(prefetched_frame(2, 480)).is_ok());
+        let (frame, _receiver) = consumer.join().unwrap();
+        assert_eq!(frame, Ok(480));
+    }
+
     #[test]
     fn late_decodes_preserve_future_frames_and_the_behind_skip_path() {
         let (sender, receiver) = prefetch_channel(2);
