@@ -263,19 +263,42 @@ pub fn crop_preview(
     source: (u32, u32),
     target: (u32, u32),
 ) -> Option<image::RgbaImage> {
-    if target.0 == 0 || target.1 == 0 || target.0 > source.0 || target.1 > source.1 {
+    crop_preview_strided(rgba, source.0, source, target)
+}
+
+pub fn crop_preview_strided(
+    rgba: &[u8],
+    row_width: u32,
+    source: (u32, u32),
+    target: (u32, u32),
+) -> Option<image::RgbaImage> {
+    if target.0 == 0
+        || target.1 == 0
+        || target.0 > source.0
+        || target.1 > source.1
+        || row_width < source.0
+    {
         return None;
     }
-    let bytes = (source.0 as usize)
-        .checked_mul(source.1 as usize)?
-        .checked_mul(4)?;
+    let stride = (row_width as usize).checked_mul(4)?;
+    let width = (source.0 as usize).checked_mul(4)?;
+    let bytes = (source.1 as usize - 1)
+        .checked_mul(stride)?
+        .checked_add(width)?;
     let rgba = rgba.get(..bytes)?;
-    let stride = source.0 as usize * 4;
+    if source == target {
+        let pixels = rgba
+            .chunks(stride)
+            .flat_map(|row| &row[..width])
+            .copied()
+            .collect();
+        return image::RgbaImage::from_raw(source.0, source.1, pixels);
+    }
     let columns: Vec<_> = sample_centers(source.0, target.0).collect();
     let mut preview = image::RgbaImage::new(target.0, target.1);
     for (row, (top, bottom, v)) in preview.rows_mut().zip(sample_centers(source.1, target.1)) {
-        let upper = &rgba[top * stride..][..stride];
-        let lower = &rgba[bottom * stride..][..stride];
+        let upper = &rgba[top * stride..][..width];
+        let lower = &rgba[bottom * stride..][..width];
         for (pixel, &(left, right, u)) in row.zip(&columns) {
             let taps = [
                 &upper[left * 4..][..4],
@@ -295,13 +318,16 @@ pub fn crop_preview(
                     .map(|(tap, weight)| u32::from(tap[channel]) * weight)
                     .sum()
             };
-            let alpha = weighted(3);
-            pixel[3] = ((alpha + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
-            if alpha == 255 * SAMPLE_AREA {
+            if taps[0][3] & taps[1][3] & taps[2][3] & taps[3][3] == 255 {
                 for channel in 0..3 {
                     pixel[channel] = ((weighted(channel) + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
                 }
-            } else if pixel[3] != 0 {
+                pixel[3] = 255;
+                continue;
+            }
+            let alpha = weighted(3);
+            pixel[3] = ((alpha + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
+            if pixel[3] != 0 {
                 let alpha = u64::from(alpha);
                 for channel in 0..3 {
                     let value: u64 = taps
@@ -2170,6 +2196,15 @@ mod tests {
         let rgba = [255, 255, 255, 255, 0, 0, 0, 0];
         let preview = crop_preview(&rgba, (2, 1), (1, 1)).unwrap();
         assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn strided_crop_preview_respects_row_bounds_and_transparent_pixels() {
+        let rows = [10, 20, 30, 0, 0, 0, 0, 0, 1, 2, 3, 255];
+        let pixels = crop_preview_strided(&rows, 2, (1, 2), (1, 2)).unwrap();
+        assert_eq!(pixels.as_raw(), &[10, 20, 30, 0, 1, 2, 3, 255]);
+        assert!(crop_preview_strided(&rows[..11], 2, (1, 2), (1, 1)).is_none());
+        assert!(crop_preview_strided(&rows, 1, (2, 1), (1, 1)).is_none());
     }
 
     #[test]

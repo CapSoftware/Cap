@@ -5174,6 +5174,7 @@ pub(crate) async fn run_renderer(
     let project_lost = source.project_lost;
     if handle
         .update(cx, |view, window, cx| {
+            view.canvas.renderer_pixels = (generation, Arc::downgrade(&source.rgba));
             let loaded = LoadedScreenshot {
                 config: source.config.clone(),
                 image_size,
