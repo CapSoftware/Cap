@@ -249,6 +249,12 @@ async fn serve(
                     say(&out, &HelperMessage::Ready);
                 }
                 if state.active {
+                    // The supervisor judges the active helper by its frames,
+                    // not its loop: report each one before handing it over.
+                    if !say(&out, &HelperMessage::Latest { timestamp_ns }) {
+                        return 1;
+                    }
+                    heartbeat.reset();
                     state.send(timestamp_ns, Kept::Capture(sample));
                 } else {
                     drop(state.ring.push(timestamp_ns, Kept::Capture(sample)));
