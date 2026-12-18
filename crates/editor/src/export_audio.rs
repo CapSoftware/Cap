@@ -2517,8 +2517,8 @@ mod tests {
                         { "path": "mono", "start": end - 0.02, "end": end + 0.2 },
                     ]))
                     .unwrap();
-                    music.insert("mono".into(), data[0].clone());
-                    music.insert("stereo".into(), data[2].clone());
+                    music.insert("mono".into(), Arc::from([data[0].clone()]));
+                    music.insert("stereo".into(), Arc::from([data[2].clone()]));
                     project.cursor.click_sounds = true;
                     sounds = InputSounds::new(
                         &project,

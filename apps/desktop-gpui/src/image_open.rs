@@ -218,7 +218,7 @@ pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
         _ => {
             #[cfg(target_os = "macos")]
             if is_heif(bytes) {
-                return heif::decode(bytes);
+                return heif::decode(bytes, MAX_SIDE);
             }
             return Err(OpenError::NotAnImage);
         }
@@ -240,6 +240,14 @@ pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     image.apply_orientation(orientation);
     Ok(image.into_rgba8())
+}
+
+#[cfg(target_os = "macos")]
+pub fn decode_heif_within(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OpenError> {
+    if !is_heif(bytes) {
+        return Err(OpenError::NotAnImage);
+    }
+    heif::decode(bytes, max_side)
 }
 
 fn decode_error(error: image::ImageError) -> OpenError {
@@ -363,7 +371,7 @@ mod heif {
         u32::try_from(number.to_i64()?).ok()
     }
 
-    pub(super) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
+    pub(super) fn decode(bytes: &[u8], max_side: u32) -> Result<image::RgbaImage, OpenError> {
         let data = CFData::from_buffer(bytes);
         let no_cache = CFDictionary::from_CFType_pairs(&[(
             unsafe { CFString::wrap_under_get_rule(kCGImageSourceShouldCache) }.as_CFType(),
@@ -416,7 +424,7 @@ mod heif {
             (
                 unsafe { CFString::wrap_under_get_rule(kCGImageSourceThumbnailMaxPixelSize) }
                     .as_CFType(),
-                CFNumber::from(i64::from(width.max(height))).as_CFType(),
+                CFNumber::from(i64::from(width.max(height).min(max_side))).as_CFType(),
             ),
             (
                 unsafe { CFString::wrap_under_get_rule(kCGImageSourceShouldCache) }.as_CFType(),

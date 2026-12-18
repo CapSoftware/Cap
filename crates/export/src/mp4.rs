@@ -517,13 +517,16 @@ impl Mp4ExportSettings {
             if !music.is_empty() && let Some(audio) = &mut streaming_audio {
                 audio.start_trimmed_audio_read_ahead(&project_for_audio, &recordings);
             }
-            let has_audio = (!audio_segments.is_empty() && !project_for_audio.audio.mute)
-                || !music.is_empty()
-                || input_sounds.is_some();
+            let has_audio = encode_audio_for_export(
+                sample_timing.is_some(),
+                !audio_segments.is_empty() && !project_for_audio.audio.mute,
+                !music.is_empty(),
+                input_sounds.is_some(),
+            );
 
             // VideoToolbox needs the first frame to choose its input mode.
             // Without music, opening early only increases peak memory.
-            let open_early = !cfg!(target_os = "macos") && !music.is_empty();
+            let open_early = !cfg!(target_os = "macos") && has_audio && !music.is_empty();
             let mut first_frame = None;
             if !open_early {
                 first_frame = frame_rx.recv().ok();
@@ -1077,6 +1080,15 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
         frame_number: frame.frame_number,
         timeline_frame: frame.frame_number,
     }
+}
+
+fn encode_audio_for_export(
+    sampled: bool,
+    has_recording_audio: bool,
+    has_music: bool,
+    has_input_sounds: bool,
+) -> bool {
+    !sampled && (has_recording_audio || has_music || has_input_sounds)
 }
 
 /// Per-output-frame audio budget for the encoder loop: the AAC frame PTS (the
@@ -2293,6 +2305,32 @@ mod tests {
                 cursor = pts as u64 + samples as u64;
             }
             assert_eq!(cursor, (frames * sample_rate) / fps);
+        }
+    }
+
+    #[test]
+    fn sampled_export_passes_do_not_encode_audio() {
+        for has_recording_audio in [false, true] {
+            for has_music in [false, true] {
+                for has_input_sounds in [false, true] {
+                    let audio = has_recording_audio || has_music || has_input_sounds;
+                    assert!(!encode_audio_for_export(
+                        true,
+                        has_recording_audio,
+                        has_music,
+                        has_input_sounds
+                    ));
+                    assert_eq!(
+                        encode_audio_for_export(
+                            false,
+                            has_recording_audio,
+                            has_music,
+                            has_input_sounds
+                        ),
+                        audio
+                    );
+                }
+            }
         }
     }
 

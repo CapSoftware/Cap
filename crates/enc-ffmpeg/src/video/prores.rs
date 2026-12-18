@@ -44,6 +44,8 @@ fn total_memory_bytes() -> Option<u64> {
 pub struct ProResEncoderBuilder {
     input_config: VideoInfo,
     output_size: Option<(u32, u32)>,
+    #[cfg(test)]
+    use_default_rate_control: bool,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -61,7 +63,15 @@ impl ProResEncoderBuilder {
         Self {
             input_config,
             output_size: None,
+            #[cfg(test)]
+            use_default_rate_control: false,
         }
+    }
+
+    #[cfg(test)]
+    fn with_default_rate_control(mut self) -> Self {
+        self.use_default_rate_control = true;
+        self
     }
 
     pub fn with_output_size(mut self, width: u32, height: u32) -> Result<Self, ProResEncoderError> {
@@ -138,10 +148,21 @@ impl ProResEncoderBuilder {
         // convention).
         encoder.set_color_range(color::Range::MPEG);
         unsafe {
-            (*encoder.as_mut_ptr()).color_primaries =
-                ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
-            (*encoder.as_mut_ptr()).color_trc =
-                ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            let raw = encoder.as_mut_ptr();
+            (*raw).color_primaries = ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+            (*raw).color_trc = ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            #[cfg(test)]
+            let fixed_q1 = !self.use_default_rate_control;
+            #[cfg(not(test))]
+            let fixed_q1 = true;
+            // With alpha_bits > 0, prores_ks multiplies bits_per_mb by 20 (~28.5k
+            // bits/MB), so its per-slice quantizer search almost never binds and
+            // picks q=1 (or an equivalent quantizer within +-2/4095 12-bit codes).
+            // Fixing q=1 skips that search and avoids wasted per-slice trial encodes.
+            if fixed_q1 {
+                (*raw).flags |= ffmpeg::ffi::AV_CODEC_FLAG_QSCALE as std::ffi::c_int;
+                (*raw).global_quality = ffmpeg::ffi::FF_QP2LAMBDA as std::ffi::c_int;
+            }
         }
 
         let mut options = Dictionary::new();
@@ -159,10 +180,9 @@ impl ProResEncoderBuilder {
         Ok(ProResEncoder {
             base: EncoderBase::new(stream_index),
             encoder,
+            input_config,
             converter,
             converted_frames: Vec::new(),
-            output_format,
-            output_size: (output_width, output_height),
         })
     }
 }
@@ -170,10 +190,9 @@ impl ProResEncoderBuilder {
 pub struct ProResEncoder {
     base: EncoderBase,
     encoder: encoder::Video,
+    input_config: VideoInfo,
     converter: Option<ffmpeg::software::scaling::Context>,
     converted_frames: Vec<frame::Video>,
-    output_format: format::Pixel,
-    output_size: (u32, u32),
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -199,6 +218,13 @@ impl ProResEncoder {
         timestamp: Duration,
         output: &mut format::context::Output,
     ) -> Result<(), QueueFrameError> {
+        if frame.format() != self.input_config.pixel_format
+            || frame.width() != self.input_config.width
+            || frame.height() != self.input_config.height
+        {
+            return Err(QueueFrameError::Converter(ffmpeg::Error::InputChanged));
+        }
+
         self.base.update_pts(frame, timestamp, &mut self.encoder);
 
         let Some(converter) = &mut self.converter else {
@@ -212,7 +238,10 @@ impl ProResEncoder {
             |pooled| unsafe { ffmpeg::ffi::av_frame_is_writable(pooled.as_mut_ptr()) } != 0,
         ) {
             Some(index) => self.converted_frames.swap_remove(index),
-            None => frame::Video::new(self.output_format, self.output_size.0, self.output_size.1),
+            None => {
+                let target = converter.output();
+                frame::Video::new(target.format, target.width, target.height)
+            }
         };
         converter
             .run(frame, &mut converted)
@@ -236,7 +265,236 @@ unsafe impl Send for ProResEncoder {}
 
 #[cfg(test)]
 mod frame_thread_tests {
-    use super::frame_thread_count;
+    use std::time::Duration;
+
+    use cap_media_info::{RawVideoFormat, VideoInfo};
+    use ffmpeg::{format, frame};
+
+    use super::{ProResEncoder, QueueFrameError, frame_thread_count};
+
+    fn decode_prores_active_planes(path: &std::path::Path) -> Vec<Vec<u8>> {
+        let mut input = format::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+
+        let mut frames = Vec::new();
+        let mut decoded = frame::Video::empty();
+        let mut drain = |decoder: &mut ffmpeg::decoder::Video, frames: &mut Vec<Vec<u8>>| {
+            loop {
+                match decoder.receive_frame(&mut decoded) {
+                    Ok(()) => {}
+                    Err(ffmpeg::Error::Eof) => break,
+                    Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
+                    Err(error) => panic!("receive decoded ProRes frame: {error}"),
+                }
+
+                let width = decoded.width() as usize;
+                let height = decoded.height() as usize;
+                let row_bytes = width * 2;
+                let mut bytes = Vec::with_capacity(row_bytes * height * 4);
+                for plane in 0..4 {
+                    let stride = decoded.stride(plane);
+                    let data = decoded.data(plane);
+                    for row in 0..height {
+                        let start = row * stride;
+                        bytes.extend_from_slice(&data[start..start + row_bytes]);
+                    }
+                }
+                frames.push(bytes);
+            }
+        };
+
+        for (stream, packet) in input.packets() {
+            if stream.index() == stream_index {
+                decoder.send_packet(&packet).unwrap();
+                drain(&mut decoder, &mut frames);
+            }
+        }
+        decoder.send_eof().unwrap();
+        drain(&mut decoder, &mut frames);
+        frames
+    }
+
+    #[test]
+    fn rejected_frames_do_not_shift_the_first_prores_sample() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scaled.mov");
+        let mut output = format::output(&path).unwrap();
+        let info = VideoInfo::from_raw(RawVideoFormat::Rgba, 16, 16, 30);
+        let mut encoder = ProResEncoder::builder(info)
+            .with_output_size(32, 32)
+            .unwrap()
+            .build(&mut output)
+            .unwrap();
+        output.write_header().unwrap();
+
+        for mut invalid in [
+            frame::Video::new(format::Pixel::RGBA, 64, 64),
+            frame::Video::new(format::Pixel::RGBA, 32, 16),
+            frame::Video::new(format::Pixel::RGBA, 16, 32),
+            frame::Video::new(format::Pixel::BGRA, 16, 16),
+        ] {
+            assert!(matches!(
+                encoder.queue_frame(&mut invalid, Duration::ZERO, &mut output),
+                Err(QueueFrameError::Converter(ffmpeg::Error::InputChanged))
+            ));
+        }
+
+        let mut valid = frame::Video::new(format::Pixel::RGBA, 16, 16);
+        valid.data_mut(0).fill(255);
+        encoder
+            .queue_frame(&mut valid, Duration::from_secs(1), &mut output)
+            .unwrap();
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+
+        let mut input = format::input(&path).unwrap();
+        let mut packets = input.packets();
+        assert_eq!(packets.next().unwrap().1.pts(), Some(0));
+        assert!(packets.next().is_none());
+    }
+
+    #[test]
+    fn prores_q1_matches_default_rate_control_decoded_output() {
+        ffmpeg::init().unwrap();
+        let width = 192u32;
+        let height = 128u32;
+        let frame_count = 8usize;
+
+        let mut frames_rgba = Vec::with_capacity(frame_count);
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        for f in 0..frame_count {
+            let mut src = frame::Video::new(format::Pixel::RGBA, width, height);
+            let stride = src.stride(0);
+            for y in 0..height as usize {
+                let row = &mut src.data_mut(0)[y * stride..y * stride + width as usize * 4];
+                for x in 0..width as usize {
+                    let (r, g, b, a) = match f % 4 {
+                        0 => (
+                            ((x * 5 + y * 3 + f * 17) & 0xFF) as u8,
+                            ((x * 7 + y * 11) & 0xFF) as u8,
+                            ((x * 13 + y * 2) & 0xFF) as u8,
+                            ((x + y * 3) & 0xFF) as u8,
+                        ),
+                        1 => {
+                            let edge = if ((x / 8) + (y / 8) + f).is_multiple_of(2) {
+                                240u8
+                            } else {
+                                16u8
+                            };
+                            (
+                                edge,
+                                255 - edge,
+                                (x & 0xFF) as u8,
+                                if y < 64 { 0 } else { 255 },
+                            )
+                        }
+                        2 => {
+                            let inside =
+                                (40 + f * 4..120 + f * 4).contains(&x) && (24..104).contains(&y);
+                            if inside {
+                                (255, 110, 64, ((x * 3) & 0xFF) as u8)
+                            } else {
+                                (0, 0, 0, 0)
+                            }
+                        }
+                        _ => {
+                            rng ^= rng << 13;
+                            rng ^= rng >> 7;
+                            rng ^= rng << 17;
+                            (
+                                (rng & 0xFF) as u8,
+                                ((rng >> 8) & 0xFF) as u8,
+                                ((rng >> 16) & 0xFF) as u8,
+                                ((rng >> 24) & 0xFF) as u8,
+                            )
+                        }
+                    };
+                    row[x * 4] = r;
+                    row[x * 4 + 1] = g;
+                    row[x * 4 + 2] = b;
+                    row[x * 4 + 3] = a;
+                }
+            }
+            frames_rgba.push(src);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let default_path = dir.path().join("default_rc.mov");
+        let q1_path = dir.path().join("fixed_q1.mov");
+        let info = VideoInfo::from_raw(RawVideoFormat::Rgba, width, height, 30);
+
+        for (path, use_default_rc) in [(&default_path, true), (&q1_path, false)] {
+            let mut output = format::output(path).unwrap();
+            let mut builder = ProResEncoder::builder(info);
+            if use_default_rc {
+                builder = builder.with_default_rate_control();
+            }
+            let mut encoder = builder.build(&mut output).unwrap();
+            output.write_header().unwrap();
+            for (idx, src) in frames_rgba.iter_mut().enumerate() {
+                encoder
+                    .queue_frame(src, Duration::from_secs_f64(idx as f64 / 30.0), &mut output)
+                    .unwrap();
+            }
+            encoder.flush(&mut output).unwrap();
+            output.write_trailer().unwrap();
+        }
+
+        let decoded_default = decode_prores_active_planes(&default_path);
+        let decoded_q1 = decode_prores_active_planes(&q1_path);
+        assert_eq!(decoded_default.len(), frame_count);
+        assert_eq!(decoded_q1.len(), frame_count);
+        for (idx, (expected, actual)) in decoded_default.iter().zip(&decoded_q1).enumerate() {
+            assert_eq!(
+                expected, actual,
+                "frame {idx} decoded pixels differed between default rate control and fixed q=1"
+            );
+        }
+    }
+
+    #[test]
+    fn prores_q1_handles_high_entropy_noise() {
+        ffmpeg::init().unwrap();
+        let width = 1920u32;
+        let height = 1080u32;
+        let mut src = frame::Video::new(format::Pixel::RGBA, width, height);
+        let mut rng = 0xD1B5_4A32_D192_ED03u64;
+        for chunk in src.data_mut(0).chunks_exact_mut(8) {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            chunk.copy_from_slice(&rng.to_le_bytes());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noise_1080p.mov");
+        let mut output = format::output(&path).unwrap();
+        let info = VideoInfo::from_raw(RawVideoFormat::Rgba, width, height, 30);
+        let mut encoder = ProResEncoder::builder(info).build(&mut output).unwrap();
+        output.write_header().unwrap();
+
+        for idx in 0..2 {
+            encoder
+                .queue_frame(
+                    &mut src,
+                    Duration::from_secs_f64(idx as f64 / 30.0),
+                    &mut output,
+                )
+                .unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+
+        let decoded = decode_prores_active_planes(&path);
+        assert_eq!(decoded.len(), 2);
+    }
 
     const GB: u64 = 1024 * 1024 * 1024;
 

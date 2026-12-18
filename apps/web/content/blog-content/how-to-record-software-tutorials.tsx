@@ -32,7 +32,7 @@ export const howToRecordSoftwareTutorialsContent = {
 				{
 					title: "Turn on the settings tutorials need",
 					content: `
-            <p>Open <strong>Settings</strong> &gt; <strong>General</strong> and check these before you record:</p>
+            <p>Open <strong>Settings</strong> > <strong>General</strong> and check these before you record:</p>
             <ul>
               <li><strong>Custom cursor capture (Studio)</strong> captures the cursor separately, so you can change its size and smoothing in the editor.</li>
               <li><strong>Auto zoom on clicks</strong> adds zoom segments around your clicks in Studio recordings, so the viewer sees the button you pressed.</li>

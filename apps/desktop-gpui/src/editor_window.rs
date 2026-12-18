@@ -2060,6 +2060,7 @@ pub struct EditorWindow {
     preparing_retry_pending: bool,
     preparing_sequence: u64,
     preparing_presentation: Option<crate::editor_preparing::presentation::PreparingPresentation>,
+    saving_percent: Option<u8>,
     ordinary_handoff_frame: Option<u32>,
     #[cfg(debug_assertions)]
     preparing_auto_played: bool,
@@ -2084,6 +2085,11 @@ pub struct EditorWindow {
     /// What the transport bar last drew from the playhead: it shows whole
     /// seconds, so most playhead ticks leave it as it is.
     transport_drawn: Cell<Option<TransportClock>>,
+    /// The last two camera pictures the Camera tab drew, oldest first.
+    /// `img(path)` keeps every decode and each pick is a new file, so older
+    /// ones are let go of; the one before the current stays so Undo shows it
+    /// at once. All go when the editor closes.
+    pub(crate) camera_pictures_drawn: RefCell<Vec<PathBuf>>,
     sidebar_view: Entity<EditorSectionView>,
     pub(crate) sidebar_rail_view: Entity<EditorSectionView>,
     /// The blank slate a new blank project opens on, a section of its own so
@@ -2258,7 +2264,7 @@ pub struct EditorWindow {
     /// range is kept so a file that never decodes is not retried every frame.
     imported_waveforms_stale: bool,
     imported_waveforms_loading: bool,
-    imported_waveform_requests: HashMap<String, (usize, usize)>,
+    imported_waveform_requests: HashMap<String, Vec<(usize, usize)>>,
 
     // -- Text fields (E5.5) ---------------------------------------------------
     /// `NameEditor` (`Header.tsx:276-330`). The value lives in
@@ -2765,6 +2771,10 @@ struct OpenTextMenu {
 impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
+        cx.on_release(|this: &mut Self, cx| {
+            crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.wake_blank_start(cx);
@@ -2944,6 +2954,7 @@ impl EditorWindow {
         });
         let timeline_overlay_view =
             cx.new(move |cx| EditorSectionView::new(&editor, EditorSection::TimelineOverlay, cx));
+        Self::watch_saving_progress(project_path.clone(), cx);
 
         Self {
             // No material and no transparency: `applyMacOSWindowMaterial` runs
@@ -2963,6 +2974,7 @@ impl EditorWindow {
             preparing_retry_pending: false,
             preparing_sequence: 0,
             preparing_presentation: None,
+            saving_percent: None,
             ordinary_handoff_frame: None,
             #[cfg(debug_assertions)]
             preparing_auto_played: false,
@@ -2982,6 +2994,7 @@ impl EditorWindow {
             toolbar,
             transport_controls,
             transport_drawn: Cell::new(None),
+            camera_pictures_drawn: RefCell::new(Vec::new()),
             sidebar_view,
             sidebar_rail_view,
             blank_start_view,
@@ -3403,11 +3416,19 @@ impl EditorWindow {
                 .timeline
                 .imported_waveforms
                 .get(path)
-                .is_some_and(|waveform| waveform.covers(range));
+                .is_some_and(|windows| {
+                    range
+                        .iter()
+                        .all(|&r| windows.iter().any(|waveform| waveform.covers(r)))
+                });
             let requested = self
                 .imported_waveform_requests
                 .get(path)
-                .is_some_and(|&(start, end)| start <= range.0 && range.1 <= end);
+                .is_some_and(|requested| {
+                    range
+                        .iter()
+                        .all(|&(a, b)| requested.iter().any(|&(start, end)| start <= a && b <= end))
+                });
             if !drawn && !requested {
                 self.imported_waveform_requests
                     .insert(path.to_string(), range);
@@ -3434,8 +3455,11 @@ impl EditorWindow {
                             let waveforms = missing
                                 .into_iter()
                                 .filter_map(|path| {
-                                    let waveform =
-                                        timeline::ImportedWaveform::from_audio(tracks.get(&path)?);
+                                    let waveform = tracks
+                                        .get(&path)?
+                                        .iter()
+                                        .map(|audio| timeline::ImportedWaveform::from_audio(audio))
+                                        .collect::<Vec<_>>();
                                     Some((path, waveform))
                                 })
                                 .collect::<Vec<_>>();
@@ -4041,6 +4065,35 @@ impl EditorWindow {
     /// rail of its own, and Clips and Transcript have none.
     pub(crate) fn sidebar_rail_shown(&self) -> bool {
         self.panel_tab() == crate::editor_side_panel::PanelTab::Style && self.visual_ready()
+    }
+
+    fn watch_saving_progress(project: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let progress = cap_recording::recovery::studio_finalization_progress(&project);
+                let keep_watching = this
+                    .update(cx, |this, cx| {
+                        let waiting =
+                            !this.project_ready() && !matches!(this.state, LoadState::Failed(_));
+                        let percent = progress
+                            .filter(|_| waiting)
+                            .map(crate::session::saving_percent);
+                        if this.saving_percent != percent {
+                            this.saving_percent = percent;
+                            cx.notify();
+                        }
+                        waiting
+                    })
+                    .unwrap_or(false);
+                if !keep_watching {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn project_ready(&self) -> bool {
@@ -13300,12 +13353,12 @@ impl EditorWindow {
         let theme = self.theme;
         let name_focused = self.name_input.read(cx).focus_handle().is_focused(window);
         let overlay = overlay_side_panel(window.viewport_size().width.into());
+        let client_caption = ui::needs_client_caption_controls(window);
         let compact = compact_header_controls(
             f32::from(window.viewport_size().width),
-            cfg!(target_os = "windows"),
+            client_caption,
             true,
         );
-
         let drag_area = |area: gpui::Div| {
             area.flex_1()
                 .h_full()
@@ -13322,6 +13375,9 @@ impl EditorWindow {
                         }
                     })
                 })
+                .when(cfg!(target_os = "linux"), |area| {
+                    ui::attach_client_titlebar_drag(area, true)
+                })
         };
 
         let header = div()
@@ -13335,14 +13391,13 @@ impl EditorWindow {
             .gap(px(6.))
             .px(px(10.))
             .when(compact, |header| header.px(px(6.)))
+            .when(client_caption, |header| header.pr_0())
             .when(cfg!(target_os = "windows"), |header| {
                 header.window_control_area(gpui::WindowControlArea::Drag)
             })
-            // The macOS spacer for the inset traffic lights.
-            .when(
-                cfg!(target_os = "macos") || (!cfg!(target_os = "windows") && !overlay),
-                |header| header.child(div().h_full().w(px(82.)).flex_none()),
-            )
+            .when(cfg!(target_os = "macos"), |header| {
+                header.child(div().h_full().w(px(82.)).flex_none())
+            })
             // The name field plus its literal `.cap` suffix, editable. The
             // Solid version is an `<input>` overlaying a measuring `<span>`;
             // here the field paints its own text, so the span is not needed and
@@ -13500,14 +13555,15 @@ impl EditorWindow {
                     })),
             );
 
-        #[cfg(target_os = "windows")]
-        let header = header.child(ui::windows_caption_controls(
-            theme,
-            window.is_window_active(),
-            window.is_maximized(),
-            true,
-            true,
-        ));
+        let header = header.when(client_caption, |header| {
+            header.child(ui::windows_caption_controls(
+                theme,
+                window.is_window_active(),
+                window.is_maximized(),
+                true,
+                true,
+            ))
+        });
 
         header
     }
@@ -14388,11 +14444,12 @@ impl EditorWindow {
         self.timeline_rows_key
             .set(Some(timeline_rows_key(self.view, self.timeline_merged(cx))));
         if !self.project_ready() {
-            if self
-                .preparing_presentation
-                .as_ref()
-                .and_then(|presentation| presentation.progress.total_duration)
-                .is_none()
+            if self.saving_percent.is_none()
+                && self
+                    .preparing_presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.progress.total_duration)
+                    .is_none()
             {
                 return loading::timeline(&theme, !matches!(self.state, LoadState::Failed(_)));
             }
@@ -14406,6 +14463,7 @@ impl EditorWindow {
                     self.preparing_presentation
                         .as_ref()
                         .map(|presentation| &presentation.progress),
+                    self.saving_percent,
                 ))
                 .when(self.preparing_controls_ready(), |timeline| {
                     timeline.on_mouse_down(

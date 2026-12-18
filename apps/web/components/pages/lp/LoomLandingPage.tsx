@@ -22,6 +22,7 @@ import {
 import {
 	AiSection,
 	InstantSection,
+	NotesSection,
 	OwnershipSection,
 } from "@/components/pages/HomeTwo/showcase/sections";
 import { Testimonials } from "@/components/pages/HomeTwo/Testimonials";
@@ -104,8 +105,8 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 				/>
 				<HeroLead>
 					Cap records your screen and camera and copies a share link the moment
-					you stop. Import your Loom library, keep recordings in storage you
-					own, and pay less per seat than Loom Business.
+					you stop. On Cap Pro we move your whole Loom library for you at no
+					extra cost, and you pay less per seat than Loom Business.
 				</HeroLead>
 				<p className="lp-rise mt-5 text-[14.5px] leading-[1.5] text-[rgba(17,17,17,0.72)] [--d:0.18s] lg:hidden">
 					Cap Pro is {money(CAP_PRO.annualPerMonth)} per user a month, billed
@@ -237,6 +238,7 @@ export const LoomLandingPage = ({ signedIn }: { signedIn: boolean }) => (
 			location="mid_cta"
 		/>
 		<AiSection />
+		<NotesSection />
 		<OwnershipSection />
 		<TrustLink />
 		<Testimonials eyebrow={false} picks={QUOTE_PICKS} />
