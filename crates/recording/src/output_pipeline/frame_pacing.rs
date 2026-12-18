@@ -33,6 +33,8 @@ pub(crate) struct FramePacer {
     first_repeat_hold: Duration,
     last: Option<LastFrame>,
     paused_since: Option<Instant>,
+    /// The stream ended while a held frame still owed repeats.
+    ending: bool,
     #[cfg(windows)]
     stop_cut: Option<super::core::StopCut>,
 }
@@ -50,6 +52,7 @@ impl FramePacer {
             first_repeat_hold: Duration::ZERO,
             last: None,
             paused_since: None,
+            ending: false,
             #[cfg(windows)]
             stop_cut: None,
         }
@@ -85,6 +88,9 @@ impl FramePacer {
         rx: &Receiver<Option<(F, Duration)>>,
         paused: &AtomicBool,
     ) -> Paced<F> {
+        if self.ending {
+            return self.owed_repeat_or_end();
+        }
         let slice = self.interval / 2;
         loop {
             let is_paused = paused.load(Ordering::Acquire);
@@ -142,7 +148,15 @@ impl FramePacer {
                     });
                     return Paced::Frame(frame, timestamp);
                 }
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => return Paced::End,
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                    // A held first repeat may not have fired yet: the slots it
+                    // owes up to the stop still go out before the end.
+                    if self.first_repeat_hold.is_zero() {
+                        return Paced::End;
+                    }
+                    self.ending = true;
+                    return self.owed_repeat_or_end();
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     if is_paused || stopped || due.is_some_and(|due| Instant::now() < due) {
                         continue;
@@ -155,6 +169,27 @@ impl FramePacer {
                 }
             }
         }
+    }
+
+    /// After the stream ended: the next repeat a held frame owes for a slot up
+    /// to one interval past the stop request, as while running, then the end.
+    fn owed_repeat_or_end<F>(&mut self) -> Paced<F> {
+        #[cfg(windows)]
+        let cut = self
+            .stop_cut
+            .as_ref()
+            .and_then(|cut| cut.instant())
+            .unwrap_or_else(Instant::now);
+        #[cfg(not(windows))]
+        let cut = Instant::now();
+        if self.paused_since.is_none()
+            && let Some(last) = self.last.as_mut()
+            && last.arrived + self.interval * (last.repeats + 1) <= cut + self.interval
+        {
+            last.repeats += 1;
+            return Paced::Repeat(last.timestamp + self.interval * last.repeats);
+        }
+        Paced::End
     }
 }
 
@@ -328,6 +363,36 @@ mod tests {
         }
         ender.join().unwrap();
         assert_eq!(repeats, vec![at(11)]);
+    }
+
+    /// Stop inside the hold: the stream ends before the held first repeat is
+    /// due, and the repeats owed before the stop request still go out.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_stall_ending_inside_the_hold_still_sends_the_owed_repeats() {
+        let (tx, rx) = sync_channel(4);
+        let cut = super::super::core::StopCut::default();
+        let hold = INTERVAL * (STALL_INTERVALS + 2);
+        let mut pacer = FramePacer::new(FPS)
+            .stopping_at(Some(cut.clone()))
+            .holding_first_repeat(Some(hold));
+        let paused = AtomicBool::new(false);
+        tx.send(Some((7u32, at(10)))).unwrap();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(7, ts) if ts == at(10)));
+        std::thread::sleep(INTERVAL / 2);
+        assert!(cut.mark());
+        std::thread::sleep(INTERVAL);
+        tx.send(None).unwrap();
+        let mut repeats = Vec::new();
+        loop {
+            match pacer.next(&rx, &paused) {
+                Paced::Repeat(ts) => repeats.push(ts),
+                Paced::End => break,
+                Paced::Frame(..) => panic!("no frame was sent"),
+            }
+        }
+        assert_eq!(repeats, vec![at(11)]);
+        assert!(matches!(pacer.next(&rx, &paused), Paced::End));
     }
 
     #[test]

@@ -72,6 +72,9 @@ const TARGET_LOST: &str = "target-lost: ";
 /// A helper whose capture device was removed (a GPU reset or driver update)
 /// or sits on another adapter than the pipeline's.
 const DEVICE_LOST: &str = "device-lost: ";
+/// A helper that could not create even the fewest shared textures it runs
+/// with (the GPU is short of memory).
+const NO_TEXTURES: &str = "no-textures: ";
 /// First wait before a standby that could not find the target tries again;
 /// doubles on each failure up to `STANDBY_RETRY_MAX`.
 const STANDBY_RETRY: Duration = Duration::from_secs(1);
@@ -459,19 +462,28 @@ fn find_display(config: &HelperConfig) -> Option<Display> {
 pub(crate) fn find_display_by_key(wanted: &DisplayKey) -> Option<Display> {
     let displays = Display::list();
     let keys = displays.iter().map(display_key).collect::<Vec<_>>();
-    let index = keys
-        .iter()
+    let index = pick_display(wanted, &keys)?;
+    displays.into_iter().nth(index)
+}
+
+/// Which of `keys` is the recorded display: the same monitor first. The GDI
+/// name and size decide only when one side has no monitor name, since a
+/// different monitor can come back under the recorded one's GDI name.
+fn pick_display(wanted: &DisplayKey, keys: &[Option<DisplayKey>]) -> Option<usize> {
+    keys.iter()
         .position(|key| {
             key.as_ref()
                 .is_some_and(|key| wanted.monitor.is_some() && key.monitor == wanted.monitor)
         })
         .or_else(|| {
             keys.iter().position(|key| {
-                key.as_ref()
-                    .is_some_and(|key| key.device == wanted.device && key.size == wanted.size)
+                key.as_ref().is_some_and(|key| {
+                    key.device == wanted.device
+                        && key.size == wanted.size
+                        && (wanted.monitor.is_none() || key.monitor.is_none())
+                })
             })
-        })?;
-    displays.into_iter().nth(index)
+        })
 }
 
 fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
@@ -514,7 +526,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
                 );
                 break;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(anyhow!("{NO_TEXTURES}{error:#}")),
         }
     }
     let kept = slots.len() as u32;
@@ -613,6 +625,7 @@ fn helper_main(writer: Arc<HelperWriter>) -> anyhow::Result<()> {
         pid: std::process::id(),
         width: config.width,
         height: config.height,
+        slots: kept,
     });
     capturer.start()?;
 
@@ -1020,6 +1033,10 @@ struct Helpers {
     copies: Arc<CopyPool>,
     copied: u64,
     stalls: usize,
+    /// A helper started since the last one that shared all its textures
+    /// could not get them: the GPU is short of memory, so replacements keep
+    /// failing whatever ends the next one.
+    textures_short: bool,
     /// When a standby that could not find the target tries again, and the
     /// wait after that.
     standby_retry: Option<(Instant, Duration)>,
@@ -1200,6 +1217,9 @@ impl Helpers {
             self.take_back(why);
             return;
         }
+        if why.starts_with(NO_TEXTURES) {
+            self.textures_short = true;
+        }
         let now = Instant::now();
         warn!(helper = id, ?role, why, "Capture helper lost");
         self.lost_role(id, role, why, now);
@@ -1355,9 +1375,16 @@ impl Helpers {
                             warn!(%error, "Could not start a new standby capture helper");
                         }
                     }
-                    // Helpers that keep losing their device: the in-app
-                    // capture carries on, as without protection.
-                    Decision::GiveUp if why.starts_with(DEVICE_LOST) => self.take_back(why),
+                    // Helpers that keep losing their device, or cannot get
+                    // their textures: the in-app capture carries on, as
+                    // without protection.
+                    Decision::GiveUp
+                        if why.starts_with(DEVICE_LOST)
+                            || why.starts_with(NO_TEXTURES)
+                            || self.textures_short =>
+                    {
+                        self.take_back(why)
+                    }
                     Decision::GiveUp => {
                         self.fail(anyhow!(
                             "Windows screen capture helpers stopped too often: {why}"
@@ -1380,16 +1407,31 @@ impl Helpers {
         };
         self.helpers[index].watchdog.seen(Instant::now());
         match message {
-            HelperMessage::Hello { width, height, .. } => {
+            HelperMessage::Hello {
+                width,
+                height,
+                slots: made,
+                ..
+            } => {
                 if (width, height) != (self.template.width, self.template.height) {
                     self.lost(id, "helper frame size differs");
                     return;
                 }
                 match self.open_slots(id) {
                     Ok(slots) => {
+                        if let Some(why) = missing_textures(made, slots.len()) {
+                            warn!(
+                                helper = id,
+                                why = %why,
+                                "Capture helper shares textures the pipeline cannot open"
+                            );
+                            self.lost(id, &why);
+                            return;
+                        }
                         let helper = &mut self.helpers[index];
                         helper.slots = slots;
                         helper.hello = true;
+                        self.textures_short = false;
                         debug!(
                             helper = id,
                             start_ms = helper.spawned.elapsed().as_millis() as u64,
@@ -1700,6 +1742,16 @@ impl Helpers {
     }
 }
 
+/// Why a helper that made `made` shared textures cannot be used when the
+/// pipeline opened `opened` of them: frames in the others would be dropped
+/// for the whole take. `made` is 0 from a helper that does not say. Tagged
+/// like a helper that could not make its textures: if replacements keep
+/// failing, the in-app capture takes the recording back.
+fn missing_textures(made: u32, opened: usize) -> Option<String> {
+    (made > 0 && opened < made as usize)
+        .then(|| format!("{NO_TEXTURES}pipeline opened {opened} of {made} shared textures"))
+}
+
 /// Kills a helper and reaps it on a thread of its own, so nothing waits on a
 /// process the driver is still holding.
 fn end_helper(mut helper: HelperProcess) {
@@ -1851,6 +1903,7 @@ pub(crate) fn begin(
         )),
         copied: 0,
         stalls: 0,
+        textures_short: false,
         standby_retry: None,
         taken_back: false,
     };
@@ -1867,4 +1920,61 @@ pub(crate) fn begin(
         }
     });
     Ok(HelperHandle { events: events_tx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(monitor: Option<&str>, device: &str, size: (u32, u32)) -> DisplayKey {
+        DisplayKey {
+            monitor: monitor.map(str::to_owned),
+            device: device.to_owned(),
+            size,
+        }
+    }
+
+    #[test]
+    fn a_helper_with_textures_the_pipeline_did_not_open_is_lost() {
+        assert_eq!(
+            missing_textures(11, 9).as_deref(),
+            Some("no-textures: pipeline opened 9 of 11 shared textures")
+        );
+        assert_eq!(missing_textures(11, 11), None);
+        assert_eq!(missing_textures(9, 9), None);
+        assert_eq!(missing_textures(0, 8), None);
+    }
+
+    #[test]
+    fn a_different_monitor_under_the_recorded_name_is_not_the_recorded_display() {
+        let wanted = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let keys = [Some(key(
+            Some("monitor-b"),
+            "\\\\.\\DISPLAY1",
+            (1920, 1080),
+        ))];
+        assert_eq!(pick_display(&wanted, &keys), None);
+    }
+
+    #[test]
+    fn the_recorded_monitor_wins_under_any_name_and_size() {
+        let wanted = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let keys = [
+            Some(key(Some("monitor-b"), "\\\\.\\DISPLAY1", (1920, 1080))),
+            Some(key(Some("monitor-a"), "\\\\.\\DISPLAY6", (1280, 1024))),
+        ];
+        assert_eq!(pick_display(&wanted, &keys), Some(1));
+    }
+
+    #[test]
+    fn name_and_size_decide_only_without_a_monitor_name() {
+        let named = key(Some("monitor-a"), "\\\\.\\DISPLAY1", (1920, 1080));
+        let unnamed = key(None, "\\\\.\\DISPLAY1", (1920, 1080));
+        assert_eq!(pick_display(&named, &[Some(unnamed.clone())]), Some(0));
+        assert_eq!(pick_display(&unnamed, &[Some(named)]), Some(0));
+        assert_eq!(
+            pick_display(&unnamed, &[Some(key(None, "\\\\.\\DISPLAY1", (1280, 720)))]),
+            None
+        );
+    }
 }
