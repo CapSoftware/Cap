@@ -2095,6 +2095,56 @@ fn late_levels_invalidate_cached_leak_scores() {
     assert_live_bookkeeping_matches_scan(&d);
 }
 
+#[test]
+fn nested_late_system_run_clears_cached_leak_scores() {
+    let mut d = diarizer(speakers(8));
+    let call = spoken(1, 0, 3_000, 12, 0, 1.0);
+    d.push(Segment {
+        track: Track::System,
+        key: 0,
+        start_ms: 0,
+        samples: &call,
+    })
+    .unwrap();
+    let mic = spoken(7, 1_500, 900, 12, 0, 1.0);
+    d.push(Segment {
+        track: Track::Mic,
+        key: 1_500,
+        start_ms: 1_500,
+        samples: &mic,
+    })
+    .unwrap();
+    let idx = d
+        .pieces
+        .iter()
+        .position(|p| p.track == Track::Mic && p.start_ms == 1_500)
+        .unwrap();
+    let cache = d.leak_cache[idx].expect("mic piece has a cached leak score");
+    assert!(matches!(cache.cached, CachedLeak::Score { .. }));
+    assert!(
+        d.leak_with_scratch(1_500, 2_400, &mut LeakScratch::default())
+            .is_some()
+    );
+    let late = spoken(2, 500, 500, 13, 0, 1.0);
+    d.push(Segment {
+        track: Track::System,
+        key: 500,
+        start_ms: 500,
+        samples: &late,
+    })
+    .unwrap();
+    let system_ends: Vec<u64> = d.levels[track_index(Track::System)]
+        .iter()
+        .map(|r| r.first + r.q.len() as u64)
+        .collect();
+    assert!(system_ends.windows(2).any(|w| w[0] > w[1]));
+    assert!(d.leak_cache[idx].is_none());
+    let mut scratch = LeakScratch::default();
+    let fresh = d.leak_with_scratch(1_500, 2_400, &mut scratch);
+    let cached = d.leak_at_finish(idx, 1_500, 2_400, &mut scratch);
+    assert_eq!(cached.map(f32::to_bits), fresh.map(f32::to_bits));
+}
+
 /// Times the live bookkeeping and the final pass over a long meeting. Not a
 /// behaviour test: `cargo test --release -p cap-diarize -- --ignored
 /// --nocapture bench_diarizer`.

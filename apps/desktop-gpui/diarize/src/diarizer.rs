@@ -386,6 +386,7 @@ pub struct MeetingDiarizer {
     level_generation: u64,
     level_evictions: [u64; 2],
     level_end_frames: [u64; 2],
+    level_ends_sorted: [bool; 2],
 }
 
 /// Nemotron hearing a finished meeting after Stop (`Schedule::AfterStop`): the
@@ -444,6 +445,7 @@ impl MeetingDiarizer {
             level_generation: 0,
             level_evictions: [0, 0],
             level_end_frames: [0, 0],
+            level_ends_sorted: [true, true],
         }
     }
 
@@ -1433,7 +1435,11 @@ impl MeetingDiarizer {
             if end_ms < since {
                 break;
             }
-            if track == Track::Mic && self.leak_cache.get(i).is_none_or(|c| c.is_none()) {
+            if track == Track::Mic
+                && self.level_ends_sorted[0]
+                && self.level_ends_sorted[1]
+                && self.leak_cache.get(i).is_none_or(|c| c.is_none())
+            {
                 let to = end_ms / LEVEL_MS;
                 let call_to = to + (LEAK_LAG_FRAMES.1 - LEAK_LAG_FRAMES.0) as u64;
                 if system_end >= call_to {
@@ -1570,6 +1576,7 @@ impl MeetingDiarizer {
         // In time order, so lookups can search; a late segment goes where it
         // belongs (for one in order that is the end).
         let at = self.levels[t].partition_point(|r| r.first <= first);
+        let end = first + q.len() as u64;
         self.levels[t].insert(
             at,
             Levels {
@@ -1578,11 +1585,35 @@ impl MeetingDiarizer {
                 generation,
             },
         );
+        let prev_end = at
+            .checked_sub(1)
+            .and_then(|i| self.levels[t].get(i))
+            .map(|r| r.first + r.q.len() as u64);
+        let next_end = self.levels[t]
+            .get(at + 1)
+            .map(|r| r.first + r.q.len() as u64);
+        if self.level_ends_sorted[t]
+            && !(prev_end.is_none_or(|p| p <= end) && next_end.is_none_or(|n| end <= n))
+        {
+            self.level_ends_sorted[t] = false;
+            self.leak_cache.fill(None);
+        }
+        let mut evicted = false;
         while self.level_frames[t] > LEVELS_MAX && self.levels[t].len() > 1 {
             let old = self.levels[t].remove(0);
             self.level_frames[t] -= old.q.len();
             self.level_evictions[t] += 1;
+            evicted = true;
         }
+        if evicted && !self.level_ends_sorted[t] {
+            self.level_ends_sorted[t] = self.levels_sorted_by_end(t);
+        }
+    }
+
+    fn levels_sorted_by_end(&self, t: usize) -> bool {
+        self.levels[t]
+            .windows(2)
+            .all(|w| w[0].first + w[0].q.len() as u64 <= w[1].first + w[1].q.len() as u64)
     }
 
     /// Drops the run `keep_levels` just added for a segment starting at
@@ -1593,6 +1624,9 @@ impl MeetingDiarizer {
         if let Some(at) = self.levels[t].iter().rposition(|r| r.first == first) {
             let old = self.levels[t].remove(at);
             self.level_frames[t] -= old.q.len();
+            if !self.level_ends_sorted[t] {
+                self.level_ends_sorted[t] = self.levels_sorted_by_end(t);
+            }
         }
     }
 
@@ -1881,6 +1915,9 @@ impl MeetingDiarizer {
             return matches!(cache.cached, CachedLeak::None);
         }
         if self.level_evictions != cache.evictions {
+            return false;
+        }
+        if !self.level_ends_sorted[0] || !self.level_ends_sorted[1] {
             return false;
         }
         let (early, late) = LEAK_LAG_FRAMES;
