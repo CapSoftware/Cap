@@ -176,7 +176,7 @@ unsafe fn unpad_rgba_to_bgra_ssse3(
 }
 
 pub fn swap_red_blue(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
 }
@@ -220,6 +220,56 @@ pub fn crop_bgra_to_rgb(
         }
     }
     Some(rgb)
+}
+
+pub fn camera_upload_pixels<'a>(
+    bgra: &'a [u8],
+    (width, height): (usize, usize),
+    stride: usize,
+    mirrored: bool,
+    swap_channels: bool,
+    staging: &'a mut Vec<u8>,
+) -> Option<&'a [u8]> {
+    let row_bytes = width.checked_mul(4)?;
+    if row_bytes == 0 || height == 0 || stride < row_bytes {
+        return None;
+    }
+    let bgra = bgra.get(..stride.checked_mul(height)?)?;
+    if !mirrored && stride == row_bytes {
+        if swap_channels {
+            swap_red_blue_into(bgra, staging);
+            return Some(staging);
+        }
+        return Some(bgra);
+    }
+
+    staging.resize(row_bytes * height, 0);
+    for (row, dest) in bgra
+        .chunks_exact(stride)
+        .zip(staging.chunks_exact_mut(row_bytes))
+    {
+        let row = &row[..row_bytes];
+        if mirrored {
+            for (src, dst) in row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .rev()
+                .zip(dest.as_chunks_mut::<4>().0)
+            {
+                *dst = if swap_channels {
+                    [src[2], src[1], src[0], src[3]]
+                } else {
+                    *src
+                };
+            }
+        } else if swap_channels {
+            reorder_32bit_row::<2, 1, 0, 3>(row, dest);
+        } else {
+            dest.copy_from_slice(row);
+        }
+    }
+    Some(staging)
 }
 
 pub fn copy_rows(
@@ -403,7 +453,7 @@ pub fn convert_nv12_planes(
         let uv_row = &uv_plane[uv_row_start..uv_row_start + uv_row_bytes];
 
         let dst_row = &mut rgba_data[y_idx * width * 4..(y_idx + 1) * width * 4];
-        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate() {
+        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.as_chunks_mut::<4>().0).enumerate() {
             let uv_index = (x / 2) * 2;
             let cb = uv_row[uv_index];
             let cr = uv_row[uv_index + 1];
@@ -664,6 +714,57 @@ mod tests {
         assert!(crop_bgra_to_rgb(&data, huge, (0, huge.1 - 1, 1, 1)).is_none());
         for rect in [(4, 0, 0, 3), (0, 3, 4, 0), (4, 3, 0, 0)] {
             assert_eq!(crop_bgra_to_rgb(&data, (4, 3), rect), Some(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn camera_upload_borrows_packed_bgra_and_reuses_storage_for_transforms() {
+        let mut staging = Vec::new();
+        for (width, height, stride) in [(640, 360, 2560), (13, 7, 64), (1, 2, 4)] {
+            let data: Vec<u8> = (0..stride * height).map(|i| (i * 19) as u8).collect();
+            for mirrored in [false, true] {
+                for swap in [false, true] {
+                    let mut expected =
+                        copy_rows(&data, width * 4, stride, height, mirrored).unwrap();
+                    if swap {
+                        swap_red_blue(&mut expected);
+                    }
+                    let previous = staging.as_ptr();
+                    let fits = staging.capacity() >= expected.len();
+                    let upload = camera_upload_pixels(
+                        &data,
+                        (width, height),
+                        stride,
+                        mirrored,
+                        swap,
+                        &mut staging,
+                    )
+                    .unwrap();
+                    assert_eq!(upload, expected);
+                    if !mirrored && !swap && stride == width * 4 {
+                        assert_eq!(upload.as_ptr(), data.as_ptr());
+                    } else if fits {
+                        assert_eq!(upload.as_ptr(), previous);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn camera_upload_rejects_invalid_layouts() {
+        for (dims, stride) in [
+            ((0, 1), 0),
+            ((1, 0), 4),
+            ((2, 1), 7),
+            ((1, 3), 4),
+            ((usize::MAX, 1), 4),
+            ((1, usize::MAX), 4),
+        ] {
+            assert!(
+                camera_upload_pixels(&[0; 8], dims, stride, false, false, &mut Vec::new())
+                    .is_none()
+            );
         }
     }
 

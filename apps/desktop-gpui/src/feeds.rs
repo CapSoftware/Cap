@@ -626,9 +626,7 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
             continue;
         }
         let max_dims = blur_mode.map(|_| crate::camera_blur_portable::MAX_DIMS);
-        let Some((mut image, dims)) =
-            camera_preview_image(&frame.inner, &mut scaler, requested_mirror, max_dims)
-        else {
+        let Some(source) = camera_preview_source(&frame.inner, &mut scaler, max_dims) else {
             #[cfg(target_os = "linux")]
             if !published_yuyv && let Some(recording) = &recording {
                 recording
@@ -639,6 +637,8 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         };
         #[cfg(target_os = "linux")]
         let mut applied_mask = None;
+        let dims = (source.width() as usize, source.height() as usize);
+        let mut blurred = None;
         #[cfg(target_os = "linux")]
         let mut effects_ready = requested_blur == 0;
         if let Some(mode) = blur_mode
@@ -663,39 +663,19 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                 }
             }
             if let Some(worker) = processor.as_mut() {
-                #[cfg(target_os = "linux")]
-                let require_verified_output = recording.is_some();
-                #[cfg(not(target_os = "linux"))]
-                let require_verified_output = false;
-                let processed = if require_verified_output {
-                    worker
-                        .process_with_status(&image, dims, mode)
-                        .map(|(image, status)| (image, Some(status)))
-                } else {
-                    worker
-                        .process(&image, dims, mode)
-                        .map(|image| (image, None))
-                };
-                match processed {
-                    Ok((blurred, status)) => {
-                        image = blurred;
+                match worker.process(source, requested_mirror, mode) {
+                    Ok((image, status)) => {
+                        blurred = Some(image);
                         #[cfg(not(target_os = "linux"))]
                         drop(status);
                         #[cfg(target_os = "linux")]
                         if let Some(recording) = &recording {
-                            let applied = status
-                                .as_ref()
-                                .ok_or_else(|| {
-                                    "Requested camera blur has no output receipt".to_string()
-                                })
-                                .and_then(|status| {
-                                    checked_recording_blur(
-                                        status,
-                                        mode,
-                                        (dims.0 as u32, dims.1 as u32),
-                                        Instant::now(),
-                                    )
-                                });
+                            let applied = checked_recording_blur(
+                                &status,
+                                mode,
+                                (source.width(), source.height()),
+                                Instant::now(),
+                            );
                             match applied {
                                 Ok(mask) => {
                                     effects_ready = mask.is_some();
@@ -719,6 +699,16 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
                 }
             }
         }
+        let Some(image) = blurred.or_else(|| unblurred_camera_image(source, requested_mirror))
+        else {
+            #[cfg(target_os = "linux")]
+            if !published_yuyv && let Some(recording) = &recording {
+                recording
+                    .publisher
+                    .fail("Camera image packing failed".to_string());
+            }
+            continue;
+        };
         #[cfg(target_os = "linux")]
         if !published_yuyv
             && effects_ready
@@ -1650,12 +1640,11 @@ pub(crate) struct CameraPreviewScaler {
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
-pub(crate) fn camera_preview_image(
-    frame: &ffmpeg::frame::Video,
-    scaler: &mut Option<CameraPreviewScaler>,
-    mirrored: bool,
+pub(crate) fn camera_preview_source<'a>(
+    frame: &'a ffmpeg::frame::Video,
+    scaler: &'a mut Option<CameraPreviewScaler>,
     max_dims: Option<(u32, u32)>,
-) -> Option<(Arc<gpui::RenderImage>, (usize, usize))> {
+) -> Option<&'a ffmpeg::frame::Video> {
     let source_width = frame.width();
     let source_height = frame.height();
     let (width, height) = match max_dims {
@@ -1701,8 +1690,16 @@ pub(crate) fn camera_preview_image(
         &scaler.output
     };
 
-    let width = width as usize;
-    let height = height as usize;
+    Some(source)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn unblurred_camera_image(
+    source: &ffmpeg::frame::Video,
+    mirrored: bool,
+) -> Option<Arc<gpui::RenderImage>> {
+    let width = source.width() as usize;
+    let height = source.height() as usize;
     let pixels = cap_gpui_kernels::frame::copy_rows(
         source.data(0),
         width.checked_mul(4)?,
@@ -1711,10 +1708,9 @@ pub(crate) fn camera_preview_image(
         mirrored,
     )?;
     let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
-    let image = Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+    Some(Arc::new(gpui::RenderImage::new(smallvec::smallvec![
         image::Frame::new(image)
-    ]));
-    Some((image, (width, height)))
+    ])))
 }
 
 /// The quietest level any meter draws: `bar_level` bottoms out at -60 dB and
@@ -2410,6 +2406,17 @@ mod tests {
         drop(tx);
         assert_eq!(latest_camera_frame(&rx, rx.recv().unwrap()), 5);
         assert!(rx.recv().is_err());
+    }
+
+    fn camera_preview_image(
+        frame: &ffmpeg::frame::Video,
+        scaler: &mut Option<CameraPreviewScaler>,
+        mirrored: bool,
+        max_dims: Option<(u32, u32)>,
+    ) -> Option<(Arc<gpui::RenderImage>, (usize, usize))> {
+        let source = camera_preview_source(frame, scaler, max_dims)?;
+        let dims = (source.width() as usize, source.height() as usize);
+        Some((unblurred_camera_image(source, mirrored)?, dims))
     }
 
     #[test]
