@@ -24,7 +24,7 @@ const PROBE_AFTER: Duration = Duration::from_millis(500);
 const PROBE_EVERY: Duration = Duration::from_millis(250);
 
 /// Starts a named thread running the work; false if it could not.
-type SpawnThread = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool;
+type SpawnThread<'a> = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + 'a;
 
 pub(crate) struct Heartbeat {
     epoch: Instant,
@@ -58,7 +58,7 @@ impl Heartbeat {
         })
     }
 
-    fn start_with(limit: Duration, spawn: &SpawnThread) -> Option<Arc<Self>> {
+    fn start_with(limit: Duration, spawn: &SpawnThread<'_>) -> Option<Arc<Self>> {
         let heartbeat = Arc::new(Self {
             epoch: Instant::now(),
             busy_since: AtomicU64::new(1),
