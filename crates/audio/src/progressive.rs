@@ -414,28 +414,37 @@ pub fn decode_audio_windows(
         return Ok(Some(Arc::new(audio)));
     }
 
-    let mut windows = previous
+    let previous_windows = previous
         .map(|audio| match &audio.storage {
-            AudioStorage::Windows(windows) => windows.clone(),
-            AudioStorage::Contiguous(_) | AudioStorage::Blocks(_) => Vec::new(),
+            AudioStorage::Windows(windows) => windows.as_slice(),
+            AudioStorage::Contiguous(_) | AudioStorage::Blocks(_) => &[],
         })
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|window| {
-            ranges.iter().any(|range| {
-                window.source_start_sample() < range.end
-                    && range.start < window.covered_source_end_sample()
-            })
-        })
-        .collect::<Vec<_>>();
+        .unwrap_or_default();
+    let mut windows = Vec::new();
+    let mut covered = Vec::new();
+    for window in previous_windows {
+        for range in &ranges {
+            let start = window.source_start_sample().max(range.start);
+            let end = window.covered_source_end_sample().min(range.end);
+            if start >= end {
+                continue;
+            }
+            let covered_range = start..end;
+            covered.push(covered_range.clone());
+            let data_end = window.source_start_sample() + window.sample_count();
+            let contains_data = window.source_start_sample() >= start && data_end <= end;
+            if contains_data {
+                if !windows.iter().any(|existing| Arc::ptr_eq(existing, window)) {
+                    windows.push(Arc::clone(window));
+                }
+            } else if let Some(window) = window.copy_source_window(covered_range) {
+                windows.push(Arc::new(window));
+            }
+        }
+    }
     windows.sort_by_key(|window| window.source_start_sample());
 
-    let covered = merged_ranges(
-        &windows
-            .iter()
-            .map(|window| window.source_start_sample()..window.covered_source_end_sample())
-            .collect::<Vec<_>>(),
-    )?;
+    let covered = merged_ranges(&covered)?;
     let missing = uncovered_ranges(&ranges, &covered);
     if !missing.is_empty() {
         let mut decoder = AudioFileDecoder::open(path.as_ref())?;
@@ -1311,6 +1320,38 @@ mod tests {
                 .sum::<usize>(),
             rate / 5
         );
+    }
+
+    #[test]
+    fn ranged_decode_drops_unneeded_samples_when_the_edit_shrinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let first_range = 0..rate * 2;
+        let first = decode_audio_windows(&path, std::slice::from_ref(&first_range), None)
+            .unwrap()
+            .unwrap();
+        let shrunk_range = rate..rate + rate / 10;
+        let shrunk = decode_audio_windows(
+            &path,
+            std::slice::from_ref(&shrunk_range),
+            Some(first.as_ref()),
+        )
+        .unwrap()
+        .unwrap();
+        let full = AudioData::from_file(&path).unwrap();
+
+        assert_eq!(
+            shrunk
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            rate / 10
+        );
+        assert_eq!(shrunk.sample(rate), full.sample(rate));
+        assert!(shrunk.sample(rate - 1).is_none());
+        assert!(shrunk.sample(rate + rate / 10).is_none());
     }
 
     #[test]

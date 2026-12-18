@@ -360,6 +360,28 @@ impl AudioData {
             && source_end_sample <= self.covered_source_end_sample
     }
 
+    pub(crate) fn copy_source_window(&self, range: Range<usize>) -> Option<Self> {
+        if range.start >= range.end {
+            return None;
+        }
+        let channels = usize::from(self.channels);
+        let data_start = self.source_start_sample;
+        let data_end = data_start + self.sample_count();
+        let copy_start = range.start.max(data_start);
+        let copy_end = range.end.min(data_end);
+        if copy_start >= copy_end {
+            return None;
+        }
+        let start = (copy_start - data_start) * channels;
+        let end = (copy_end - data_start) * channels;
+        Some(Self {
+            samples: self.samples[start..end].to_vec(),
+            channels: self.channels,
+            source_start_sample: copy_start,
+            covered_source_end_sample: range.end,
+        })
+    }
+
     /// Interleaved 48 kHz samples starting at source sample 0. Used to
     /// assemble a track from decoded windows (zero elsewhere) when only parts
     /// of a long recording are needed.
