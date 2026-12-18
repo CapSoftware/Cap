@@ -791,6 +791,8 @@ pub fn show(kind: Kind, anchor: Option<Anchor>, cx: &mut App) {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let opened = cx.open_window(
         WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::app_windows::app_id().into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             kind: WindowKind::PopUp,
