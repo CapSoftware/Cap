@@ -994,6 +994,42 @@ mod tests {
     }
 
     #[test]
+    fn stereo_windows_preserve_global_interleaved_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 2);
+        let full = AudioData::from_file(&path).unwrap();
+        let audio = decode_audio_windows(&path, &[100..200, 300..400], None)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            audio
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            400
+        );
+        for frame in [100, 101, 199, 300, 399] {
+            for channel in 0..2 {
+                let index = frame * 2 + channel;
+                assert_eq!(audio.sample(index), full.sample(index), "{index}");
+            }
+        }
+        for index in [0, 199, 400, 401, 599, 800] {
+            assert_eq!(audio.sample(index), None, "{index}");
+        }
+        assert_eq!(
+            audio.sample_slice(100 * 2..110 * 2),
+            full.sample_slice(100 * 2..110 * 2)
+        );
+        assert_eq!(audio.sample_slice(150 * 2..350 * 2), None);
+        assert_eq!(audio.contiguous_frames_from(100), 100);
+        assert_eq!(audio.contiguous_frames_from(200), 0);
+        assert_eq!(audio.contiguous_frames_from(300), 100);
+    }
+
+    #[test]
     fn ranged_decode_reuses_covered_windows_when_the_edit_grows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audio.wav");
