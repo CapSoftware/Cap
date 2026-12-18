@@ -711,8 +711,8 @@ impl EditorInstance {
             warn!("Failed to save late audio alignment: {}", e);
         }
 
-        // Segment setup (decoder init + kicking off audio decodes) is
-        // independent of the GPU/render setup below, so run it concurrently on
+        // Segment setup (decoder init + audio handoff setup) is independent
+        // of the GPU/render setup below, so run it concurrently on
         // its own task.
         // The env override lets headless harnesses on runners whose
         // VideoToolbox is too slow for real-time playback fall back to the
@@ -2421,8 +2421,7 @@ async fn create_segments_with_audio(
         }
         cap_project::StudioRecordingMeta::MultipleSegments { inner, .. } => {
             // Segments initialize concurrently: decoder setup dominates and is
-            // independent per segment, while audio decodes lazily in the
-            // background via AudioLoader.
+            // independent per segment, while audio stays undecoded until use.
             let segment_futures = inner.segments.iter().enumerate().map(|(i, s)| {
                 let completed_segment = completed_audio
                     .as_ref()
