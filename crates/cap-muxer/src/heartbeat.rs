@@ -23,6 +23,14 @@ use std::{
 const PROBE_AFTER: Duration = Duration::from_millis(500);
 const PROBE_EVERY: Duration = Duration::from_millis(250);
 
+/// A segment being made durable counts as work moving for at least this long,
+/// and for as long as its bytes take at `SYNC_FLOOR_RATE`. Past that the
+/// writer is held to the work limit again, so a volume that stopped answering
+/// mid-sync still ends the writer.
+const SYNC_FLOOR_WINDOW: Duration = Duration::from_secs(10);
+/// Half the slowest disk a take must survive (0.25 MB/s).
+const SYNC_FLOOR_RATE: u64 = 128 * 1024;
+
 /// Starts a named thread running the work; false if it could not.
 type SpawnThread<'a> = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + 'a;
 
@@ -36,8 +44,34 @@ pub(crate) struct Heartbeat {
     /// The longest the current frame has gone without its output growing,
     /// in nanoseconds, for the slow write log line.
     longest_still: AtomicU64,
+    /// Until when a segment sync counts as work moving, in the same units;
+    /// zero while none runs.
+    sync_until: AtomicU64,
     output: Mutex<Option<PathBuf>>,
     limit: Duration,
+}
+
+/// What the heartbeat says on one tick.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Quiet,
+    Alive,
+    Stuck(Duration),
+}
+
+/// A segment sync in progress; dropping it ends the window and counts as
+/// output growth.
+pub(crate) struct SyncWindow(Arc<Heartbeat>);
+
+impl Drop for SyncWindow {
+    fn drop(&mut self) {
+        self.0.sync_until.store(0, Ordering::Release);
+        self.0.grew_at.store(self.0.now(), Ordering::Release);
+    }
+}
+
+fn sync_window(bytes: u64) -> Duration {
+    SYNC_FLOOR_WINDOW.max(Duration::from_secs(bytes / SYNC_FLOOR_RATE))
 }
 
 impl Heartbeat {
@@ -64,6 +98,7 @@ impl Heartbeat {
             busy_since: AtomicU64::new(1),
             grew_at: AtomicU64::new(0),
             longest_still: AtomicU64::new(0),
+            sync_until: AtomicU64::new(0),
             output: Mutex::new(None),
             limit,
         });
@@ -90,22 +125,35 @@ impl Heartbeat {
             .saturating_add(1)
     }
 
+    fn verdict(&self, now: u64) -> Verdict {
+        if now < self.sync_until.load(Ordering::Acquire) {
+            return Verdict::Alive;
+        }
+        let since = self.busy_since.load(Ordering::Acquire);
+        let grew_at = self.grew_at.load(Ordering::Acquire);
+        match still_for(since, grew_at, now) {
+            None => Verdict::Quiet,
+            Some(still) => {
+                let nanos = u64::try_from(still.as_nanos()).unwrap_or(u64::MAX);
+                self.longest_still.fetch_max(nanos, Ordering::AcqRel);
+                if still < self.limit {
+                    Verdict::Alive
+                } else {
+                    Verdict::Stuck(still)
+                }
+            }
+        }
+    }
+
     fn beat(&self) {
         let every = Duration::from_millis(cap_muxer_protocol::HEARTBEAT_EVERY_MS);
         loop {
             std::thread::sleep(every);
-            let since = self.busy_since.load(Ordering::Acquire);
-            let grew_at = self.grew_at.load(Ordering::Acquire);
-            let still = still_for(since, grew_at, self.now());
-            if let Some(still) = still {
-                let nanos = u64::try_from(still.as_nanos()).unwrap_or(u64::MAX);
-                self.longest_still.fetch_max(nanos, Ordering::AcqRel);
-            }
-            match still {
-                Some(still) if still < self.limit => {
+            match self.verdict(self.now()) {
+                Verdict::Alive => {
                     crate::report(format_args!("{}", cap_muxer_protocol::HEARTBEAT));
                 }
-                Some(still) => {
+                Verdict::Stuck(still) => {
                     crate::report(format_args!(
                         "cap-muxer stuck on one frame: no output for {} ms; exiting",
                         still.as_millis()
@@ -114,9 +162,20 @@ impl Heartbeat {
                     // wait on.
                     unsafe { libc::_exit(i32::from(crate::EXIT_STUCK)) };
                 }
-                None => {}
+                Verdict::Quiet => {}
             }
         }
+    }
+
+    /// Opens the window in which making `bytes` of a closed segment durable
+    /// counts as work moving; it closes when the returned value drops.
+    pub(crate) fn syncing(heartbeat: &Option<Arc<Self>>, bytes: u64) -> Option<SyncWindow> {
+        let heartbeat = heartbeat.as_ref()?;
+        let window = u64::try_from(sync_window(bytes).as_nanos()).unwrap_or(u64::MAX);
+        heartbeat
+            .sync_until
+            .store(heartbeat.now().saturating_add(window), Ordering::Release);
+        Some(SyncWindow(Arc::clone(heartbeat)))
     }
 
     fn probe(&self) {
@@ -295,5 +354,43 @@ mod tests {
     #[test]
     fn a_writer_without_a_beat_has_no_heartbeat() {
         assert!(Heartbeat::start_with(Duration::from_secs(6), &|_, _| false).is_none());
+    }
+
+    #[test]
+    fn a_sync_window_grows_with_the_bytes_at_the_floor_rate() {
+        assert_eq!(sync_window(0), Duration::from_secs(10));
+        assert_eq!(sync_window(1024 * 1024), Duration::from_secs(10));
+        assert_eq!(sync_window(7 * 1024 * 1024), Duration::from_secs(56));
+    }
+
+    /// A heartbeat whose threads never start, so a test drives its clock.
+    fn idle_heartbeat() -> Option<Arc<Heartbeat>> {
+        Heartbeat::start_with(Duration::from_secs(6), &|_, _| true)
+    }
+
+    #[test]
+    fn a_sync_counts_as_work_only_inside_its_window() {
+        let heartbeat = idle_heartbeat();
+        let beat = heartbeat.as_ref().unwrap();
+        beat.busy_since.store(1, Ordering::Release);
+        let late = 20_000 * MS;
+        assert!(matches!(beat.verdict(late), Verdict::Stuck(_)));
+
+        let window = Heartbeat::syncing(&heartbeat, 1024 * 1024).unwrap();
+        let opened = beat.sync_until.load(Ordering::Acquire) - 10_000 * MS;
+        assert_eq!(beat.verdict(opened + 9_000 * MS), Verdict::Alive);
+        assert!(
+            matches!(beat.verdict(opened + 10_000 * MS), Verdict::Stuck(_)),
+            "a sync past its window is held to the work limit"
+        );
+
+        drop(window);
+        assert_eq!(beat.sync_until.load(Ordering::Acquire), 0);
+        let done = beat.grew_at.load(Ordering::Acquire);
+        assert_eq!(
+            beat.verdict(done + 5_000 * MS),
+            Verdict::Alive,
+            "a finished sync counts as output"
+        );
     }
 }

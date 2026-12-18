@@ -12,7 +12,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 mod heartbeat;
+mod segment_sync;
 use heartbeat::Heartbeat;
+use segment_sync::SegmentSync;
 
 const EXIT_OK: u8 = 0;
 const EXIT_PROTOCOL_ERROR: u8 = 10;
@@ -322,6 +324,7 @@ fn run() -> Result<(), MuxerError> {
     let mut state = State::default();
     let mut result = Ok(());
     let heartbeat = Heartbeat::start();
+    let mut segments = None;
 
     loop {
         Heartbeat::set_busy(&heartbeat, false);
@@ -331,9 +334,17 @@ fn run() -> Result<(), MuxerError> {
             PopResult::Frame(frame) => {
                 if let Frame::Start(params) = &frame {
                     Heartbeat::set_output(&heartbeat, Path::new(&params.output_directory));
+                    if heartbeat.is_some() {
+                        segments = SegmentSync::new(params);
+                    }
                 }
                 match handle_frame(&mut state, frame) {
-                    Ok(Control::Continue) => Heartbeat::note_slow(&heartbeat, "frame"),
+                    Ok(Control::Continue) => {
+                        Heartbeat::note_slow(&heartbeat, "frame");
+                        if let Some(segments) = segments.as_mut() {
+                            segments.poll(&heartbeat, false);
+                        }
+                    }
                     Ok(Control::Finish) => {
                         break;
                     }
@@ -364,6 +375,11 @@ fn run() -> Result<(), MuxerError> {
 
     cancel_reader(&queue, reader_handle);
     let finish_result = state.finish();
+    if finish_result.is_ok()
+        && let Some(segments) = segments.as_mut()
+    {
+        segments.poll(&heartbeat, true);
+    }
     Heartbeat::note_slow(&heartbeat, "finish");
 
     result?;
