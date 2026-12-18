@@ -425,7 +425,7 @@ fn pack_tap2(axis: &AxisSamples) -> Vec<Tap2> {
 }
 
 #[inline(always)]
-fn quantize_channel(value: f32) -> u8 {
+pub(crate) fn quantize_channel(value: f32) -> u8 {
     // Doubling is exact. Truncate to half steps before rounding up so the
     // float just below a tie cannot round across it as it can with x + 0.5.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
