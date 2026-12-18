@@ -1700,8 +1700,6 @@ fn finish_transcription_samples(samples: &mut [f32], gain: f32) {
     }
 }
 
-/// Mixes takes at 48 kHz a window at a time, measuring the transcription
-/// gain and resampling to 16 kHz as it goes.
 struct TranscriptionAudioBuilder {
     levels: TranscriptionLevels,
     resampler: TranscriptionResampler,
@@ -3118,8 +3116,8 @@ pub struct Transcript {
     pub audio: Option<TranscriptionAudio>,
 }
 
-/// Runs `engine` on `ranges` of the project's audio, hearing `first_pass`
-/// instead of decoding the recording again when it covers the same ranges.
+/// Extracts `ranges` of the project's audio, as 16 kHz mono samples, and runs
+/// `engine` on them with where each range landed.
 fn with_transcription_audio<T>(
     first_pass: Option<TranscriptionAudio>,
     project_path: &Path,
@@ -3138,8 +3136,8 @@ fn with_transcription_audio<T>(
 
 pub const NO_SPEECH: &str = "No speech detected in the audio";
 
-/// Runs `engine` on the timeline's audio, with its segments moved back to
-/// source time.
+/// [`with_transcription_audio`] over the timeline's ranges, with `engine`'s
+/// segments moved back to source time.
 fn transcribe_project_with(
     project_path: &Path,
     timeline: Option<&TimelineConfiguration>,

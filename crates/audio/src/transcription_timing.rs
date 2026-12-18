@@ -110,8 +110,6 @@ pub struct TranscriptionMixSource<'a> {
     pub offset_frames: isize,
 }
 
-/// Overwrites `output` with the mono average of every source covering each
-/// frame, and silence where none does.
 pub fn mix_transcription_sources(
     output: &mut [f32],
     sources: &[TranscriptionMixSource<'_>],
@@ -180,9 +178,6 @@ pub fn mix_transcription_sources(
     Ok(())
 }
 
-/// A source decoded on demand while a take is mixed window by window, so
-/// only the frames near the current window are held. `read` appends the
-/// next interleaved samples and returns whether more may follow.
 pub struct TranscriptionSourceStream<R> {
     read: R,
     channels: usize,

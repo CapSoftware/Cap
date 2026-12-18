@@ -368,8 +368,7 @@ fn to_concatenated_time(time: f32, offsets: &[TranscriptionAudioOffset]) -> Opti
 /// Refines `input`, the project's source-timed captions, by hearing the same
 /// audio the first pass heard. Runs on the calling thread with each model on
 /// [`REFINEMENT_THREADS`] threads, one model loaded at a time. `Ok(None)`
-/// once `stop` is set. `first_pass_audio` is heard instead of decoding the
-/// recording again when it was extracted for the same ranges.
+/// once `stop` is set.
 pub fn refine_blocking(
     project_path: &Path,
     request: &RefinementRequest,

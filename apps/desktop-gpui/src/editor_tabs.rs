@@ -5356,8 +5356,6 @@ impl EditorWindow {
     /// background, then swaps the refined times in. Started after a
     /// transcript is shown and again whenever the project opens, so an
     /// interrupted refinement resumes; a finished one leaves no request.
-    /// `audio` is the first pass's, handed on so refinement need not decode
-    /// the recording again.
     pub(crate) fn refine_caption_timings(
         &mut self,
         audio: Option<transcription::TranscriptionAudio>,
