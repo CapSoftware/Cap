@@ -6376,6 +6376,17 @@ fn full_validation_decode_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
 }
 
+/// Whether an audio file holds no frame its decoder can produce: a recorder
+/// that stopped right after it opened the file leaves only a header.
+#[cfg(target_os = "macos")]
+pub(crate) fn audio_has_no_frames(path: &Path) -> bool {
+    matches!(
+        validate_recovery_track(path, ffmpeg::media::Type::Audio, VideoValidation::Bounded),
+        Err(RecoveryError::Validation(message))
+            if message.ends_with("Track contains no decoded frames")
+    )
+}
+
 fn validate_recovery_track(
     path: &Path,
     kind: ffmpeg::media::Type,

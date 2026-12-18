@@ -2079,6 +2079,7 @@ fn crash_safety() {
             "host-paused",
             "host-clean",
             "host-twice",
+            "host-early",
         ] {
             let id = format!("crash/controls/{name}");
             if report::selected(&id) {

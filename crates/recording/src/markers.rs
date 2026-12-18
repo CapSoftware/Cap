@@ -268,6 +268,28 @@ fn write_marker_file(path: &Path, markers: &[RecordedMarker]) -> std::io::Result
     crate::cursor::write_atomically(path, &[&bytes])
 }
 
+/// Changes the markers of a take that no recording host is writing, and
+/// returns how many there are.
+#[cfg(target_os = "macos")]
+pub(crate) fn rewrite_recorded_markers(
+    project: &Path,
+    change: impl FnOnce(&mut Vec<RecordedMarker>),
+) -> anyhow::Result<usize> {
+    let path = project.join(RECORDING_MARKERS_FILE);
+    let mut markers = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<MarkerFile>(&bytes)?.markers,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    change(&mut markers);
+    anyhow::ensure!(
+        markers.len() <= MAX_RECORDING_MARKERS,
+        "Too many recording markers"
+    );
+    write_marker_file(&path, &markers)?;
+    Ok(markers.len())
+}
+
 pub fn read_recorded_markers(project_path: &Path) -> Vec<RecordedMarker> {
     let Ok(raw) = std::fs::read(project_path.join(RECORDING_MARKERS_FILE)) else {
         return Vec::new();
