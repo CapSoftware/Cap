@@ -123,7 +123,7 @@ export async function setVideoLinkExpiry(
 					deletingJob ||
 					(cap.linkExpiryAction === "delete" &&
 						cap.linkExpiresAt !== null &&
-						cap.linkExpiresAt.getTime() <= now.getTime())
+						cap.linkExpiresAt.getTime() <= Date.now())
 				) {
 					return {
 						success: false,

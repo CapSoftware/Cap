@@ -184,6 +184,32 @@ const purgeStoragePrefix = Effect.fn("Videos.purgeStoragePrefix")(function* (
 	} while (continuationToken);
 });
 
+const DEFAULT_SIGNED_URL_EXPIRES_SECONDS = 60 * 60;
+
+// Keep RPC and /api/v1 signed download/thumbnail URLs bounded by `linkExpiresAt`
+// for non-owners so previously minted URLs cannot outlive link revocation or deletion.
+const resolveLinkExpirySigningOptions = (
+	video: Video.Video,
+	viewerIsOwner: boolean,
+): { expiresIn: number } | undefined | null => {
+	if (viewerIsOwner) return undefined;
+	const expiresAt = Option.getOrNull(video.linkExpiresAt);
+	if (!expiresAt) return undefined;
+	const action = Option.getOrNull(video.linkExpiryAction);
+	const remainingSeconds = Math.floor(
+		(expiresAt.getTime() - Date.now()) / 1000,
+	);
+	if (remainingSeconds <= 0) {
+		return action === "delete" ? null : undefined;
+	}
+	return {
+		expiresIn: Math.max(
+			1,
+			Math.min(DEFAULT_SIGNED_URL_EXPIRES_SECONDS, remainingSeconds),
+		),
+	};
+};
+
 export class Videos extends Effect.Service<Videos>()("Videos", {
 	effect: Effect.gen(function* () {
 		const db = yield* Database;
@@ -329,6 +355,17 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 
 		const getThumbnailURLForVideo = Effect.fn("Videos.getThumbnailURLForVideo")(
 			function* (video: Video.Video) {
+				const viewer = yield* Effect.serviceOption(CurrentUser);
+				const viewerIsOwner = Option.exists(
+					viewer,
+					(user) => user.id === video.ownerId,
+				);
+				const signingOptions = resolveLinkExpirySigningOptions(
+					video,
+					viewerIsOwner,
+				);
+				if (signingOptions === null) return Option.none<string>();
+
 				const [bucket] = yield* storage.getAccessForVideo(video);
 				const customThumbnail = getCustomThumbnailKey({
 					id: video.id,
@@ -336,12 +373,18 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					metadata: Option.getOrNull(video.metadata),
 				});
 				if (customThumbnail) {
-					return Option.some(yield* bucket.getSignedObjectUrl(customThumbnail));
+					return Option.some(
+						yield* signingOptions
+							? bucket.getSignedObjectUrl(customThumbnail, signingOptions)
+							: bucket.getSignedObjectUrl(customThumbnail),
+					);
 				}
 				const publishedThumbnail = getPublishedRecordingThumbnailKey(video);
 				if (publishedThumbnail) {
 					return Option.some(
-						yield* bucket.getSignedObjectUrl(publishedThumbnail),
+						yield* signingOptions
+							? bucket.getSignedObjectUrl(publishedThumbnail, signingOptions)
+							: bucket.getSignedObjectUrl(publishedThumbnail),
 					);
 				}
 				const thumbnailKey = yield* findStoredScreenshotKey(
@@ -349,7 +392,9 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					`${video.ownerId}/${video.id}/`,
 				);
 				if (!thumbnailKey) return Option.none<string>();
-				const url = yield* bucket.getSignedObjectUrl(thumbnailKey);
+				const url = yield* signingOptions
+					? bucket.getSignedObjectUrl(thumbnailKey, signingOptions)
+					: bucket.getSignedObjectUrl(thumbnailKey);
 				return Option.some(url);
 			},
 		);
@@ -932,8 +977,24 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (Option.isNone(maybeVideo))
 					return yield* Effect.fail(new Video.NotFoundError());
 				const [video] = maybeVideo.value;
+				const viewer = yield* Effect.serviceOption(CurrentUser);
+				const viewerIsOwner = Option.exists(
+					viewer,
+					(user) => user.id === video.ownerId,
+				);
+				const signingOptions = resolveLinkExpirySigningOptions(
+					video,
+					viewerIsOwner,
+				);
+				if (signingOptions === null) {
+					return yield* Effect.fail(new Video.NotFoundError());
+				}
 
 				const [bucket] = yield* storage.getAccessForVideo(video);
+				const signDownload = (key: string, fileName: string) =>
+					signingOptions
+						? bucket.getSignedDownloadUrl(key, fileName, signingOptions)
+						: bucket.getSignedDownloadUrl(key, fileName);
 				const [videoRow] = yield* db.use((db) =>
 					db
 						.select({ isScreenshot: Db.videos.isScreenshot })
@@ -963,7 +1024,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					);
 					if (!exists) return Option.none();
 					const fileName = `${video.name}.mp4`;
-					const downloadUrl = yield* bucket.getSignedDownloadUrl(
+					const downloadUrl = yield* signDownload(
 						published.getFileKey(),
 						fileName,
 					);
@@ -980,10 +1041,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					if (!screenshotKey) return Option.none();
 					const extension = getFileExtensionFromKey(screenshotKey) ?? "jpg";
 					const fileName = `${video.name}.${extension}`;
-					const downloadUrl = yield* bucket.getSignedDownloadUrl(
-						screenshotKey,
-						fileName,
-					);
+					const downloadUrl = yield* signDownload(screenshotKey, fileName);
 					return Option.some({ fileName, downloadUrl });
 				}
 
@@ -999,10 +1057,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						(mp4Head.value.ContentLength ?? 0) > 0
 					) {
 						const fileName = `${video.name}.mp4`;
-						const downloadUrl = yield* bucket.getSignedDownloadUrl(
-							src.getFileKey(),
-							fileName,
-						);
+						const downloadUrl = yield* signDownload(src.getFileKey(), fileName);
 
 						return Option.some({ fileName, downloadUrl });
 					}
@@ -1018,7 +1073,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						const extension =
 							getFileExtensionFromKey(upload.rawFileKey) ?? "mp4";
 						const fileName = `${video.name}.${extension}`;
-						const downloadUrl = yield* bucket.getSignedDownloadUrl(
+						const downloadUrl = yield* signDownload(
 							upload.rawFileKey,
 							fileName,
 						);
@@ -1031,10 +1086,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				if (!(src instanceof Video.Mp4Source)) return Option.none();
 
 				const fileName = `${video.name}.mp4`;
-				const downloadUrl = yield* bucket.getSignedDownloadUrl(
-					src.getFileKey(),
-					fileName,
-				);
+				const downloadUrl = yield* signDownload(src.getFileKey(), fileName);
 				return Option.some({ fileName, downloadUrl });
 			}),
 

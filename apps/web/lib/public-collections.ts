@@ -24,7 +24,17 @@ import {
 	type Space,
 	Video,
 } from "@cap/web-domain";
-import { and, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	gt,
+	inArray,
+	isNull,
+	or,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import { Effect } from "effect";
 import { cache } from "react";
 import { sortFolders } from "@/lib/folder-sort";
@@ -480,16 +490,21 @@ function toPublicCollectionVideos(
 	}));
 }
 
+const notExpiredLinkPredicate = (now: Date) =>
+	or(isNull(videos.linkExpiresAt), gt(videos.linkExpiresAt, now));
+
 async function getPublicSpaceVideos(
 	collection: PublicCollection,
 	page: number,
 	verifiedPasswordHashes: readonly string[],
 ) {
 	const offset = (page - 1) * PUBLIC_COLLECTION_PAGE_SIZE;
+	const now = new Date();
 	const where = and(
 		eq(spaceVideos.spaceId, collection.id as Space.SpaceIdOrOrganisationId),
 		isNull(spaceVideos.folderId),
 		eq(videos.public, true),
+		notExpiredLinkPredicate(now),
 		isNull(organizations.tombstoneAt),
 		videoPasswordPredicate(
 			sql`${videos.id}`,
@@ -532,9 +547,11 @@ async function getPublicSpaceFolderVideos(
 	verifiedPasswordHashes: readonly string[],
 ) {
 	const offset = (page - 1) * PUBLIC_COLLECTION_PAGE_SIZE;
+	const now = new Date();
 	const where = and(
 		eq(spaceVideos.folderId, collection.id as Folder.FolderId),
 		eq(videos.public, true),
+		notExpiredLinkPredicate(now),
 		isNull(organizations.tombstoneAt),
 		videoPasswordPredicate(
 			sql`${videos.id}`,
@@ -577,9 +594,11 @@ async function getPublicOrgFolderVideos(
 	verifiedPasswordHashes: readonly string[],
 ) {
 	const offset = (page - 1) * PUBLIC_COLLECTION_PAGE_SIZE;
+	const now = new Date();
 	const where = and(
 		eq(sharedVideos.folderId, collection.id as Folder.FolderId),
 		eq(videos.public, true),
+		notExpiredLinkPredicate(now),
 		isNull(organizations.tombstoneAt),
 		videoPasswordPredicate(
 			sql`${videos.id}`,
@@ -622,9 +641,11 @@ async function getPublicUserFolderVideos(
 	verifiedPasswordHashes: readonly string[],
 ) {
 	const offset = (page - 1) * PUBLIC_COLLECTION_PAGE_SIZE;
+	const now = new Date();
 	const where = and(
 		eq(videos.folderId, collection.id as Folder.FolderId),
 		eq(videos.public, true),
+		notExpiredLinkPredicate(now),
 		isNull(organizations.tombstoneAt),
 		videoPasswordPredicate(
 			sql`${videos.id}`,

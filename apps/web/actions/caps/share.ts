@@ -12,7 +12,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Organisation, Space, Video } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
 import {
@@ -210,16 +210,24 @@ export async function shareCap({
 					? { linkExpiresAt: null, linkExpiryAction: null }
 					: {};
 
+		const now = new Date(nowMs);
+		const notDueDelete = or(
+			isNull(videos.linkExpiresAt),
+			gt(videos.linkExpiresAt, now),
+			isNull(videos.linkExpiryAction),
+			ne(videos.linkExpiryAction, "delete"),
+		);
+
 		if (typeof isPublic === "boolean") {
 			await db()
 				.update(videos)
 				.set({ public: isPublic, ...linkAccessPatch, ...expiryPatch })
-				.where(eq(videos.id, capId));
+				.where(and(eq(videos.id, capId), notDueDelete));
 		} else if (nextLinkAccess !== undefined) {
 			await db()
 				.update(videos)
 				.set(linkAccessPatch)
-				.where(eq(videos.id, capId));
+				.where(and(eq(videos.id, capId), notDueDelete));
 		}
 
 		revalidatePath("/dashboard/caps");

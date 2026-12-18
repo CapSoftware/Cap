@@ -89,7 +89,9 @@ afterEach(async () => {
 
 async function flush() {
 	await act(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		for (let i = 0; i < 6; i++) {
+			await Promise.resolve();
+		}
 	});
 }
 
@@ -284,6 +286,52 @@ describe("SharingDialog auto-expire controls", () => {
 		expect(mocks.share.mock.calls[1]?.[0]).toMatchObject({
 			capId: "cap-exp-1",
 			public: false,
+		});
+	});
+
+	it("reverts domain link override when saving link expiration fails on an already-public Cap", async () => {
+		mocks.setExpiry.mockResolvedValueOnce({
+			success: false,
+			error: "Expiration time must be in the future",
+		});
+		await renderDialog({
+			isPublic: true,
+			allowedEmailDomain: "northwind.co",
+			allowLinkOverride: true,
+			linkOpenToAnyone: false,
+		});
+
+		const anyoneOption = Array.from(
+			document.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+		).find((el) => el.textContent?.includes("Anyone with the link"));
+		expect(anyoneOption).toBeTruthy();
+		await act(async () => {
+			anyoneOption?.click();
+		});
+		await flush();
+
+		const expirySwitch = findAutoExpireSwitch();
+		await act(async () => {
+			expirySwitch?.click();
+		});
+		await flush();
+
+		const saveButton = findButtonByText("Save");
+		await act(async () => {
+			saveButton?.click();
+		});
+		await flush();
+
+		expect(mocks.share).toHaveBeenCalledTimes(2);
+		expect(mocks.share.mock.calls[0]?.[0]).toMatchObject({
+			capId: "cap-exp-1",
+			public: true,
+			linkAccess: "anyone",
+		});
+		expect(mocks.share.mock.calls[1]?.[0]).toMatchObject({
+			capId: "cap-exp-1",
+			public: true,
+			linkAccess: "restricted",
 		});
 	});
 });

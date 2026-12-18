@@ -316,13 +316,8 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			} | null = null;
 
 			if (vars.expiryChanged) {
-				const revertPublicShareIfNeeded = async () => {
-					if (
-						!shareCommitted ||
-						!vars.shareChanged ||
-						!vars.public ||
-						initialPublicState
-					) {
+				const revertShareIfNeeded = async () => {
+					if (!shareCommitted || !vars.shareChanged || !vars.expiryEnabled) {
 						return { reverted: false, revertFailed: false };
 					}
 					try {
@@ -358,29 +353,29 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 						action: vars.expiryEnabled ? vars.expiryAction : null,
 					});
 				} catch (error) {
-					const rollback = await revertPublicShareIfNeeded();
+					const rollback = await revertShareIfNeeded();
 					if (rollback.revertFailed) {
 						throw new Error(
-							"Failed to save link expiration and could not revert public sharing. Check sharing settings now.",
+							"Failed to save link expiration and could not revert sharing changes. Check sharing settings now.",
 						);
 					}
 					if (rollback.reverted) {
 						throw new Error(
-							"Failed to save link expiration. Link sharing was not enabled.",
+							"Failed to save link expiration. Sharing changes were not applied.",
 						);
 					}
 					throw error;
 				}
 				if (!expiryResult.success) {
-					const rollback = await revertPublicShareIfNeeded();
+					const rollback = await revertShareIfNeeded();
 					if (rollback.revertFailed) {
 						throw new Error(
-							`${expiryResult.error || "Failed to update link expiration"} Public sharing could not be reverted automatically.`,
+							`${expiryResult.error || "Failed to update link expiration"} Sharing changes could not be reverted automatically.`,
 						);
 					}
 					if (rollback.reverted) {
 						throw new Error(
-							`${expiryResult.error || "Failed to update link expiration"} Link sharing was not enabled.`,
+							`${expiryResult.error || "Failed to update link expiration"} Sharing changes were not applied.`,
 						);
 					}
 					throw new Error(
