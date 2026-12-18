@@ -1,15 +1,26 @@
-//! What a standby keeps. Its ring holds `standby::ring_depth(fps)` frames,
-//! more than ScreenCaptureKit lends a stream at once (its queue is at most 8
-//! buffers deep and needs two free to keep capturing). Past
-//! `CAPTURE_BUFFERS` the oldest kept frames are copied into the helper's own
-//! IOSurface pool, so their capture buffers go back.
+//! What a standby keeps. Above 60 fps its ring holds
+//! `standby::ring_depth(fps)` frames, more than ScreenCaptureKit lends a
+//! stream at once (its queue is at most 8 buffers deep and needs two free to
+//! keep capturing). Past `CAPTURE_BUFFERS` the oldest kept frames are copied
+//! into the helper's own IOSurface pool, so their capture buffers go back.
 
-use crate::standby::{RING_MAX, RING_MIN, Ring};
+use crate::standby::{self, RING_MAX, RING_MIN, Ring};
 use cidre::{arc, cm, cv, io as cio};
 use std::ffi::c_void;
 
 /// Capture buffers a standby holds at most.
 pub(super) const CAPTURE_BUFFERS: usize = RING_MIN;
+
+/// The standby's ring. Up to 60 fps `CAPTURE_BUFFERS` frames already cover a
+/// switch, so the ring holds only capture buffers and copies nothing; faster
+/// takes keep `standby::ring_depth(fps)` and copy the rest.
+pub(super) fn ring_depth(fps: u32) -> usize {
+    if fps > 60 {
+        standby::ring_depth(fps)
+    } else {
+        CAPTURE_BUFFERS
+    }
+}
 
 #[link(name = "CoreVideo", kind = "framework")]
 unsafe extern "C" {
@@ -143,4 +154,18 @@ fn copy_planes(source: &mut cv::ImageBuf, copy: &mut cv::ImageBuf) -> Option<()>
         source.unlock_lock_base_addr(LockFlags::READ_ONLY);
     }
     copied.then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_up_to_60_fps_keep_only_capture_buffers() {
+        for fps in [0, 24, 30, 50, 60] {
+            assert_eq!(ring_depth(fps), CAPTURE_BUFFERS, "{fps} fps");
+        }
+        assert_eq!(ring_depth(120), standby::ring_depth(120));
+        assert!(ring_depth(120) > CAPTURE_BUFFERS);
+    }
 }
