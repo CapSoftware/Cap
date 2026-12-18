@@ -25,7 +25,7 @@ pub use audio::set_progressive_audio_allocation_limit;
 pub use audio::{
     AudioRenderer, AudioSegment, MusicTracks, release_playback_audio_caches, voice_eq_filters,
 };
-pub use audio_levels::compute_audio_levels;
+pub use audio_levels::{compute_audio_levels, track_waveform_peaks};
 #[cfg(feature = "test-hooks")]
 pub use audio_output::OfflineAudioSink;
 #[cfg(target_os = "linux")]

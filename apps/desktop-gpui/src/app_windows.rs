@@ -9530,16 +9530,9 @@ fn log_timeline_model(model: &editor_timeline::TimelineModel) {
 }
 
 /// The clip track's waveforms (`get_mic_waveforms` / `get_system_audio_waveforms`,
-/// `apps/desktop/src-tauri/src/lib.rs:4392-4434`).
-///
-/// Deliberately fire-and-forget, exactly as the frontend's own
-/// `commands.getMicWaveforms().then(setMicWaveforms)` is
-/// (`ED/context.ts:1526-1539`): the decode runs in the background after the
-/// editor opens and may resolve well after the first frame, so nothing waits on
-/// it and a failed track simply renders as an empty waveform. `AudioLoader::get`
-/// awaits a tokio watch channel, so it runs on the tokio runtime; the peak
-/// extraction itself is a per-sample loop over a whole track, which goes to the
-/// background executor rather than the UI thread.
+/// `apps/desktop/src-tauri/src/lib.rs:4392-4434`). Peak extraction streams each
+/// file in bounded chunks in the background; it neither starts nor waits for the
+/// playback decoder, so waveform length does not turn into resident PCM.
 fn load_editor_waveforms(
     instance: Arc<cap_editor::EditorInstance>,
     handle: WindowHandle<EditorWindow>,
@@ -9555,7 +9548,7 @@ fn load_editor_waveforms(
                         (&segment.audio, &mut mic),
                         (&segment.system_audio, &mut system),
                     ] {
-                        out.push(loader.get().await.ok().flatten());
+                        out.push(loader.source_path());
                     }
                 }
                 (mic, system)
@@ -9567,15 +9560,21 @@ fn load_editor_waveforms(
         let peaks = cx
             .background_executor()
             .spawn(async move {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
                 let [mic, system] = [mic, system].map(|tracks| {
                     tracks
                         .into_iter()
-                        .map(|audio| {
-                            Arc::new(match audio {
-                                Some(audio) => editor_timeline::waveform_peaks(
-                                    &audio.sample_slices().collect::<Vec<_>>(),
-                                    audio.channels(),
-                                ),
+                        .map(|path| {
+                            Arc::new(match path {
+                                Some(path) => cap_editor::track_waveform_peaks(&path, &cancel)
+                                    .unwrap_or_else(|error| {
+                                        tracing::warn!(
+                                            path = %path.display(),
+                                            %error,
+                                            "editor waveform extraction failed"
+                                        );
+                                        Vec::new()
+                                    }),
                                 None => Vec::new(),
                             })
                         })
