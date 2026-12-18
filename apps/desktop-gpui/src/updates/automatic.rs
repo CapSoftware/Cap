@@ -410,10 +410,34 @@ impl PreparedUpdate {
             if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
                 return Err(std::io::Error::last_os_error().to_string());
             }
+            // The old bundle is in the staging folder now, and this process
+            // still runs from it until it quits.
+            remove_after_exit(self._staging.keep());
         }
         #[cfg(target_os = "linux")]
         std::fs::rename(&self.replacement, &self.destination).map_err(|error| error.to_string())?;
         Ok(Some(self.executable))
+    }
+}
+
+/// Removes `folder` once this process has exited. If the helper can't start,
+/// the stale staging cleanup removes it on a later start.
+#[cfg(target_os = "macos")]
+fn remove_after_exit(folder: PathBuf) {
+    let spawned = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /bin/rm -rf -- "$2""#,
+            "cap-update-cleanup",
+        ])
+        .arg(std::process::id().to_string())
+        .arg(&folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(error) = spawned {
+        tracing::warn!(path = %folder.display(), %error, "could not schedule removing the previous version");
     }
 }
 
@@ -645,9 +669,12 @@ mod tests {
         let stale = stage();
         let ready = stage();
         assert_eq!(std::fs::read_to_string(&executable).unwrap(), "old");
+        let previous = ready.replacement.join("Contents/MacOS/Cap");
         assert_eq!(ready.install().unwrap().as_ref(), Some(&executable));
         assert!(stale.install().is_err());
         assert_eq!(std::fs::read_to_string(executable).unwrap(), "new");
+        // This process is still running, so the old bundle stays.
+        assert_eq!(std::fs::read_to_string(previous).unwrap(), "old");
     }
 
     #[test]
