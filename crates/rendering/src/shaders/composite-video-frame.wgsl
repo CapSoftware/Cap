@@ -22,7 +22,10 @@ struct Uniforms {
     // the previous frame, with equal weights and the card's shadow trailing
     // too. 0 keeps the fixed 21-tap kernels.
     motion_blur_kernel: f32,
-    _padding1b: f32,
+    // 1 when card sides on or past the canvas edge must cover it fully:
+    // antialiasing them against the canvas edge let the layer beneath show
+    // through the outer pixel ring (#5970).
+    opaque_canvas_edges: f32,
     _padding1c: f32,
     border_color: vec4<f32>,
     // Per-corner multipliers on rounding_px: (tl, tr, bl, br). All 1s keeps
@@ -435,8 +438,21 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Evaluate coverage before the apron return so fwidth retains every helper lane.
+    var coverage_point = p;
+    if uniforms.opaque_canvas_edges > 0.5 {
+        coverage_point = select(
+            coverage_point,
+            max(coverage_point, uniforms.target_bounds.xy + vec2<f32>(4.0)),
+            uniforms.target_bounds.xy <= vec2<f32>(0.0)
+        );
+        coverage_point = select(
+            coverage_point,
+            min(coverage_point, uniforms.target_bounds.zw - vec2<f32>(4.0)),
+            uniforms.target_bounds.zw >= uniforms.output_size
+        );
+    }
     let shape_coverage = rounded_rect_coverage(
-        p - center,
+        coverage_point - center,
         size,
         corner_radius_for(p - center),
         uniforms.rounding_type

@@ -5807,7 +5807,8 @@ impl ProjectUniforms {
                         border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
                         preserve_source_alpha: 1.0,
                         motion_blur_kernel,
-                        _padding1: [0.0; 2],
+                        opaque_canvas_edges: 0.0,
+                        _padding1: 0.0,
                         border_color,
                         corner_radii: [1.0; 4],
                         // Chrome is decoration, not video: never graded.
@@ -5878,7 +5879,8 @@ impl ProjectUniforms {
                             border_enabled: 0.0,
                             border_width: 0.0,
                             motion_blur_kernel: 0.0,
-                            _padding1: [0.0; 2],
+                            opaque_canvas_edges: 0.0,
+                            _padding1: 0.0,
                             border_color: [0.0; 4],
                             frame_size: [1.0, 1.0],
                             crop_bounds: [0.0, 0.0, 1.0, 1.0],
@@ -5943,7 +5945,8 @@ impl ProjectUniforms {
                         0.0
                     },
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    opaque_canvas_edges: 0.0,
+                    _padding1: 0.0,
                     border_color,
                     corner_radii: display_corner_radii,
                     color_adjust_a: screen_color_grade.color_adjust_a,
@@ -6175,7 +6178,8 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    opaque_canvas_edges: 0.0,
+                    _padding1: 0.0,
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -6305,7 +6309,8 @@ impl ProjectUniforms {
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
                     motion_blur_kernel,
-                    _padding1: [0.0; 2],
+                    opaque_canvas_edges: if padding > 0.0 { 0.0 } else { 1.0 },
+                    _padding1: 0.0,
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -7662,6 +7667,103 @@ mod style_image_tests {
         assert_eq!(timeline_frame_source(&project, f64::NAN), None);
         project.cursor.stop_movement_in_last_seconds = Some(0.5);
         assert_eq!(cursor_freeze_time(&project, 5.0), Some(2.5));
+    }
+
+    #[tokio::test]
+    async fn settled_camera_only_covers_every_edge_pixel_whatever_the_screen_shows() {
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "camera-only-edges",
+            "display": { "path": "display.mp4", "fps": 60 },
+            "camera": { "path": "camera.mp4", "fps": 60 },
+            "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let size = XY::new(160, 90);
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: Some(size),
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+        let project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [], "zoomSegments": [],
+                    "sceneSegments": [{
+                        "start": 1.0, "end": 5.0, "mode": "cameraOnly",
+                        "transitionIn": 0.3, "transitionOut": 0.3
+                    }]
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
+        let cursor = CursorEvents::default();
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
+        let render = async |screen: [u8; 4]| {
+            let frames = DecodedSegmentFrames {
+                screen_size: size,
+                screen_frame: Some(DecodedFrame::new(screen.repeat(160 * 90), 160, 90)),
+                camera_frame: Some(DecodedFrame::new(
+                    [255, 0, 0, 255].repeat(160 * 90),
+                    160,
+                    90,
+                )),
+                segment_time: 3.0,
+                recording_time: 3.0,
+                segment_has_camera: true,
+                display_placeholder: false,
+            };
+            let uniforms = ProjectUniforms::new(
+                &constants,
+                &Arc::new(project.clone()),
+                180,
+                60,
+                size,
+                &cursor,
+                &frames,
+                6.0,
+                &zoom,
+            );
+            let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+            let mut renderer = FrameRenderer::new(&constants);
+            let preview = renderer
+                .render_immediate(frames.clone(), uniforms.clone(), &cursor, true, &mut layers)
+                .await
+                .expect("preview");
+            let export = match renderer
+                .render(frames, uniforms, &cursor, true, &mut layers)
+                .await
+                .expect("export")
+            {
+                Some(frame) => frame,
+                None => renderer
+                    .flush_pipeline()
+                    .await
+                    .expect("flush")
+                    .expect("frame"),
+            };
+            assert_eq!(preview.data, export.data);
+            preview
+        };
+        let over_black = render([0, 0, 0, 255]).await;
+        let over_white = render([255, 255, 255, 255]).await;
+        assert_eq!(over_black.data, over_white.data);
+        for row in over_black
+            .data
+            .chunks_exact(over_black.padded_bytes_per_row as usize)
+            .take(90)
+        {
+            for pixel in row.chunks_exact(4).take(160) {
+                assert_eq!(pixel, [255, 0, 0, 255]);
+            }
+        }
     }
 
     #[tokio::test]
