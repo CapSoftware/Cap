@@ -2533,7 +2533,8 @@ fn transition_clip_keys(
 const TEXT_MENU_WIDTH: f32 = 250.;
 /// Roughly the menu's laid-out height; only decides which side of its anchor
 /// the card opens on.
-const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 542.;
+const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 510.;
+const SPEED_MENU_HEIGHT_ESTIMATE: f32 = CLIP_MENU_HEIGHT_ESTIMATE + 32.;
 
 /// The clip settings menu (`ClipSettingsControl`, `TL/ClipTrack.tsx`), opened
 /// from the clip's cog or by right-clicking the clip.
@@ -2560,6 +2561,22 @@ fn clip_menu_placement(
     viewport: gpui::Size<Pixels>,
     menu_width: f32,
 ) -> ClipSpeedMenu {
+    menu_placement(
+        index,
+        origin,
+        viewport,
+        menu_width,
+        CLIP_MENU_HEIGHT_ESTIMATE,
+    )
+}
+
+fn menu_placement(
+    index: usize,
+    origin: Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    menu_width: f32,
+    menu_height: f32,
+) -> ClipSpeedMenu {
     let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
     let left = px((f32::from(origin.x) - 8.)
         .min(width - menu_width - 12.)
@@ -2567,7 +2584,7 @@ fn clip_menu_placement(
     let y = f32::from(origin.y);
     let room_above = y - 20.;
     let room_below = height - y - 20.;
-    let anchor = if room_above >= CLIP_MENU_HEIGHT_ESTIMATE || room_above >= room_below {
+    let anchor = if room_above >= menu_height || room_above >= room_below {
         ClipMenuAnchor::Above {
             bottom: px(height - y + 8.),
         }
@@ -11338,7 +11355,13 @@ impl EditorWindow {
         let focus = self.focus_handle_for_menu();
         window.focus(&focus, cx);
         self.text_menu = None;
-        let menu = clip_menu_placement(index, origin, window.viewport_size(), CLIP_MENU_WIDTH);
+        let menu = menu_placement(
+            index,
+            origin,
+            window.viewport_size(),
+            CLIP_MENU_WIDTH,
+            SPEED_MENU_HEIGHT_ESTIMATE,
+        );
         tracing::info!(
             index,
             left = f32::from(menu.left),
@@ -16479,6 +16502,22 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_speed_menu_needs_room_for_the_second_row() {
+        let viewport = gpui::size(px(1200.), px(1200.));
+        let origin = point(px(100.), px(540.));
+        let text = clip_menu_placement(0, origin, viewport, TEXT_MENU_WIDTH);
+        let speed = menu_placement(
+            0,
+            origin,
+            viewport,
+            CLIP_MENU_WIDTH,
+            SPEED_MENU_HEIGHT_ESTIMATE,
+        );
+        assert!(matches!(text.anchor, ClipMenuAnchor::Above { .. }));
+        assert!(matches!(speed.anchor, ClipMenuAnchor::Below { .. }));
+    }
 
     #[test]
     fn clip_speed_presets_have_distinct_labels_in_ascending_order() {
