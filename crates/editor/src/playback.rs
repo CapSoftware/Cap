@@ -9,7 +9,7 @@ use cap_utils::operation_diagnostics::{Field, Operation};
 use futures::stream::{FuturesUnordered, StreamExt};
 use lru::LruCache;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
         Arc, RwLock,
@@ -44,8 +44,8 @@ const MAX_PREFETCH_BUFFER_BYTES: usize = 128 * 1024 * 1024;
 const BOOSTED_PREFETCH_BUFFER_BYTES: usize = 192 * 1024 * 1024;
 const CUT_PREFETCH_BUFFER_BYTES: usize = 320 * 1024 * 1024;
 const BOOST_CLEAN_WINDOW: Duration = Duration::from_secs(6);
-const CUT_PREWARM_LEAD_SECS: f64 = 2.0;
-const SAME_CLIP_CUT_BOOST_LEAD_SECS: f64 = 1.5;
+const CUT_PREWARM_LEAD_SECS: f64 = 1.0;
+const SAME_CLIP_CUT_BOOST_LEAD_SECS: f64 = 0.75;
 const SAME_CLIP_JUMP_FORWARD_THRESHOLD_SECS: f64 = 0.5;
 const SAME_CLIP_JUMP_BACKWARD_THRESHOLD_SECS: f64 = 0.05;
 const PARALLEL_DECODE_TASKS: usize = 4;
@@ -1135,8 +1135,6 @@ impl Playback {
             let mut frames_decoded: u32 = 0;
             let mut cached_project = prefetch_project.borrow().clone();
             let mut pending_frame: Option<PrefetchedFrame> = None;
-            let mut in_flight_clips: HashMap<u32, (u32, Option<u32>)> =
-                HashMap::with_capacity(PARALLEL_DECODE_TASKS);
             let mut prewarm_task: Option<tokio_util::task::AbortOnDropHandle<()>> = None;
             let mut last_prewarmed_cut: Option<PrewarmKey> = None;
 
@@ -1204,7 +1202,6 @@ impl Playback {
                         if generation_changed || is_backward_seek || seek_distance > reset_distance
                         {
                             in_flight = FuturesUnordered::new();
-                            in_flight_clips.clear();
                         }
                         if generation_changed {
                             pending_frame = None;
@@ -1266,9 +1263,8 @@ impl Playback {
                     CUT_PREWARM_LEAD_SECS * speed.as_f64().max(1.0),
                 ) && cut.kind == UpcomingCutKind::CrossClip
                     && next_prefetch_frame < cut.timeline_frame
-                    && !in_flight_clips.values().any(|&(primary, outgoing)| {
-                        primary == cut.to_clip || outgoing == Some(cut.to_clip)
-                    })
+                    && in_flight.is_empty()
+                    && next_prefetch_frame > max_prefetch_frame
                 {
                     let key = prewarm_key(seek_generation, cut, &cached_project);
                     if last_prewarmed_cut != Some(key)
@@ -1364,8 +1360,6 @@ impl Playback {
                             prefetch_time,
                         );
 
-                        let transition_clip = transition.as_ref().map(|t| t.segment_index);
-                        in_flight_clips.insert(frame_num, (segment_index, transition_clip));
                         in_flight.push(Box::pin(decode_prefetched_frame(PrefetchDecodeRequest {
                             seek_generation,
                             frame_number: frame_num,
@@ -1398,7 +1392,6 @@ impl Playback {
                     }
 
                     Some((generation, frame_num, segment_index, result, transition)) = in_flight.next() => {
-                        in_flight_clips.remove(&frame_num);
                         if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
                             in_flight_guard.remove(&frame_num);
                         }
