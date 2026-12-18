@@ -1137,7 +1137,8 @@ impl Playback {
             let mut pending_frame: Option<PrefetchedFrame> = None;
             let mut prewarm_task: Option<tokio_util::task::AbortOnDropHandle<()>> = None;
             let mut last_prewarmed_cut: Option<PrewarmKey> = None;
-            let mut startup_runway_buffered = false;
+            let mut prefetch_caught_up = false;
+            let mut prefetch_restart_frame = *playback_position_rx.borrow();
 
             loop {
                 if *prefetch_stop_rx.borrow() {
@@ -1203,7 +1204,8 @@ impl Playback {
                         if generation_changed || is_backward_seek || seek_distance > reset_distance
                         {
                             in_flight = FuturesUnordered::new();
-                            startup_runway_buffered = false;
+                            prefetch_caught_up = false;
+                            prefetch_restart_frame = *playback_position_rx.borrow();
                         }
                         if generation_changed {
                             pending_frame = None;
@@ -1258,9 +1260,9 @@ impl Playback {
                 let max_prefetch_frame = current_playback_frame
                     + (f64::from(max_prefetch_ahead) * speed.as_f64().max(1.0)).ceil() as u32;
 
-                startup_runway_buffered |=
-                    in_flight.is_empty() && next_prefetch_frame > max_prefetch_frame;
-                if startup_runway_buffered
+                prefetch_caught_up |= next_prefetch_frame > max_prefetch_frame
+                    && (in_flight.is_empty() || current_playback_frame != prefetch_restart_frame);
+                if prefetch_caught_up
                     && let Some(cut) = next_seeking_cut(
                         &cached_project,
                         current_playback_frame as f64 / fps_f64,
