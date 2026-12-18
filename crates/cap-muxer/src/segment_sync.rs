@@ -38,8 +38,7 @@ impl SegmentSync {
     }
 
     /// Makes every newly closed segment durable; `now` skips the wait between
-    /// checks (at finish). A segment that cannot be made durable is an error:
-    /// its data may not be on disk.
+    /// checks (at finish). Only a full disk is an error; see `settle`.
     pub(crate) fn poll(
         &mut self,
         heartbeat: &Option<Arc<Heartbeat>>,
@@ -57,13 +56,34 @@ impl SegmentSync {
             let window = Heartbeat::syncing(heartbeat, metadata.len());
             let synced = sync_file(&path);
             drop(window);
-            synced.map_err(|error| {
-                std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-            })?;
+            settle(&path, synced)?;
             self.next += 1;
         }
         Ok(())
     }
+}
+
+/// A full disk fails the writer like a failed write. Any other sync error is
+/// logged and the segment counts as done, as the in-app writer does: some
+/// network and FUSE file systems reject fsync on every file.
+fn settle(path: &Path, synced: std::io::Result<()>) -> std::io::Result<()> {
+    let Err(error) = synced else {
+        return Ok(());
+    };
+    if is_disk_full(&error) {
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        ));
+    }
+    tracing::warn!(path = %path.display(), %error, "Could not make a closed segment durable");
+    Ok(())
+}
+
+fn is_disk_full(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::StorageFull
+        || error.raw_os_error() == Some(libc::ENOSPC)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)))
 }
 
 /// The same flush the recorder uses for finished media: FlushFileBuffers on
@@ -137,6 +157,19 @@ mod tests {
         assert_eq!(sync.next, 3, "checks wait between polls");
         sync.poll(&None, true).unwrap();
         assert_eq!(sync.next, 4);
+    }
+
+    #[test]
+    fn only_a_full_disk_fails_a_segment_sync() {
+        let path = Path::new("segment_001.m4s");
+        let unsupported = std::io::Error::from_raw_os_error(libc::EOPNOTSUPP);
+        assert!(settle(path, Err(unsupported)).is_ok());
+        let invalid = std::io::Error::from_raw_os_error(libc::EINVAL);
+        assert!(settle(path, Err(invalid)).is_ok());
+        let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        let error = settle(path, Err(full)).unwrap_err();
+        assert!(error.to_string().contains("segment_001.m4s"));
+        assert!(settle(path, Ok(())).is_ok());
     }
 
     #[test]

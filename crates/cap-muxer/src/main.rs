@@ -105,17 +105,10 @@ enum MuxerError {
     DiskFull(anyhow::Error),
 }
 
-/// A closed segment that could not be made durable fails the writer, as a
-/// failed write does; a full disk keeps its own exit code.
+/// `SegmentSync::poll` fails only on a full disk, which keeps the disk-full
+/// exit code.
 fn segment_sync_error(error: io::Error) -> MuxerError {
-    let full = error.raw_os_error() == Some(libc::ENOSPC)
-        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)));
-    let error = anyhow!("make a closed segment durable: {error}");
-    if full {
-        MuxerError::DiskFull(error)
-    } else {
-        MuxerError::FFmpeg(error)
-    }
+    MuxerError::DiskFull(anyhow!("make a closed segment durable: {error}"))
 }
 
 fn classify_io_error(err: &ffmpeg::Error) -> bool {
@@ -1003,6 +996,12 @@ fn write_ready_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_disk_at_segment_sync_exits_as_disk_full() {
+        let error = segment_sync_error(io::Error::from_raw_os_error(libc::ENOSPC));
+        assert!(matches!(error, MuxerError::DiskFull(_)));
+    }
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 
