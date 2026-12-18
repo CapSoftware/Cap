@@ -336,7 +336,6 @@ fn start_cursor_timeline_build(
 struct RecordingAudioRebuild {
     revision: u64,
     project: Arc<ProjectConfiguration>,
-    ranges: Vec<crate::segments::RecordingAudioRanges>,
 }
 
 impl PartialEq for RecordingAudioRebuild {
@@ -1266,7 +1265,7 @@ impl Playback {
         } else {
             Vec::new()
         };
-        let mut audio_ranges = recording_audio_ranges(&audio_project, &self.segment_medias);
+        let initial_audio_ranges = recording_audio_ranges(&audio_project, &self.segment_medias);
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
@@ -1553,7 +1552,7 @@ impl Playback {
             let mut music_revision = 0u64;
             let mut recording_rebuild = BackgroundRebuild::new();
             let mut recording_revision = 0u64;
-            let mut requested_audio_ranges = audio_ranges.clone();
+            let mut requested_audio_ranges = initial_audio_ranges;
             let refresh_music = audio_enabled && editor.strong_count() > 0;
             if refresh_music
                 && crate::music_track_ranges(&sounds_project)
@@ -1818,15 +1817,14 @@ impl Playback {
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
                     let required_ranges = recording_audio_ranges(&project, &self.segment_medias);
-                    if required_ranges != audio_ranges {
-                        audio_segments = runtime.block_on(get_audio_segments_for_project(
-                            &self.segment_medias,
-                            &project,
-                            Some(&audio_segments),
-                        ));
-                        audio_ranges = required_ranges.clone();
+                    if required_ranges != requested_audio_ranges {
+                        requested_audio_ranges = required_ranges.clone();
+                        recording_revision += 1;
+                        recording_rebuild.request(RecordingAudioRebuild {
+                            revision: recording_revision,
+                            project: Arc::new(project.clone()),
+                        });
                     }
-                    requested_audio_ranges = required_ranges;
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
@@ -1952,7 +1950,6 @@ impl Playback {
                             recording_rebuild.request(RecordingAudioRebuild {
                                 revision: recording_revision,
                                 project: Arc::clone(&cached_project),
-                                ranges: required_ranges,
                             });
                         }
                         let input_sounds =
@@ -2010,7 +2007,6 @@ impl Playback {
                     });
                 }) && request.revision == recording_revision
                 {
-                    audio_ranges = request.ranges;
                     audio_segments = rebuilt;
                     if audio_enabled && adopted.is_none() {
                         let input_sounds =

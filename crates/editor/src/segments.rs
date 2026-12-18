@@ -4,7 +4,7 @@ use cap_audio::{
     AudioData, AudioFileDecoder, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES,
     VOICE_TONE_LOOKAHEAD_SAMPLES, VOICE_TONE_LOOKBEHIND_SAMPLES,
 };
-use cap_project::{ClipSpeedAudioMode, ProjectConfiguration};
+use cap_project::ProjectConfiguration;
 use tracing::warn;
 
 use crate::{
@@ -224,7 +224,7 @@ pub fn recording_track_ranges(
     };
 
     for segment in &timeline.segments {
-        if segment.speed_audio_mode == Some(ClipSpeedAudioMode::Mute) {
+        if segment.speed_audio_muted() {
             continue;
         }
         let index = segment.recording_clip as usize;
@@ -238,10 +238,12 @@ pub fn recording_track_ranges(
             .map(|clip| clip.offsets)
             .unwrap_or_default();
         let target = &mut ranges[index];
+        let mut mic_used = false;
         if project.audio.mic_volume_db >= -30.0
             && let Some(mut range) =
                 shifted_source_range(segment, offsets.mic + repair.mic_offset_secs)
         {
+            mic_used = true;
             let voice_tone = segment_voice_tone(segment).is_some();
             if project.audio.improve || voice_tone {
                 let before = VOICE_PREROLL_SAMPLES.max(if voice_tone {
@@ -261,7 +263,7 @@ pub fn recording_track_ranges(
             }
             target.mic.push(range);
         }
-        if project.audio.improve {
+        if project.audio.improve && mic_used {
             target.mic.push((0, VOICE_PROFILE_SAMPLES));
         }
         if project.audio.system_volume_db >= -30.0
@@ -517,6 +519,7 @@ mod recording_track_range_tests {
         let project = make_project(serde_json::json!({
             "recordingSegment": 0,
             "timescale": 2.0,
+            "speedAudioMode": "maintainPitch",
             "start": 120.0,
             "end": 120.5
         }));
@@ -573,9 +576,27 @@ mod recording_track_range_tests {
             RecordingAudioRanges::default()
         );
 
+        let mut project = make_project(segment.clone());
+        project.audio.improve = true;
+        project.audio.mic_volume_db = -60.0;
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        assert!(ranges[0].mic.is_empty());
+        assert!(!ranges[0].system_audio.is_empty());
+
         let mut segment = segment;
         segment["speedAudioMode"] = serde_json::json!("mute");
         let project = make_project(segment);
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
+        );
+
+        let project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 2.0,
+            "start": 0.0,
+            "end": 10.0
+        }));
         assert_eq!(
             recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
             RecordingAudioRanges::default()
