@@ -175,13 +175,22 @@ fn still_for(busy_since: u64, grew_at: u64, now: u64) -> Option<Duration> {
     ))
 }
 
-/// The output directory's file count and bytes. Read through each file, as
-/// Windows lists a file still open for writing with its old size.
+/// The output directory's file count, plus the bytes of the files that can
+/// still grow: the init segment and the `.tmp` file being written (segments
+/// and manifests are renamed when closed). Closed segments are only counted,
+/// so a long take on a network volume costs a few stats per check. Sizes are
+/// read through each file, as Windows lists a file still open for writing
+/// with its old size.
 fn output_size(directory: &Path) -> Option<u64> {
     let mut total = 0u64;
     for entry in std::fs::read_dir(directory).ok()?.flatten() {
-        let length = std::fs::metadata(entry.path()).map_or(0, |metadata| metadata.len());
-        total = total.saturating_add(length).saturating_add(1);
+        total = total.saturating_add(1);
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".tmp") || name.starts_with("init") {
+            let length = std::fs::metadata(entry.path()).map_or(0, |metadata| metadata.len());
+            total = total.saturating_add(length);
+        }
     }
     Some(total)
 }
@@ -226,12 +235,29 @@ mod tests {
     fn output_size_sees_new_files_and_growth() {
         let directory = tempfile::tempdir().unwrap();
         let empty = output_size(directory.path()).unwrap();
-        let path = directory.path().join("segment_001.m4s");
+        let path = directory.path().join("segment_001.m4s.tmp");
         std::fs::write(&path, b"").unwrap();
         let created = output_size(directory.path()).unwrap();
         assert_ne!(created, empty);
         std::fs::write(&path, b"moov").unwrap();
-        assert_ne!(output_size(directory.path()).unwrap(), created);
+        let grown = output_size(directory.path()).unwrap();
+        assert_ne!(grown, created);
+        std::fs::rename(&path, directory.path().join("segment_001.m4s")).unwrap();
+        assert_ne!(
+            output_size(directory.path()).unwrap(),
+            grown,
+            "a closed segment"
+        );
         assert_eq!(output_size(&directory.path().join("missing")), None);
+    }
+
+    #[test]
+    fn closed_segments_are_counted_not_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let closed = directory.path().join("segment_001.m4s");
+        std::fs::write(&closed, b"moof").unwrap();
+        let before = output_size(directory.path()).unwrap();
+        std::fs::write(&closed, b"moof and more").unwrap();
+        assert_eq!(output_size(directory.path()).unwrap(), before);
     }
 }
