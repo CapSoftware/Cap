@@ -1205,7 +1205,7 @@ impl Playback {
                         {
                             in_flight = FuturesUnordered::new();
                             prefetch_caught_up = false;
-                            prefetch_restart_frame = *playback_position_rx.borrow();
+                            prefetch_restart_frame = requested;
                         }
                         if generation_changed {
                             pending_frame = None;
