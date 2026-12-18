@@ -2085,6 +2085,11 @@ pub struct EditorWindow {
     /// What the transport bar last drew from the playhead: it shows whole
     /// seconds, so most playhead ticks leave it as it is.
     transport_drawn: Cell<Option<TransportClock>>,
+    /// The last two camera pictures the Camera tab drew, oldest first.
+    /// `img(path)` keeps every decode and each pick is a new file, so older
+    /// ones are let go of; the one before the current stays so Undo shows it
+    /// at once. All go when the editor closes.
+    pub(crate) camera_pictures_drawn: RefCell<Vec<PathBuf>>,
     sidebar_view: Entity<EditorSectionView>,
     pub(crate) sidebar_rail_view: Entity<EditorSectionView>,
     /// The blank slate a new blank project opens on, a section of its own so
@@ -2766,6 +2771,10 @@ struct OpenTextMenu {
 impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
+        cx.on_release(|this: &mut Self, cx| {
+            crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.wake_blank_start(cx);
@@ -2985,6 +2994,7 @@ impl EditorWindow {
             toolbar,
             transport_controls,
             transport_drawn: Cell::new(None),
+            camera_pictures_drawn: RefCell::new(Vec::new()),
             sidebar_view,
             sidebar_rail_view,
             blank_start_view,
