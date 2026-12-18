@@ -729,7 +729,10 @@ fn killed_writers_preserve_every_decoded_frame_and_timestamp() {
         let report = writer.finish().unwrap();
         assert_eq!(report.packets_written, packets.len() as u64);
         for attempt in 1..=crashes.len() {
-            assert!(directory.join(format!("respawn-{attempt}")).is_dir());
+            let respawn = directory.join(format!("respawn-{attempt}"));
+            assert!(respawn.is_dir());
+            // Recovery joins a protected writer's replacements as replayed files.
+            assert!(respawn.join("replayed-writer").is_file());
         }
         let output = temp.path().join(format!("{name}.mp4"));
         RecoveryManager::finalize_to_progressive_mp4(&directory, &output).unwrap();
@@ -806,6 +809,8 @@ fn the_unprotected_writer_restarts_without_replay() {
     assert_eq!(report.packets_written, packets.len() as u64 - 20);
     assert!(directory.join("respawn-1").is_dir());
     assert!(!directory.join("respawn-2").exists());
+    // Joined as on main.
+    assert!(!directory.join("respawn-1/replayed-writer").exists());
 }
 
 #[test]

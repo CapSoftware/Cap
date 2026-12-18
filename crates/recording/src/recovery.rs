@@ -9,10 +9,10 @@ use cap_enc_ffmpeg::RelocatableSource;
 use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
-    concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
-    concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
-    merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file,
+    concatenate_m4s_segments_with_init_validated, concatenate_replayed_video_fragments_on_timeline,
+    concatenate_video_fragments, concatenate_video_fragments_on_timeline, get_media_duration,
+    get_video_base_fps, merge_video_audio, probe_media_valid, probe_video_can_decode,
+    probe_video_seek_points, remux_file,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -3329,6 +3329,13 @@ impl RecoveryManager {
             group_outputs.push(main_tmp);
         }
 
+        let replayed = respawn_groups.iter().any(|(_, init, _)| {
+            init.parent().is_some_and(|directory| {
+                directory
+                    .join(crate::oop_muxer::REPLAYED_WRITER_MARKER)
+                    .exists()
+            })
+        });
         for (n, init, fragments) in respawn_groups {
             let group_tmp = parent.join(format!("{stem}.respawn-{n}.mp4"));
             Self::finalize_fragments_to_progressive_mp4(
@@ -3346,6 +3353,9 @@ impl RecoveryManager {
         let concat_result = if group_outputs.len() == 1 {
             std::fs::rename(&group_outputs[0], output)
                 .map_err(|e| RecoveryError::VideoConcat(cap_enc_ffmpeg::remux::RemuxError::Io(e)))
+        } else if replayed {
+            concatenate_replayed_video_fragments_on_timeline(&group_outputs, output)
+                .map_err(RecoveryError::VideoConcat)
         } else {
             concatenate_video_fragments_on_timeline(&group_outputs, output)
                 .map_err(RecoveryError::VideoConcat)

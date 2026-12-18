@@ -163,6 +163,10 @@ pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(120);
 pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_millis(500);
 #[cfg(windows)]
 pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_secs(1);
+/// Left in each directory a protected writer's replacement writes, so its
+/// files are joined as replayed ones (see `concatenate_replayed_video_fragments_on_timeline`).
+pub(crate) const REPLAYED_WRITER_MARKER: &str = "replayed-writer";
+
 /// At Stop, a writer still draining to disk is waited for as long as it
 /// reports progress; one silent for this long is stopped and replayed.
 const STOP_SILENT_LIMIT: Duration = Duration::from_millis(1500);
@@ -1343,6 +1347,11 @@ impl RespawningMuxerSubprocess {
             std::fs::create_dir(&config.output_directory)
                 .context("reserving a fresh muxer directory")
                 .map_err(|e| Reaped(MuxerSubprocessError::Spawn(e)))?;
+            if self.replay.is_some() {
+                std::fs::write(config.output_directory.join(REPLAYED_WRITER_MARKER), b"")
+                    .context("marking a replayed muxer directory")
+                    .map_err(|e| Reaped(MuxerSubprocessError::Spawn(e)))?;
+            }
             warn!(
                 reason,
                 attempt = self.respawn_attempts,
