@@ -178,13 +178,14 @@ pub(super) fn schedule(cx: &mut App) {
     cx.global_mut::<UpdateScheduler>().automatic_install = Some(task);
 }
 
-/// Store section with the version Cap last tried to install by itself.
+/// Store section with the version Cap last tried to install by itself and
+/// the version it was running then.
 const ATTEMPT_SECTION: &str = "auto_update_attempt";
 
-/// One automatic install per version. If Cap still runs below a version it
-/// already tried to install by itself, that install failed (an installer that
-/// stopped, a declined administrator prompt, a full disk), and trying again
-/// would quit and reopen Cap in a loop, so it asks instead.
+/// One automatic install per version. If Cap still runs the version it was
+/// leaving, that install failed (an installer that stopped, a declined
+/// administrator prompt, a full disk), and trying again would quit and reopen
+/// Cap in a loop, so it asks instead.
 fn attempted(version: &Version) -> bool {
     crate::store::store_section(ATTEMPT_SECTION)
         .get("version")
@@ -193,27 +194,37 @@ fn attempted(version: &Version) -> bool {
 }
 
 fn record_attempt(version: &Version) -> bool {
+    let Ok(from) = super::current_version() else {
+        return false;
+    };
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     crate::store::set_store_value(
         ATTEMPT_SECTION,
-        serde_json::json!({ "version": version.to_string(), "at": at }),
+        serde_json::json!({
+            "version": version.to_string(),
+            "from": from.to_string(),
+            "at": at,
+        }),
     )
 }
 
-/// Drops the record once Cap runs that version or a later one.
+/// Drops the record once Cap no longer runs the version it was leaving: the
+/// install worked, or another version was installed since. Comparing with the
+/// version it left keeps a failed downgrade (a switch to an older stable
+/// release) recorded too.
 pub(super) fn clear_finished_attempt(current: &Version) {
-    let recorded = crate::store::store_section(ATTEMPT_SECTION)
-        .get("version")
+    let section = crate::store::store_section(ATTEMPT_SECTION);
+    if section.is_empty() {
+        return;
+    }
+    let from = section
+        .get("from")
         .and_then(serde_json::Value::as_str)
-        .map(Version::parse);
-    match recorded {
-        None => {}
-        Some(Ok(version)) if *current < version => {}
-        Some(_) => {
-            crate::store::set_store_value(ATTEMPT_SECTION, serde_json::Value::Null);
-        }
+        .and_then(|from| Version::parse(from).ok());
+    if from.as_ref() != Some(current) {
+        crate::store::set_store_value(ATTEMPT_SECTION, serde_json::Value::Null);
     }
 }
 
@@ -675,10 +686,16 @@ mod tests {
                 );
             }
             cx.global_mut::<UpdateScheduler>().automatic_install = None;
-            clear_finished_attempt(&Version::new(8, 1, 1));
-            assert!(attempted(&version));
-            clear_finished_attempt(&version);
-            assert!(!attempted(&version));
+            // Still running the version it left: the record stays, also for
+            // a target older than this build (a switch to stable).
+            let running = super::super::current_version().unwrap();
+            for target in [version.clone(), Version::new(0, 0, 1)] {
+                assert!(record_attempt(&target));
+                clear_finished_attempt(&running);
+                assert!(attempted(&target));
+                clear_finished_attempt(&target);
+                assert!(!attempted(&target));
+            }
         });
         crate::store::set_test_tauri_store_path(None);
     }
