@@ -3970,7 +3970,9 @@ mod tests {
 
     impl ImportFixture {
         fn new(source_bytes: &[u8]) -> Self {
-            let imports = crate::import::IMPORT_TEST_LOCK.lock().unwrap();
+            let imports = crate::import::IMPORT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             ffmpeg::init().unwrap();
             let root = std::env::temp_dir().join(format!(
                 "cap-editor-import-{}-{}",
@@ -4078,7 +4080,10 @@ mod tests {
 
     impl Drop for ImportFixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.root).unwrap();
+            // A cancelled decoder closes its file on its own thread a moment later, so on
+            // Windows the folder can still be in use here. Panicking would poison
+            // IMPORT_TEST_LOCK and fail every import test that runs after this one.
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
