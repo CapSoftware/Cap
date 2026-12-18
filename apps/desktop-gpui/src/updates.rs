@@ -12,6 +12,8 @@ use crate::{
 };
 
 mod automatic;
+#[cfg(test)]
+pub(crate) use automatic::background_work_in_flight;
 pub(crate) use automatic::{BACKGROUND_ARG, supports_auto_install};
 
 const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -244,21 +246,12 @@ fn select_available_release(
 
 pub(crate) fn work_in_flight(cx: &mut App) -> bool {
     RecordingSession::recording_in_flight(cx)
-        || crate::library::RecordingInProgress::any()
-        || crate::app_windows::capture_in_flight(cx)
-        || crate::screenshot::CaptureActivity::in_flight(cx)
-        || crate::deeplink::action_queued()
-        || crate::recording::studio_thumbnails_pending()
-        || crate::upload::queue::uploads_active()
-        || crate::automation::work_in_flight()
         || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
         || crate::transcription::work_in_flight()
         || crate::recordings_overlay::work_in_flight(cx)
         || crate::screenshot_card::work_in_flight(cx)
-        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).work_in_flight())
-        || crate::meetings::share::Sharing::try_global(cx)
-            .is_some_and(|s| s.read(cx).work_in_flight())
+        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).is_recording())
 }
 
 pub(crate) fn status(cx: &App) -> UpdateStatus {
@@ -1338,7 +1331,10 @@ mod tests {
         crate::store::set_test_tauri_store_path(Some(directory.path().join("store")));
         cx.update(|cx| {
             schedule_startup_check(cx);
-            let _capture = crate::screenshot::CaptureActivity::begin(cx);
+            let session = RecordingSession::init(cx);
+            session.update(cx, |session, _| {
+                session.phase = crate::session::Phase::Recording { paused: false }
+            });
             for policy in [UpdateDownloadPolicy::Never, UpdateDownloadPolicy::Auto] {
                 update_download_policy_changed(UpdateDownloadPolicy::AutoInstall, cx);
                 let version = Version::new(8, 1, 2);
@@ -1382,14 +1378,14 @@ mod tests {
                 Phase::Stopping,
             ] {
                 session.update(cx, |session, _| session.phase = phase);
-                assert!(work_in_flight(cx));
+                assert!(background_work_in_flight(cx));
             }
             session.update(cx, |session, _| session.phase = Phase::Idle);
             let first = CaptureActivity::begin(cx);
             let second = CaptureActivity::begin(cx);
-            assert!(work_in_flight(cx));
+            assert!(background_work_in_flight(cx));
             drop(second);
-            assert!(work_in_flight(cx));
+            assert!(background_work_in_flight(cx));
             drop(first);
             assert!(!CaptureActivity::in_flight(cx));
         });
@@ -1403,7 +1399,7 @@ mod tests {
             let recording =
                 crate::library::RecordingInProgress::begin(&directory.path().join("saving.cap"));
             assert!(!RecordingSession::recording_in_flight(cx));
-            assert!(work_in_flight(cx));
+            assert!(background_work_in_flight(cx));
             drop(recording);
         });
     }
@@ -1417,7 +1413,7 @@ mod tests {
             let picker = TargetSelect::init(cx);
             assert!(!crate::app_windows::capture_in_flight(cx));
             picker.update(cx, |picker, _| picker.mode = Some(TargetType::Display));
-            assert!(work_in_flight(cx));
+            assert!(background_work_in_flight(cx));
             picker.update(cx, |picker, _| picker.mode = None);
             assert!(!crate::app_windows::capture_in_flight(cx));
         });

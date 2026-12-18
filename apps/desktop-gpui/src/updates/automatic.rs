@@ -41,6 +41,23 @@ fn eligible(scheduler: &UpdateScheduler, version: &Version, epoch: u64) -> bool 
         && matches!(&scheduler.status, UpdateStatus::Ready { version: ready } if ready == version)
 }
 
+/// Everything that holds the prompts (`work_in_flight`), plus work that only
+/// an install nobody is watching needs to wait for: a capture being picked or
+/// saved, uploads, queued links, Notes and sharing.
+pub(crate) fn background_work_in_flight(cx: &mut App) -> bool {
+    work_in_flight(cx)
+        || crate::library::RecordingInProgress::any()
+        || crate::app_windows::capture_in_flight(cx)
+        || crate::screenshot::CaptureActivity::in_flight(cx)
+        || crate::deeplink::action_queued()
+        || crate::recording::studio_thumbnails_pending()
+        || crate::upload::queue::uploads_active()
+        || crate::automation::work_in_flight()
+        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).work_in_flight())
+        || crate::meetings::share::Sharing::try_global(cx)
+            .is_some_and(|s| s.read(cx).work_in_flight())
+}
+
 fn idle(cx: &mut App) -> bool {
     #[cfg(target_os = "macos")]
     if crate::tray::menu_open() {
@@ -52,7 +69,7 @@ fn idle(cx: &mut App) -> bool {
     }
     crate::menus::recording_start_allowed(cx)
         && crate::app_windows::only_hidden_main(cx)
-        && !work_in_flight(cx)
+        && !background_work_in_flight(cx)
         && !crate::permissions::media_request_pending()
         && !crate::sign_in::SignIn::try_global(cx)
             .is_some_and(|sign_in| sign_in.read(cx).is_pending())

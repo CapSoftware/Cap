@@ -1338,12 +1338,12 @@ mod tests {
                     .unwrap();
                 })
                 .detach();
-                assert!(crate::updates::work_in_flight(cx));
+                assert!(crate::updates::background_work_in_flight(cx));
                 window.remove_window();
             })
             .unwrap();
         cx.run_until_parked();
-        assert!(cx.update(crate::updates::work_in_flight));
+        assert!(cx.update(crate::updates::background_work_in_flight));
         assert!(!path.exists());
         finish.send(()).unwrap();
         cx.run_until_parked();
