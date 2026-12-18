@@ -33,12 +33,12 @@ struct Params {
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> weights: array<mat4x4<f32>>;
-@group(0) @binding(2) var<storage, read> bias: array<vec4<f32>>;
+@group(0) @binding(1) var<uniform> weights: array<mat4x4<f32>, 72>;
+@group(0) @binding(2) var<uniform> bias: array<vec4<f32>, 3>;
 // Eight f16 features per texel.
 @group(0) @binding(3) var<storage, read> input: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read_write> features: array<vec4<u32>>;
-@group(0) @binding(5) var<storage, read> readout: array<mat4x4<f32>>;
+@group(0) @binding(5) var<uniform> readout: array<mat4x4<f32>, 20>;
 // Four f16 sub-pixel residuals per texel.
 @group(0) @binding(6) var<storage, read_write> residual: array<vec2<u32>>;
 @group(0) @binding(7) var<storage, read_write> flat_tiles: array<u32>;
@@ -50,6 +50,9 @@ const TILE = vec2<i32>(16, 8);
 
 var<workgroup> tile_min: array<vec3<f32>, 64>;
 var<workgroup> tile_max: array<vec3<f32>, 64>;
+var<workgroup> tile_lo: array<vec4<f32>, 180>;
+var<workgroup> tile_hi: array<vec4<f32>, 180>;
+var<workgroup> wg_active: u32;
 
 fn inside(p: vec2<i32>) -> bool {
     return all(p >= vec2<i32>(0)) && all(p < vec2<i32>(params.size));
@@ -59,8 +62,12 @@ fn index(p: vec2<i32>) -> u32 {
     return u32(p.y) * params.size.x + u32(p.x);
 }
 
-fn neighbour(p: vec2<i32>, tap: u32) -> vec2<i32> {
-    return p + vec2<i32>(i32(tap % 3u) - 1, i32(tap / 3u) - 1);
+fn halo_texel(origin: vec2<i32>, i: u32) -> vec2<i32> {
+    return origin + vec2<i32>(i32(i % 18u) - 1, i32(i / 18u) - 1);
+}
+
+fn pair_origin(origin: vec2<i32>, local: vec2<u32>) -> vec2<i32> {
+    return origin + vec2<i32>(i32(local.x) * 2, i32(local.y));
 }
 
 fn tile_flat(tile: vec2<i32>) -> bool {
@@ -147,6 +154,15 @@ fn feature(p: vec2<i32>) -> Pair {
     return unpack(v);
 }
 
+fn load_features(origin: vec2<i32>, lane: u32) {
+    for (var i = lane; i < 180u; i += 64u) {
+        let f = feature(halo_texel(origin, i));
+        tile_lo[i] = f.lo;
+        tile_hi[i] = f.hi;
+    }
+    workgroupBarrier();
+}
+
 fn load_residual(i: u32) -> vec4<f32> {
     let v = residual[i];
     return vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
@@ -159,25 +175,43 @@ fn store_residual(i: u32, r: vec4<f32>) {
 // First layer: raw RGB in, 8 channels out; starts the residual with the
 // readout bias and this layer's readout.
 @compute @workgroup_size(8, 8)
-fn first(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
-    if !tile_needed(vec2<i32>(group.xy)) {
+fn first(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    if lane == 0u {
+        wg_active = select(0u, 1u, tile_needed(vec2<i32>(group.xy)));
+    }
+    let is_active = workgroupUniformLoad(&wg_active) != 0u;
+    if !is_active {
         return;
     }
-    let pa = vec2<i32>(i32(id.x) * 2, i32(id.y));
+    let origin = vec2<i32>(group.xy) * TILE;
+    for (var i = lane; i < 180u; i += 64u) {
+        tile_lo[i] = rgb(halo_texel(origin, i));
+    }
+    workgroupBarrier();
+    let pa = pair_origin(origin, local_id.xy);
     let pb = pa + vec2<i32>(1, 0);
     var a0 = bias[0];
     var a1 = bias[1];
     var b0 = bias[0];
     var b1 = bias[1];
-    for (var tap = 0u; tap < 9u; tap++) {
-        let va = rgb(neighbour(pa, tap));
-        let vb = rgb(neighbour(pb, tap));
-        let w0 = weights[tap];
-        let w1 = weights[9u + tap];
-        a0 += w0 * va;
-        b0 += w0 * vb;
-        a1 += w1 * va;
-        b1 += w1 * vb;
+    for (var dy = 0u; dy < 3u; dy++) {
+        let row = (local_id.y + dy) * 18u + local_id.x * 2u;
+        var va = tile_lo[row];
+        for (var dx = 0u; dx < 3u; dx++) {
+            let vb = tile_lo[row + dx + 1u];
+            let tap = dy * 3u + dx;
+            let w0 = weights[tap];
+            let w1 = weights[9u + tap];
+            a0 += w0 * va;
+            b0 += w0 * vb;
+            a1 += w1 * va;
+            b1 += w1 * vb;
+            va = vb;
+        }
     }
     store(pa, a0, a1, true);
     store(pb, b0, b1, true);
@@ -210,67 +244,85 @@ struct Quad {
     b1: vec4<f32>,
 };
 
+struct CRelu {
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    n0: vec4<f32>,
+    n1: vec4<f32>,
+};
+
+fn crelu(i: u32) -> CRelu {
+    let lo = tile_lo[i];
+    let hi = tile_hi[i];
+    let zero = vec4<f32>(0.0);
+    return CRelu(max(lo, zero), max(hi, zero), max(-lo, zero), max(-hi, zero));
+}
+
 // One later layer at two texels: CReLU of the previous layer in, 8 channels
 // out. Weight blocks per output group, in input group order (positive 0-3,
 // positive 4-7, negative 0-3, negative 4-7).
-fn conv(pa: vec2<i32>, pb: vec2<i32>) -> Quad {
+fn conv_tiled(local: vec2<u32>) -> Quad {
     var a0 = bias[0];
     var a1 = bias[1];
     var b0 = bias[0];
     var b1 = bias[1];
-    let zero = vec4<f32>(0.0);
-    for (var tap = 0u; tap < 9u; tap++) {
-        let fa = feature(neighbour(pa, tap));
-        let fb = feature(neighbour(pb, tap));
-        let pa0 = max(fa.lo, zero);
-        let pa1 = max(fa.hi, zero);
-        let na0 = max(-fa.lo, zero);
-        let na1 = max(-fa.hi, zero);
-        let pb0 = max(fb.lo, zero);
-        let pb1 = max(fb.hi, zero);
-        let nb0 = max(-fb.lo, zero);
-        let nb1 = max(-fb.hi, zero);
-        var w = weights[tap];
-        a0 += w * pa0;
-        b0 += w * pb0;
-        w = weights[9u + tap];
-        a0 += w * pa1;
-        b0 += w * pb1;
-        w = weights[18u + tap];
-        a0 += w * na0;
-        b0 += w * nb0;
-        w = weights[27u + tap];
-        a0 += w * na1;
-        b0 += w * nb1;
-        w = weights[36u + tap];
-        a1 += w * pa0;
-        b1 += w * pb0;
-        w = weights[45u + tap];
-        a1 += w * pa1;
-        b1 += w * pb1;
-        w = weights[54u + tap];
-        a1 += w * na0;
-        b1 += w * nb0;
-        w = weights[63u + tap];
-        a1 += w * na1;
-        b1 += w * nb1;
+    for (var dy = 0u; dy < 3u; dy++) {
+        let row = (local.y + dy) * 18u + local.x * 2u;
+        var a = crelu(row);
+        for (var dx = 0u; dx < 3u; dx++) {
+            let b = crelu(row + dx + 1u);
+            let tap = dy * 3u + dx;
+            var w = weights[tap];
+            a0 += w * a.p0;
+            b0 += w * b.p0;
+            w = weights[9u + tap];
+            a0 += w * a.p1;
+            b0 += w * b.p1;
+            w = weights[18u + tap];
+            a0 += w * a.n0;
+            b0 += w * b.n0;
+            w = weights[27u + tap];
+            a0 += w * a.n1;
+            b0 += w * b.n1;
+            w = weights[36u + tap];
+            a1 += w * a.p0;
+            b1 += w * b.p0;
+            w = weights[45u + tap];
+            a1 += w * a.p1;
+            b1 += w * b.p1;
+            w = weights[54u + tap];
+            a1 += w * a.n0;
+            b1 += w * b.n0;
+            w = weights[63u + tap];
+            a1 += w * a.n1;
+            b1 += w * b.n1;
+            a = b;
+        }
     }
     return Quad(a0, a1, b0, b1);
 }
 
 @compute @workgroup_size(8, 8)
-fn body(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
-    if !tile_needed(vec2<i32>(group.xy)) {
+fn body(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    if lane == 0u {
+        wg_active = select(0u, 1u, tile_needed(vec2<i32>(group.xy)));
+    }
+    let is_active = workgroupUniformLoad(&wg_active) != 0u;
+    if !is_active {
         return;
     }
-    let pa = vec2<i32>(i32(id.x) * 2, i32(id.y));
+    let origin = vec2<i32>(group.xy) * TILE;
+    load_features(origin, lane);
+    let pa = pair_origin(origin, local_id.xy);
     let pb = pa + vec2<i32>(1, 0);
-    let q = conv(pa, pb);
+    let q = conv_tiled(local_id.xy);
     store(pa, q.a0, q.a1, false);
     store(pb, q.b0, q.b1, false);
 }
-
-
 
 fn loaded(p: vec2<i32>) -> vec3<f32> {
     return source_at(clamp(p, vec2<i32>(0), vec2<i32>(params.size) - vec2<i32>(1)));
@@ -278,20 +330,20 @@ fn loaded(p: vec2<i32>) -> vec3<f32> {
 
 // Bilinear 2x base plus the residual, clamped to the four texels each
 // sub-pixel's bilinear sample reads.
-fn finish_pixel(p: vec2<i32>, r: vec4<f32>) {
+fn finish_pixel_tiled(p: vec2<i32>, i: u32, r: vec4<f32>) {
     if !inside(p) || u32(p.y) < params.write_rows.x || u32(p.y) >= params.write_rows.y {
         return;
     }
-    let c = loaded(p);
-    let left = loaded(p + vec2<i32>(-1, 0));
-    let right = loaded(p + vec2<i32>(1, 0));
-    let top = loaded(p + vec2<i32>(0, -1));
-    let bottom = loaded(p + vec2<i32>(0, 1));
+    let c = tile_lo[i].rgb;
+    let left = tile_lo[i - 1u].rgb;
+    let right = tile_lo[i + 1u].rgb;
+    let top = tile_lo[i - 18u].rgb;
+    let bottom = tile_lo[i + 18u].rgb;
     let corners = array<vec3<f32>, 4>(
-        loaded(p + vec2<i32>(-1, -1)),
-        loaded(p + vec2<i32>(1, -1)),
-        loaded(p + vec2<i32>(-1, 1)),
-        loaded(p + vec2<i32>(1, 1)),
+        tile_lo[i - 19u].rgb,
+        tile_lo[i - 17u].rgb,
+        tile_lo[i + 17u].rgb,
+        tile_lo[i + 19u].rgb,
     );
     let sides_x = array<vec3<f32>, 4>(left, right, left, right);
     let sides_y = array<vec3<f32>, 4>(top, top, bottom, bottom);
@@ -308,20 +360,39 @@ fn finish_pixel(p: vec2<i32>, r: vec4<f32>) {
 // The last layer's features are only read by its own readout, so they are
 // never stored. Flat tiles keep the bilinear result.
 @compute @workgroup_size(8, 8)
-fn last(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>) {
-    let pa = vec2<i32>(i32(id.x) * 2, i32(id.y));
+fn last(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local_id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let origin = vec2<i32>(group.xy) * TILE;
+    if origin.y + TILE.y <= i32(params.write_rows.x) || origin.y >= i32(params.write_rows.y) {
+        return;
+    }
+    if lane == 0u {
+        wg_active = select(0u, 1u, !tile_flat(vec2<i32>(group.xy)));
+    }
+    let is_active = workgroupUniformLoad(&wg_active) != 0u;
+    let pa = pair_origin(origin, local_id.xy);
     let pb = pa + vec2<i32>(1, 0);
     var ra = vec4<f32>(0.0);
     var rb = vec4<f32>(0.0);
-    if !tile_flat(vec2<i32>(group.xy)) {
-        let q = conv(pa, pb);
+    if is_active {
+        load_features(origin, lane);
+        let q = conv_tiled(local_id.xy);
         if inside(pa) {
             ra = load_residual(index(pa)) + readout_of(q.a0, q.a1);
         }
         if inside(pb) {
             rb = load_residual(index(pb)) + readout_of(q.b0, q.b1);
         }
+        workgroupBarrier();
     }
-    finish_pixel(pa, ra);
-    finish_pixel(pb, rb);
+    for (var i = lane; i < 180u; i += 64u) {
+        tile_lo[i] = vec4<f32>(loaded(halo_texel(origin, i)), 0.0);
+    }
+    workgroupBarrier();
+    let center = (local_id.y + 1u) * 18u + local_id.x * 2u + 1u;
+    finish_pixel_tiled(pa, center, ra);
+    finish_pixel_tiled(pb, center + 1u, rb);
 }
