@@ -108,10 +108,11 @@ describe("MCP OAuth authorization", () => {
 		);
 		expect(isMcpRedirectUri("http://127.0.0.1:49152/callback")).toBe(true);
 		expect(isMcpRedirectUri("http://localhost:49152/callback")).toBe(true);
+		expect(isMcpRedirectUri("http://127.0.0.1/callback")).toBe(true);
 		for (const uri of [
 			"http://chatgpt.com/connector/callback",
 			"http://localhost.evil.example:49152/callback",
-			"http://127.0.0.1/callback",
+			"custom-app://callback",
 			"https://chatgpt.com/connector/callback#fragment",
 			"https://user:password@chatgpt.com/callback",
 			"javascript:alert(1)",
@@ -119,7 +120,7 @@ describe("MCP OAuth authorization", () => {
 			expect(isMcpRedirectUri(uri)).toBe(false);
 	});
 
-	it("binds authorization to PKCE S256, read scope, and the exact resource", () => {
+	it("binds authorization to PKCE S256, known scopes, and the exact resource", () => {
 		expect(
 			parseMcpAuthorizationRequest(validRequest(), resource),
 		).toMatchObject({
@@ -129,7 +130,7 @@ describe("MCP OAuth authorization", () => {
 		});
 		for (const [key, value] of [
 			["code_challenge_method", "plain"],
-			["scope", "caps:read caps:write"],
+			["scope", "caps:read ".repeat(103)],
 			["resource", "https://cap.so/api/v1"],
 			["redirect_uri", "https://attacker.example/callback#fragment"],
 		] as const) {

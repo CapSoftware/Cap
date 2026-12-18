@@ -632,6 +632,18 @@ fn pin_actions_keep_a_standalone_image(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn a_pinned_bundle_never_shows_an_apple_double_png() {
+    let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
+    let bundle = dir.path();
+    std::fs::write(bundle.join("._capture.png"), b"\x00\x05\x16\x07").unwrap();
+    assert_eq!(image_path(bundle), bundle);
+    image::RgbaImage::new(4, 4)
+        .save(bundle.join("capture.png"))
+        .unwrap();
+    assert_eq!(image_path(bundle), bundle.join("capture.png"));
+}
+
+#[test]
 fn pin_creation_reports_an_unavailable_edit() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path();

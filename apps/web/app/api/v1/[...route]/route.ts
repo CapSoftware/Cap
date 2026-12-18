@@ -3,6 +3,11 @@ import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
+	isStripeCustomerOwnedByAnotherUser,
+	orderStripeCustomerCandidates,
+	STRIPE_CUSTOMER_LOOKUP_LIMIT,
+} from "@cap/database/auth/stripe-customer";
+import {
 	decrypt,
 	encrypt,
 	hashPassword,
@@ -71,6 +76,7 @@ import {
 } from "@/lib/agent-access-grant";
 import {
 	agentCapabilities,
+	agentCapComments,
 	agentStatus,
 	agentTranscriptRevision,
 	decodeAgentCursor,
@@ -108,6 +114,7 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
@@ -389,8 +396,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 
@@ -1021,6 +1026,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
@@ -1049,6 +1055,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
 				updatedAt: Db.comments.updatedAt,
@@ -1201,6 +1208,22 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 		},
 		requestId,
 	};
+});
+
+const getComments = Effect.fn("Agent.getComments")(function* (
+	videoId: Video.VideoId,
+	requestId: string,
+) {
+	const { cap } = yield* getViewableCap(videoId);
+	const feedback = cap.capabilities.comments.allowed
+		? yield* getFeedback(videoId)
+		: [];
+	return agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
 });
 
 const unlockCap = Effect.fn("Agent.unlockCap")(function* (
@@ -1391,36 +1414,63 @@ const ensureAgentStripeCustomer = Effect.fn("Agent.ensureStripeCustomer")(
 		);
 		if (!account) return yield* notFound(requestId);
 		if (account.stripeCustomerId) return account.stripeCustomerId;
-		const customer = yield* Effect.tryPromise(async () => {
-			const existing = await stripe().customers.list({
-				email: principal.email,
-				limit: 1,
-			});
-			const first = existing.data[0];
-			if (first) {
-				return stripe().customers.update(
-					first.id,
-					{
-						metadata: { ...first.metadata, userId: principal.id },
-					},
-					{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
-				);
-			}
-			return stripe().customers.create(
-				{
-					email: principal.email,
-					metadata: { userId: principal.id },
-				},
-				{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+
+		const email = principal.email.trim();
+		const candidates = email
+			? orderStripeCustomerCandidates(
+					(yield* Effect.tryPromise(() =>
+						stripe().customers.list({
+							email,
+							limit: STRIPE_CUSTOMER_LOOKUP_LIMIT,
+						}),
+					)).data,
+					principal.id,
+				)
+			: [];
+
+		let claimable: (typeof candidates)[number] | undefined;
+		for (const candidate of candidates) {
+			const ownedByAnotherUser = yield* database.use((db) =>
+				isStripeCustomerOwnedByAnotherUser(db, candidate, principal.id),
 			);
-		});
-		yield* database.use((db) =>
-			db
+			if (!ownedByAnotherUser) {
+				claimable = candidate;
+				break;
+			}
+		}
+
+		const customer = yield* Effect.tryPromise(() =>
+			claimable
+				? stripe().customers.update(
+						claimable.id,
+						{
+							metadata: { ...claimable.metadata, userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
+					)
+				: stripe().customers.create(
+						{
+							email: principal.email,
+							metadata: { userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+					),
+		);
+
+		return yield* database.use(async (db) => {
+			await db
 				.update(Db.users)
 				.set({ stripeCustomerId: customer.id })
-				.where(eq(Db.users.id, principal.id)),
-		);
-		return customer.id;
+				.where(
+					and(eq(Db.users.id, principal.id), isNull(Db.users.stripeCustomerId)),
+				);
+			const [persisted] = await db
+				.select({ stripeCustomerId: Db.users.stripeCustomerId })
+				.from(Db.users)
+				.where(eq(Db.users.id, principal.id))
+				.limit(1);
+			return persisted?.stripeCustomerId ?? customer.id;
+		});
 	},
 );
 
@@ -2832,6 +2882,10 @@ const AgentHandlersLive = HttpApiBuilder.group(
 			.handle("getContext", ({ path }) => {
 				const requestId = makeRequestId();
 				return withMappedErrors(getContext(path.id, requestId), requestId);
+			})
+			.handle("getComments", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(getComments(path.id, requestId), requestId);
 			})
 			.handle("getStatus", ({ path }) => {
 				const requestId = makeRequestId();

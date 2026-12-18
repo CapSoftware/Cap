@@ -1302,6 +1302,9 @@ pub struct GeneralSettings {
     /// GPUI-only `keepDrawingsOnScreen`: strokes drawn on screen while
     /// recording stay until cleared instead of fading out.
     pub keep_drawings: bool,
+    /// GPUI-only `stereoMicrophone`: Studio records a stereo microphone input
+    /// in stereo instead of mixing it to mono.
+    pub stereo_microphone: bool,
     /// GPUI-only `streamingMode`: hide titles, emails, names and stills in
     /// what the app draws. See [`crate::streaming_mode`].
     pub streaming_mode: bool,
@@ -1351,6 +1354,7 @@ pub const EDITOR_PREVIEW_ENHANCE_KEY: &str = "editorPreviewEnhance";
 
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
 pub const KEEP_DRAWINGS_KEY: &str = "keepDrawingsOnScreen";
+pub const STEREO_MICROPHONE_KEY: &str = "stereoMicrophone";
 pub const MAX_FPS_MATCH_DISPLAY_KEY: &str = "maxFpsMatchDisplay";
 pub const MATCH_DISPLAY_STORED_FPS: u32 = 240;
 
@@ -1699,6 +1703,19 @@ pub fn set_recording_microphone_name(name: Option<&str>) -> bool {
     )
 }
 
+/// Kept apart from a null `micName`, which the Tauri app also wrote when no
+/// microphone had ever been picked.
+pub fn recording_microphone_off() -> bool {
+    store_section(RECORDING_SETTINGS)
+        .get("microphoneOff")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn set_recording_microphone_off(off: bool) -> bool {
+    set_store_setting(RECORDING_SETTINGS, "microphoneOff", Value::Bool(off))
+}
+
 /// `RecordingSettingsStore.mode`, i.e. `cap_recording::RecordingMode` under
 /// `#[serde(rename_all = "camelCase")]` -- one lowercase word per variant
 /// (`studio`, `instant`, `screenshot`). `None` when the key is absent, which
@@ -1947,6 +1964,7 @@ impl GeneralSettings {
             macbook_notch_overlay: bool_at(general, "macbookNotchOverlay", false),
             recording_marker_sound: bool_at(general, RECORDING_MARKER_SOUND_KEY, false),
             keep_drawings: bool_at(general, KEEP_DRAWINGS_KEY, false),
+            stereo_microphone: bool_at(general, STEREO_MICROPHONE_KEY, false),
             streaming_mode: bool_at(general, crate::streaming_mode::STORE_KEY, false),
             max_fps: u32_at(general, "maxFps", 60),
             max_fps_match_display: bool_at(general, MAX_FPS_MATCH_DISPLAY_KEY, false),
@@ -3457,6 +3475,22 @@ mod tests {
     }
 
     #[test]
+    fn a_null_microphone_name_is_not_a_choice_to_turn_it_off() {
+        let store = TempStore::new(
+            "recording-inputs-microphone-off",
+            Some(r#"{"recording_settings":{"micName":null,"systemAudio":true}}"#),
+        );
+        assert!(!recording_microphone_off());
+
+        assert!(set_recording_microphone_off(true));
+        assert!(recording_microphone_off());
+        assert_eq!(store.read()[RECORDING_SETTINGS]["systemAudio"], true);
+
+        assert!(set_recording_microphone_off(false));
+        assert!(!recording_microphone_off());
+    }
+
+    #[test]
     fn system_audio_restores_and_saves_without_touching_devices() {
         let store = TempStore::new(
             "recording-inputs-system-audio",
@@ -4351,6 +4385,19 @@ mod tests {
         ));
         assert!(keep_drawings());
         assert!(GeneralSettings::load().keep_drawings);
+    }
+
+    #[test]
+    fn stereo_microphone_is_opt_in() {
+        let _store = TempStore::new("stereo-microphone", Some(r#"{ "general_settings": {} }"#));
+        assert!(!GeneralSettings::load().stereo_microphone);
+        assert!(!GeneralSettings::default().stereo_microphone);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            STEREO_MICROPHONE_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().stereo_microphone);
     }
 
     #[test]

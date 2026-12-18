@@ -27,6 +27,76 @@ pub struct Session {
     pub heard: bool,
 }
 
+pub(crate) fn add_discord_capture_clients(
+    snapshot: &mut crate::MicSnapshot,
+    sessions: &[Session],
+    executable: impl Fn(u32) -> Option<String>,
+) {
+    for session in sessions {
+        if !session.active || session.pid == 0 || session.pid == std::process::id() {
+            continue;
+        }
+        let Some(id) = executable(session.pid) else {
+            continue;
+        };
+        if !matches!(
+            id.as_str(),
+            "discord.exe" | "discordptb.exe" | "discordcanary.exe"
+        ) || snapshot.clients.iter().any(|client| client.id == id)
+        {
+            continue;
+        }
+        snapshot.clients.push(crate::MicClient {
+            raw_id: id.clone(),
+            id,
+            pid: session.pid,
+            device_uid: None,
+            device_uids: Vec::new(),
+        });
+        snapshot.attributed = true;
+        snapshot.mic_in_use = true;
+    }
+}
+
+#[test]
+fn discord_capture_supplements_missing_privacy_entries_only_while_active() {
+    let mut snapshot = crate::MicSnapshot::default();
+    let session = |pid, active| Session {
+        pid,
+        active,
+        ..Session::default()
+    };
+    let exe = |pid| {
+        Some(
+            if pid == 73 {
+                "other.exe"
+            } else {
+                "discord.exe"
+            }
+            .to_string(),
+        )
+    };
+    add_discord_capture_clients(
+        &mut snapshot,
+        &[
+            session(72, false),
+            session(73, true),
+            session(0, true),
+            session(std::process::id(), true),
+        ],
+        exe,
+    );
+    assert_eq!(snapshot, crate::MicSnapshot::default());
+    add_discord_capture_clients(&mut snapshot, &[session(72, true), session(74, true)], exe);
+    assert!(snapshot.attributed && snapshot.mic_in_use);
+    assert_eq!(snapshot.clients.len(), 1);
+    assert_eq!(snapshot.clients[0].pid, 72);
+    snapshot.clients[0].raw_id = "existing".into();
+    add_discord_capture_clients(&mut snapshot, &[session(74, true)], exe);
+    assert_eq!(snapshot.clients.len(), 1);
+    assert_eq!(snapshot.clients[0].raw_id, "existing");
+}
+
 /// A running process: its parent and lowercase executable file name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proc {
