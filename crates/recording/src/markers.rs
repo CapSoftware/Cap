@@ -114,7 +114,12 @@ impl RecordingMarkers {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
         };
-        anyhow::ensure!(list.len() == expected, "Recording markers changed");
+        // A host that died between saving a marker and confirming it leaves
+        // one more than the controls know; the new host carries on from it.
+        anyhow::ensure!(
+            list.len() == expected || list.len() == expected + 1,
+            "Recording markers changed"
+        );
         let markers = Self::new(Some(project));
         markers.lock().markers = list;
         Ok(markers)

@@ -213,11 +213,14 @@ pub(crate) fn run_if_requested() {
         |take, resume| {
             anyhow::ensure!(hostable(&config(take)), "Studio host unavailable");
             // A paused or stopping take waits in this state for resume or stop.
+            let markers = resume.map_or(0, |position| {
+                studio_host::held_marker_count(&take.project, position.markers)
+            });
             let mut hosted = HostedTake {
                 runtime: &runtime,
                 take: take.clone(),
                 state: State::Held {
-                    markers: resume.map_or(0, |position| position.markers).into(),
+                    markers: markers.into(),
                     gone: false,
                 },
             };
@@ -253,6 +256,8 @@ enum State {
     Recording {
         active: ActiveRecording,
         gate: cap_recording::RecordingStartGate,
+        /// Markers a continued take started from.
+        markers: Option<usize>,
     },
     /// A host that took over a paused or stopping take records nothing until
     /// resume. `gone` means the window or display it recorded is no longer
@@ -272,6 +277,7 @@ impl HostedTake<'_> {
         let gate = cap_recording::RecordingStartGate::new();
         gate.hold_failsafe();
         config.start_gate = Some(gate.clone());
+        let markers = continuation.as_ref().map(studio_host::Continuation::marker_count);
         let active = self.runtime.block_on(start_attempt_with_upload(
             config,
             self.take.project.clone(),
@@ -279,7 +285,11 @@ impl HostedTake<'_> {
             continuation,
             self.take.settings.clone(),
         ))?;
-        Ok(State::Recording { active, gate })
+        Ok(State::Recording {
+            active,
+            gate,
+            markers,
+        })
     }
 
     /// Records the take on in a fresh segment, if its window or display is
@@ -348,6 +358,13 @@ impl Capture for HostedTake<'_> {
             .studio_handle()
             .context("Missing Studio marker control")?
             .add_persisted_marker(at)
+    }
+
+    fn marker_count(&self) -> Option<usize> {
+        match &self.state {
+            State::Recording { markers, .. } => *markers,
+            State::Held { markers, .. } => Some(markers.get()),
+        }
     }
 
     fn ended(&self) -> Option<Result<(), String>> {

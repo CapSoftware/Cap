@@ -64,6 +64,12 @@ impl Continuation {
         })
     }
 
+    /// Markers the take has, counting one the host that died may have saved
+    /// without confirming it.
+    pub fn marker_count(&self) -> usize {
+        self.markers.count()
+    }
+
     pub fn next_segment(&self, project: &Path) -> Result<u32> {
         ensure!(project == self.project, "Recording project changed");
         Ok(self.index)
@@ -220,6 +226,13 @@ pub fn recover_held(project: &Path) -> Result<Option<CompletedRecording>> {
     let count = segment_count(project)?;
     ensure!(count > 0, "Nothing was recorded");
     recover_continued(project, count).map(Some)
+}
+
+/// How many markers a held take has: the count the controls know, or one
+/// more when the host that died had saved a marker it never confirmed.
+pub fn held_marker_count(project: &Path, known: usize) -> usize {
+    let saved = crate::markers::read_recorded_markers(project).len();
+    if saved == known + 1 { saved } else { known }
 }
 
 /// A marker pressed while a held host has the take: it belongs at the end of
