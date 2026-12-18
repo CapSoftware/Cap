@@ -42,7 +42,7 @@ export const howToRecordATeamsMeetingContent = {
 					title: "Step 1: Install Cap and allow access",
 					content: `
             <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later.</p>
-            <p>On a Mac, Cap asks for access before your first recording. Click <strong>Allow screen recording</strong>, which lets Cap capture your displays, windows and system audio, then click <strong>Allow microphone</strong>. If System Settings opens, find Cap in the list and switch it on.</p>
+            <p>To give Cap permission on a Mac, choose Apple menu &gt; System Settings, click <strong>Privacy &amp; Security</strong>, then click <strong>Screen &amp; System Audio Recording</strong> (called <strong>Screen Recording</strong> on macOS Ventura 13) and turn Cap on. Cap asks for microphone access the first time you pick a microphone.</p>
           `,
 				},
 				{
@@ -61,6 +61,7 @@ export const howToRecordATeamsMeetingContent = {
               <li>Under <strong>Choose a capture source</strong>, click <strong>Window</strong> and choose the Teams meeting window. If you joined in a browser, choose that browser window. Click <strong>Display</strong> instead to record everything on your screen, including a deck or document you present from another app.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the headset or microphone you use for the call.</li>
               <li>Turn on the <strong>System audio</strong> switch. This records the sound your computer plays, which is how everyone else on the call gets into the recording.</li>
+              <li>On Windows, Cap records the sound from your default output device. In Teams, choose the same speaker or headset that Windows uses by default, then make a short test recording to check you can hear the call.</li>
               <li>Tell everyone on the call that you are recording, then click <strong>Start recording</strong>. When the meeting ends, click <strong>Stop recording</strong>.</li>
             </ol>
             <p>Wear headphones if you can, so your microphone picks up your voice rather than the call coming out of your speakers. Cap records in fragments that can be recovered after a crash or power loss, and this is on by default, which matters most in a long meeting.</p>
@@ -112,7 +113,7 @@ export const howToRecordATeamsMeetingContent = {
 		{
 			question: "How do I record a Teams meeting with audio from everyone?",
 			answer:
-				"In Cap, choose your microphone and turn on the System audio switch before you click Start recording. The microphone records your voice, and system audio records the sound your computer plays, which includes everyone else on the call. On a Mac, recording system audio needs macOS 13 or later.",
+				"In Cap, choose your microphone and turn on the System audio switch before you click Start recording. The microphone records your voice, and system audio records the sound your computer plays, which includes everyone else on the call. On a Mac, recording system audio needs macOS 13 or later. On Windows, Cap records your default output device, so have Teams play through that same speaker or headset.",
 		},
 		{
 			question: "Where are Teams meeting recordings saved?",
