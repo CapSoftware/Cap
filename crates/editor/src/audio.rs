@@ -1768,11 +1768,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Shared state between the background render thread and the audio callback.
 ///
 /// The timeline mix is rendered progressively into `samples` (f32 bit
-/// patterns; zero-initialised == silence). The producer publishes how far it
-/// has rendered through the two watermarks, so the callback never reads a
-/// partially-written chunk: pass 1 covers `[primary_start, len)` starting at
-/// the playhead (minus a short pre-roll), then pass 2 wraps around to cover
-/// `[0, primary_start)` for backwards seeks.
+/// patterns; zero-initialised == silence). Without seeks, pass 1 covers
+/// `[primary_start, len)` through `primary_end` and pass 2 covers
+/// `[0, primary_start)` through `wrap_end`. When `set_playhead` jumps to an
+/// unrendered position past `PROGRESSIVE_SEEK_MIN_GAP_SECS`, the worker
+/// retargets via `seek_request`, publishes completed `chunk_samples` blocks
+/// in `rendered_chunks` (monotonic `0 -> 1`), and later fills remaining gaps
+/// until `complete` is set.
 struct ProgressiveTimeline {
     samples: Box<[AtomicU32]>,
     /// First sample index of the initial render pass. Fixed at construction.
@@ -1782,6 +1784,15 @@ struct ProgressiveTimeline {
     primary_end: AtomicUsize,
     /// Rendered watermark of the wrap-around pass over `[0, primary_start)`.
     wrap_end: AtomicUsize,
+    chunk_samples: usize,
+    /// Monotonic 0 -> 1 bitmap of `chunk_samples`-sized chunks fully covered by
+    /// jump passes (or a wrap-region tail meeting an already-covered `primary_start`).
+    rendered_chunks: Box<[AtomicU64]>,
+    has_jumps: AtomicBool,
+    seek_request: AtomicUsize,
+    /// Packed `(start as u32, pos as u32)` of the worker's active pass so the
+    /// audio callback can check proximity without tearing or locking.
+    active_span: AtomicU64,
     /// Tells the producer to bail out early (playback stopped).
     stop: AtomicBool,
     complete: AtomicBool,
@@ -1814,12 +1825,19 @@ struct RetainSlot {
 }
 
 impl ProgressiveTimeline {
-    fn new(len: usize, primary_start: usize) -> Option<Self> {
+    fn new(len: usize, primary_start: usize, channels: usize) -> Option<Self> {
+        let chunk_samples = PROGRESSIVE_CHUNK_FRAMES * channels.max(1);
+        let word_count = len.div_ceil(chunk_samples).div_ceil(64);
         Some(Self {
             samples: Self::allocate_samples(len)?,
             primary_start,
             primary_end: AtomicUsize::new(primary_start),
             wrap_end: AtomicUsize::new(0),
+            chunk_samples,
+            rendered_chunks: (0..word_count).map(|_| AtomicU64::new(0)).collect(),
+            has_jumps: AtomicBool::new(false),
+            seek_request: AtomicUsize::new(NO_SEEK_REQUEST),
+            active_span: AtomicU64::new(pack_active_span(primary_start, primary_start)),
             stop: AtomicBool::new(false),
             complete: AtomicBool::new(false),
             pass1_done: AtomicBool::new(false),
@@ -1832,6 +1850,66 @@ impl ProgressiveTimeline {
             paused_at_nanos: AtomicU64::new(0),
             retired: Mutex::default(),
         })
+    }
+
+    fn chunk_end(&self, chunk: usize) -> usize {
+        chunk
+            .saturating_add(1)
+            .saturating_mul(self.chunk_samples)
+            .min(self.samples.len())
+    }
+
+    fn mark_chunk_rendered(&self, chunk: usize) {
+        self.rendered_chunks[chunk / 64].fetch_or(1u64 << (chunk & 63), Ordering::Release);
+        self.has_jumps.store(true, Ordering::Release);
+    }
+
+    fn chunk_is_rendered_relaxed(&self, chunk: usize) -> bool {
+        (self.rendered_chunks[chunk / 64].load(Ordering::Relaxed) >> (chunk & 63)) & 1 != 0
+    }
+
+    fn chunks_covered(&self, from: usize, to: usize) -> bool {
+        let first_chunk = from / self.chunk_samples;
+        let last_chunk = to.div_ceil(self.chunk_samples);
+        if first_chunk >= last_chunk {
+            return true;
+        }
+        let first_word = first_chunk / 64;
+        let last_word = (last_chunk - 1) / 64;
+        for word_index in first_word..=last_word {
+            let lo = if word_index == first_word {
+                first_chunk & 63
+            } else {
+                0
+            };
+            let hi = if word_index == last_word {
+                ((last_chunk - 1) & 63) + 1
+            } else {
+                64
+            };
+            let mask = if hi - lo == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << (hi - lo)) - 1) << lo
+            };
+            if self.rendered_chunks[word_index].load(Ordering::Acquire) & mask != mask {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn take_seek_request(&self) -> Option<usize> {
+        if self.seek_request.load(Ordering::Relaxed) == NO_SEEK_REQUEST {
+            return None;
+        }
+        let target = self.seek_request.swap(NO_SEEK_REQUEST, Ordering::AcqRel);
+        (target != NO_SEEK_REQUEST).then_some(target)
+    }
+
+    fn set_active_span(&self, start: usize, pos: usize) {
+        self.active_span
+            .store(pack_active_span(start, pos), Ordering::Relaxed);
     }
 
     /// `AtomicU32` is valid when all-zero, so a zeroed allocation (which the
@@ -1861,12 +1939,28 @@ impl ProgressiveTimeline {
         if from >= to || self.complete.load(Ordering::Acquire) {
             return true;
         }
-        let primary = to <= self.primary_start
-            || self.pass1_done.load(Ordering::Acquire)
-            || self.primary_end.load(Ordering::Acquire) >= to;
-        let wrap = from >= self.primary_start
-            || self.wrap_end.load(Ordering::Acquire) >= to.min(self.primary_start);
-        primary && wrap
+        let primary_start = self.primary_start;
+        let pass1_done = self.pass1_done.load(Ordering::Acquire);
+        let primary_end = self.primary_end.load(Ordering::Acquire);
+        let wrap_end = self.wrap_end.load(Ordering::Acquire);
+        if !self.has_jumps.load(Ordering::Acquire) {
+            let primary = to <= primary_start || pass1_done || primary_end >= to;
+            let wrap = from >= primary_start || wrap_end >= to.min(primary_start);
+            return primary && wrap;
+        }
+        if from < primary_start {
+            let wrap_to = to.min(primary_start);
+            if wrap_end < wrap_to && !self.chunks_covered(from.max(wrap_end), wrap_to) {
+                return false;
+            }
+        }
+        if to > primary_start && !pass1_done {
+            let primary_from = from.max(primary_start);
+            if primary_end < to && !self.chunks_covered(primary_from.max(primary_end), to) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Hands the render to a playback cache. Fails once the render thread
@@ -1957,7 +2051,62 @@ impl ProgressiveTimeline {
 }
 
 const PROGRESSIVE_CHUNK_FRAMES: usize = 1024;
+const PROGRESSIVE_SEEK_MIN_GAP_SECS: usize = 2;
+const RESAMPLER_PREROLL_MIN_FRAMES: usize = 512;
+const NO_SEEK_REQUEST: usize = usize::MAX;
 const MAX_PROGRESSIVE_BUFFER_BYTES: usize = 512 * 1024 * 1024;
+
+fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+fn resampler_gap_preroll(
+    gap_start_out_frames: usize,
+    src_rate: u32,
+    dst_rate: u32,
+    anchor_out_frames: usize,
+    anchor_src_frames: usize,
+) -> (usize, usize) {
+    let offset_out = gap_start_out_frames.saturating_sub(anchor_out_frames);
+    if offset_out == 0 {
+        return (anchor_src_frames, 0);
+    }
+    let src_r = src_rate as usize;
+    let dst_r = dst_rate as usize;
+    let g = gcd_usize(src_r, dst_r);
+    let src_step = src_r / g;
+    let dst_step = dst_r / g;
+    if dst_step <= 1024 {
+        let base_offset = offset_out - (offset_out % dst_step);
+        let back_steps = RESAMPLER_PREROLL_MIN_FRAMES.div_ceil(src_step);
+        let start_offset_out = base_offset.saturating_sub(back_steps.saturating_mul(dst_step));
+        let start_src = anchor_src_frames
+            .saturating_add((start_offset_out / dst_step).saturating_mul(src_step));
+        let skip_out = offset_out - start_offset_out;
+        (start_src, skip_out)
+    } else {
+        let target_offset_src =
+            ((offset_out as f64 / f64::from(dst_rate)) * f64::from(src_rate)).round() as usize;
+        let start_offset_src = target_offset_src.saturating_sub(RESAMPLER_PREROLL_MIN_FRAMES);
+        let skip_out = (((target_offset_src - start_offset_src) as f64 / f64::from(src_rate))
+            * f64::from(dst_rate))
+        .round() as usize;
+        (anchor_src_frames.saturating_add(start_offset_src), skip_out)
+    }
+}
+
+fn pack_active_span(start: usize, pos: usize) -> u64 {
+    ((start.min(u32::MAX as usize) as u64) << 32) | (pos.min(u32::MAX as usize) as u64)
+}
+
+fn unpack_active_span(packed: u64) -> (usize, usize) {
+    ((packed >> 32) as usize, (packed as u32) as usize)
+}
 
 #[cfg(any(test, feature = "test-hooks"))]
 static PROGRESSIVE_ALLOCATION_LIMIT_BYTES: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -3067,10 +3216,14 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             output_info.channels,
             estimated_output_samples,
         );
-        let ready_at_index = start_index.saturating_add(Self::ready_window_samples(output_info));
+        let ready_window_samples = Self::ready_window_samples(output_info);
+        let ready_at_index = start_index.saturating_add(ready_window_samples);
 
-        let Some(timeline) = ProgressiveTimeline::new(estimated_output_samples, primary_start)
-        else {
+        let Some(timeline) = ProgressiveTimeline::new(
+            estimated_output_samples,
+            primary_start,
+            output_info.channels,
+        ) else {
             return Err((segments, music, input_sounds));
         };
         let timeline = Arc::new(timeline);
@@ -3103,6 +3256,7 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             duration_secs,
             pass1_start_secs,
             ready_at_index,
+            ready_window_samples,
             ready_tx,
             #[cfg(test)]
             cache.and_then(|cache| cache.reject_frame_after_ready.clone()),
@@ -3258,26 +3412,35 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
         }
     }
 
+    fn covers_read_range(&self, start: usize, end: usize) -> bool {
+        let timeline = &self.render.timeline;
+        if start >= self.shift_from {
+            timeline.covers(
+                start.saturating_add(self.shift),
+                end.saturating_add(self.shift),
+            )
+        } else if end <= self.shift_from {
+            timeline.covers(start, end)
+        } else {
+            timeline.covers(start, self.shift_from)
+                && timeline.covers(
+                    self.shift_from.saturating_add(self.shift),
+                    end.saturating_add(self.shift),
+                )
+        }
+    }
+
     /// Whether the next `samples` reads are rendered; `None` once the
     /// render can no longer produce them.
     fn rendered(&self, samples: usize) -> Option<bool> {
         let timeline = &self.render.timeline;
-        let start = self.read_position.min(timeline.samples.len());
-        let end = (self.read_position + samples).min(timeline.samples.len());
+        let len = timeline.samples.len();
+        let start = self.read_position.min(len);
+        let end = self.read_position.saturating_add(samples).min(len);
         if start >= end || timeline.complete.load(Ordering::Acquire) {
             return Some(true);
         }
-        let primary_end = timeline.primary_end.load(Ordering::Acquire);
-        let wrap_end = timeline.wrap_end.load(Ordering::Acquire);
-        let primary = timeline.primary_start;
-        let covered = if start >= primary {
-            primary_end >= end
-        } else if end <= primary {
-            wrap_end >= end
-        } else {
-            wrap_end >= primary && primary_end >= end
-        };
-        if covered {
+        if self.covers_read_range(start, end) {
             Some(true)
         } else if timeline.stop.load(Ordering::Acquire) {
             None
@@ -3287,8 +3450,51 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
     }
 
     pub fn set_playhead(&mut self, playhead_secs: f64) {
-        let sample_position = (playhead_secs * self.sample_rate as f64) as usize * self.channels;
-        self.read_position = sample_position.min(self.render.timeline.samples.len());
+        let timeline = &self.render.timeline;
+        let len = timeline.samples.len();
+        let sample_position =
+            output_sample_index(playhead_secs, self.sample_rate, self.channels, len);
+        self.read_position = sample_position;
+
+        if sample_position >= len
+            || timeline.complete.load(Ordering::Acquire)
+            || timeline.stop.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let target = if sample_position >= self.shift_from {
+            sample_position.saturating_add(self.shift)
+        } else {
+            sample_position
+        };
+        if target >= len
+            || timeline.covers(
+                target,
+                target.saturating_add(timeline.chunk_samples).min(len),
+            )
+        {
+            return;
+        }
+        let min_gap = PROGRESSIVE_SEEK_MIN_GAP_SECS
+            .saturating_mul(self.sample_rate as usize)
+            .saturating_mul(self.channels);
+        let (active_start, active_pos) =
+            unpack_active_span(timeline.active_span.load(Ordering::Relaxed));
+        if target >= active_start && target <= active_pos.saturating_add(min_gap) {
+            return;
+        }
+        if target < active_start && len.saturating_sub(active_pos).saturating_add(target) <= min_gap
+        {
+            return;
+        }
+        let pending = timeline.seek_request.load(Ordering::Acquire);
+        if pending != NO_SEEK_REQUEST
+            && target >= pending
+            && target <= pending.saturating_add(min_gap)
+        {
+            return;
+        }
+        timeline.seek_request.store(target, Ordering::Release);
     }
 
     pub fn current_audible_playhead(&self, device_latency_secs: f64) -> f64 {
@@ -3315,23 +3521,58 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             let primary_start = timeline.primary_start;
             let primary_end = timeline.primary_end.load(Ordering::Acquire);
             let wrap_end = timeline.wrap_end.load(Ordering::Acquire);
+            let has_jumps = timeline.has_jumps.load(Ordering::Acquire);
 
-            for (i, slot) in buffer[..to_copy].iter_mut().enumerate() {
-                let mut idx = self.read_position + i;
-                if idx >= self.shift_from {
-                    idx += self.shift;
-                }
-                let rendered = idx < samples.len()
-                    && if idx >= primary_start {
-                        idx < primary_end
+            if !has_jumps {
+                for (i, slot) in buffer[..to_copy].iter_mut().enumerate() {
+                    let mut idx = self.read_position + i;
+                    if idx >= self.shift_from {
+                        idx += self.shift;
+                    }
+                    let rendered = idx < samples.len()
+                        && if idx >= primary_start {
+                            idx < primary_end
+                        } else {
+                            idx < wrap_end
+                        };
+                    *slot = if rendered {
+                        convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)))
                     } else {
-                        idx < wrap_end
+                        silence
                     };
-                *slot = if rendered {
-                    convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)))
-                } else {
-                    silence
-                };
+                }
+            } else {
+                let pass1_done = timeline.pass1_done.load(Ordering::Acquire);
+                let chunk_samples = timeline.chunk_samples;
+                let mut cached_word_index = usize::MAX;
+                let mut cached_word = 0u64;
+
+                for (i, slot) in buffer[..to_copy].iter_mut().enumerate() {
+                    let mut idx = self.read_position + i;
+                    if idx >= self.shift_from {
+                        idx += self.shift;
+                    }
+                    let rendered = idx < samples.len()
+                        && (if idx >= primary_start {
+                            pass1_done || idx < primary_end
+                        } else {
+                            idx < wrap_end
+                        } || {
+                            let chunk = idx / chunk_samples;
+                            let word_index = chunk / 64;
+                            if word_index != cached_word_index {
+                                cached_word_index = word_index;
+                                cached_word =
+                                    timeline.rendered_chunks[word_index].load(Ordering::Acquire);
+                            }
+                            (cached_word >> (chunk & 63)) & 1 != 0
+                        });
+                    *slot = if rendered {
+                        convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)))
+                    } else {
+                        silence
+                    };
+                }
             }
             self.read_position += to_copy;
         }
@@ -3812,6 +4053,136 @@ fn store_progressive_samples(
     out_idx
 }
 
+enum GapTarget<'a> {
+    Watermark(&'a AtomicUsize),
+    Chunks,
+}
+
+enum PassOutcome {
+    Completed,
+    Stopped,
+    Seek(usize),
+}
+
+struct RenderGap<'a> {
+    start: usize,
+    end: usize,
+    in_primary: bool,
+    target: GapTarget<'a>,
+}
+
+fn publish_chunks(
+    timeline: &ProgressiveTimeline,
+    next_chunk: &mut usize,
+    out_idx: usize,
+    gap_end: usize,
+) {
+    let limit = out_idx.min(gap_end);
+    while next_chunk.saturating_mul(timeline.chunk_samples) < limit
+        && timeline.chunk_end(*next_chunk) <= limit
+    {
+        timeline.mark_chunk_rendered(*next_chunk);
+        *next_chunk += 1;
+    }
+}
+
+fn find_gap_in_region<'a>(
+    timeline: &'a ProgressiveTimeline,
+    reg_start: usize,
+    reg_end: usize,
+    cursor: usize,
+    in_primary: bool,
+) -> Option<RenderGap<'a>> {
+    if reg_start >= reg_end {
+        return None;
+    }
+    if in_primary && timeline.pass1_done.load(Ordering::Relaxed) {
+        return None;
+    }
+    let wm_atomic = if in_primary {
+        &timeline.primary_end
+    } else {
+        &timeline.wrap_end
+    };
+    let cs = timeline.chunk_samples;
+    let mut wm = wm_atomic.load(Ordering::Relaxed).min(reg_end);
+    if wm % cs == 0 {
+        let mut chunk = wm / cs;
+        let mut advanced = wm;
+        while advanced < reg_end && timeline.chunk_is_rendered_relaxed(chunk) {
+            chunk += 1;
+            advanced = chunk.saturating_mul(cs).min(reg_end);
+        }
+        if advanced > wm {
+            wm = advanced;
+            wm_atomic.store(wm, Ordering::Release);
+        }
+    }
+    if wm >= reg_end {
+        if in_primary {
+            timeline.pass1_done.store(true, Ordering::Release);
+        }
+        return None;
+    }
+    if cursor >= reg_end {
+        return None;
+    }
+    let mut pos = if cursor <= wm {
+        wm
+    } else {
+        let aligned = (cursor / cs) * cs;
+        if aligned <= wm {
+            wm
+        } else {
+            aligned.max(reg_start)
+        }
+    };
+    if pos > wm {
+        let mut chunk = pos / cs;
+        while pos < reg_end && timeline.chunk_is_rendered_relaxed(chunk) {
+            chunk += 1;
+            pos = chunk.saturating_mul(cs).min(reg_end);
+        }
+    }
+    if pos >= reg_end {
+        return None;
+    }
+    let mut end = reg_end;
+    let mut chunk = (pos / cs) + 1;
+    while chunk.saturating_mul(cs) < reg_end {
+        if timeline.chunk_is_rendered_relaxed(chunk) {
+            end = chunk.saturating_mul(cs);
+            break;
+        }
+        chunk += 1;
+    }
+    let target = if pos == wm {
+        GapTarget::Watermark(wm_atomic)
+    } else {
+        GapTarget::Chunks
+    };
+    Some(RenderGap {
+        start: pos,
+        end,
+        in_primary,
+        target,
+    })
+}
+
+fn find_next_gap(timeline: &ProgressiveTimeline, cursor: usize) -> Option<RenderGap<'_>> {
+    let len = timeline.samples.len();
+    let primary_start = timeline.primary_start;
+    if cursor >= primary_start {
+        find_gap_in_region(timeline, primary_start, len, cursor, true)
+            .or_else(|| find_gap_in_region(timeline, 0, primary_start, 0, false))
+            .or_else(|| find_gap_in_region(timeline, primary_start, len, primary_start, true))
+    } else {
+        find_gap_in_region(timeline, 0, primary_start, cursor, false)
+            .or_else(|| find_gap_in_region(timeline, primary_start, len, primary_start, true))
+            .or_else(|| find_gap_in_region(timeline, 0, primary_start, 0, false))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_progressive_render(
     timeline: Arc<ProgressiveTimeline>,
@@ -3823,6 +4194,7 @@ fn spawn_progressive_render(
     duration_secs: f64,
     pass1_start_secs: f64,
     ready_at_index: usize,
+    ready_window_samples: usize,
     ready_tx: std::sync::mpsc::Sender<()>,
     #[cfg(test)] reject_frame_after_ready: Option<std::sync::mpsc::SyncSender<()>>,
 ) -> bool {
@@ -3840,6 +4212,7 @@ fn spawn_progressive_render(
                 .with_input_sounds(input_sounds);
 
             let chunk_size = PROGRESSIVE_CHUNK_FRAMES;
+            let channels = render_info.channels.max(1);
             #[cfg(not(test))]
             let native_passthrough = is_native_render_format(render_info);
             #[cfg(test)]
@@ -3849,7 +4222,17 @@ fn spawn_progressive_render(
 
             let total_source_samples = (duration_secs * AudioData::SAMPLE_RATE as f64) as usize;
             let pass1_source_start = (pass1_start_secs * AudioData::SAMPLE_RATE as f64) as usize;
+            let primary_shift = if native_passthrough {
+                let rounded =
+                    (pass1_start_secs * f64::from(AudioData::SAMPLE_RATE)).round() as usize;
+                rounded.saturating_sub(timeline.primary_start / channels)
+            } else {
+                0
+            };
             let buffer_len = timeline.samples.len();
+            let primary_start_chunk_end =
+                timeline.chunk_end(timeline.primary_start / timeline.chunk_samples);
+            let mut ready_at = Some(ready_at_index.min(buffer_len));
             let mut ready_sent = false;
             let send_ready = |sent: &mut bool| {
                 if !*sent {
@@ -3857,31 +4240,101 @@ fn spawn_progressive_render(
                     let _ = ready_tx.send(());
                 }
             };
+            let mut seek_allowed =
+                timeline.primary_start == 0 || timeline.primary_start % timeline.chunk_samples == 0;
+            let mut interrupted_resampled_chunk = false;
 
-            // Renders source samples [from_source, to_source) into the shared
-            // buffer starting at out_idx, bounded by out_limit. Mirrors the
-            // original blocking pre-render loop chunk for chunk so the sample
-            // values are identical.
-            let render_pass = |renderer: &mut AudioRenderer,
-                               control: &mut RenderControl,
-                               scratch: &mut Vec<f32>,
-                               start_secs: f64,
-                               from_source: usize,
-                               to_source: usize,
-                               mut out_idx: usize,
-                               out_limit: usize,
-                               watermark: &AtomicUsize,
-                               ready_at: Option<usize>,
-                               ready_sent: &mut bool|
-             -> Result<bool, MediaError> {
+            let render_gap = |renderer: &mut AudioRenderer,
+                              control: &mut RenderControl,
+                              scratch: &mut Vec<f32>,
+                              gap: &RenderGap<'_>,
+                              start_secs: f64,
+                              from_source: usize,
+                              to_source: usize,
+                              skip_output_samples: usize,
+                              is_interior_resampled: bool,
+                              ready_at: Option<usize>,
+                              ready_sent: &mut bool,
+                              seek_allowed: &mut bool,
+                              interrupted_resampled_chunk: &mut bool|
+             -> Result<PassOutcome, MediaError> {
+                let mut out_idx = gap.start;
+                let mut next_chunk = gap.start / timeline.chunk_samples;
+                timeline.set_active_span(gap.start, out_idx);
+
+                let publish = |out_idx: usize, next_chunk: &mut usize| {
+                    match gap.target {
+                        GapTarget::Watermark(watermark) => {
+                            watermark.store(out_idx, Ordering::Release);
+                        }
+                        GapTarget::Chunks => {
+                            publish_chunks(&timeline, next_chunk, out_idx, gap.end);
+                        }
+                    }
+                    timeline.set_active_span(gap.start, out_idx);
+                };
+
+                let finish_gap = |out_idx: usize,
+                                  next_chunk: &mut usize,
+                                  ready_sent: &mut bool,
+                                  interrupted_resampled: bool| {
+                    if !native_passthrough
+                        && interrupted_resampled
+                        && matches!(gap.target, GapTarget::Chunks)
+                        && out_idx < gap.end
+                    {
+                        for slot in &timeline.samples[out_idx..gap.end] {
+                            slot.store(0, Ordering::Relaxed);
+                        }
+                    }
+                    match gap.target {
+                        GapTarget::Watermark(watermark) => {
+                            watermark.store(gap.end, Ordering::Release);
+                            if gap.in_primary && gap.end >= buffer_len {
+                                timeline.pass1_done.store(true, Ordering::Release);
+                            }
+                        }
+                        GapTarget::Chunks => {
+                            publish_chunks(&timeline, next_chunk, gap.end, gap.end);
+                            // Pass 1 covers `[primary_start, chunk_end)` before any seek
+                            // interrupt is accepted, so finishing `[chunk_start, primary_start)`
+                            // completes that straddling chunk.
+                            if !gap.in_primary
+                                && gap.end == timeline.primary_start
+                                && gap.end % timeline.chunk_samples != 0
+                            {
+                                timeline.mark_chunk_rendered(gap.end / timeline.chunk_samples);
+                            }
+                        }
+                    }
+                    timeline.set_active_span(gap.start, gap.end);
+                    if let Some(target_ready) = ready_at
+                        && (gap.end >= target_ready || timeline.covers(gap.start, target_ready))
+                    {
+                        send_ready(ready_sent);
+                    }
+                };
+
+                if from_source >= to_source {
+                    finish_gap(
+                        out_idx,
+                        &mut next_chunk,
+                        ready_sent,
+                        *interrupted_resampled_chunk,
+                    );
+                    return Ok(PassOutcome::Completed);
+                }
+
                 renderer.set_playhead(start_secs, &project);
-
                 let mut rendered_source = from_source;
 
                 if native_passthrough {
-                    while rendered_source < to_source {
+                    while rendered_source < to_source && out_idx < gap.end {
                         if !control.should_continue() {
-                            return Ok(false);
+                            return Ok(PassOutcome::Stopped);
+                        }
+                        if *seek_allowed && let Some(req) = timeline.take_seek_request() {
+                            return Ok(PassOutcome::Seek(req));
                         }
 
                         if let Some(written) =
@@ -3891,34 +4344,63 @@ fn spawn_progressive_render(
                                 &timeline,
                                 &scratch[..written * 2],
                                 out_idx,
-                                out_limit,
+                                gap.end,
                             );
                         } else {
-                            out_idx = out_idx.saturating_add(chunk_size * 2).min(out_limit);
+                            out_idx = out_idx.saturating_add(chunk_size * 2).min(gap.end);
                         }
 
                         rendered_source += chunk_size;
-                        watermark.store(out_idx, Ordering::Release);
+                        publish(out_idx, &mut next_chunk);
+                        if !*seek_allowed && gap.in_primary && out_idx >= primary_start_chunk_end {
+                            *seek_allowed = true;
+                        }
 
-                        if let Some(ready_at) = ready_at
-                            && out_idx >= ready_at
+                        if let Some(target_ready) = ready_at
+                            && gap.start <= target_ready
+                            && out_idx >= target_ready
                         {
                             send_ready(ready_sent);
                         }
                     }
 
-                    if ready_at.is_some() {
-                        send_ready(ready_sent);
-                    }
-                    return Ok(true);
+                    finish_gap(
+                        out_idx,
+                        &mut next_chunk,
+                        ready_sent,
+                        *interrupted_resampled_chunk,
+                    );
+                    return Ok(PassOutcome::Completed);
                 }
 
                 let mut resampler = AudioResampler::new(render_info)?;
                 let mut reusable_frame: Option<FFAudio> = None;
+                let mut remaining_skip = skip_output_samples;
+                let mut store_resampled = |bytes: &[u8], out_idx: &mut usize| {
+                    let skip = remaining_skip.min(bytes.len() / f32::BYTE_SIZE);
+                    remaining_skip -= skip;
+                    let slice = &bytes[skip * f32::BYTE_SIZE..];
+                    if !slice.is_empty() {
+                        *out_idx = store_progressive_samples(&timeline, slice, *out_idx, gap.end);
+                    }
+                };
 
-                while rendered_source < to_source {
+                while (rendered_source < to_source
+                    || (is_interior_resampled
+                        && out_idx < gap.end
+                        && rendered_source < total_source_samples))
+                    && out_idx < gap.end
+                {
                     if !control.should_continue() {
-                        return Ok(false);
+                        return Ok(PassOutcome::Stopped);
+                    }
+                    if *seek_allowed && let Some(req) = timeline.take_seek_request() {
+                        if matches!(gap.target, GapTarget::Chunks)
+                            && out_idx % timeline.chunk_samples != 0
+                        {
+                            *interrupted_resampled_chunk = true;
+                        }
+                        return Ok(PassOutcome::Seek(req));
                     }
 
                     if renderer
@@ -3929,13 +4411,17 @@ fn spawn_progressive_render(
                     }
                     let frame = stage_render_frame(&mut reusable_frame, scratch);
                     let resampled = resampler.queue_and_process_frame(frame)?;
-                    out_idx = store_progressive_samples(&timeline, resampled, out_idx, out_limit);
+                    store_resampled(resampled, &mut out_idx);
 
                     rendered_source += chunk_size;
-                    watermark.store(out_idx, Ordering::Release);
+                    publish(out_idx, &mut next_chunk);
+                    if !*seek_allowed && gap.in_primary && out_idx >= primary_start_chunk_end {
+                        *seek_allowed = true;
+                    }
 
-                    if let Some(ready_at) = ready_at
-                        && out_idx >= ready_at
+                    if let Some(target_ready) = ready_at
+                        && gap.start <= target_ready
+                        && out_idx >= target_ready
                     {
                         send_ready(ready_sent);
                         #[cfg(test)]
@@ -3949,69 +4435,147 @@ fn spawn_progressive_render(
                     }
                 }
 
-                while let Some(flushed) = resampler.flush_frame()? {
-                    if flushed.is_empty() || out_idx >= out_limit {
-                        break;
+                if out_idx < gap.end {
+                    while let Some(flushed) = resampler.flush_frame()? {
+                        if flushed.is_empty() || out_idx >= gap.end {
+                            break;
+                        }
+                        store_resampled(flushed, &mut out_idx);
+                        publish(out_idx, &mut next_chunk);
                     }
-                    out_idx = store_progressive_samples(&timeline, flushed, out_idx, out_limit);
-                    watermark.store(out_idx, Ordering::Release);
                 }
 
-                if ready_at.is_some() {
-                    send_ready(ready_sent);
-                }
-                Ok(true)
-            };
-            let fail_render = |error: MediaError| {
-                warn!(%error, "Progressive audio resampling failed");
-                timeline.shut_down();
-                false
+                finish_gap(
+                    out_idx,
+                    &mut next_chunk,
+                    ready_sent,
+                    *interrupted_resampled_chunk,
+                );
+                Ok(PassOutcome::Completed)
             };
 
-            // Pass 1: playhead (minus pre-roll) to the end of the timeline.
-            let pass1_ok = render_pass(
-                &mut renderer,
-                &mut control,
-                &mut scratch,
-                pass1_start_secs,
-                pass1_source_start,
-                total_source_samples,
-                timeline.primary_start,
-                buffer_len,
-                &timeline.primary_end,
-                Some(ready_at_index),
-                &mut ready_sent,
-            )
-            .unwrap_or_else(fail_render);
+            let mut cursor = timeline.primary_start;
+            let mut completed = true;
+            while let Some(gap) = find_next_gap(&timeline, cursor) {
+                let is_initial_pass1 = gap.in_primary
+                    && gap.start == timeline.primary_start
+                    && gap.end == buffer_len
+                    && timeline.primary_end.load(Ordering::Relaxed) == timeline.primary_start;
+                let is_full_pass2 = !gap.in_primary
+                    && gap.start == 0
+                    && gap.end == timeline.primary_start
+                    && timeline.wrap_end.load(Ordering::Relaxed) == 0;
+                let (start_secs, from_source, to_source, skip_output_samples) = if is_initial_pass1
+                {
+                    (
+                        pass1_start_secs,
+                        pass1_source_start,
+                        total_source_samples,
+                        0,
+                    )
+                } else if is_full_pass2 {
+                    (0.0, 0, pass1_source_start, 0)
+                } else if native_passthrough {
+                    let src_rate = f64::from(AudioData::SAMPLE_RATE);
+                    if gap.in_primary {
+                        let from = (gap.start / channels).saturating_add(primary_shift);
+                        let to = if gap.end == buffer_len {
+                            total_source_samples
+                        } else {
+                            (gap.end / channels)
+                                .saturating_add(primary_shift)
+                                .min(total_source_samples)
+                        };
+                        (from as f64 / src_rate, from, to, 0)
+                    } else {
+                        let from = gap.start / channels;
+                        let to = gap.end.div_ceil(channels).min(pass1_source_start);
+                        (from as f64 / src_rate, from, to, 0)
+                    }
+                } else {
+                    let out_rate = f64::from(render_info.sample_rate);
+                    let src_rate = f64::from(AudioData::SAMPLE_RATE);
+                    let (anchor_out, anchor_src) = if gap.in_primary {
+                        (
+                            timeline.primary_start / channels,
+                            (pass1_start_secs * src_rate).round() as usize,
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    let (start_src, skip_out_frames) = resampler_gap_preroll(
+                        gap.start / channels,
+                        AudioData::SAMPLE_RATE,
+                        render_info.sample_rate,
+                        anchor_out,
+                        anchor_src,
+                    );
+                    let to = if gap.end == buffer_len {
+                        total_source_samples
+                    } else if !gap.in_primary && gap.end == timeline.primary_start {
+                        pass1_source_start
+                    } else {
+                        (((gap.end / channels) as f64 / out_rate) * src_rate).round() as usize
+                    }
+                    .min(total_source_samples);
+                    (
+                        start_src as f64 / src_rate,
+                        start_src,
+                        to,
+                        skip_out_frames.saturating_mul(channels),
+                    )
+                };
+                let is_interior_resampled = !native_passthrough && gap.end < buffer_len;
 
-            if pass1_ok {
-                timeline.pass1_done.store(true, Ordering::Release);
-            }
-
-            // Pass 2: wrap around to cover [0, playhead) for backwards seeks.
-            let pass2_ok = if pass1_ok && pass1_source_start > 0 {
-                render_pass(
+                match render_gap(
                     &mut renderer,
                     &mut control,
                     &mut scratch,
-                    0.0,
-                    0,
-                    pass1_source_start,
-                    0,
-                    timeline.primary_start,
-                    &timeline.wrap_end,
-                    None,
+                    &gap,
+                    start_secs,
+                    from_source,
+                    to_source,
+                    skip_output_samples,
+                    is_interior_resampled,
+                    if ready_sent { None } else { ready_at },
                     &mut ready_sent,
-                )
-                .unwrap_or_else(fail_render)
-            } else {
-                pass1_ok
-            };
+                    &mut seek_allowed,
+                    &mut interrupted_resampled_chunk,
+                ) {
+                    Ok(PassOutcome::Completed) => {
+                        if gap.in_primary && gap.end >= primary_start_chunk_end {
+                            seek_allowed = true;
+                        }
+                        cursor = if gap.end >= buffer_len { 0 } else { gap.end };
+                    }
+                    Ok(PassOutcome::Seek(req)) => {
+                        cursor = req.min(buffer_len);
+                        if !ready_sent {
+                            let target_ready =
+                                cursor.saturating_add(ready_window_samples).min(buffer_len);
+                            ready_at = Some(target_ready);
+                            if timeline.covers(cursor, target_ready) {
+                                send_ready(&mut ready_sent);
+                            }
+                        }
+                    }
+                    Ok(PassOutcome::Stopped) => {
+                        completed = false;
+                        break;
+                    }
+                    Err(error) => {
+                        warn!(%error, "Progressive audio resampling failed");
+                        timeline.shut_down();
+                        completed = false;
+                        break;
+                    }
+                }
+            }
 
             send_ready(&mut ready_sent);
 
-            let completed = pass1_ok && pass2_ok;
             if completed {
+                timeline.pass1_done.store(true, Ordering::Release);
                 timeline.complete.store(true, Ordering::Release);
                 info!(
                     total_samples = buffer_len,
@@ -6936,7 +7500,7 @@ mod tests {
         let output_info = stereo_48k();
         let len = progressive_buffer_samples(fixture.duration(), 48_000, 2);
         let primary_start = output_sample_index(4.0, 48_000, 2, len);
-        let timeline = ProgressiveTimeline::new(len, primary_start).unwrap();
+        let timeline = ProgressiveTimeline::new(len, primary_start, 2).unwrap();
         timeline
             .primary_end
             .store(primary_start + 1_000, Ordering::Release);
@@ -7745,5 +8309,289 @@ mod tests {
             total.abs_diff(expected) <= 2,
             "{rate} Hz: resampled {total} frames, expected {expected}"
         );
+    }
+
+    #[test]
+    fn progressive_seek_mid_render_matches_reference_for_both_origin_shifts() {
+        ffmpeg::init().unwrap();
+        let rate = AudioData::SAMPLE_RATE as f64;
+        let duration_secs = 240usize;
+        let frames = duration_secs * 48_000;
+        let mut samples = vec![0.0f32; frames * 2];
+        for (i, chunk) in samples.chunks_exact_mut(2).enumerate() {
+            let v = ((i as f32) * 0.0073).sin() * 0.3;
+            chunk[0] = v;
+            chunk[1] = -v * 0.5;
+        }
+        let decoded = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+            AudioData::from_samples(samples, 2),
+        )));
+        let seg = AudioSegment {
+            tracks: vec![AudioSegmentTrack::from_decoded(
+                decoded,
+                |c| c.mic_volume_db,
+                |_| cap_audio::StereoMode::Stereo,
+                |o| o.mic,
+            )],
+        };
+        let mut project = ProjectConfiguration::default();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments":[],"zoomSegments":[]})).unwrap();
+        timeline.segments = vec![segment(0, 0.0, 120.0, 1.0), segment(0, 120.0, 240.0, 1.0)];
+        project.timeline = Some(timeline);
+        let info = stereo_48k();
+
+        for (label, start) in [
+            ("shift 0 aligned", 10.0),
+            ("shift 0 unaligned", 10.0 + 137.0 / rate),
+            ("shift 1 unaligned", 10.0 + 137.6 / rate),
+        ] {
+            let mut buffer = PrerenderedAudioBuffer::<f32>::new(
+                vec![seg.clone()],
+                MusicTracks::new(),
+                None,
+                &project,
+                info,
+                duration_secs as f64,
+                start,
+            );
+            let tl = progressive_timeline(&buffer);
+            for target in [180.0, 3.0, 239.9, 100.0] {
+                buffer.set_playhead(target);
+                assert!(
+                    buffer.wait_until_rendered(1024 * 2, std::time::Duration::from_secs(30)),
+                    "{label}: seek to {target} did not become ready"
+                );
+            }
+            buffer.wait_until_fully_rendered();
+            assert!(tl.complete.load(Ordering::Acquire), "{label}");
+            let expected = reference_progressive_render(
+                vec![seg.clone()],
+                MusicTracks::new(),
+                &project,
+                info,
+                duration_secs as f64,
+                start,
+            );
+            let actual = read_everything(&mut buffer);
+            assert_bit_identical(&actual, &expected, label);
+        }
+    }
+
+    #[test]
+    fn progressive_seek_mid_render_completes_for_resampled_and_studio_sound() {
+        ffmpeg::init().unwrap();
+        let duration_secs = 60usize;
+        let frames = duration_secs * 48_000;
+        let mut samples = vec![0.0f32; frames * 2];
+        for (i, chunk) in samples.chunks_exact_mut(2).enumerate() {
+            let v = ((i as f32) * 0.01).sin() * 0.15;
+            chunk[0] = v;
+            chunk[1] = v;
+        }
+        let decoded = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+            AudioData::from_samples(samples, 2),
+        )));
+        let seg = AudioSegment {
+            tracks: vec![
+                AudioSegmentTrack::from_decoded(
+                    decoded,
+                    |c| c.mic_volume_db,
+                    |_| cap_audio::StereoMode::Stereo,
+                    |o| o.mic,
+                )
+                .with_microphone_enhancement(),
+            ],
+        };
+        let mut project = ProjectConfiguration::default();
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments":[],"zoomSegments":[]})).unwrap();
+        timeline.segments = vec![segment(0, 0.0, 30.0, 1.0), segment(0, 30.0, 60.0, 1.0)];
+        project.timeline = Some(timeline);
+
+        for (label, info, improve) in [
+            (
+                "44.1k stereo",
+                AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 44_100, 2),
+                false,
+            ),
+            (
+                "48k mono",
+                AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 1),
+                false,
+            ),
+            ("48k studio sound", stereo_48k(), true),
+        ] {
+            let mut proj = project.clone();
+            proj.audio.improve = improve;
+            let mut buffer = PrerenderedAudioBuffer::<f32>::new(
+                vec![seg.clone()],
+                MusicTracks::new(),
+                None,
+                &proj,
+                info,
+                duration_secs as f64,
+                20.0,
+            );
+            for target in [50.0, 5.0, 59.95] {
+                buffer.set_playhead(target);
+                assert!(
+                    buffer.wait_until_rendered(
+                        1024 * info.channels,
+                        std::time::Duration::from_secs(30),
+                    ),
+                    "{label}: seek to {target} did not become ready"
+                );
+                let mut block = vec![0.0f32; 1024 * info.channels];
+                buffer.fill(&mut block);
+                assert!(
+                    block.iter().all(|sample| sample.is_finite()),
+                    "{label}: non-finite sample at {target}"
+                );
+            }
+            buffer.wait_until_fully_rendered();
+            let actual = read_everything(&mut buffer);
+            let expected = reference_progressive_render(
+                vec![seg.clone()],
+                MusicTracks::new(),
+                &proj,
+                info,
+                duration_secs as f64,
+                20.0,
+            );
+            if improve {
+                let max_diff = actual
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, e)| (a - e).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    max_diff < 5e-3,
+                    "{label}: max abs diff {max_diff} exceeded tolerance"
+                );
+            } else {
+                assert_bit_identical(&actual, &expected, label);
+            }
+        }
+    }
+
+    #[test]
+    fn progressive_seek_before_ready_still_signals_wait_until_ready() {
+        ffmpeg::init().unwrap();
+        let duration_secs = 120usize;
+        let samples = vec![0.1f32; duration_secs * 48_000 * 2];
+        let decoded = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+            AudioData::from_samples(samples, 2),
+        )));
+        let seg = AudioSegment {
+            tracks: vec![
+                AudioSegmentTrack::from_decoded(
+                    decoded,
+                    |c| c.mic_volume_db,
+                    |_| cap_audio::StereoMode::Stereo,
+                    |o| o.mic,
+                )
+                .with_microphone_enhancement(),
+            ],
+        };
+        let mut project = ProjectConfiguration::default();
+        project.audio.improve = true;
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments":[],"zoomSegments":[]})).unwrap();
+        timeline.segments = vec![segment(0, 0.0, 120.0, 1.0)];
+        project.timeline = Some(timeline);
+
+        let mut buffer = PrerenderedAudioBuffer::<f32>::new(
+            vec![seg],
+            MusicTracks::new(),
+            None,
+            &project,
+            stereo_48k(),
+            duration_secs as f64,
+            0.0,
+        );
+        buffer.set_playhead(90.0);
+        assert!(buffer.wait_until_ready(std::time::Duration::from_secs(10)));
+        assert!(buffer.wait_until_rendered(1024 * 2, std::time::Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn progressive_seek_ignores_small_drift_updates_and_initial_preroll() {
+        let len = progressive_buffer_samples(600.0, 48_000, 2);
+        let primary_start = output_sample_index(9.0, 48_000, 2, len);
+        let timeline = Arc::new(ProgressiveTimeline::new(len, primary_start, 2).unwrap());
+        let mut buffer = ProgressiveAudioBuffer::<f32> {
+            render: Arc::new(ProgressiveRender {
+                timeline: timeline.clone(),
+            }),
+            ready_rx: None,
+            shift_from: usize::MAX,
+            shift: 0,
+            read_position: 0,
+            sample_rate: 48_000,
+            channels: 2,
+            _format: std::marker::PhantomData,
+        };
+        for secs in [9.5, 10.0, 10.25, 10.5, 10.99] {
+            buffer.set_playhead(secs);
+            assert_eq!(
+                timeline.seek_request.load(Ordering::Acquire),
+                NO_SEEK_REQUEST,
+                "unexpected seek request at {secs}"
+            );
+        }
+        buffer.set_playhead(100.0);
+        let first_req = timeline.seek_request.load(Ordering::Acquire);
+        assert_eq!(first_req, output_sample_index(100.0, 48_000, 2, len));
+        for secs in [100.01, 100.5, 101.9] {
+            buffer.set_playhead(secs);
+            assert_eq!(
+                timeline.seek_request.load(Ordering::Acquire),
+                first_req,
+                "drift update at {secs} overwrote pending seek"
+            );
+        }
+        buffer.set_playhead(50.0);
+        assert_eq!(
+            timeline.seek_request.load(Ordering::Acquire),
+            output_sample_index(50.0, 48_000, 2, len)
+        );
+    }
+
+    #[test]
+    fn progressive_timeline_find_gap_handles_straddling_watermarks_and_tail() {
+        let cs = PROGRESSIVE_CHUNK_FRAMES * 2;
+        let len = cs * 6 + 333;
+        let primary_start = cs * 2 + 500;
+        let tl = ProgressiveTimeline::new(len, primary_start, 2).unwrap();
+
+        tl.primary_end.store(primary_start + cs, Ordering::Release);
+        assert!(!tl.covers(cs * 2, primary_start));
+        assert!(tl.covers(primary_start, cs * 3));
+
+        let gap = find_next_gap(&tl, cs * 4 + 10).unwrap();
+        assert_eq!((gap.start, gap.end, gap.in_primary), (cs * 4, len, true));
+        let mut next = gap.start / cs;
+        publish_chunks(&tl, &mut next, len, len);
+        assert!(tl.covers(cs * 4, len));
+        assert!(!tl.covers(primary_start + cs, cs * 4));
+
+        let hole = find_next_gap(&tl, primary_start).unwrap();
+        assert_eq!(
+            (hole.start, hole.end, hole.in_primary),
+            (primary_start + cs, cs * 4, true)
+        );
+        tl.primary_end.store(cs * 4, Ordering::Release);
+
+        let wrap = find_next_gap(&tl, 0).unwrap();
+        assert_eq!(
+            (wrap.start, wrap.end, wrap.in_primary),
+            (0, primary_start, false)
+        );
+        tl.wrap_end.store(primary_start, Ordering::Release);
+
+        assert!(find_next_gap(&tl, primary_start).is_none());
+        assert!(tl.pass1_done.load(Ordering::Acquire));
+        assert!(tl.covers(0, len));
     }
 }
