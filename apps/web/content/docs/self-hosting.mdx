@@ -247,6 +247,13 @@ OIDC_CLIENT_SECRET=your-client-secret
 OIDC_NAME=SSO
 ```
 
+Register this redirect URI (also called the return URL) with your identity
+provider:
+
+```text
+https://your-domain.example/api/auth/callback/oidc
+```
+
 Cap requires a verified email before an OIDC sign-in can use or link an
 account. Providers that emit `email_verified` as the string `"true"` are
 accepted, while explicit `false` values are always rejected.
