@@ -81,9 +81,13 @@ impl AudioLoader {
         Self::Full(ProgressiveAudio::from_result(result))
     }
 
+    pub fn spawn(path: PathBuf, label: String) -> Self {
+        Self::Full(ProgressiveAudio::spawn(path, label))
+    }
+
     pub(crate) fn load(path: PathBuf, label: String, seconds: Option<usize>) -> Self {
         let Some(seconds) = seconds else {
-            return Self::Full(ProgressiveAudio::spawn(path, label));
+            return Self::spawn(path, label);
         };
         let (audio_tx, audio) = oneshot::channel();
         let (peaks_tx, peaks) = oneshot::channel();
