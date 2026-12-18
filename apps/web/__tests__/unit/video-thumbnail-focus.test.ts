@@ -126,3 +126,18 @@ it("re-signs a thumbnail URL on focus before it expires", async () => {
 
 	expect(resolverCalls.count).toBe(2);
 });
+
+it("keeps a thumbnail URL cached after its page unmounts", async () => {
+	await renderThumbnail(Video.VideoId.make("remount-video"));
+	expect(resolverCalls.count).toBe(1);
+
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+	act(() => root.render(null));
+	vi.advanceTimersByTime(6 * 60 * 1000);
+	vi.useRealTimers();
+
+	await renderThumbnail(Video.VideoId.make("remount-video"));
+
+	expect(queryClient.isFetching()).toBe(0);
+	expect(resolverCalls.count).toBe(1);
+});

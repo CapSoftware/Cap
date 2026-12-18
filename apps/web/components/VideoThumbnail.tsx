@@ -95,6 +95,7 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 // Signed thumbnail URLs last an hour, so they are re-signed on mount or window
 // focus once they are older than this. A seeded URL skips the refetch on mount,
 // and is re-signed on later mounts once it is older than its own stale time.
+// Unused thumbnails stay cached as long, so returning to a page reuses them.
 const THUMBNAIL_STALE_TIME = 50 * 60 * 1000;
 const SEEDED_THUMBNAIL_STALE_TIME = 5 * 60 * 1000;
 
@@ -117,6 +118,7 @@ export const useThumnailQuery = (
 			seededUrl === undefined
 				? THUMBNAIL_STALE_TIME
 				: SEEDED_THUMBNAIL_STALE_TIME,
+		gcTime: THUMBNAIL_STALE_TIME,
 	});
 };
 
