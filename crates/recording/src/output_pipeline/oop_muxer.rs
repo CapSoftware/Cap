@@ -168,7 +168,8 @@ pub(super) const WRITER_SILENT_LIMIT: Duration = Duration::from_secs(1);
 const STOP_SILENT_LIMIT: Duration = Duration::from_millis(1500);
 
 /// When cap-muxer last said it is alive (see
-/// `cap_muxer_protocol::HEARTBEAT`).
+/// `cap_muxer_protocol::HEARTBEAT`). One per guarded writer, kept across
+/// restarts.
 pub(super) struct Liveness {
     base: Instant,
     last_nanos: AtomicU64,
@@ -191,6 +192,40 @@ impl Liveness {
         self.base.elapsed().saturating_sub(Duration::from_nanos(
             self.last_nanos.load(Ordering::Acquire),
         ))
+    }
+}
+
+/// What Stop watches to tell a protected writer that is still working from
+/// one that is stuck: frames handed to it, and cap-muxer reporting.
+#[derive(Clone, Default)]
+pub(crate) struct WriterProgress(Arc<std::sync::OnceLock<Arc<Liveness>>>);
+
+impl WriterProgress {
+    /// Watches `writer`, a guarded one, from now on.
+    pub(super) fn follow(&self, writer: &RespawningMuxerSubprocess) {
+        if let Some(liveness) = &writer.liveness {
+            let _ = self.0.set(liveness.clone());
+        }
+    }
+
+    /// The code feeding the writer handed it another frame.
+    pub(super) fn advanced(&self) {
+        if let Some(liveness) = self.0.get() {
+            liveness.touch();
+        }
+    }
+
+    /// How long since the writer last made progress; `None` before it was
+    /// followed.
+    pub(super) fn silent_for(&self) -> Option<Duration> {
+        self.0.get().map(|liveness| liveness.silent_for())
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn started() -> Self {
+        let progress = Self::default();
+        let _ = progress.0.set(Arc::new(Liveness::new()));
+        progress
     }
 }
 
@@ -286,8 +321,9 @@ impl MuxerSubprocess {
         bin_path: PathBuf,
         config: MuxerSubprocessConfig,
         health_tx: Option<HealthSender>,
-        guard: Option<&WriterGuard>,
+        guard: Option<(&WriterGuard, &Arc<Liveness>)>,
     ) -> Result<Self, MuxerSubprocessError> {
+        let (guard, liveness) = guard.unzip();
         let mut command = Command::new(&bin_path);
         command
             .stdin(Stdio::piped())
@@ -297,8 +333,10 @@ impl MuxerSubprocess {
                 "CAP_MUXER_LOG",
                 std::env::var("CAP_MUXER_LOG").unwrap_or_else(|_| "info".to_string()),
             );
-        let liveness = guard.map(|_| Arc::new(Liveness::new()));
-        if liveness.is_some() {
+        let liveness = liveness.cloned();
+        if let Some(liveness) = &liveness {
+            // A new writer is given the same time to report as a first one.
+            liveness.touch();
             command.env(
                 cap_muxer_protocol::HEARTBEAT_ENV,
                 cap_muxer_protocol::WORK_LIMIT_MS.to_string(),
@@ -939,6 +977,7 @@ pub struct RespawningMuxerSubprocess {
     replay: Option<VideoReplay>,
     disk_full_reason: Option<String>,
     guard: Option<WriterGuard>,
+    liveness: Option<Arc<Liveness>>,
     packets_written: u64,
     bin_path: PathBuf,
     config: MuxerSubprocessConfig,
@@ -985,6 +1024,7 @@ impl RespawningMuxerSubprocess {
                 replay: None,
                 disk_full_reason: None,
                 guard: None,
+                liveness: None,
                 packets_written: 0,
                 bin_path,
                 config,
@@ -1003,11 +1043,12 @@ impl RespawningMuxerSubprocess {
                 .context("creating the video replay directory")
                 .map_err(MuxerSubprocessError::Spawn)?;
         }
+        let liveness = guard.as_ref().map(|_| Arc::new(Liveness::new()));
         let first = MuxerSubprocess::spawn_with_guard(
             bin_path.clone(),
             config.clone(),
             health_tx.clone(),
-            guard.as_ref(),
+            guard.as_ref().zip(liveness.as_ref()),
         );
         let mut writer = Self {
             current: None,
@@ -1015,6 +1056,7 @@ impl RespawningMuxerSubprocess {
             replay,
             disk_full_reason: None,
             guard,
+            liveness,
             packets_written: 0,
             bin_path,
             config,
@@ -1311,7 +1353,7 @@ impl RespawningMuxerSubprocess {
                 self.bin_path.clone(),
                 config,
                 self.health_tx.clone(),
-                self.guard.as_ref(),
+                self.guard.as_ref().zip(self.liveness.as_ref()),
             ) {
                 Ok(child) => child,
                 Err(MuxerSubprocessError::ExitDuringInit(reason)) if self.replay.is_some() => {

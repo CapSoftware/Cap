@@ -2,7 +2,7 @@
 //! Without protection `WindowsOOPFragmentedM4SMuxer` runs the encoder
 //! thread recordings have always used.
 
-use super::super::oop_muxer::WriterGuard;
+use super::super::oop_muxer::{WriterGuard, WriterProgress};
 use super::*;
 
 impl WindowsOOPFragmentedM4SMuxer {
@@ -35,6 +35,8 @@ impl WindowsOOPFragmentedM4SMuxer {
         let max_respawns = self.max_respawns;
         let stop_cut = super::super::core::StopCut::current();
         let repeat_hold = self.repeat_hold;
+        let progress = WriterProgress::default();
+        let thread_progress = progress.clone();
 
         let encoder_handle = std::thread::Builder::new()
             .name("win-oop-m4s-segment-encoder".to_string())
@@ -126,6 +128,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                     }
                 };
 
+                thread_progress.follow(&subprocess);
                 let mut disk_monitor = DiskSpaceMonitor::new();
                 let _ = disk_space_callback;
                 disk_monitor.poll(&base_path, &health_tx);
@@ -187,6 +190,7 @@ impl WindowsOOPFragmentedM4SMuxer {
                         Ok(()) => {
                             tracker.on_frame(normalized_ts);
                             *total_frames += 1;
+                            thread_progress.advanced();
                             Ok(())
                         }
                         Err(EncodePacketError::Converter(e)) => {
@@ -356,6 +360,7 @@ impl WindowsOOPFragmentedM4SMuxer {
         self.state = Some(EncoderState {
             video_tx,
             encoder_handle: Some(encoder_handle),
+            progress: Some(progress),
         });
 
         info!(
