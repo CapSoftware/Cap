@@ -24,9 +24,9 @@ export const howToRecordATeamsMeetingContent = {
 				{
 					content: `
             <ol>
-              <li>In your meeting controls, select <strong>More actions</strong> &gt; <strong>Record</strong>.</li>
+              <li>In your meeting controls, select <strong>More actions</strong> > <strong>Record</strong>.</li>
               <li>Choose your spoken language and what you want to record, then select <strong>Confirm</strong>.</li>
-              <li>To stop, select <strong>More actions</strong> &gt; <strong>Recording</strong>, then choose <strong>Recording</strong> to stop the recording and live transcription.</li>
+              <li>To stop, select <strong>More actions</strong> > <strong>Recording</strong>, then choose <strong>Recording</strong> to stop the recording and live transcription.</li>
             </ol>
             <p>Microsoft says everyone in the meeting is notified automatically when recording starts. To record, you need one of the Office 365 or Microsoft 365 licenses Microsoft lists, recording turned on by an IT admin, and you can't be a guest or from another organization. For most meetings outside a channel, the recording is saved to the organizer's OneDrive. For channel meetings, it is saved to the team's SharePoint site. The full details are in Microsoft's article <a href="https://support.microsoft.com/en-us/office/record-a-meeting-in-microsoft-teams-34dfbe7f-b07d-4a27-b4c6-de62f1348c24">Record a meeting in Microsoft Teams</a>.</p>
           `,
@@ -42,7 +42,7 @@ export const howToRecordATeamsMeetingContent = {
 					title: "Step 1: Install Cap and allow access",
 					content: `
             <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later.</p>
-            <p>To give Cap permission on a Mac, choose Apple menu &gt; System Settings, click <strong>Privacy &amp; Security</strong>, then click <strong>Screen &amp; System Audio Recording</strong> (called <strong>Screen Recording</strong> on macOS Ventura 13) and turn Cap on. Cap asks for microphone access the first time you pick a microphone.</p>
+            <p>To give Cap permission on a Mac, choose Apple menu > System Settings, click <strong>Privacy & Security</strong>, then click <strong>Screen & System Audio Recording</strong> (called <strong>Screen Recording</strong> on macOS Ventura 13) and turn Cap on. Cap asks for microphone access the first time you pick a microphone.</p>
           `,
 				},
 				{
