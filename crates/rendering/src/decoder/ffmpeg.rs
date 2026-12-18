@@ -1236,7 +1236,10 @@ impl FfmpegDecoder {
 
                     let is_far_forward = sw_last_sent_frame.borrow().as_ref().map_or_else(
                         || {
-                            if sw_first_ever_frame.borrow().is_some() {
+                            if let Some(at) = sw_reader_at.filter(|at| sw_cache.contains_key(at)) {
+                                // An abandoned request left the reader on the way here.
+                                requested_frame.saturating_sub(at) > FRAME_CACHE_SIZE as u32
+                            } else if sw_first_ever_frame.borrow().is_some() {
                                 let first_frame_num = sw_first_ever_frame
                                     .borrow()
                                     .as_ref()
@@ -1291,17 +1294,29 @@ impl FfmpegDecoder {
                         }
                         if reply_cell.borrow().as_ref().is_none_or(|r| r.is_closed()) {
                             respond.take();
-                            // The frame just pulled is discarded: it breaks
-                            // the vend continuity that hole discovery
-                            // relies on.
                             sw_prev_vended = None;
-                            // The reader has still moved past it.
-                            if let Ok(frame) = &frame
+                            sw_decode_error |= frame.is_err();
+                            // Dropping this frame would leave a hole in the cache.
+                            if let Ok(frame) = frame
                                 && let Some(pts) = frame.pts()
                             {
-                                sw_reader_at = Some(pts_to_frame(pts, sw_time_base, fps));
+                                let number = pts_to_frame(pts, sw_time_base, fps);
+                                sw_reader_at = Some(number);
+                                let mut cache_frame = CachedFrame::Raw {
+                                    frame,
+                                    number,
+                                    presentation_secs: super::pts_secs(pts, sw_time_base),
+                                };
+                                cache_frame.produce(&mut sw_converter);
+                                insert_cached_frame(
+                                    &mut sw_cache,
+                                    number,
+                                    cache_frame,
+                                    requested_frame,
+                                    sw_last_active_frame,
+                                    MAX_FRAME_CACHE_BYTES,
+                                );
                             }
-                            sw_decode_error |= frame.is_err();
                             break;
                         }
 
@@ -1950,7 +1965,10 @@ impl FfmpegDecoder {
 
                 let is_far_forward = last_sent_frame.borrow().as_ref().map_or_else(
                     || {
-                        if first_ever_frame.borrow().is_some() {
+                        if let Some(at) = reader_at.filter(|at| cache.contains_key(at)) {
+                            // An abandoned request left the reader on the way here.
+                            requested_frame.saturating_sub(at) > FRAME_CACHE_SIZE as u32
+                        } else if first_ever_frame.borrow().is_some() {
                             let first_frame_num = first_ever_frame
                                 .borrow()
                                 .as_ref()
@@ -2004,16 +2022,29 @@ impl FfmpegDecoder {
                     }
                     if reply_cell.borrow().as_ref().is_none_or(|r| r.is_closed()) {
                         respond.take();
-                        // The frame just pulled is discarded: it breaks the
-                        // vend continuity that hole discovery relies on.
                         prev_vended = None;
-                        // The reader has still moved past it.
-                        if let Ok(frame) = &frame
+                        decode_error |= frame.is_err();
+                        // Dropping this frame would leave a hole in the cache.
+                        if let Ok(frame) = frame
                             && let Some(pts) = frame.pts()
                         {
-                            reader_at = Some(pts_to_frame(pts, time_base, fps));
+                            let number = pts_to_frame(pts, time_base, fps);
+                            reader_at = Some(number);
+                            let mut cache_frame = CachedFrame::Raw {
+                                frame,
+                                number,
+                                presentation_secs: super::pts_secs(pts, time_base),
+                            };
+                            cache_frame.produce(&mut converter);
+                            insert_cached_frame(
+                                &mut cache,
+                                number,
+                                cache_frame,
+                                requested_frame,
+                                last_active_frame,
+                                MAX_FRAME_CACHE_BYTES,
+                            );
                         }
-                        decode_error |= frame.is_err();
                         break;
                     }
 

@@ -60,15 +60,11 @@ async fn preview_superseded_while_fresh(
     }
 }
 
-/// How far a newer request has moved from `frame_time`, in seconds of the
-/// recording, for a clip playing at `timescale`.
 fn source_secs_moved((frame, fps): (u32, u32), frame_time: f64, timescale: f64) -> f32 {
     ((f64::from(frame) / f64::from(fps) - frame_time) * timescale) as f32
 }
 
-/// The frames for a moving playhead, asked for at `frame_time` on the
-/// timeline, from a clip playing at `timescale`. A newer request cuts the
-/// decode short, and is still queued afterwards, so the playhead always
+/// The request that cuts a decode short stays queued, so the playhead still
 /// settles on the exact frame.
 async fn scrub_frames(
     decoders: &RecordingSegmentDecoders,

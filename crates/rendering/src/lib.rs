@@ -940,8 +940,6 @@ impl RecordingSegmentDecoders {
         .flatten()
     }
 
-    /// [`Self::get_frames_initial`] for a moving playhead: once `cutoff` is
-    /// raised, an earlier frame that is already decoded may answer.
     pub async fn get_frames_scrub(
         &self,
         segment_time: f32,

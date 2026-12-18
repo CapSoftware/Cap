@@ -1141,7 +1141,6 @@ enum FrameDeadline<'a> {
     /// it again, so on macOS a missed deadline switches to software decoding
     /// at once, which then answers it.
     Initial,
-    /// Like `Initial`, for a frame that can be cut short.
     Scrub(&'a ScrubCutoff),
     /// Offline export: a missed deadline keeps waiting for the same reply.
     Wait,
@@ -1282,7 +1281,6 @@ impl AsyncVideoDecoderHandle {
         .flatten()
     }
 
-    /// [`Self::get_frame_initial`], answered early once `cutoff` is raised.
     pub async fn get_frame_scrub(&self, time: f32, cutoff: &ScrubCutoff) -> Option<DecodedFrame> {
         self.get_frame_with_timeout(
             time,
@@ -4503,6 +4501,33 @@ mod managed_worker_tests {
         cutoff.raise(-2.0);
         let frame = handle.get_frame_scrub(time(170), &cutoff).await.unwrap();
         assert_eq!(scripted_sample(&frame), Some(122));
+        drop(handle);
+        join.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_requests_read_on_from_an_abandoned_one_without_seeking_again() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, false, 30).await;
+        let time = |sample: u32| (sample as f32 + 0.25) / 30.0;
+        handle.get_frame_initial(time(170)).await.unwrap();
+
+        registration.set_vend_delay(Duration::from_millis(10));
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            handle.get_frame_initial(time(100)),
+        )
+        .await
+        .unwrap_err();
+        registration.set_vend_delay(Duration::ZERO);
+
+        let seeks = registration.seeks();
+        for target in (61..=100).rev() {
+            let frame = handle.get_frame_initial(time(target)).await.unwrap();
+            assert_eq!(scripted_sample(&frame), Some(target));
+        }
+        assert_eq!(registration.seeks(), seeks);
         drop(handle);
         join.join().unwrap();
     }
