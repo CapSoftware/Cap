@@ -1403,4 +1403,4 @@ export function CapVideoPlayer({
 			)} */}
 		</MediaPlayer>
 	);
-						}
+}
