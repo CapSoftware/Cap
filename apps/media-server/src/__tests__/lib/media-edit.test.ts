@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
 	buildStreamCopySegmentArgs,
 	buildTranscodeEditArgs,
@@ -176,7 +177,9 @@ describe("media edit helpers", () => {
 
 describe("renderEditedVideo integration tests", () => {
 	test("renders an edited mp4 with audio using the real ffmpeg path", async () => {
-		const metadata = await probeVideo(`file://${TEST_VIDEO_WITH_AUDIO}`);
+		const metadata = await probeVideo(
+			pathToFileURL(TEST_VIDEO_WITH_AUDIO).href,
+		);
 		const progressUpdates: number[] = [];
 
 		const editedFile = await renderEditedVideo({
@@ -195,7 +198,9 @@ describe("renderEditedVideo integration tests", () => {
 		});
 		tempFiles.push(editedFile.path);
 
-		const outputMetadata = await probeVideo(`file://${editedFile.path}`);
+		const outputMetadata = await probeVideo(
+			pathToFileURL(editedFile.path).href,
+		);
 		expect(outputMetadata.videoCodec).toBe("h264");
 		expect(outputMetadata.audioCodec).toBe("aac");
 		expect(outputMetadata.duration).toBeGreaterThan(0.3);
@@ -210,7 +215,7 @@ describe("renderEditedVideo integration tests", () => {
 	}, 60000);
 
 	test("renders an edited mp4 without adding an audio track", async () => {
-		const metadata = await probeVideo(`file://${TEST_VIDEO_NO_AUDIO}`);
+		const metadata = await probeVideo(pathToFileURL(TEST_VIDEO_NO_AUDIO).href);
 
 		const editedFile = await renderEditedVideo({
 			inputPath: TEST_VIDEO_NO_AUDIO,
@@ -219,7 +224,9 @@ describe("renderEditedVideo integration tests", () => {
 		});
 		tempFiles.push(editedFile.path);
 
-		const outputMetadata = await probeVideo(`file://${editedFile.path}`);
+		const outputMetadata = await probeVideo(
+			pathToFileURL(editedFile.path).href,
+		);
 		expect(outputMetadata.videoCodec).toBe("h264");
 		expect(outputMetadata.audioCodec).toBeNull();
 		expect(outputMetadata.duration).toBeGreaterThan(0.2);
