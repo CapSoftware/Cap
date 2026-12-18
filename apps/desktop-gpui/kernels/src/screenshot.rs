@@ -242,19 +242,80 @@ pub fn demultiply(rgba: &mut [u8]) {
     }
 }
 
+const SAMPLE_ONE: u32 = 1 << 12;
+const SAMPLE_AREA: u32 = SAMPLE_ONE * SAMPLE_ONE;
+
+fn sample_centers(source: u32, target: u32) -> impl Iterator<Item = (usize, usize, u32)> {
+    let scale = f64::from(source) / f64::from(target);
+    (0..target).map(move |i| {
+        let center = (f64::from(i) + 0.5) * scale - 0.5;
+        let left = center as usize;
+        (
+            left,
+            (left + 1).min(source as usize - 1),
+            (center.fract() * f64::from(SAMPLE_ONE)).round() as u32,
+        )
+    })
+}
+
 pub fn crop_preview(
-    scratch: &mut [u8],
+    rgba: &[u8],
     source: (u32, u32),
     target: (u32, u32),
 ) -> Option<image::RgbaImage> {
     if target.0 == 0 || target.1 == 0 || target.0 > source.0 || target.1 > source.1 {
         return None;
     }
-    let mut image =
-        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.0, source.1, scratch)?;
-    premultiply(&mut image);
-    let mut preview = image::imageops::thumbnail(&image, target.0, target.1);
-    demultiply(&mut preview);
+    let bytes = (source.0 as usize)
+        .checked_mul(source.1 as usize)?
+        .checked_mul(4)?;
+    let rgba = rgba.get(..bytes)?;
+    let stride = source.0 as usize * 4;
+    let columns: Vec<_> = sample_centers(source.0, target.0).collect();
+    let mut preview = image::RgbaImage::new(target.0, target.1);
+    for (row, (top, bottom, v)) in preview.rows_mut().zip(sample_centers(source.1, target.1)) {
+        let upper = &rgba[top * stride..][..stride];
+        let lower = &rgba[bottom * stride..][..stride];
+        for (pixel, &(left, right, u)) in row.zip(&columns) {
+            let taps = [
+                &upper[left * 4..][..4],
+                &upper[right * 4..][..4],
+                &lower[left * 4..][..4],
+                &lower[right * 4..][..4],
+            ];
+            let weights = [
+                (SAMPLE_ONE - u) * (SAMPLE_ONE - v),
+                u * (SAMPLE_ONE - v),
+                (SAMPLE_ONE - u) * v,
+                u * v,
+            ];
+            let weighted = |channel: usize| -> u32 {
+                taps.iter()
+                    .zip(weights)
+                    .map(|(tap, weight)| u32::from(tap[channel]) * weight)
+                    .sum()
+            };
+            let alpha = weighted(3);
+            pixel[3] = ((alpha + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
+            if alpha == 255 * SAMPLE_AREA {
+                for channel in 0..3 {
+                    pixel[channel] = ((weighted(channel) + SAMPLE_AREA / 2) / SAMPLE_AREA) as u8;
+                }
+            } else if pixel[3] != 0 {
+                let alpha = u64::from(alpha);
+                for channel in 0..3 {
+                    let value: u64 = taps
+                        .iter()
+                        .zip(weights)
+                        .map(|(tap, weight)| {
+                            u64::from(tap[channel]) * u64::from(tap[3]) * u64::from(weight)
+                        })
+                        .sum();
+                    pixel[channel] = ((value + alpha / 2) / alpha) as u8;
+                }
+            }
+        }
+    }
     Some(preview)
 }
 
@@ -2071,18 +2132,52 @@ mod tests {
     }
 
     #[test]
+    fn crop_preview_samples_thin_strokes_at_pixel_centers() {
+        let source = image::RgbaImage::from_fn(97, 43, |x, y| {
+            let ink = x % 5 == 1 || y % 11 == 2;
+            let value = if ink { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        });
+        for (width, height) in [(97, 43), (61, 27), (29, 13), (1, 43), (97, 1), (1, 1)] {
+            let actual = crop_preview(&source, source.dimensions(), (width, height)).unwrap();
+            for (x, y, pixel) in actual.enumerate_pixels() {
+                let expected = image::imageops::interpolate_bilinear(
+                    &source,
+                    (x as f32 + 0.5) * 97. / width as f32 - 0.5,
+                    (y as f32 + 0.5) * 43. / height as f32 - 0.5,
+                )
+                .unwrap();
+                assert!(
+                    pixel
+                        .0
+                        .iter()
+                        .zip(expected.0)
+                        .all(|(&a, b)| a.abs_diff(b) <= 1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crop_preview_weights_colors_by_alpha() {
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 85];
+        let preview = crop_preview(&rgba, (2, 1), (1, 1)).unwrap();
+        assert_eq!(preview.get_pixel(0, 0).0, [191, 0, 64, 170]);
+    }
+
+    #[test]
     fn transparent_pixels_do_not_darken_crop_preview_edges() {
-        let mut rgba = [255, 255, 255, 255, 0, 0, 0, 0];
-        let preview = crop_preview(&mut rgba, (2, 1), (1, 1)).unwrap();
+        let rgba = [255, 255, 255, 255, 0, 0, 0, 0];
+        let preview = crop_preview(&rgba, (2, 1), (1, 1)).unwrap();
         assert_eq!(preview.get_pixel(0, 0).0, [255, 255, 255, 128]);
     }
 
     #[test]
     fn crop_preview_rejects_short_buffers_and_invalid_sizes() {
-        let mut rgba = [0; 8];
-        assert!(crop_preview(&mut rgba[..7], (2, 1), (1, 1)).is_none());
-        assert!(crop_preview(&mut rgba, (2, 1), (0, 1)).is_none());
-        assert!(crop_preview(&mut rgba, (2, 1), (3, 1)).is_none());
+        let rgba = [0; 8];
+        assert!(crop_preview(&rgba[..7], (2, 1), (1, 1)).is_none());
+        assert!(crop_preview(&rgba, (2, 1), (0, 1)).is_none());
+        assert!(crop_preview(&rgba, (2, 1), (3, 1)).is_none());
     }
 
     #[test]

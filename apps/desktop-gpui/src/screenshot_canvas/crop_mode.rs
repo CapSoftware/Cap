@@ -94,13 +94,40 @@ pub(crate) fn fit_view(area: Bounds<Pixels>, image: (u32, u32), rect: IRect) -> 
 
 const PREVIEW_RESIZE_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
 
-fn bounded_preview(mut composed: RgbaImage, size: (u32, u32)) -> Option<RgbaImage> {
-    let size = (size.0.min(composed.width()), size.1.min(composed.height()));
-    let source = composed.dimensions();
-    if source == size {
-        Some(composed)
-    } else {
-        cap_gpui_kernels::screenshot::crop_preview(&mut composed, source, size)
+enum PreviewSource {
+    Cached(Arc<RgbaImage>),
+    Composed(RgbaImage),
+    Displayed(Arc<RenderImage>),
+}
+
+impl PreviewSource {
+    fn bound(self, size: (u32, u32)) -> Option<Arc<RgbaImage>> {
+        let pixels = match self {
+            Self::Cached(preview) => return Some(preview),
+            Self::Composed(composed) => {
+                let target = (size.0.min(composed.width()), size.1.min(composed.height()));
+                if composed.dimensions() == target {
+                    composed
+                } else {
+                    cap_gpui_kernels::screenshot::crop_preview(
+                        &composed,
+                        composed.dimensions(),
+                        target,
+                    )?
+                }
+            }
+            Self::Displayed(image) => {
+                let source = image.size(0);
+                let mut pixels = cap_gpui_kernels::screenshot::crop_preview(
+                    image.as_bytes(0)?,
+                    (source.width.into(), source.height.into()),
+                    size,
+                )?;
+                cap_gpui_kernels::frame::swap_red_blue(&mut pixels);
+                pixels
+            }
+        };
+        Some(Arc::new(pixels))
     }
 }
 
@@ -185,6 +212,20 @@ impl CropMode {
         })
     }
 
+    fn display_preview(
+        &mut self,
+        request: PreviewRequest,
+        image: Arc<RenderImage>,
+        window: &mut Window,
+    ) {
+        if (self.quarter_turns, self.flip_horizontal, self.flip_vertical)
+            == (request.turns, request.flip_h, request.flip_v)
+            && let Some(previous) = self.image.replace(image)
+        {
+            let _ = window.drop_image(previous);
+        }
+    }
+
     fn output_size(&self) -> (u32, u32) {
         self.resize.unwrap_or((self.rect.width, self.rect.height))
     }
@@ -229,6 +270,27 @@ impl PreviewRequest {
         preview.width() >= self.size.0 && preview.height() >= self.size.1
     }
 
+    fn prepare(
+        self,
+        composed: RgbaImage,
+        first: bool,
+    ) -> (PreviewSource, Option<Arc<RenderImage>>) {
+        let size = composed.dimensions();
+        if !first
+            || self.size == size
+            || !self.fits(&composed)
+            || size.0.max(size.1) > super::gpu_texture_limit()
+        {
+            return (PreviewSource::Composed(composed), None);
+        }
+        if self.turns == 0 && !self.flip_h && !self.flip_v {
+            let image = crate::library::rgba_to_render_image(composed);
+            return (PreviewSource::Displayed(image.clone()), Some(image));
+        }
+        let image = Self { size, ..self }.render(&composed);
+        (PreviewSource::Composed(composed), image)
+    }
+
     fn render(self, preview: &RgbaImage) -> Option<Arc<RenderImage>> {
         let edit = CanvasEdit {
             quarter_turns: self.turns,
@@ -236,7 +298,11 @@ impl PreviewRequest {
             flip_vertical: self.flip_v,
             ..CanvasEdit::default()
         };
-        let pixels = bounded_preview(preview.clone(), self.size)?;
+        let pixels = if self.size == preview.dimensions() || !self.fits(preview) {
+            preview.clone()
+        } else {
+            cap_gpui_kernels::screenshot::crop_preview(preview, preview.dimensions(), self.size)?
+        };
         let out = model::render(pixels, &[], &edit, 0).ok()?;
         Some(crate::library::rgba_to_render_image(out.image))
     }
@@ -455,26 +521,43 @@ impl ScreenshotEditorWindow {
             .as_ref()
             .filter(|pixels| request.fits(pixels))
             .cloned();
+        let first_image = mode.image.is_none();
         let bundle = self.bundle.clone();
         let edit = mode.start.clone();
         mode.image_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move {
-                    let (preview, backdrop) = if let Some(preview) = cached {
-                        (preview, None)
-                    } else {
+            let source = if let Some(preview) = cached {
+                Some((PreviewSource::Cached(preview), None, None))
+            } else {
+                cx.background_executor()
+                    .spawn(async move {
                         let composed = load_composed(&bundle, &edit)?;
                         let backdrop = backdrop_color(&composed);
-                        (
-                            Arc::new(bounded_preview(composed, request.size)?),
-                            Some(backdrop),
-                        )
-                    };
-                    let image = request.render(&preview)?;
-                    Some((preview, image, backdrop))
-                })
-                .await;
+                        let (source, full) = request.prepare(composed, first_image);
+                        Some((source, Some(backdrop), full))
+                    })
+                    .await
+            };
+            let loaded = if let Some((source, backdrop, full)) = source {
+                if let Some(full) = full {
+                    this.update_in(cx, |this, window, cx| {
+                        if let Some(mode) = this.canvas.crop.as_mut() {
+                            mode.backdrop = backdrop;
+                            mode.display_preview(request, full, window);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+                cx.background_executor()
+                    .spawn(async move {
+                        let preview = source.bound(request.size)?;
+                        let image = request.render(&preview)?;
+                        Some((preview, image, backdrop))
+                    })
+                    .await
+            } else {
+                None
+            };
             this.update_in(cx, |this, window, cx| {
                 let Some(mode) = this.canvas.crop.as_mut() else {
                     return;
@@ -483,12 +566,7 @@ impl ScreenshotEditorWindow {
                 if let Some((preview, image, backdrop)) = loaded {
                     mode.preview = Some(preview);
                     mode.backdrop = backdrop.or(mode.backdrop);
-                    if (mode.quarter_turns, mode.flip_horizontal, mode.flip_vertical)
-                        == (request.turns, request.flip_h, request.flip_v)
-                        && let Some(previous) = mode.image.replace(image)
-                    {
-                        let _ = window.drop_image(previous);
-                    }
+                    mode.display_preview(request, image, window);
                 }
                 this.reorient_crop_image(window, cx);
                 cx.notify();
@@ -1625,20 +1703,48 @@ mod tests {
     }
 
     #[test]
+    fn full_frame_is_only_needed_when_opening_a_downscaled_image() {
+        let request = PreviewRequest {
+            size: (61, 29),
+            turns: 0,
+            flip_h: false,
+            flip_v: false,
+        };
+        assert!(request.prepare(RgbaImage::new(61, 29), true).1.is_none());
+        assert!(request.prepare(RgbaImage::new(97, 47), false).1.is_none());
+        let wide = RgbaImage::new(super::super::gpu_texture_limit() + 1, 29);
+        assert!(request.prepare(wide, true).1.is_none());
+    }
+
+    #[test]
     fn bounded_pixels_follow_every_rotation_and_reflection() {
         let original = RgbaImage::from_fn(513, 257, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
-        let preview = bounded_preview(original, (256, 128)).unwrap();
+        let preview = cap_gpui_kernels::screenshot::crop_preview(
+            &original,
+            original.dimensions(),
+            (256, 128),
+        )
+        .unwrap();
         for turns in 0..4 {
             for horizontal in [false, true] {
                 for vertical in [false, true] {
-                    let rendered = PreviewRequest {
+                    let request = PreviewRequest {
                         size: preview.dimensions(),
                         turns,
                         flip_h: horizontal,
                         flip_v: vertical,
+                    };
+                    let (source, full) = request.prepare(original.clone(), true);
+                    let expected = PreviewRequest {
+                        size: original.dimensions(),
+                        ..request
                     }
-                    .render(&preview)
+                    .render(&original)
                     .unwrap();
+                    assert_eq!(full.unwrap().as_bytes(0), expected.as_bytes(0));
+                    let cached = source.bound(request.size).unwrap();
+                    assert_eq!(*cached, preview);
+                    let rendered = request.render(&cached).unwrap();
                     let (w, h) = preview.dimensions();
                     let (width, height) = model::turned_size((w, h), turns);
                     let bytes = rendered.as_bytes(0).unwrap();
@@ -1664,6 +1770,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui::test]
+    fn crop_shows_the_full_image_before_replacing_it_with_the_bilinear_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let original =
+            RgbaImage::from_fn(641, 321, |x, y| image::Rgba([x as u8, 17, y as u8, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let cx = cx.add_empty_window();
+        let editor =
+            cx.update(|window, cx| cx.new(|cx| ScreenshotEditorWindow::new(bundle, window, cx)));
+        let frames = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = frames.clone();
+        let _observer = cx.update(|_, cx| {
+            cx.observe(&editor, move |editor, cx| {
+                if let Some(image) = editor
+                    .read(cx)
+                    .canvas
+                    .crop
+                    .as_ref()
+                    .and_then(|mode| mode.image.as_ref())
+                {
+                    let size = image.size(0);
+                    observed.borrow_mut().push((
+                        (u32::from(size.width), u32::from(size.height)),
+                        Arc::downgrade(image),
+                    ));
+                }
+            })
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: CanvasEdit::default(),
+                inset: 0,
+                original: original.dimensions(),
+                layer_sizes: vec![],
+                transform: model::Affine::IDENTITY,
+            });
+            editor.enter_crop_mode(window, cx);
+            let mode = editor.canvas.crop.as_ref().unwrap();
+            mode.area.set(Some(area(300., 300.)));
+            editor.reorient_crop_image(window, cx);
+        });
+        cx.run_until_parked();
+        let frames = frames.borrow();
+        assert_eq!(frames.first().unwrap().0, original.dimensions());
+        assert!(frames.first().unwrap().1.upgrade().is_none());
+        assert_eq!(frames.last().unwrap().0, (324, 162));
+        editor.update_in(cx, |editor, window, cx| {
+            let mode = editor.canvas.crop.as_ref().unwrap();
+            let expected = cap_gpui_kernels::screenshot::crop_preview(
+                &original,
+                original.dimensions(),
+                (324, 162),
+            )
+            .unwrap();
+            assert_eq!(mode.preview.as_deref(), Some(&expected));
+            editor.cancel_crop_mode(window, cx);
+        });
+        assert!(frames.last().unwrap().1.upgrade().is_none());
     }
 
     #[gpui::test]
