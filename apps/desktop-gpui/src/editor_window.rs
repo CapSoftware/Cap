@@ -2487,6 +2487,7 @@ fn add_track_tile_progress(delta: f32, index: usize) -> f32 {
 }
 
 const CLIP_MENU_WIDTH: f32 = 300.;
+const CLIP_SPEED_PRESETS: [f64; 9] = [0.25, 0.5, 1.0, 1.2, 1.4, 1.5, 2.0, 4.0, 8.0];
 /// `DEFAULT_CLIP_TRANSITION_DURATION` (`ED/clip-transitions.ts`).
 const DEFAULT_CLIP_TRANSITION_DURATION: f64 = 0.5;
 /// Lengths longer than half the shorter clip are left out of the menu.
@@ -2532,7 +2533,7 @@ fn transition_clip_keys(
 const TEXT_MENU_WIDTH: f32 = 250.;
 /// Roughly the menu's laid-out height; only decides which side of its anchor
 /// the card opens on.
-const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 510.;
+const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 542.;
 
 /// The clip settings menu (`ClipSettingsControl`, `TL/ClipTrack.tsx`), opened
 /// from the clip's cog or by right-clicking the clip.
@@ -12031,7 +12032,6 @@ impl EditorWindow {
             .rename_in_progress()
             .filter(|(editing, _)| *editing == index)
             .map(|(_, input)| input);
-        let speeds = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0, 8.0];
         let audio_modes = [
             (
                 ClipSpeedAudioMode::Mute,
@@ -12140,19 +12140,21 @@ impl EditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(chip_row().children(speeds.into_iter().map(|speed| {
-                        let selected = (timescale - speed).abs() < 1e-6;
-                        chip(
-                            SharedString::from(format!("clip-speed-{speed}")),
-                            selected,
-                            format_clip_speed(speed),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.set_clip_timescale(index, speed, window, cx);
-                            },
-                        ))
-                    }))),
+                    .children(CLIP_SPEED_PRESETS.chunks(5).map(|row| {
+                        chip_row().children(row.iter().copied().map(|speed| {
+                            let selected = (timescale - speed).abs() < 1e-6;
+                            chip(
+                                SharedString::from(format!("clip-speed-{speed}")),
+                                selected,
+                                format_clip_speed(speed),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.set_clip_timescale(index, speed, window, cx);
+                                },
+                            ))
+                        }))
+                    })),
             )
             .child(divider())
             .child(
@@ -16477,6 +16479,17 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_speed_presets_have_distinct_labels_in_ascending_order() {
+        assert!(CLIP_SPEED_PRESETS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            CLIP_SPEED_PRESETS.map(format_clip_speed),
+            [
+                "0.25x", "0.5x", "1x", "1.2x", "1.4x", "1.5x", "2x", "4x", "8x"
+            ]
+        );
+    }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
