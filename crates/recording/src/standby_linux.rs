@@ -1876,6 +1876,10 @@ struct Link {
     arrived_ns: AtomicU64,
     /// The newest frame (active) or kept frame (standby) that arrived.
     newest_ns: AtomicU64,
+    /// When the last frame arrived (monotonic ns, 0 = none yet). Heartbeats
+    /// do not count: an active helper whose grabs keep failing still sends
+    /// those.
+    last_frame_ns: AtomicU64,
     /// When the recording last activated this helper, and when its first
     /// frame after that arrived (monotonic ns, 0 = not yet).
     activated_ns: AtomicU64,
@@ -1887,6 +1891,8 @@ impl Link {
         self.arrived_ns.store(mono_now_ns(), Ordering::Release);
         match message {
             HelperMessage::Frame { timestamp_ns, .. } => {
+                self.last_frame_ns
+                    .store(self.arrived_ns.load(Ordering::Acquire), Ordering::Release);
                 self.newest_ns.fetch_max(*timestamp_ns, Ordering::AcqRel);
                 if self.activated_ns.load(Ordering::Acquire) > 0 {
                     let _ = self.first_frame_ns.compare_exchange(
@@ -2159,6 +2165,16 @@ fn stall_end_grace(spoke: bool, arrived_ns: &AtomicU64, fresh: u64) -> Option<u6
     spoke.then(|| arrived_ns.fetch_max(fresh, Ordering::AcqRel).max(fresh))
 }
 
+/// How long the active has sent no frame, for the stall rule: since its last
+/// frame, or since its last message before it sent any.
+fn frame_silence(last_frame_ns: u64, now_ns: u64, message_silence: Duration) -> Duration {
+    if last_frame_ns == 0 {
+        message_silence
+    } else {
+        Duration::from_nanos(now_ns.saturating_sub(last_frame_ns)).max(message_silence)
+    }
+}
+
 /// A draining helper that sends nothing for this long is stopped.
 const DRAIN_LIMIT: Duration = Duration::from_millis(500);
 /// At most one stall switch per this long.
@@ -2302,6 +2318,7 @@ impl Protected {
             arrived_ns: AtomicU64::new(0),
             activated_ns: AtomicU64::new(0),
             first_frame_ns: AtomicU64::new(0),
+            last_frame_ns: AtomicU64::new(0),
             newest_ns: AtomicU64::new(0),
         });
         {
@@ -2783,7 +2800,11 @@ pub(crate) fn run(
                 active_frozen(
                     protected.gate.last().max(active.link.newest()),
                     helper.link.newest(),
-                    active.dog.silent_for(now),
+                    frame_silence(
+                        active.link.last_frame_ns.load(Ordering::Acquire),
+                        mono_now_ns(),
+                        active.dog.silent_for(now),
+                    ),
                 )
             })
         {
@@ -3040,6 +3061,7 @@ mod tests {
                 arrived_ns: AtomicU64::new(0),
                 activated_ns: AtomicU64::new(0),
                 first_frame_ns: AtomicU64::new(0),
+                last_frame_ns: AtomicU64::new(0),
                 newest_ns: AtomicU64::new(0),
             });
             let wrapped = view
@@ -3147,6 +3169,25 @@ mod tests {
         assert_eq!(stall_end_grace(true, &spoke, fresh), Some(fresh));
         let newer = AtomicU64::new(fresh + 7);
         assert_eq!(stall_end_grace(true, &newer, fresh), Some(fresh + 7));
+    }
+
+    #[test]
+    fn an_active_that_only_heartbeats_counts_as_silent_for_the_stall_rule() {
+        let ms = |ms: u64| ms * 1_000_000;
+        // Heartbeats every 20 ms, last frame 300 ms ago.
+        let silent = frame_silence(ms(1_000), ms(1_300), Duration::from_millis(20));
+        assert_eq!(silent, Duration::from_millis(300));
+        assert!(active_frozen(Some(ms(1_000)), Some(ms(1_250)), silent));
+        // A frame just now: not silent.
+        let fresh = frame_silence(ms(1_290), ms(1_300), Duration::from_millis(5));
+        assert!(!active_frozen(Some(ms(1_290)), Some(ms(1_250)), fresh));
+        // Both failing (a resize): the standby is not newer, so no switch.
+        assert!(!active_frozen(Some(ms(1_000)), Some(ms(1_000)), silent));
+        // No frame yet: the message silence counts.
+        assert_eq!(
+            frame_silence(0, ms(1_300), Duration::from_millis(15)),
+            Duration::from_millis(15)
+        );
     }
 
     #[test]
