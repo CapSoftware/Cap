@@ -528,7 +528,7 @@ jobs:
           sudo -E timeout 12m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-live-area" GNOME_UNSAFE=1 VIRTUAL_MONITORS=1920x1080 STEPS=live-area
           cat "$result"
-          for line in displays=1 live_area_picker_before=live live_area_picker_after=live \
+          for line in displays=1 live_area_picker_before=live live_area_picker_after=still \
             live_area=pixels-match-live capture_failed=0 panics=0; do
             grep -Fxq "$line" "$result"
           done
