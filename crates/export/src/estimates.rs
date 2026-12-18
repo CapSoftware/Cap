@@ -614,7 +614,8 @@ fn fixed_seconds(frames: &[(u32, Instant)], started: Instant, elapsed_seconds: O
             .as_secs_f64()
 }
 
-const EXPORT_AUDIO_BYTES_PER_SECOND: f64 = 24_000.0;
+const EXPORT_AUDIO_BYTES_PER_SECOND: f64 =
+    cap_enc_ffmpeg::aac::AACEncoder::OUTPUT_BITRATE as f64 / 8.0;
 
 fn export_audio_duration_seconds(
     project: &ProjectConfiguration,
@@ -922,6 +923,69 @@ fn estimate_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_estimate_uses_the_export_aac_bitrate() {
+        assert_eq!(
+            EXPORT_AUDIO_BYTES_PER_SECOND,
+            cap_enc_ffmpeg::aac::AACEncoder::OUTPUT_BITRATE as f64 / 8.0
+        );
+        assert_eq!(EXPORT_AUDIO_BYTES_PER_SECOND, 40_000.0);
+        let project = ProjectConfiguration {
+            timeline: Some(cap_project::TimelineConfiguration {
+                segments: vec![],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: vec![],
+                keyboard_segments: vec![],
+                audio_segments: vec![cap_project::AudioTrackSegment {
+                    start: 0.0,
+                    end: 10.0,
+                    track: 0,
+                    path: "music.mp3".to_string(),
+                    name: None,
+                    enabled: true,
+                    trim_start: 0.0,
+                    volume_db: 0.0,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    duration: Some(10.0),
+                }],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: vec![],
+                camera3d_segments: vec![],
+            }),
+            ..ProjectConfiguration::default()
+        };
+        let recordings = cap_rendering::ProjectRecordingsMeta { segments: vec![] };
+        let studio = StudioRecordingMeta::MultipleSegments {
+            inner: cap_project::MultipleSegments {
+                segments: vec![],
+                cursors: Default::default(),
+                status: None,
+                cursor_shape_version: 0,
+                audio_only: false,
+                blank: false,
+            },
+        };
+        let bytes = export_audio_bytes(&project, &recordings, &studio);
+        assert!((bytes - 10.0 * EXPORT_AUDIO_BYTES_PER_SECOND).abs() < 1e-6);
+        let mut estimate = ExportEstimates {
+            duration_seconds: 10.0,
+            estimated_time_seconds: 0.0,
+            estimated_size_mb: 0.0,
+            time_range_seconds: [0.0; 2],
+            size_range_mb: [0.0; 2],
+        };
+        add_audio_bytes(&mut estimate, bytes);
+        let megabytes = 10.0 * EXPORT_AUDIO_BYTES_PER_SECOND / (1024.0 * 1024.0);
+        assert!((estimate.estimated_size_mb - megabytes).abs() < 1e-9);
+        assert_eq!(estimate.size_range_mb, [megabytes; 2]);
+    }
 
     #[test]
     fn marker_edits_keep_the_cached_estimate_and_other_edits_do_not() {
