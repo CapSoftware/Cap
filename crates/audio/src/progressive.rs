@@ -166,15 +166,9 @@ impl DecodedAudio {
                     .map_or(0, |block| block.len() / usize::from(self.channels));
                 available.saturating_sub(offset).min(remaining)
             }
-            AudioStorage::Windows(windows) => windows
-                .iter()
-                .find(|window| {
-                    window.source_start_sample() <= frame
-                        && frame < window.source_start_sample() + window.sample_count()
-                })
-                .map_or(0, |window| {
-                    (window.source_start_sample() + window.sample_count()).saturating_sub(frame)
-                }),
+            AudioStorage::Windows(windows) => audio_window_at(windows, frame).map_or(0, |window| {
+                (window.source_start_sample() + window.sample_count()).saturating_sub(frame)
+            }),
         }
     }
 
@@ -209,6 +203,12 @@ impl DecodedAudio {
             storage: AudioStorage::Windows(windows),
         })
     }
+}
+
+fn audio_window_at(windows: &[Arc<AudioData>], frame: usize) -> Option<&Arc<AudioData>> {
+    let index = windows.partition_point(|window| window.source_start_sample() <= frame);
+    let window = index.checked_sub(1).and_then(|index| windows.get(index))?;
+    (frame < window.source_start_sample() + window.sample_count()).then_some(window)
 }
 
 fn merged_ranges(ranges: &[Range<usize>]) -> Result<Vec<Range<usize>>, String> {
@@ -483,10 +483,7 @@ impl AudioSampleSource for DecodedAudio {
                 let channels = usize::from(self.channels);
                 let frame = index / channels;
                 let channel = index % channels;
-                let window = windows.iter().find(|window| {
-                    window.source_start_sample() <= frame
-                        && frame < window.source_start_sample() + window.sample_count()
-                })?;
+                let window = audio_window_at(windows, frame)?;
                 window.samples().get(
                     (frame - window.source_start_sample())
                         .saturating_mul(channels)
@@ -510,10 +507,7 @@ impl AudioSampleSource for DecodedAudio {
             AudioStorage::Windows(windows) => {
                 let channels = usize::from(self.channels);
                 let first_frame = range.start / channels;
-                let window = windows.iter().find(|window| {
-                    window.source_start_sample() <= first_frame
-                        && first_frame < window.source_start_sample() + window.sample_count()
-                })?;
+                let window = audio_window_at(windows, first_frame)?;
                 let base = window.source_start_sample().checked_mul(channels)?;
                 let end = window
                     .source_start_sample()
