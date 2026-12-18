@@ -31,7 +31,16 @@ use tracing::{info, warn};
 /// Decoded music/imported-audio tracks, keyed by the path string stored in the
 /// project config's `timeline.audio_segments`. The renderer mixes these on top
 /// of the recording audio in output/timeline time.
-pub type MusicTracks = HashMap<String, Arc<AudioData>>;
+pub type MusicTracks = HashMap<String, MusicTrack>;
+
+pub(crate) type MusicTrack = Arc<[Arc<AudioData>]>;
+
+pub(crate) fn music_window_at(track: &MusicTrack, frame: usize) -> Option<&Arc<AudioData>> {
+    let index = track.partition_point(|data| data.covered_source_end_sample() <= frame);
+    track
+        .get(index)
+        .filter(|data| data.source_start_sample() <= frame)
+}
 
 type PlaybackInputs = (Vec<AudioSegment>, MusicTracks, Option<Arc<InputSounds>>);
 
@@ -1541,11 +1550,14 @@ fn mix_music(
             continue;
         }
 
-        let Some(data) = music.get(&segment.path) else {
+        let Some(track) = music.get(&segment.path) else {
             continue;
         };
 
         let trim_sample = (segment.trim_start.max(0.0) * sample_rate).round() as i64;
+        let Some(data) = music_window_at(track, trim_sample as usize) else {
+            continue;
+        };
         let fade_in = (segment.fade_in.max(0.0) * sample_rate).round() as i64;
         let fade_out = (segment.fade_out.max(0.0) * sample_rate).round() as i64;
 
@@ -2184,7 +2196,7 @@ struct CachedProgressiveRender {
 
 struct ProgressiveRenderKey {
     segments: Vec<AudioSegment>,
-    music: Vec<(String, Arc<AudioData>)>,
+    music: Vec<(String, MusicTrack)>,
     input_sounds: Option<u64>,
     project: Vec<u8>,
     duration_bits: u64,
@@ -4755,7 +4767,7 @@ mod tests {
         write_step_wav(&music_path, &[8000]);
         renderer.music.insert(
             "music.wav".into(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
         let timeline = project.timeline.as_mut().unwrap();
         timeline
@@ -5416,7 +5428,7 @@ mod tests {
             let mut music = MusicTracks::new();
             music.insert(
                 "voice.wav".to_string(),
-                Arc::new(AudioData::from_raw_f32(voice.clone(), 2)),
+                Arc::from([Arc::new(AudioData::from_raw_f32(voice.clone(), 2))]),
             );
             let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
             renderer.set_playhead(start, &project);
@@ -5456,7 +5468,10 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "voice.wav".to_string(),
-            Arc::new(AudioData::from_raw_f32(vec![0.2, -0.2, 0.3, -0.3], 2)),
+            Arc::from([Arc::new(AudioData::from_raw_f32(
+                vec![0.2, -0.2, 0.3, -0.3],
+                2,
+            ))]),
         );
         let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
         renderer.set_playhead(3.0, &project);
@@ -5470,7 +5485,10 @@ mod tests {
     fn music_mixing_leaves_recording_only_frames_unclipped() {
         let music: MusicTracks = [(
             "a.wav".to_string(),
-            Arc::new(AudioData::from_raw_f32(vec![0.25, 0.25, 0.25, 0.25], 2)),
+            Arc::from([Arc::new(AudioData::from_raw_f32(
+                vec![0.25, 0.25, 0.25, 0.25],
+                2,
+            ))]),
         )]
         .into_iter()
         .collect();
@@ -5491,7 +5509,7 @@ mod tests {
         .map(|(path, samples)| {
             (
                 path.to_string(),
-                Arc::new(AudioData::from_raw_f32(samples, 2)),
+                Arc::from([Arc::new(AudioData::from_raw_f32(samples, 2))]),
             )
         })
         .collect();
@@ -5541,7 +5559,7 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "music.wav".to_string(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
 
         let project = music_project(vec![music_track_segment("music.wav", 0.0, 3.0, 0.0, 0.0)]);
@@ -5565,7 +5583,7 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "music.wav".to_string(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
         let mut project = music_project(vec![music_track_segment("music.wav", 0.0, 1.0, 0.0, 0.0)]);
         let segment = &mut project.timeline.as_mut().unwrap().segments[0];
@@ -5588,7 +5606,7 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "music.wav".to_string(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
         renderer = renderer.with_music(music);
         let timeline = project.timeline.as_mut().unwrap();
@@ -5612,7 +5630,7 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "music.wav".to_string(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
 
         // Starts at 1.0s, so output second 0 is silent and 1..3 play.
@@ -5641,7 +5659,7 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "music.wav".to_string(),
-            Arc::new(AudioData::from_file(&music_path).unwrap()),
+            Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
         );
 
         // 2s fade-in over a 3s clip: 0.5s -> ~25%, 1.5s -> ~75%, 2.5s -> 100%.
@@ -5671,10 +5689,13 @@ mod tests {
         let original = music.get("music.wav").unwrap();
 
         assert_eq!(
-            original.source_start_sample(),
+            original[0].source_start_sample(),
             AudioData::SAMPLE_RATE as usize * 3
         );
-        assert_eq!(original.sample_count(), AudioData::SAMPLE_RATE as usize * 2);
+        assert_eq!(
+            original[0].sample_count(),
+            AudioData::SAMPLE_RATE as usize * 2
+        );
 
         let repeated = crate::load_music_tracks(&project, dir.path(), &mut cache);
         assert!(Arc::ptr_eq(original, repeated.get("music.wav").unwrap()));
@@ -5690,7 +5711,7 @@ mod tests {
 
         assert!(!Arc::ptr_eq(original, replacement));
         assert_eq!(
-            replacement.source_start_sample(),
+            replacement[0].source_start_sample(),
             AudioData::SAMPLE_RATE as usize
         );
 
@@ -5722,13 +5743,99 @@ mod tests {
         let music = tracks.get("music.wav").unwrap();
 
         assert_eq!(tracks.len(), 1);
-        assert_eq!(music.source_start_sample(), AudioData::SAMPLE_RATE as usize);
-        assert_eq!(music.sample_count(), AudioData::SAMPLE_RATE as usize * 4);
+        assert_eq!(
+            music[0].source_start_sample(),
+            AudioData::SAMPLE_RATE as usize
+        );
+        assert_eq!(music[0].sample_count(), AudioData::SAMPLE_RATE as usize * 4);
 
         let mut renderer = AudioRenderer::new(vec![]).with_music(tracks);
         let stream = render_export_audio(&mut renderer, &project, 30, 2 * 30);
         assert!((left_at_second(&stream, 0) - expected(4_000)).abs() < 0.02);
         assert!((left_at_second(&stream, 1) - expected(10_000)).abs() < 0.02);
+    }
+
+    #[test]
+    fn many_short_music_clips_do_not_leak_samples_across_seeks() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = "music.wav";
+        let values = (0..40)
+            .flat_map(|i| [if i % 2 == 0 { 0 } else { i * 500 }, -30_000, 30_000])
+            .collect::<Vec<i16>>();
+        write_step_wav(&dir.path().join(path), &values);
+        let clips = (0..40)
+            .map(|i| {
+                let start = f64::from(i) / 16.0;
+                let mut clip = music_track_segment(path, start, start + 0.0625, 0.0, 0.0);
+                clip.trim_start = f64::from(39 - i) * 3.0;
+                clip
+            })
+            .collect();
+        let project = music_project(clips);
+        let music = crate::load_music_tracks_uncached(&project, dir.path());
+        assert_eq!(music[path].len(), 40);
+        let mut renderer = AudioRenderer::new(vec![]).with_music(music);
+        let pcm = render_export_audio(&mut renderer, &project, 30, 75);
+        assert_eq!(pcm.len(), 40 * 6000);
+        for (i, clip) in pcm.chunks_exact(6000).enumerate() {
+            let value = expected(values[(39 - i) * 3]);
+            assert!(
+                clip.iter()
+                    .all(|&sample| sample.to_bits() == value.to_bits()),
+                "clip {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn disjoint_music_reuses_windows_and_matches_continuous_playback_and_export() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = "music.wav";
+        let file = dir.path().join(path);
+        write_step_wav(&file, &[1000, -2000, 3000, 4000, 5000, -6000, 7000, -8000]);
+        let mut early = music_track_segment(path, 0.125, 1.375, 0.25, 0.125);
+        early.trim_start = 0.5;
+        let mut late = music_track_segment(path, 1.0, 2.5, 0.125, 0.25);
+        late.trim_start = 6.25;
+        let mut cache = MusicTracks::new();
+        let initial =
+            crate::load_music_tracks(&music_project(vec![early.clone()]), dir.path(), &mut cache);
+        let project = music_project(vec![late.clone(), early, late]);
+        let tracks = crate::load_music_tracks(&project, dir.path(), &mut cache);
+        let windows = &tracks[path];
+        assert_eq!(windows.len(), 2);
+        assert!(Arc::ptr_eq(&initial[path][0], &windows[0]));
+        assert_eq!(windows[0].sample_count(), 60_000);
+        assert_eq!(windows[1].sample_count(), 72_000);
+        assert_eq!(windows[1].source_start_sample(), 300_000);
+        let hit = crate::load_music_tracks(&project, dir.path(), &mut cache);
+        assert!(Arc::ptr_eq(windows, &hit[path]));
+
+        let mut continuous = MusicTracks::new();
+        continuous.insert(
+            path.into(),
+            Arc::from([Arc::new(AudioData::from_file(&file).unwrap())]),
+        );
+        let render = |tracks, fps| {
+            let mut renderer = AudioRenderer::new(vec![]).with_music(tracks);
+            render_export_audio(&mut renderer, &project, fps, 3 * fps)
+                .into_iter()
+                .map(f32::to_bits)
+                .collect::<Vec<_>>()
+        };
+        let expected = render(continuous, 30);
+        assert_eq!(render(tracks, 47), expected);
+        assert_eq!(
+            render(crate::load_music_tracks_uncached(&project, dir.path()), 30),
+            expected
+        );
+
+        let mut gap = music_track_segment(path, 0.0, 0.125, 0.0, 0.0);
+        gap.trim_start = 4.0;
+        let updated = crate::load_music_tracks(&music_project(vec![gap]), dir.path(), &mut cache);
+        assert_eq!(updated[path][0].source_start_sample(), 192_000);
     }
 
     #[test]
@@ -5872,7 +5979,7 @@ mod tests {
             let mut music = MusicTracks::new();
             music.insert(
                 music_path.clone(),
-                Arc::new(AudioData::from_file(&music_path).unwrap()),
+                Arc::from([Arc::new(AudioData::from_file(&music_path).unwrap())]),
             );
             Self {
                 _dir: dir,
@@ -7346,12 +7453,12 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "bg.mp3".to_string(),
-            Arc::new(AudioData::from_raw_f32(
+            Arc::from([Arc::new(AudioData::from_raw_f32(
                 (0..48_000 * 2 * 2)
                     .map(|i| ((i % 199) as f32 - 99.0) / 300.0)
                     .collect(),
                 2,
-            )),
+            ))]),
         );
         let timeline = project.timeline.as_mut().unwrap();
         timeline
@@ -7434,12 +7541,12 @@ mod tests {
         let mut music = MusicTracks::new();
         music.insert(
             "bg.mp3".to_string(),
-            Arc::new(AudioData::from_raw_f32(
+            Arc::from([Arc::new(AudioData::from_raw_f32(
                 (0..48_000 * 2 * 2)
                     .map(|i| ((i % 197) as f32 - 98.0) / 300.0)
                     .collect(),
                 2,
-            )),
+            ))]),
         );
         let mut project = ProjectConfiguration {
             audio: AudioConfiguration {
