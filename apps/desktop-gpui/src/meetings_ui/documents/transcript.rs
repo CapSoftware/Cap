@@ -9,7 +9,7 @@ use std::{
 use cap_diarize::SpeakerId;
 use cap_meetings::{
     library::DocMeta,
-    transcript::{Source, SpeakerLabel, Transcript, format_timestamp},
+    transcript::{Source, SpeakerLabel, TURN_GAP_MS, Transcript, format_timestamp},
 };
 use chrono::{DateTime, Utc};
 use gpui::{
@@ -91,6 +91,134 @@ pub fn unnamed_user(rows: &[TRow]) -> Option<&TurnRow> {
     })
 }
 
+struct TurnSpan {
+    row_index: usize,
+    first_utt: usize,
+    prefix_max_end_utt_exclusive: usize,
+    start_ms: u64,
+    end_ms: u64,
+    prefix_max_end_ms: u64,
+    minute: u64,
+}
+
+pub(super) struct LiveRowsCache {
+    version: (u64, u64, u64),
+    started_at: Option<DateTime<Utc>>,
+    self_name: Option<String>,
+    colours: SpeakerColours,
+    spans: Vec<TurnSpan>,
+}
+
+pub(super) struct RowSplice {
+    pub(super) prefix: usize,
+    pub(super) old_len: usize,
+    pub(super) new_len: usize,
+    #[cfg(test)]
+    pub(super) incremental: bool,
+    #[cfg(test)]
+    pub(super) restart_utt: usize,
+}
+
+struct RowBuildCursor<'a> {
+    start_index: usize,
+    colours: &'a SpeakerColours,
+    started_at: Option<DateTime<Utc>>,
+    self_name: Option<&'a str>,
+    base_row_index: usize,
+    last_minute: Option<u64>,
+    prefix_max_end_utt_exclusive: usize,
+    prefix_max_end_ms: u64,
+}
+
+fn append_turn_rows(
+    transcript: &Transcript,
+    cursor: RowBuildCursor<'_>,
+    rows: &mut Vec<TRow>,
+    mut spans: Option<&mut Vec<TurnSpan>>,
+) {
+    let RowBuildCursor {
+        start_index,
+        colours,
+        started_at,
+        self_name,
+        base_row_index,
+        mut last_minute,
+        mut prefix_max_end_utt_exclusive,
+        mut prefix_max_end_ms,
+    } = cursor;
+    let partial: HashSet<&str> = transcript
+        .utterances()
+        .get(start_index..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|u| !u.is_final)
+        .map(|u| u.id.as_str())
+        .collect();
+    let names = transcript.names();
+    for (turn, first_utt, end_utt_exclusive) in transcript.turns_with_spans_from(start_index) {
+        let minute = turn.start_ms / 60_000;
+        if last_minute != Some(minute) {
+            rows.push(TRow::Minute {
+                minute,
+                label: minute_label(started_at, minute),
+            });
+            last_minute = Some(minute);
+        }
+        let who = transcript.turn_speaker(&turn);
+        let label = export::word_speaker(&who, self_name);
+        let placeholder = match &who {
+            SpeakerLabel::Named(_) => false,
+            SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
+            SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
+        };
+        let color = colours.of(&turn, &who);
+        let voice = turn
+            .speaker
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty())
+            .then_some(turn.speaker_id)
+            .flatten()
+            .map(SpeakerId);
+        let you = voice
+            .is_some_and(|id| names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User));
+        let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
+        let left_out = transcript.turn_left_out(&turn);
+        let row_index = base_row_index + rows.len();
+        prefix_max_end_utt_exclusive = prefix_max_end_utt_exclusive.max(end_utt_exclusive);
+        prefix_max_end_ms = prefix_max_end_ms.max(turn.end_ms);
+        if let Some(spans) = spans.as_deref_mut() {
+            spans.push(TurnSpan {
+                row_index,
+                first_utt,
+                prefix_max_end_utt_exclusive,
+                start_ms: turn.start_ms,
+                end_ms: turn.end_ms,
+                prefix_max_end_ms,
+                minute,
+            });
+        }
+        rows.push(TRow::Turn(TurnRow {
+            source: turn.source,
+            speaker: turn.speaker.clone(),
+            speaker_id: turn.speaker_id,
+            label,
+            placeholder,
+            color,
+            start_ms: turn.start_ms,
+            partial: !partial.is_empty()
+                && turn
+                    .utterance_ids
+                    .iter()
+                    .any(|id| partial.contains(id.as_str())),
+            text: turn.text,
+            ids: turn.utterance_ids,
+            you,
+            disowned,
+            left_out,
+        }));
+    }
+}
+
 pub fn build_rows(
     transcript: &Transcript,
     started_at: Option<DateTime<Utc>>,
@@ -108,61 +236,201 @@ pub fn build_rows(
         filtered = copy;
         &filtered
     };
-    let partial: HashSet<&str> = transcript
-        .utterances()
-        .iter()
-        .filter(|u| !u.is_final)
-        .map(|u| u.id.as_str())
-        .collect();
     let mut rows = Vec::new();
-    for group in transcript.minute_groups() {
-        rows.push(TRow::Minute {
-            minute: group.minute,
-            label: minute_label(started_at, group.minute),
+    append_turn_rows(
+        transcript,
+        RowBuildCursor {
+            start_index: 0,
+            colours: &colours,
+            started_at,
+            self_name,
+            base_row_index: 0,
+            last_minute: None,
+            prefix_max_end_utt_exclusive: 0,
+            prefix_max_end_ms: 0,
+        },
+        &mut rows,
+        None,
+    );
+    rows
+}
+
+pub(super) fn update_live_rows(
+    rows: &mut Rc<Vec<TRow>>,
+    cache: &mut Option<LiveRowsCache>,
+    transcript: &Transcript,
+    started_at: Option<DateTime<Utc>>,
+    self_name: Option<&str>,
+    hidden: &HashSet<String>,
+) -> Option<RowSplice> {
+    if !hidden.is_empty() {
+        *cache = None;
+        let fresh = build_rows(transcript, started_at, self_name, hidden);
+        let prefix = common_prefix(rows, &fresh);
+        let old_len = rows.len();
+        let new_len = fresh.len();
+        if prefix == old_len && prefix == new_len {
+            return None;
+        }
+        *rows = Rc::new(fresh);
+        return Some(RowSplice {
+            prefix,
+            old_len,
+            new_len,
+            #[cfg(test)]
+            incremental: false,
+            #[cfg(test)]
+            restart_utt: 0,
         });
-        for turn in group.turns {
-            let who = transcript.turn_speaker(&turn);
-            let label = export::word_speaker(&who, self_name);
-            let placeholder = match &who {
-                SpeakerLabel::Named(_) => false,
-                SpeakerLabel::User => self_name.is_none_or(|n| n.trim().is_empty()),
-                SpeakerLabel::Person(_) | SpeakerLabel::Others => true,
-            };
-            let color = colours.of(&turn, &who);
-            let voice = turn
-                .speaker
-                .as_deref()
-                .is_none_or(|n| n.trim().is_empty())
-                .then_some(turn.speaker_id)
-                .flatten()
-                .map(SpeakerId);
-            let names = transcript.names();
-            let you = voice.is_some_and(|id| {
-                names.and_then(|n| n.label(id)) == Some(cap_diarize::Label::User)
+    }
+
+    let version = transcript.version();
+    if let Some(cached) = cache.as_mut()
+        && cached.started_at == started_at
+        && cached.self_name.as_deref() == self_name
+    {
+        if cached.version == version {
+            return None;
+        }
+        if let Some(dirty_idx) = transcript.dirty_since(cached.version)
+            && cached.colours.contains_all_in(transcript, dirty_idx)
+        {
+            let utterances = transcript.utterances();
+            let mut keep_count = cached.spans.len();
+            let mut restart_utt = dirty_idx;
+            // `prefix_max_end_utt_exclusive <= restart_utt` guarantees every old
+            // utterance at `>= restart_utt` belongs to a dropped span (even when
+            // `filled_pauses` interleaved turns across sources), so folding
+            // dropped spans' `start_ms` into `cutoff_ms` catches removed blockers.
+            let mut dropped_min_start_ms = u64::MAX;
+            while keep_count > 0 {
+                let span = &cached.spans[keep_count - 1];
+                let cutoff_ms = utterances
+                    .get(restart_utt)
+                    .map_or(u64::MAX, |u| u.start_ms)
+                    .min(dropped_min_start_ms);
+                let crosses_boundary = if span.prefix_max_end_utt_exclusive <= restart_utt
+                    && span.prefix_max_end_ms <= cutoff_ms
+                {
+                    utterances
+                        .get(restart_utt..)
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|u| !u.text.trim().is_empty())
+                        .is_some_and(|next| {
+                            let TRow::Turn(prev) = &rows[span.row_index] else {
+                                return true;
+                            };
+                            next.start_ms.saturating_sub(span.end_ms) < TURN_GAP_MS
+                                && prev.source == next.source
+                                && prev.speaker_id == next.speaker_id
+                                && prev.speaker == next.speaker
+                        })
+                } else {
+                    true
+                };
+                if !crosses_boundary {
+                    break;
+                }
+                keep_count -= 1;
+                restart_utt = restart_utt.min(span.first_utt);
+                dropped_min_start_ms = dropped_min_start_ms.min(span.start_ms);
+            }
+            let (keep_rows, last_minute, prefix_max_end_utt_exclusive, prefix_max_end_ms) =
+                if keep_count > 0 {
+                    let kept = &cached.spans[keep_count - 1];
+                    (
+                        kept.row_index + 1,
+                        Some(kept.minute),
+                        kept.prefix_max_end_utt_exclusive,
+                        kept.prefix_max_end_ms,
+                    )
+                } else {
+                    (0, None, 0, 0)
+                };
+            let mut tail_rows = Vec::new();
+            let mut tail_spans = Vec::new();
+            append_turn_rows(
+                transcript,
+                RowBuildCursor {
+                    start_index: restart_utt,
+                    colours: &cached.colours,
+                    started_at,
+                    self_name,
+                    base_row_index: keep_rows,
+                    last_minute,
+                    prefix_max_end_utt_exclusive,
+                    prefix_max_end_ms,
+                },
+                &mut tail_rows,
+                Some(&mut tail_spans),
+            );
+            cached.spans.truncate(keep_count);
+            cached.spans.extend(tail_spans);
+            cached.version = version;
+            let tail_prefix = common_prefix(&rows[keep_rows..], &tail_rows);
+            let prefix = keep_rows + tail_prefix;
+            let old_len = rows.len();
+            let new_len = keep_rows + tail_rows.len();
+            if prefix == old_len && prefix == new_len {
+                return None;
+            }
+            let vec = Rc::make_mut(rows);
+            vec.truncate(prefix);
+            vec.extend(tail_rows.into_iter().skip(tail_prefix));
+            return Some(RowSplice {
+                prefix,
+                old_len,
+                new_len,
+                #[cfg(test)]
+                incremental: true,
+                #[cfg(test)]
+                restart_utt,
             });
-            let disowned = voice.is_some_and(|id| names.is_some_and(|n| n.is_not_user(id)));
-            let left_out = transcript.turn_left_out(&turn);
-            rows.push(TRow::Turn(TurnRow {
-                source: turn.source,
-                speaker: turn.speaker.clone(),
-                speaker_id: turn.speaker_id,
-                label,
-                placeholder,
-                color,
-                start_ms: turn.start_ms,
-                partial: turn
-                    .utterance_ids
-                    .iter()
-                    .any(|id| partial.contains(id.as_str())),
-                text: turn.text,
-                ids: turn.utterance_ids,
-                you,
-                disowned,
-                left_out,
-            }));
         }
     }
-    rows
+
+    let colours = SpeakerColours::new(transcript, self_name);
+    let mut fresh = Vec::new();
+    let mut spans = Vec::new();
+    append_turn_rows(
+        transcript,
+        RowBuildCursor {
+            start_index: 0,
+            colours: &colours,
+            started_at,
+            self_name,
+            base_row_index: 0,
+            last_minute: None,
+            prefix_max_end_utt_exclusive: 0,
+            prefix_max_end_ms: 0,
+        },
+        &mut fresh,
+        Some(&mut spans),
+    );
+    *cache = Some(LiveRowsCache {
+        version,
+        started_at,
+        self_name: self_name.map(str::to_string),
+        colours,
+        spans,
+    });
+    let prefix = common_prefix(rows, &fresh);
+    let old_len = rows.len();
+    let new_len = fresh.len();
+    if prefix == old_len && prefix == new_len {
+        return None;
+    }
+    *rows = Rc::new(fresh);
+    Some(RowSplice {
+        prefix,
+        old_len,
+        new_len,
+        #[cfg(test)]
+        incremental: false,
+        #[cfg(test)]
+        restart_utt: 0,
+    })
 }
 
 /// Which colour each speaker in one meeting gets. It is worked out from what
@@ -248,6 +516,28 @@ impl SpeakerColours {
             None => Some(0),
         }
     }
+
+    fn contains_all_in(&self, transcript: &Transcript, from: usize) -> bool {
+        let known = transcript.names();
+        transcript
+            .utterances()
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .all(|u| {
+                let named_ok = u.speaker.as_deref().map(str::trim).is_none_or(|name| {
+                    name.is_empty() || self.names.contains_key(&name.to_lowercase())
+                });
+                let voice_ok = u.speaker_id.is_none_or(|id| {
+                    self.voices.contains_key(&id)
+                        || !matches!(
+                            known.and_then(|n| n.label(SpeakerId(id))),
+                            Some(cap_diarize::Label::Named(_))
+                        )
+                });
+                named_ok && voice_ok
+            })
+    }
 }
 
 /// What a rename of this line's speaker renames.
@@ -274,6 +564,8 @@ pub struct TranscriptView {
     focus: FocusHandle,
     list: ListState,
     rows: Rc<Vec<TRow>>,
+    rows_revision: u64,
+    live_cache: Option<LiveRowsCache>,
     passages: Arc<Vec<evidence::Passage>>,
     audio_revision: u64,
     live: bool,
@@ -594,6 +886,8 @@ impl TranscriptView {
             focus: cx.focus_handle(),
             list,
             rows: Rc::new(Vec::new()),
+            rows_revision: 0,
+            live_cache: None,
             passages: Arc::default(),
             audio_revision: 0,
             live: false,
@@ -678,6 +972,8 @@ impl TranscriptView {
         self.hidden.clear();
         self.doc_id = id;
         self.rows = Rc::new(Vec::new());
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        self.live_cache = None;
         self.passages = Arc::default();
         self.selection = None;
         self.renaming = None;
@@ -782,13 +1078,15 @@ impl TranscriptView {
         let started_at = self.started_at();
         let self_name = self.self_name();
         let announce = self.a11y;
-        let live_rows = Meetings::try_global(cx).and_then(|meetings| {
+        let live_update = Meetings::try_global(cx).and_then(|meetings| {
             meetings.update(cx, |m, _| {
                 if !m.is_finishing(&id) {
                     return None;
                 }
                 let transcript = m.transcript(&id)?;
-                let rows = build_rows(
+                let splice = update_live_rows(
+                    &mut self.rows,
+                    &mut self.live_cache,
                     &transcript,
                     started_at,
                     self_name.as_deref(),
@@ -802,20 +1100,20 @@ impl TranscriptView {
                         .map(|u| (u.id.clone(), u.text.clone()))
                         .collect()
                 });
-                Some((rows, finals))
+                Some((splice, finals))
             })
         });
         let recording = Meetings::try_global(cx)
             .and_then(|m| m.read(cx).active().map(|a| a.doc_id == id))
             .unwrap_or(false);
-        if let Some((rows, finals)) = live_rows {
+        if let Some((splice, finals)) = live_update {
             self.load = None;
             if !self.passages.is_empty() {
                 self.passages = Arc::default();
                 self.changed(cx);
             }
             if let Some(finals) = finals
-                && self.announcer.observe(&id, &rows, &finals)
+                && self.announcer.observe(&id, &self.rows, &finals)
             {
                 self.schedule_announcement(cx);
             }
@@ -829,9 +1127,12 @@ impl TranscriptView {
                     });
             }
             self.loaded = true;
-            self.apply(rows, cx);
+            if let Some(splice) = splice {
+                self.apply_splice(splice, cx);
+            }
             return;
         }
+        self.live_cache = None;
         if self.live {
             self.live = false;
             self.list.set_follow_mode(gpui::FollowMode::Normal);
@@ -871,23 +1172,43 @@ impl TranscriptView {
     }
 
     fn apply(&mut self, rows: Vec<TRow>, cx: &mut Context<Self>) {
+        self.live_cache = None;
         let prefix = common_prefix(&self.rows, &rows);
         let old_len = self.rows.len();
-        if prefix == old_len && prefix == rows.len() {
+        let new_len = rows.len();
+        if prefix == old_len && prefix == new_len {
             return;
         }
+        self.rows = Rc::new(rows);
+        self.apply_splice(
+            RowSplice {
+                prefix,
+                old_len,
+                new_len,
+                #[cfg(test)]
+                incremental: false,
+                #[cfg(test)]
+                restart_utt: 0,
+            },
+            cx,
+        );
+    }
+
+    fn apply_splice(&mut self, splice: RowSplice, cx: &mut Context<Self>) {
+        self.rows_revision = self.rows_revision.wrapping_add(1);
         let lead = self.lead_count();
         if !self.collapsed() {
-            self.list
-                .splice(lead + prefix..lead + old_len, rows.len() - prefix);
+            self.list.splice(
+                lead + splice.prefix..lead + splice.old_len,
+                splice.new_len - splice.prefix,
+            );
         }
-        self.rows = Rc::new(rows);
         if let Some((a, b)) = self.selection
             && (a.max(b) >= self.rows.len())
         {
             self.selection = None;
         }
-        self.refresh_find(cx);
+        self.refresh_find_from(splice.prefix, cx);
         self.changed(cx);
     }
 
@@ -991,9 +1312,9 @@ impl TranscriptView {
         (first(|t| t.left_out), first(|t| t.disowned))
     }
 
-    pub(super) fn source_revision(&self) -> (usize, usize, u64) {
+    pub(super) fn source_revision(&self) -> (u64, usize, u64) {
         (
-            Rc::as_ptr(&self.rows) as usize,
+            self.rows_revision,
             Arc::as_ptr(&self.passages) as usize,
             self.audio_revision,
         )
@@ -2300,23 +2621,34 @@ impl TranscriptView {
     }
 
     fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        self.refresh_find_from(0, cx);
+    }
+
+    fn refresh_find_from(&mut self, from: usize, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            return;
+        }
         let query = self.find_query(cx).to_lowercase();
         let Some(find) = self.find.as_mut() else {
             return;
         };
-        find.matches = if query.is_empty() {
-            Vec::new()
+        if query.is_empty() {
+            find.matches.clear();
         } else {
-            self.rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| match row {
-                    TRow::Turn(turn) => turn.text.to_lowercase().contains(&query),
-                    TRow::Minute { .. } => false,
-                })
-                .map(|(i, _)| i)
-                .collect()
-        };
+            let keep = find.matches.partition_point(|&i| i < from);
+            find.matches.truncate(keep);
+            find.matches.extend(
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .skip(from)
+                    .filter(|(_, row)| match row {
+                        TRow::Turn(turn) => turn.text.to_lowercase().contains(&query),
+                        TRow::Minute { .. } => false,
+                    })
+                    .map(|(i, _)| i),
+            );
+        }
         find.current = find.current.min(find.matches.len().saturating_sub(1));
         if let Some(index) = find.matches.get(find.current).copied() {
             self.list.scroll_to_reveal_item(self.lead_count() + index);
@@ -3553,6 +3885,558 @@ impl TranscriptView {
         if let (Some(a), Some(b)) = (turns.first(), turns.last()) {
             self.selection = Some((*a, *b));
             self.changed(cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod live_rows_tests {
+    use super::*;
+    use cap_meetings::transcript::{Utterance, Voice, Word};
+
+    fn utt(
+        id: &str,
+        source: Source,
+        start_ms: u64,
+        end_ms: u64,
+        text: &str,
+        is_final: bool,
+    ) -> Utterance {
+        Utterance {
+            id: id.into(),
+            source,
+            start_ms,
+            end_ms,
+            text: text.into(),
+            speaker: None,
+            speaker_id: None,
+            words: Vec::new(),
+            is_final,
+        }
+    }
+
+    fn word(text: &str, start_ms: u64, end_ms: u64) -> Word {
+        Word {
+            text: text.into(),
+            start_ms,
+            end_ms,
+        }
+    }
+
+    fn assert_matches_full(
+        rows: &mut Rc<Vec<TRow>>,
+        cache: &mut Option<LiveRowsCache>,
+        transcript: &Transcript,
+        started_at: Option<DateTime<Utc>>,
+        self_name: Option<&str>,
+        hidden: &HashSet<String>,
+    ) -> Option<RowSplice> {
+        let before = (**rows).clone();
+        let expected = build_rows(transcript, started_at, self_name, hidden);
+        let expected_prefix = common_prefix(&before, &expected);
+        let splice = update_live_rows(rows, cache, transcript, started_at, self_name, hidden);
+        assert_eq!(
+            **rows, expected,
+            "incremental rows diverged from full build_rows"
+        );
+        if expected_prefix == before.len() && expected_prefix == expected.len() {
+            assert!(splice.is_none(), "expected None splice when rows unchanged");
+        } else {
+            let s = splice
+                .as_ref()
+                .expect("expected Some splice when rows changed");
+            assert_eq!(s.prefix, expected_prefix);
+            assert_eq!(s.old_len, before.len());
+            assert_eq!(s.new_len, expected.len());
+        }
+        splice
+    }
+
+    #[test]
+    fn incremental_rebuilds_when_removed_filled_pause_insert_sits_behind_other_source() {
+        let mut transcript = Transcript::new();
+        let mut line = utt("a", Source::Mic, 0, 10_000, "a b", true);
+        line.words = vec![word("a", 0, 4_000), word("b", 7_000, 10_000)];
+        let sys = utt("k", Source::System, 2_000, 3_000, "sys", true);
+        let mut insert = utt("i", Source::Mic, 5_000, 6_000, "x", true);
+        insert.words = vec![word("x", 5_000, 6_000)];
+        let later = utt("s", Source::Mic, 20_000, 21_000, "later", true);
+        transcript.upsert(line);
+        transcript.upsert(sys);
+        transcript.upsert(insert);
+        transcript.upsert(later);
+
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let hidden = HashSet::new();
+        assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+        assert!(matches!(&rows[1], TRow::Turn(t) if t.text == "a x b"));
+
+        transcript.remove(&["i"]);
+        let splice = assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+        assert!(splice.unwrap().incremental);
+        assert!(matches!(&rows[1], TRow::Turn(t) if t.text == "a b"));
+    }
+
+    #[test]
+    fn incremental_rebuilds_when_removed_partial_unblocks_filled_pauses() {
+        let mut transcript = Transcript::new();
+        let mut line = utt("l", Source::Mic, 0, 10_000, "a b", true);
+        line.speaker = Some("Bob".into());
+        line.words = vec![word("a", 0, 4_000), word("b", 7_000, 10_000)];
+        let mut insert = utt("i", Source::Mic, 5_000, 6_000, "x", true);
+        insert.speaker = Some("Bob".into());
+        insert.words = vec![word("x", 5_000, 6_000)];
+        let blocker = utt("p", Source::Mic, 6_500, 7_000, "p", false);
+        transcript.upsert(line);
+        transcript.upsert(insert);
+        transcript.upsert(blocker);
+
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let hidden = HashSet::new();
+        assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+
+        transcript.retract_partials(Source::Mic);
+        let splice = assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+        assert!(splice.unwrap().incremental);
+        assert!(matches!(&rows[1], TRow::Turn(t) if t.text == "a x b"));
+    }
+
+    #[test]
+    fn incremental_handles_filled_pauses_cross_source_interleaving() {
+        let mut transcript = Transcript::new();
+        let mut mic0 = utt("m0", Source::Mic, 0, 10_000, "hello world", true);
+        mic0.words = vec![word("hello", 0, 4_000), word("world", 7_000, 10_000)];
+        let mut mic2 = utt("m2", Source::Mic, 5_000, 6_000, "middle", true);
+        mic2.words = vec![word("middle", 5_000, 6_000)];
+        transcript.upsert(mic0);
+        transcript.upsert(utt("s1", Source::System, 3_000, 4_000, "sys one", true));
+        transcript.upsert(mic2);
+        transcript.upsert(utt("s3", Source::System, 5_500, 7_000, "sys two", true));
+        transcript.upsert(utt("s4", Source::System, 8_500, 10_000, "sys three", true));
+        transcript.upsert(utt("s5", Source::System, 11_500, 12_500, "sys four", true));
+
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let hidden = HashSet::new();
+        assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+
+        transcript.upsert(utt(
+            "s6",
+            Source::System,
+            13_000,
+            13_500,
+            "sys partial",
+            false,
+        ));
+        let splice = assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+        assert!(splice.unwrap().incremental);
+    }
+
+    #[test]
+    fn incremental_updates_tail_without_rebuilding_prefix() {
+        let mut transcript = Transcript::new();
+        for i in 0..200u64 {
+            let source = if i % 2 == 0 {
+                Source::Mic
+            } else {
+                Source::System
+            };
+            let start = i * 4_000;
+            transcript.upsert(utt(
+                &format!("u{i}"),
+                source,
+                start,
+                start + 1_500,
+                &format!("utterance number {i}"),
+                true,
+            ));
+        }
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let hidden = HashSet::new();
+        let initial = assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+        assert!(!initial.unwrap().incremental);
+
+        transcript.upsert(utt(
+            "p1",
+            Source::Mic,
+            200 * 4_000,
+            200 * 4_000 + 500,
+            "hel",
+            false,
+        ));
+        let s1 =
+            assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden).unwrap();
+        assert!(s1.incremental);
+        assert_eq!(s1.restart_utt, 200);
+
+        let ptr_before = Rc::as_ptr(&rows);
+        transcript.upsert(utt(
+            "p1",
+            Source::Mic,
+            200 * 4_000,
+            200 * 4_000 + 900,
+            "hello",
+            false,
+        ));
+        let s2 =
+            assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden).unwrap();
+        assert!(s2.incremental);
+        assert_eq!(s2.restart_utt, 200);
+        assert_eq!(Rc::as_ptr(&rows), ptr_before);
+
+        transcript.retract_partials(Source::Mic);
+        let s3 =
+            assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden).unwrap();
+        assert!(s3.incremental);
+        assert_eq!(s3.restart_utt, 200);
+
+        assert!(
+            assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden).is_none()
+        );
+
+        let cloned = transcript.clone();
+        assert_matches_full(&mut rows, &mut cache, &cloned, None, None, &hidden);
+        assert_eq!(cache.as_ref().unwrap().version, cloned.version());
+    }
+
+    #[test]
+    fn incremental_handles_out_of_order_speaker_colours_and_ring_overflow() {
+        let mut transcript = Transcript::new();
+        let mut u1 = utt("u1", Source::System, 10_000, 11_000, "hi from bob", true);
+        u1.speaker = Some("Bob".into());
+        transcript.upsert(u1);
+        let mut u2 = utt("u2", Source::System, 20_000, 21_000, "hi from alice", true);
+        u2.speaker = Some("Alice".into());
+        transcript.upsert(u2);
+
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let hidden = HashSet::new();
+        assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+
+        let mut u0 = utt("u0", Source::System, 5_000, 6_000, "earlier alice", true);
+        u0.speaker = Some("Alice".into());
+        transcript.upsert(u0);
+        assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden);
+
+        for i in 0..20u64 {
+            transcript.upsert(utt(
+                &format!("batch{i}"),
+                Source::Mic,
+                30_000 + i * 3_000,
+                31_000 + i * 3_000,
+                "burst",
+                true,
+            ));
+        }
+        let s =
+            assert_matches_full(&mut rows, &mut cache, &transcript, None, None, &hidden).unwrap();
+        assert!(!s.incremental);
+    }
+
+    #[test]
+    fn incremental_matches_full_under_randomized_mutations() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        let mut transcript = Transcript::new();
+        let mut rows = Rc::new(Vec::new());
+        let mut cache = None;
+        let mut hidden = HashSet::new();
+        let mut next_id = 0u64;
+        let mut cursor_ms = 0u64;
+        let speakers = [None, Some("Alice"), Some("Bob"), Some("alice")];
+
+        for _ in 0..600 {
+            let batch = 1 + (next() % 3) as usize;
+            for _ in 0..batch {
+                match next() % 10 {
+                    0..=4 => {
+                        let source = if next() % 2 == 0 {
+                            Source::Mic
+                        } else {
+                            Source::System
+                        };
+                        let gap = (next() % 4_000) as u64;
+                        let start = if next() % 6 == 0 {
+                            cursor_ms.saturating_sub(next() % 15_000)
+                        } else {
+                            cursor_ms += gap;
+                            cursor_ms
+                        };
+                        let dur = 500 + (next() % 8_000);
+                        let is_final = next() % 3 != 0;
+                        let mut u = if next() % 15 == 0 {
+                            utt(
+                                &format!("r{next_id}"),
+                                source,
+                                start,
+                                start + dur,
+                                "   ",
+                                is_final,
+                            )
+                        } else if next() % 3 == 0 && dur >= 2_000 {
+                            let mut u = utt(
+                                &format!("r{next_id}"),
+                                source,
+                                start,
+                                start + dur,
+                                "hi there",
+                                is_final,
+                            );
+                            u.words = vec![
+                                word("hi", start, start + dur / 4),
+                                word("there", start + (dur * 3) / 4, start + dur),
+                            ];
+                            u
+                        } else {
+                            let mut u = utt(
+                                &format!("r{next_id}"),
+                                source,
+                                start,
+                                start + dur,
+                                "word",
+                                is_final,
+                            );
+                            u.words = vec![word("word", start, start + dur)];
+                            u
+                        };
+                        if next() % 5 == 0 {
+                            u.speaker = speakers[(next() % 4) as usize].map(str::to_string);
+                        }
+                        if next() % 5 == 0 {
+                            u.speaker_id = Some((next() % 3) as u32 + 1);
+                        }
+                        next_id += 1;
+                        transcript.upsert(u);
+                    }
+                    5 => {
+                        let len = transcript.utterances().len();
+                        if len > 0 {
+                            let idx = if next() % 3 == 0 {
+                                len - 1
+                            } else {
+                                (next() as usize) % len
+                            };
+                            let mut u = transcript.utterances()[idx].clone();
+                            if !u.is_final {
+                                u.text.push_str(" more");
+                                u.end_ms += 400;
+                                if next() % 2 == 0 {
+                                    u.is_final = true;
+                                }
+                                if next() % 4 == 0 {
+                                    u.speaker = speakers[(next() % 4) as usize].map(str::to_string);
+                                }
+                                transcript.upsert(u);
+                            }
+                        }
+                    }
+                    6 => {
+                        let source = if next() % 2 == 0 {
+                            Source::Mic
+                        } else {
+                            Source::System
+                        };
+                        transcript.retract_partials(source);
+                    }
+                    7 => {
+                        let len = transcript.utterances().len();
+                        if len > 0 {
+                            let id = transcript.utterances()[(next() as usize) % len].id.clone();
+                            transcript.remove(&[id]);
+                        }
+                    }
+                    8 => {
+                        if next() % 2 == 0 {
+                            transcript.rename_speaker("Bob", "Robert");
+                        } else {
+                            transcript
+                                .choose_voice(Voice::Source(Source::System), Some(next() % 2 == 0));
+                        }
+                    }
+                    _ => {
+                        let len = transcript.utterances().len();
+                        if len > 0 && next() % 2 == 0 {
+                            hidden.insert(
+                                transcript.utterances()[(next() as usize) % len].id.clone(),
+                            );
+                        } else {
+                            hidden.clear();
+                        }
+                    }
+                }
+            }
+            let started =
+                (next() % 2 == 0).then(|| DateTime::from_timestamp(1_700_000_000, 0).unwrap());
+            let self_name = (next() % 2 == 0).then_some("Aatman");
+            assert_matches_full(
+                &mut rows,
+                &mut cache,
+                &transcript,
+                started,
+                self_name,
+                &hidden,
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with opt-level=3 and --nocapture"]
+    fn bench_live_rows_update() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn median(mut values: Vec<f64>) -> (f64, f64, f64) {
+            values.sort_by(f64::total_cmp);
+            let n = values.len();
+            let med = if n % 2 == 0 {
+                (values[n / 2 - 1] + values[n / 2]) / 2.0
+            } else {
+                values[n / 2]
+            };
+            (med, values[0], values[n - 1])
+        }
+
+        let started_at = DateTime::from_timestamp(1_700_000_000, 0);
+        let hidden = HashSet::new();
+
+        for label in ["realistic_gaps", "rapid_alternating", "merging_turn"] {
+            for count in [100usize, 400, 1200, 2400] {
+                let mut base = Transcript::new();
+                let mut t = 0u64;
+                for i in 0..count {
+                    let source = if label == "merging_turn" {
+                        if count - i <= 3 {
+                            Source::Mic
+                        } else if (i / 3) % 2 == 0 {
+                            Source::Mic
+                        } else {
+                            Source::System
+                        }
+                    } else if label == "rapid_alternating" {
+                        if i % 2 == 0 {
+                            Source::Mic
+                        } else {
+                            Source::System
+                        }
+                    } else if (i / 3) % 2 == 0 {
+                        Source::Mic
+                    } else {
+                        Source::System
+                    };
+                    let dur = 1_400 + ((i as u64 * 313) % 1_200);
+                    let gap = if label == "merging_turn" && count - i <= 3 {
+                        500
+                    } else if label == "rapid_alternating" {
+                        200
+                    } else if i % 3 == 2 {
+                        2_500
+                    } else {
+                        600
+                    };
+                    let mut u = utt(
+                        &format!("u{i}"),
+                        source,
+                        t,
+                        t + dur,
+                        "We should ship the desktop performance fix this week once benchmarks pass.",
+                        true,
+                    );
+                    if i % 10 == 0 && !(label == "merging_turn" && count - i <= 3) {
+                        u.speaker = Some(
+                            if source == Source::Mic {
+                                "Aatman"
+                            } else {
+                                "Alex"
+                            }
+                            .into(),
+                        );
+                    }
+                    base.upsert(u);
+                    t += dur + gap;
+                }
+                let tail_start = t;
+
+                let mut full_rows = Rc::new(build_rows(&base, started_at, Some("Aatman"), &hidden));
+                let mut inc_rows = Rc::new(Vec::new());
+                let mut cache = None;
+                update_live_rows(
+                    &mut inc_rows,
+                    &mut cache,
+                    &base,
+                    started_at,
+                    Some("Aatman"),
+                    &hidden,
+                );
+
+                let mut full_us = Vec::with_capacity(25);
+                let mut inc_us = Vec::with_capacity(25);
+                let mut last_walkback = 0usize;
+
+                for iter in 0..28usize {
+                    let mut tr = base.clone();
+                    let text = format!("Updating the live partial caption text iteration {iter}");
+                    tr.upsert(utt(
+                        "live_p",
+                        Source::Mic,
+                        tail_start,
+                        tail_start + 800,
+                        &text,
+                        false,
+                    ));
+
+                    let t0 = Instant::now();
+                    let fresh = build_rows(black_box(&tr), started_at, Some("Aatman"), &hidden);
+                    let prefix = common_prefix(&full_rows, &fresh);
+                    black_box(prefix);
+                    full_rows = Rc::new(fresh);
+                    let elapsed_full = t0.elapsed().as_secs_f64() * 1e6;
+
+                    base.upsert(utt(
+                        "live_p",
+                        Source::Mic,
+                        tail_start,
+                        tail_start + 800,
+                        &text,
+                        false,
+                    ));
+                    let t1 = Instant::now();
+                    let splice = update_live_rows(
+                        black_box(&mut inc_rows),
+                        black_box(&mut cache),
+                        black_box(&base),
+                        started_at,
+                        Some("Aatman"),
+                        &hidden,
+                    );
+                    let elapsed_inc = t1.elapsed().as_secs_f64() * 1e6;
+
+                    assert_eq!(*inc_rows, *full_rows);
+                    if iter >= 3 {
+                        full_us.push(elapsed_full);
+                        inc_us.push(elapsed_inc);
+                        if let Some(s) = splice {
+                            last_walkback = base.utterances().len() - s.restart_utt;
+                        }
+                    }
+                }
+
+                let (fm, fmin, fmax) = median(full_us);
+                let (im, imin, imax) = median(inc_us);
+                println!(
+                    "BENCH {label} U={count}: full={fm:.1}us [{fmin:.1}..{fmax:.1}] inc={im:.2}us [{imin:.2}..{imax:.2}] speedup={:.1}x rebuilt_utts={last_walkback}",
+                    fm / im
+                );
+            }
         }
     }
 }
