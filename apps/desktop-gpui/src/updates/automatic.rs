@@ -127,6 +127,25 @@ pub(super) fn schedule(cx: &mut App) {
                     }
                 }
             }
+            // The installer runs from the download cache, possibly long after
+            // it was checked, so it is checked again right before it starts.
+            #[cfg(windows)]
+            {
+                let Some(staged) = cx.update(|cx| cx.global::<UpdateScheduler>().staged.clone())
+                else {
+                    return;
+                };
+                if let Err(error) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        installer::verify_package(&staged.package, &staged.signature, staged.kind)
+                    })
+                    .await
+                {
+                    cx.update(|cx| ask_instead(&version, epoch, &error, cx));
+                    return;
+                }
+            }
             let finished = cx.update(|cx| {
                 if !eligible(cx.global::<UpdateScheduler>(), &version, epoch) {
                     return true;
