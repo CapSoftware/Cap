@@ -326,6 +326,7 @@ pub struct CanvasUi {
     pub(crate) pending_combine: Option<combine::PendingCombine>,
     pub(crate) reload_task: Option<gpui::Task<()>>,
     pub(crate) renderer_generation: u64,
+    pub(crate) renderer_pixels: (u64, std::sync::Weak<Vec<u8>>),
     pub(crate) expand_checked: Option<u64>,
     pub(crate) history: apply::CanvasHistory,
     /// The project and canvas edit as opened, for "any changes?".
@@ -380,6 +381,7 @@ impl CanvasUi {
             pending_combine: None,
             reload_task: None,
             renderer_generation: 0,
+            renderer_pixels: Default::default(),
             expand_checked: None,
             history: apply::CanvasHistory::default(),
             opened: None,

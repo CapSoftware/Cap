@@ -510,13 +510,19 @@ pub fn crop_or_expand(image: &RgbaImage, rect: IRect, fill: Rgba<u8>) -> RgbaIma
 }
 
 pub fn edge_color(image: &RgbaImage) -> Rgba<u8> {
-    let (w, h) = image.dimensions();
+    edge_color_by(image.dimensions(), |x, y| *image.get_pixel(x, y))
+}
+
+pub(super) fn edge_color_by(
+    (w, h): (u32, u32),
+    pixel_at: impl Fn(u32, u32) -> Rgba<u8>,
+) -> Rgba<u8> {
     if w == 0 || h == 0 {
         return Rgba([0, 0, 0, 0]);
     }
     let mut counts: std::collections::HashMap<[u8; 4], (u32, [u32; 4])> =
         std::collections::HashMap::new();
-    let mut vote = |pixel: &Rgba<u8>| {
+    let mut vote = |pixel: Rgba<u8>| {
         let key = pixel.0.map(|channel| channel >> 3);
         let entry = counts.entry(key).or_insert((0, [0; 4]));
         entry.0 += 1;
@@ -528,12 +534,12 @@ pub fn edge_color(image: &RgbaImage) -> Rgba<u8> {
     let step_x = (w / 1024).max(1);
     let step_y = (h / 1024).max(1);
     for x in (0..w).step_by(step_x as usize) {
-        vote(image.get_pixel(x, 0));
-        vote(image.get_pixel(x, h - 1));
+        vote(pixel_at(x, 0));
+        vote(pixel_at(x, h - 1));
     }
     for y in (0..h).step_by(step_y as usize) {
-        vote(image.get_pixel(0, y));
-        vote(image.get_pixel(w - 1, y));
+        vote(pixel_at(0, y));
+        vote(pixel_at(w - 1, y));
     }
     counts
         .into_values()
