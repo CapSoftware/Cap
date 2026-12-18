@@ -9,8 +9,8 @@ use cap_media::MediaError;
 use cap_media_info::AudioInfo;
 use cap_project::{
     AudioConfiguration, ClipOffsets, ClipSpeedAudioMode, ClipTransitionType, ProjectConfiguration,
-    TimelineConfiguration, TimelineFrameIndex, TimelineFrameMapping, TimelineSegment,
-    TimelineSource, VoiceDeclick, VoiceIsolation,
+    TimelineConfiguration, TimelineFrameMapping, TimelineSegment, TimelineSource, VoiceDeclick,
+    VoiceIsolation,
 };
 use ffmpeg::{
     ChannelLayout, filter, format as avformat, frame::Audio as FFAudio, software::resampling,
@@ -37,7 +37,7 @@ type PlaybackInputs = (Vec<AudioSegment>, MusicTracks, Option<Arc<InputSounds>>)
 
 pub(crate) struct TimelineAudioPlan {
     joins: Vec<usize>,
-    frame_index: TimelineFrameIndex,
+    holds: Vec<(f64, f64)>,
     has_transitions_or_holds: bool,
     segment_end_samples: Vec<usize>,
     segment_ends_monotonic: bool,
@@ -47,14 +47,13 @@ pub(crate) struct TimelineAudioPlan {
 
 impl TimelineAudioPlan {
     pub(crate) fn new(timeline: &TimelineConfiguration) -> Self {
-        let frame_index = timeline.frame_index();
+        let holds = timeline.hold_windows();
         let joins = crate::join_fade::hard_cut_joins_with_holds(
             timeline,
-            frame_index.holds(),
+            &holds,
             AudioRenderer::SAMPLE_RATE,
         );
-        let has_transitions_or_holds =
-            !timeline.transitions.is_empty() || !frame_index.holds().is_empty();
+        let has_transitions_or_holds = !timeline.transitions.is_empty() || !holds.is_empty();
         let mut segment_end_samples = Vec::new();
         let mut segment_ends_monotonic = true;
         if !has_transitions_or_holds {
@@ -77,7 +76,7 @@ impl TimelineAudioPlan {
         let total_duration_samples = playhead_to_samples(timeline.duration());
         Self {
             joins,
-            frame_index,
+            holds,
             has_transitions_or_holds,
             segment_end_samples,
             segment_ends_monotonic,
@@ -118,7 +117,6 @@ pub struct AudioRenderer {
     // this * channel count = cursor
     elapsed_samples: usize,
     segment_hint: usize,
-    frame_span_hint: usize,
     music: MusicTracks,
     transition_outgoing: Vec<f32>,
     transition_incoming: Vec<f32>,
@@ -294,7 +292,6 @@ impl AudioRenderer {
             },
             elapsed_samples: 0,
             segment_hint: 0,
-            frame_span_hint: 0,
             music: MusicTracks::new(),
             transition_outgoing: Vec::new(),
             transition_incoming: Vec::new(),
@@ -318,7 +315,6 @@ impl AudioRenderer {
     pub fn set_playhead(&mut self, playhead: f64, project: &ProjectConfiguration) {
         self.elapsed_samples = self.playhead_to_samples(playhead);
         self.segment_hint = 0;
-        self.frame_span_hint = 0;
         self.speed_audio_processors = [None, None];
         self.voice_enhancement = VoiceEnhancementCache::default();
 
@@ -672,18 +668,14 @@ impl AudioRenderer {
     }
 
     fn next_transition_mapping<'a>(
-        &mut self,
+        &self,
         timeline: &'a TimelineConfiguration,
         plan: Option<&TimelineAudioPlan>,
     ) -> Option<(TimelineFrameMapping<'a>, usize)> {
         let mut mapping_time = self.elapsed_samples_to_playhead();
         loop {
             let mapping = match plan {
-                Some(plan) => plan.frame_index.get_frame_mapping_with_hint(
-                    timeline,
-                    mapping_time,
-                    &mut self.frame_span_hint,
-                )?,
+                Some(plan) => timeline.get_frame_mapping_with_holds(mapping_time, &plan.holds)?,
                 None => timeline.get_frame_mapping(mapping_time)?,
             };
             let output_end = match mapping {

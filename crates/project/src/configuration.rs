@@ -2777,47 +2777,28 @@ impl TimelineConfiguration {
             return self.get_frame_mapping_unheld(frame_time);
         }
         let holds = self.hold_windows();
-        self.get_frame_mapping_with_holds(frame_time, &holds, None)
+        self.get_frame_mapping_with_holds(frame_time, &holds)
     }
 
-    pub fn frame_index(&self) -> TimelineFrameIndex {
-        TimelineFrameIndex::new(self)
-    }
-
-    fn get_frame_mapping_with_holds(
+    pub fn get_frame_mapping_with_holds(
         &self,
         frame_time: f64,
         holds: &[(f64, f64)],
-        clips_duration: Option<f64>,
     ) -> Option<TimelineFrameMapping<'_>> {
-        self.map_frame_with_holds(frame_time, holds, clips_duration, |effective| {
-            self.get_frame_mapping_unheld(effective)
-        })
-    }
-
-    fn map_frame_with_holds<'a>(
-        &'a self,
-        frame_time: f64,
-        holds: &[(f64, f64)],
-        clips_duration: Option<f64>,
-        unheld: impl Fn(f64) -> Option<TimelineFrameMapping<'a>>,
-    ) -> Option<TimelineFrameMapping<'a>> {
         if holds.is_empty() {
-            return unheld(frame_time);
+            return self.get_frame_mapping_unheld(frame_time);
         }
 
         if let Some((hold_start, hold_end)) = active_hold_window(holds, frame_time) {
             let effective = hold_start - held_time_before(holds, hold_start);
-            let source = match unheld(effective) {
+            let source = match self.get_frame_mapping_unheld(effective) {
                 Some(
                     TimelineFrameMapping::Single { source, .. }
                     | TimelineFrameMapping::Hold { source, .. },
                 ) => source,
                 Some(TimelineFrameMapping::Transition { incoming, .. }) => incoming,
-                None if (effective - clips_duration.unwrap_or_else(|| self.clips_duration()))
-                    .abs()
-                    <= CLOSING_HOLD_TOLERANCE =>
-                {
+                // A closing title starts at the clips' exclusive end, so it holds their last instant.
+                None if (effective - self.clips_duration()).abs() <= CLOSING_HOLD_TOLERANCE => {
                     self.last_source()?
                 }
                 None => return None,
@@ -2833,11 +2814,15 @@ impl TimelineConfiguration {
             .iter()
             .map(|(start, _)| *start)
             .find(|start| *start > frame_time);
+        // The base mapping's output_end is in the un-held (gapless) domain;
+        // put it back into output time and stop at the next hold so consumers
+        // (audio chunking) never render contiguous recording samples across a
+        // pause.
         let clamp_end = |output_end: f64| {
             let output_end = effective_to_output(holds, output_end);
             next_hold_start.map_or(output_end, |hold| output_end.min(hold))
         };
-        Some(match unheld(effective)? {
+        Some(match self.get_frame_mapping_unheld(effective)? {
             TimelineFrameMapping::Single { source, output_end } => TimelineFrameMapping::Single {
                 source,
                 output_end: clamp_end(output_end),
@@ -3143,254 +3128,6 @@ fn effective_to_output(windows: &[(f64, f64)], effective: f64) -> f64 {
         }
     }
     output
-}
-
-#[derive(Clone, Debug)]
-enum UnheldTimelineSpanKind {
-    Single {
-        segment_index: usize,
-        segment_start: f64,
-    },
-    Transition {
-        segment_index: usize,
-        segment_start: f64,
-        transition: ClipTransition,
-    },
-}
-
-#[derive(Clone, Debug)]
-struct UnheldTimelineSpan {
-    start: f64,
-    output_end: f64,
-    kind: UnheldTimelineSpanKind,
-}
-
-#[derive(Clone, Debug)]
-pub struct TimelineFrameIndex {
-    holds: Vec<(f64, f64)>,
-    clips_duration: f64,
-    spans: Vec<UnheldTimelineSpan>,
-    indexed: bool,
-}
-
-impl TimelineFrameIndex {
-    pub fn new(timeline: &TimelineConfiguration) -> Self {
-        let holds = timeline.hold_windows();
-        let clips_duration = if holds.is_empty() {
-            0.0
-        } else {
-            timeline.clips_duration()
-        };
-        let mut spans = Vec::with_capacity(
-            timeline
-                .segments
-                .len()
-                .saturating_add(timeline.transitions.len()),
-        );
-        let mut indexed = true;
-
-        if timeline.transitions.is_empty() {
-            let mut accum_duration = 0.0;
-            for (segment_index, segment) in timeline.segments.iter().enumerate() {
-                let next_end = accum_duration + segment.duration();
-                if !next_end.is_finite() || next_end < accum_duration {
-                    indexed = false;
-                    break;
-                }
-                if next_end > accum_duration {
-                    spans.push(UnheldTimelineSpan {
-                        start: accum_duration,
-                        output_end: next_end,
-                        kind: UnheldTimelineSpanKind::Single {
-                            segment_index,
-                            segment_start: accum_duration,
-                        },
-                    });
-                }
-                accum_duration = next_end;
-            }
-        } else {
-            let mut segment_start = 0.0;
-            let mut incoming: Option<ClipTransition> = None;
-            let mut last_end = 0.0;
-            for (segment_index, (segment, next_transition)) in timeline
-                .segments
-                .iter()
-                .zip(timeline.outgoing_transitions())
-                .enumerate()
-            {
-                let incoming_duration = incoming.as_ref().map_or(0.0, |value| value.duration);
-                if let Some(transition) = incoming {
-                    let output_end = segment_start + transition.duration;
-                    if !segment_start.is_finite()
-                        || !output_end.is_finite()
-                        || segment_start < last_end
-                    {
-                        indexed = false;
-                        break;
-                    }
-                    if output_end > segment_start {
-                        spans.push(UnheldTimelineSpan {
-                            start: segment_start,
-                            output_end,
-                            kind: UnheldTimelineSpanKind::Transition {
-                                segment_index,
-                                segment_start,
-                                transition,
-                            },
-                        });
-                        last_end = output_end;
-                    }
-                }
-                let next_duration = next_transition.as_ref().map_or(0.0, |value| value.duration);
-                let single_start = segment_start + incoming_duration;
-                let output_end = segment_start + (segment.duration() - next_duration);
-                if !single_start.is_finite() || !output_end.is_finite() || single_start < last_end {
-                    indexed = false;
-                    break;
-                }
-                if output_end > single_start {
-                    spans.push(UnheldTimelineSpan {
-                        start: single_start,
-                        output_end,
-                        kind: UnheldTimelineSpanKind::Single {
-                            segment_index,
-                            segment_start,
-                        },
-                    });
-                    last_end = output_end;
-                }
-                segment_start = output_end;
-                incoming = next_transition;
-            }
-        }
-
-        if !indexed {
-            spans.clear();
-        }
-
-        Self {
-            holds,
-            clips_duration,
-            spans,
-            indexed,
-        }
-    }
-
-    pub fn holds(&self) -> &[(f64, f64)] {
-        &self.holds
-    }
-
-    pub fn get_frame_mapping<'a>(
-        &self,
-        timeline: &'a TimelineConfiguration,
-        frame_time: f64,
-    ) -> Option<TimelineFrameMapping<'a>> {
-        let mut hint = 0;
-        self.get_frame_mapping_with_hint(timeline, frame_time, &mut hint)
-    }
-
-    pub fn get_frame_mapping_with_hint<'a>(
-        &self,
-        timeline: &'a TimelineConfiguration,
-        frame_time: f64,
-        span_hint: &mut usize,
-    ) -> Option<TimelineFrameMapping<'a>> {
-        let hint = std::cell::Cell::new(*span_hint);
-        let result = timeline.map_frame_with_holds(
-            frame_time,
-            &self.holds,
-            Some(self.clips_duration),
-            |effective| {
-                let mut current = hint.get();
-                let mapped = self.get_unheld_with_hint(timeline, effective, &mut current);
-                hint.set(current);
-                mapped
-            },
-        );
-        *span_hint = hint.get();
-        result
-    }
-
-    fn get_unheld_with_hint<'a>(
-        &self,
-        timeline: &'a TimelineConfiguration,
-        frame_time: f64,
-        span_hint: &mut usize,
-    ) -> Option<TimelineFrameMapping<'a>> {
-        if !self.indexed || !frame_time.is_finite() {
-            return timeline.get_frame_mapping_unheld(frame_time);
-        }
-        let span_index = if let Some(span) = self.spans.get(*span_hint)
-            && frame_time >= span.start
-            && frame_time < span.output_end
-        {
-            *span_hint
-        } else if let Some(span) = self.spans.get(*span_hint + 1)
-            && frame_time >= span.start
-            && frame_time < span.output_end
-        {
-            *span_hint += 1;
-            *span_hint
-        } else {
-            let index = self
-                .spans
-                .partition_point(|span| span.output_end <= frame_time);
-            let span = self.spans.get(index)?;
-            if frame_time < span.start {
-                return None;
-            }
-            *span_hint = index;
-            index
-        };
-        let span = &self.spans[span_index];
-        match span.kind {
-            UnheldTimelineSpanKind::Single {
-                segment_index,
-                segment_start,
-            } => {
-                let segment = timeline.segments.get(segment_index)?;
-                let source_time = segment.interpolate_time(frame_time - segment_start)?;
-                Some(TimelineFrameMapping::Single {
-                    source: TimelineSource {
-                        source_time,
-                        segment_index,
-                        segment,
-                    },
-                    output_end: span.output_end,
-                })
-            }
-            UnheldTimelineSpanKind::Transition {
-                segment_index,
-                segment_start,
-                transition,
-            } => {
-                let elapsed = frame_time - segment_start;
-                let outgoing_segment = timeline.segments.get(segment_index.checked_sub(1)?)?;
-                let incoming_segment = timeline.segments.get(segment_index)?;
-                let outgoing_time = outgoing_segment.interpolate_time(
-                    outgoing_segment.duration() - transition.duration + elapsed,
-                )?;
-                let incoming_time = incoming_segment.interpolate_time(elapsed)?;
-                Some(TimelineFrameMapping::Transition {
-                    outgoing: TimelineSource {
-                        source_time: outgoing_time,
-                        segment_index: segment_index - 1,
-                        segment: outgoing_segment,
-                    },
-                    incoming: TimelineSource {
-                        source_time: incoming_time,
-                        segment_index,
-                        segment: incoming_segment,
-                    },
-                    kind: transition.kind,
-                    progress: (elapsed / transition.duration).clamp(0.0, 1.0),
-                    duration: transition.duration,
-                    output_end: span.output_end,
-                })
-            }
-        }
-    }
 }
 
 pub const WALLPAPERS_PATH: &str = "assets/backgrounds/macOS";
@@ -6024,39 +5761,6 @@ mod tests {
         let (later, segment) = timeline.get_segment_time(7.5).unwrap();
         assert_eq!(later, 10.5);
         assert_eq!(segment.recording_clip, 1);
-    }
-
-    #[test]
-    fn frame_index_matches_get_frame_mapping_with_transitions_holds_and_seeks() {
-        let mut timeline = timeline_with_transitions(vec![ClipTransition {
-            segment_index: 1,
-            kind: ClipTransitionType::CrossFade,
-            duration: 0.5,
-        }]);
-        timeline.text_segments = vec![
-            fullscreen_text(1.5, 3.0),
-            fullscreen_text(
-                timeline.clips_duration() + 1.5,
-                timeline.clips_duration() + 2.5,
-            ),
-        ];
-        let index = timeline.frame_index();
-        assert_eq!(index.holds(), timeline.hold_windows().as_slice());
-
-        let mut hint = 0usize;
-        let sample_times = [
-            -0.5, 0.0, 0.75, 1.49, 1.5, 2.25, 3.0, 4.9, 5.0, 5.25, 5.49, 5.5, 8.0, 10.99, 11.0,
-            11.5, 12.5, 20.0, 5.2, 0.1,
-        ];
-        for &time in &sample_times {
-            let expected = timeline.get_frame_mapping(time);
-            let actual = index.get_frame_mapping_with_hint(&timeline, time, &mut hint);
-            assert_eq!(
-                format!("{actual:?}"),
-                format!("{expected:?}"),
-                "mismatch at t={time}"
-            );
-        }
     }
 
     #[test]
