@@ -880,6 +880,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
 
     let audio_segments = get_audio_segments(&base.segments).await;
     let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+    if !music.is_empty()
+        && let Some(audio) = &mut streaming_audio
+    {
+        audio.start_trimmed_audio_read_ahead(&base.project_config, &base.recordings);
+    }
     let has_recording_audio = audio_segments
         .first()
         .filter(|_| !base.project_config.audio.mute)

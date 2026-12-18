@@ -1,7 +1,7 @@
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
-    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
-    StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
+    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, StereoMode,
+    VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
     VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
 };
@@ -395,7 +395,7 @@ impl ExportAudioRenderer {
 
     /// For forward cuts, the final recording block can be decoded before the
     /// last video frame arrives. Drain the unused tail while video is running.
-    pub fn plan_trimmed_audio_read_ahead(
+    pub fn start_trimmed_audio_read_ahead(
         &mut self,
         project: &ProjectConfiguration,
         recordings: &cap_rendering::ProjectRecordingsMeta,
@@ -454,7 +454,7 @@ impl ExportAudioRenderer {
                     .saturating_add(padding);
                 // Container duration is a scheduling hint only, never an EOF.
                 if audio.is_some_and(|audio| audio.duration * rate > end as f64) {
-                    track.prefetch_through = Some(end as u64);
+                    track.source.start_read_ahead(Some(end as u64));
                 }
             }
         }
@@ -694,7 +694,6 @@ struct ExportAudioTrack {
     voice_profile: Option<VoiceProfile>,
     isolation: cap_project::VoiceIsolation,
     tone: Option<VoiceTone>,
-    prefetch_through: Option<u64>,
 }
 
 impl ExportAudioTrack {
@@ -727,7 +726,6 @@ impl ExportAudioTrack {
             voice_profile: None,
             isolation: cap_project::VoiceIsolation::default(),
             tone: None,
-            prefetch_through: None,
         })
     }
 
@@ -829,33 +827,25 @@ impl ExportAudioTrack {
         self.samples.truncate(self.samples.len() - discard);
         self.source_start = retained_start;
         while self.eof.is_none() && self.source.position() < end as u64 {
-            if let Some(last) = self.prefetch_through.take() {
-                self.source.start_read_ahead(Some(last));
-            }
-            let wanted = (end as u64 - self.source.position()).min(12_000) as usize;
-            match self
+            let position = usize::try_from(self.source.position())
+                .map_err(|_| ExportAudioError::InvalidWindow)?;
+            let wanted = (end - position).min(12_000);
+            let previous_len = self.samples.len();
+            let read = self
                 .source
-                .read_chunk(wanted)
+                .read_into(wanted, &mut self.samples)
                 .map_err(|source| ExportAudioError::Source {
                     source_index: self.source_index,
                     path: self.path.clone(),
                     source,
-                })? {
-                ChunkRead::Chunk(chunk) => {
-                    let chunk_start = usize::try_from(chunk.source_start_sample)
-                        .map_err(|_| ExportAudioError::InvalidWindow)?;
-                    let discard = retained_start
-                        .saturating_sub(chunk_start)
-                        .min(chunk.samples.len() / channels)
-                        * channels;
-                    self.samples.extend_from_slice(&chunk.samples[discard..]);
-                }
-                ChunkRead::Eof { next_sample } => {
-                    self.eof = Some(
-                        usize::try_from(next_sample)
-                            .map_err(|_| ExportAudioError::InvalidWindow)?,
-                    );
-                }
+                })?;
+            if read == 0 {
+                self.eof = Some(position);
+                break;
+            }
+            let skip = retained_start.saturating_sub(position).min(read) * channels;
+            if skip > 0 {
+                self.samples.drain(previous_len..previous_len + skip);
             }
         }
         self.available_end = self.eof.unwrap_or(end.max(self.source.position() as usize));
@@ -902,7 +892,7 @@ impl AudioSampleSource for ExportAudioView<'_> {
 mod tests {
     use super::*;
     use crate::audio::{AudioSegment, AudioSegmentTrack};
-    use cap_audio::AudioData;
+    use cap_audio::{AudioData, ChunkRead};
     use cap_project::{
         ClipConfiguration, ClipSpeedAudioMode, ClipTransition, ClipTransitionType,
         TimelineConfiguration, TimelineSegment,
@@ -2847,16 +2837,11 @@ mod tests {
         let abort = Arc::new(AtomicBool::new(false));
         for plan in [None, Some(76_000)] {
             let mut track = ExportAudioTrack::open(&path, 0, true, 0.0, &user, &abort).unwrap();
-            if plan.is_some() {
-                track.prefetch_through = plan;
-                track.prepare(0, 0, 0).unwrap();
-                assert_eq!(track.prefetch_through, plan);
-            } else {
-                track.source.start_read_ahead(None);
-            }
+            track.source.start_read_ahead(plan);
+            track.prepare(0, 0, 0).unwrap();
+            assert_eq!(track.source.position(), 0);
             for (start, end) in [(7, 15), (23_977, 24_123), (71_998, 75_001)] {
                 track.prepare(start, end, 0).unwrap();
-                assert_eq!(track.prefetch_through, None);
                 assert_eq!(
                     track.samples,
                     full.samples()[start as usize * 2..end as usize * 2]

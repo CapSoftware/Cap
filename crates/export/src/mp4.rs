@@ -487,6 +487,7 @@ impl Mp4ExportSettings {
 
         let audio_segments = get_audio_segments(&base.segments).await;
         let project_path = base.project_path.clone();
+        let recordings = base.recordings.clone();
 
         let record_first_queued_ms = mode.record_first_queued_ms_since_pipeline;
         let software_encoder = mode.software_encoder;
@@ -513,6 +514,9 @@ impl Mp4ExportSettings {
                 return Err(Mp4PipelineError::Interrupted);
             }
             let music = load_music_tracks_uncached(&project_for_audio, &project_path);
+            if !music.is_empty() && let Some(audio) = &mut streaming_audio {
+                audio.start_trimmed_audio_read_ahead(&project_for_audio, &recordings);
+            }
             let has_audio = (!audio_segments.is_empty() && !project_for_audio.audio.mute)
                 || !music.is_empty()
                 || input_sounds.is_some();
@@ -1317,9 +1321,7 @@ impl ExporterBase {
         &mut self,
         input_sounds: Option<Arc<InputSounds>>,
     ) -> Option<ExportAudioRenderer> {
-        let mut audio = self.streaming_audio.take()?.with_input_sounds(input_sounds);
-        audio.plan_trimmed_audio_read_ahead(&self.project_config, &self.recordings);
-        Some(audio)
+        Some(self.streaming_audio.take()?.with_input_sounds(input_sounds))
     }
 
     fn stage_mp4_output(&mut self) -> Result<(), String> {

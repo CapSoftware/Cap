@@ -72,9 +72,48 @@ impl AudioStream {
     }
 
     pub fn read_chunk(&mut self, max_frames: usize) -> Result<ChunkRead, AudioStreamError> {
-        match &mut self.0 {
-            Source::Inline(stream) => stream.read_chunk(max_frames),
-            Source::Buffered(reader) => reader.read_chunk(max_frames),
+        let source_start_sample = self.position();
+        let mut samples = Vec::new();
+        if self.read_into(max_frames, &mut samples)? == 0 {
+            return Ok(ChunkRead::Eof {
+                next_sample: self.position(),
+            });
+        }
+        Ok(ChunkRead::Chunk(AudioChunk {
+            source_start_sample,
+            channels: self.channels(),
+            samples,
+        }))
+    }
+
+    pub fn read_into(
+        &mut self,
+        max_frames: usize,
+        samples: &mut Vec<f32>,
+    ) -> Result<usize, AudioStreamError> {
+        if !(1..=MAX_CHUNK_FRAMES).contains(&max_frames) {
+            return Err(AudioStreamError {
+                stage: "request",
+                detail: "Chunk size must be 1..=48000 frames".into(),
+                next_sample: self.position(),
+            });
+        }
+        let channels = usize::from(self.channels());
+        let max_samples = max_frames * channels;
+        let start = samples.len();
+        samples.reserve(max_samples);
+        let result = match &mut self.0 {
+            Source::Inline(stream) => stream.read_chunk_samples(max_samples, |block| {
+                samples.extend_from_slice(block);
+            }),
+            Source::Buffered(reader) => reader.read_into(max_samples, samples),
+        };
+        match result {
+            Ok(count) => Ok(count / channels),
+            Err(error) => {
+                samples.truncate(start);
+                Err(error)
+            }
         }
     }
 
@@ -192,18 +231,15 @@ impl ReadAhead {
         result
     }
 
-    fn read_chunk(&mut self, frames: usize) -> Result<ChunkRead, AudioStreamError> {
-        if !(1..=MAX_CHUNK_FRAMES).contains(&frames) {
-            return Err(AudioStreamError {
-                stage: "request",
-                detail: "Chunk size must be 1..=48000 frames".into(),
-                next_sample: self.position,
-            });
-        }
+    fn read_into(
+        &mut self,
+        max_samples: usize,
+        samples: &mut Vec<f32>,
+    ) -> Result<usize, AudioStreamError> {
         let start = self.position;
         let channels = usize::from(self.channels);
-        let mut samples = Vec::with_capacity(frames * channels);
-        while samples.len() < frames * channels {
+        let initial_len = samples.len();
+        while samples.len() - initial_len < max_samples {
             self.check_cancelled(start)?;
             if self.terminal.is_some() {
                 break;
@@ -229,7 +265,7 @@ impl ReadAhead {
             let end = chunk
                 .samples
                 .len()
-                .min(offset + frames * channels - samples.len());
+                .min(offset + max_samples - (samples.len() - initial_len));
             samples.extend_from_slice(&chunk.samples[offset..end]);
             self.position += ((end - offset) / channels) as u64;
             if end == chunk.samples.len() {
@@ -237,16 +273,11 @@ impl ReadAhead {
             }
         }
         self.check_cancelled(start)?;
-        if samples.is_empty() {
-            return self
-                .finish()
-                .map(|next_sample| ChunkRead::Eof { next_sample });
+        let written = samples.len() - initial_len;
+        if written == 0 {
+            self.finish()?;
         }
-        Ok(ChunkRead::Chunk(AudioChunk {
-            source_start_sample: start,
-            channels: self.channels,
-            samples,
-        }))
+        Ok(written)
     }
 }
 

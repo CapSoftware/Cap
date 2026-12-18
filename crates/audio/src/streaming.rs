@@ -737,6 +737,28 @@ mod tests {
     }
 
     #[test]
+    fn streaming_reads_append_into_the_same_window_across_blocks_and_eof() {
+        let file = pcm_wav(48_000, 2, 48_007);
+        let full = crate::AudioData::from_file(file.path()).unwrap();
+        for buffered in [false, true] {
+            let mut stream = crate::AudioStream::open(file.path(), Arc::default()).unwrap();
+            if buffered {
+                stream.start_read_ahead(Some(48_007));
+            }
+            let mut window = Vec::with_capacity(2 * 50_000);
+            window.extend_from_slice(&[0.25, -0.5]);
+            let storage = window.as_ptr();
+            for (requested, expected) in [(23_999, 23_999), (24_000, 24_000), (800, 8), (800, 0)] {
+                assert_eq!(stream.read_into(requested, &mut window).unwrap(), expected);
+                assert_eq!(window.as_ptr(), storage);
+            }
+            assert_eq!(window[..2], [0.25, -0.5]);
+            assert_eq!(&window[2..], full.samples());
+            assert_eq!(stream.validate_to_end().unwrap(), 48_007);
+        }
+    }
+
+    #[test]
     fn trimmed_stereo_read_ahead_keeps_late_decode_errors() {
         let file = pcm_wav(48_000, 2, 1);
         let mut decoder = AudioStream::open(file.path(), Arc::default()).unwrap();
