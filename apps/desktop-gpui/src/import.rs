@@ -3318,16 +3318,25 @@ impl OpusOutput {
         output: &mut avformat::context::Output,
     ) -> Result<(), String> {
         let chunk_bytes = self.frame_size * self.bytes_per_sample;
-        while self.pending.len() >= chunk_bytes {
-            let chunk: Vec<u8> = self.pending.drain(..chunk_bytes).collect();
-            self.encode_chunk(&chunk, output)?;
+        if !include_partial && self.pending.len() < chunk_bytes {
+            return Ok(());
         }
+        let mut pending = std::mem::take(&mut self.pending);
+        let mut chunks = pending.chunks_exact(chunk_bytes);
+        for chunk in chunks.by_ref() {
+            self.encode_chunk(chunk, output)?;
+        }
+        let remaining = chunks.remainder();
         // libopus takes a short final frame (AV_CODEC_CAP_SMALL_LAST_FRAME),
         // which is also how `BufferedResampler::flush` ends a stream.
-        if include_partial && !self.pending.is_empty() {
-            let chunk = std::mem::take(&mut self.pending);
-            self.encode_chunk(&chunk, output)?;
+        if include_partial && !remaining.is_empty() {
+            self.encode_chunk(remaining, output)?;
+            pending.clear();
+        } else {
+            let consumed = pending.len() - remaining.len();
+            pending.drain(..consumed);
         }
+        self.pending = pending;
         Ok(())
     }
 
