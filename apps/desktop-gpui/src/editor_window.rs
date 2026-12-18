@@ -7889,21 +7889,52 @@ impl EditorWindow {
             return false;
         }
         crate::library::release_fresh_blank(&self.project_path, cx);
+        let history = (self.history.can_undo(), self.history.can_redo());
         self.history.record(&self.project);
         let patched = self
             .project
             .timeline
             .as_ref()
             .is_some_and(|timeline| self.timeline.patch_segment_times(timeline, track, index));
-        if patched {
-            self.dismiss_transient_menus();
-            self.refresh_blank_start(false);
-        } else {
+        if !patched {
             self.rebuild_edited_timeline(cx);
+            self.publish_project();
+            cx.notify();
+            return true;
         }
+        let sidebar_menu = self.sidebar.menu.is_some();
+        self.dismiss_transient_menus();
+        let blank_start = self.blank_start;
+        self.refresh_blank_start(false);
         self.publish_project();
-        cx.notify();
+        if self.blank_start != blank_start
+            || (self.history.can_undo(), self.history.can_redo()) != history
+        {
+            cx.notify();
+            return true;
+        }
+        self.invalidate_hover_chrome(cx);
+        self.transport_controls.update(cx, |_, cx| cx.notify());
+        if sidebar_menu || !self.sidebar_ignores_segment_times() {
+            self.invalidate_sidebar(cx);
+        }
+        if track == TrackKind::Caption && self.transcript.open {
+            self.invalidate_transcript(cx);
+        }
         true
+    }
+
+    /// The Background tab reads nothing from the timeline, so a live segment
+    /// drag can leave it as drawn. Any other sidebar content may show
+    /// segment times.
+    fn sidebar_ignores_segment_times(&self) -> bool {
+        self.sidebar.tab == crate::editor_sidebar::SidebarTab::Background
+            && !self.clips.open
+            && self.sidebar_selection().is_none()
+            && self.sidebar.style_target.is_none()
+            && self.audio_picker.is_none()
+            && self.key_prompt.is_none()
+            && !self.is_audio_only()
     }
 
     fn reveal_style_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -17157,6 +17188,47 @@ mod tests {
                 }
             });
             (view.read_with(cx, |view, _| view.editor.clone()), cx)
+        }
+
+        #[gpui::test]
+        fn a_segment_drag_skips_the_sidebar_only_on_the_background_tab(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::editor_sidebar::SidebarTab;
+
+            let (editor, cx) = fixture(cx);
+            editor.update(cx, |editor, _| {
+                assert!(editor.sidebar_ignores_segment_times());
+                for tab in SidebarTab::ALL {
+                    editor.sidebar.tab = tab;
+                    assert_eq!(
+                        editor.sidebar_ignores_segment_times(),
+                        tab == SidebarTab::Background,
+                        "{tab:?}"
+                    );
+                }
+                editor.sidebar.tab = SidebarTab::Background;
+                editor.selection = Some(Selection {
+                    track: TrackKind::Zoom,
+                    indices: vec![0],
+                });
+                assert!(!editor.sidebar_ignores_segment_times());
+                editor.selection = Some(Selection {
+                    track: TrackKind::Clip,
+                    indices: vec![0],
+                });
+                assert!(editor.sidebar_ignores_segment_times());
+                editor.selection = None;
+                editor.sidebar.style_target =
+                    Some((0, crate::editor_sidebar::StyleGroup::Background));
+                assert!(!editor.sidebar_ignores_segment_times());
+                editor.sidebar.style_target = None;
+                editor.key_prompt = Some(0.);
+                assert!(!editor.sidebar_ignores_segment_times());
+                editor.key_prompt = None;
+                editor.clips.open = true;
+                assert!(!editor.sidebar_ignores_segment_times());
+            });
         }
 
         fn zoom_segments(editor: &EditorWindow) -> Vec<(f64, f64)> {
