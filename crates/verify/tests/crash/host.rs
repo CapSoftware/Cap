@@ -516,13 +516,14 @@ pub(super) fn run(case: &mut Case, scenario: &str) -> Result<()> {
         if scenario == "host-early" {
             ensure!(path.join("saved").is_file(), "continued take not saved");
             let resumed: u32 = std::fs::read_to_string(path.join("resumed-at"))?.parse()?;
-            if resumed == 0 {
-                ensure!(
-                    path.join("content/empty-segments/segment-0-unfinished-0")
-                        .is_dir(),
-                    "unrecoverable first segment not set aside"
-                );
-            }
+            // The first host died on frame 0, before its writer had a
+            // fragment: the take must continue at segment 0.
+            ensure!(resumed == 0, "continued at segment {resumed}, not 0");
+            ensure!(
+                path.join("content/empty-segments/segment-0-unfinished-0")
+                    .is_dir(),
+                "unrecoverable first segment not set aside"
+            );
             let meta = cap_project::RecordingMeta::load_for_project(&path)
                 .map_err(|error| anyhow!("{error:?}"))?;
             let Some(cap_project::StudioRecordingMeta::MultipleSegments { inner }) =
