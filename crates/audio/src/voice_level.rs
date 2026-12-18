@@ -275,3 +275,120 @@ impl VoiceFilter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Samples {
+        data: Vec<f32>,
+        channels: u16,
+    }
+
+    impl AudioSampleSource for Samples {
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn sample_count(&self) -> usize {
+            self.data.len() / usize::from(self.channels)
+        }
+        fn sample(&self, index: usize) -> Option<&f32> {
+            self.data.get(index)
+        }
+    }
+
+    fn voice_signal(frames: usize, channels: u16) -> Samples {
+        let mut seed = 42_u32;
+        let data = (0..frames * usize::from(channels))
+            .map(|index| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let time = (index / usize::from(channels)) as f32 / 48_000.0;
+                let pitch = 140.0 + 30.0 * (time * 1.3).sin();
+                let voice: f32 = (1..6)
+                    .map(|harmonic| {
+                        (std::f32::consts::TAU * pitch * harmonic as f32 * time).sin()
+                            / harmonic as f32
+                    })
+                    .sum();
+                let syllables = (std::f32::consts::TAU * 4.0 * time).sin().max(0.0);
+                voice * syllables * 0.25 + (seed as f64 / u32::MAX as f64 * 0.08 - 0.04) as f32
+            })
+            .collect();
+        Samples { data, channels }
+    }
+
+    fn analyze_serial<T: AudioSampleSource>(source: &T) -> VoiceProfile {
+        let channels = source.channels().clamp(1, 2);
+        let frames = source.sample_count().min(VOICE_PROFILE_SAMPLES);
+        let source = ProfileSource {
+            source,
+            frames,
+            channels,
+        };
+        let window = frames.min(24_000);
+        if window < 480 {
+            return VoiceProfile::default();
+        }
+        let windows = (frames / window).clamp(1, 8);
+        let mut samples = Vec::with_capacity(windows * window * usize::from(channels));
+        let mut speech_frames = 0;
+        for index in 0..windows {
+            let start = if windows == 1 {
+                0
+            } else {
+                (frames - window) * index / (windows - 1)
+            };
+            let mut enhancer = VoiceEnhancer::new(channels);
+            let audio = enhancer.render(&source, start, window);
+            speech_frames += enhancer.speech_frames();
+            samples.extend_from_slice(audio.samples());
+        }
+        if speech_frames < 20 {
+            return VoiceProfile::default();
+        }
+        let Some(level) = measure(&samples, channels, "anull").unwrap() else {
+            return VoiceProfile::default();
+        };
+        if level < -60.0 {
+            return VoiceProfile::default();
+        }
+        let gain_db = (-16.0 - level).clamp(-12.0, 24.0);
+        let filter = format!("volume={gain_db}dB,{}", compressor(channels));
+        let compressed = measure(&samples, channels, &filter)
+            .unwrap()
+            .unwrap_or(-16.0);
+        VoiceProfile {
+            gain_db,
+            makeup_db: (-16.0 - compressed).clamp(-6.0, 6.0),
+        }
+    }
+
+    #[test]
+    fn parallel_calibration_matches_serial_reference() {
+        ffmpeg::init().unwrap();
+        let frames = 123_457;
+        assert!(frames > 48_000);
+        assert_ne!(frames % 24_000, 0);
+        assert_ne!(frames % 480, 0);
+        assert_ne!(frames % 2, 0);
+        for channels in [1, 2] {
+            let source = voice_signal(frames, channels);
+            let parallel = VoiceProfile::analyze(&source);
+            let serial = analyze_serial(&source);
+            assert_eq!(
+                parallel.gain_db.to_bits(),
+                serial.gain_db.to_bits(),
+                "gain_db mismatch for {channels} channels: parallel={parallel:?} serial={serial:?}"
+            );
+            assert_eq!(
+                parallel.makeup_db.to_bits(),
+                serial.makeup_db.to_bits(),
+                "makeup_db mismatch for {channels} channels: parallel={parallel:?} serial={serial:?}"
+            );
+            assert!(parallel.gain_db.is_finite());
+            assert!(parallel.makeup_db.is_finite());
+            assert_ne!(parallel, VoiceProfile::default());
+            assert_ne!(serial, VoiceProfile::default());
+        }
+    }
+}
