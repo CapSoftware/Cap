@@ -470,7 +470,7 @@ void rnn_pitch_filter(kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex, c
 #define SILENT_SETTLE_FRAMES ((PITCH_BUF_SIZE + FRAME_SIZE - 1) / FRAME_SIZE + 2)
 #endif
 
-float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
+static float process_frame_inner(DenoiseState *st, float *out, const float *in, int use_fast_path) {
   int i;
   kiss_fft_cpx X[FREQ_SIZE];
   kiss_fft_cpx P[FREQ_SIZE];
@@ -485,30 +485,31 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   static const float a_hp[2] = {-1.99599, 0.99600};
   static const float b_hp[2] = {-2, 1};
 #if !TRAINING
-  int in_zero = 1;
+  int in_zero = 0;
   int hp_zero = 0;
-  {
+  if (use_fast_path) {
     opus_uint32 b0, b1;
     memcpy(&b0, &st->mem_hp_x[0], sizeof(b0));
     memcpy(&b1, &st->mem_hp_x[1], sizeof(b1));
     hp_zero = (b0 == 0 && b1 == 0);
-  }
-  if (hp_zero) {
-    for (i=0;i<FRAME_SIZE;i++) {
-      opus_uint32 bits;
-      memcpy(&bits, &in[i], sizeof(bits));
-      if (bits != 0) {
-        in_zero = 0;
-        break;
+    if (hp_zero) {
+      in_zero = 1;
+      for (i=0;i<FRAME_SIZE;i++) {
+        opus_uint32 bits;
+        memcpy(&bits, &in[i], sizeof(bits));
+        if (bits != 0) {
+          in_zero = 0;
+          break;
+        }
+      }
+      if (in_zero && st->silent_frames >= SILENT_SETTLE_FRAMES) {
+        memset(out, 0, FRAME_SIZE * sizeof(float));
+        return 0.0f;
       }
     }
-    if (in_zero && st->silent_frames >= SILENT_SETTLE_FRAMES) {
-      memset(out, 0, FRAME_SIZE * sizeof(float));
-      return 0.0f;
-    }
-  } else {
-    in_zero = 0;
   }
+#else
+  (void)use_fast_path;
 #endif
   rnn_biquad(x, st->mem_hp_x, in, b_hp, a_hp, FRAME_SIZE);
   /* A decaying high-pass tail can keep pitch analysis in subnormal arithmetic
@@ -551,11 +552,21 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   RNN_COPY(st->delayed_Ep, Ep, NB_BANDS);
   RNN_COPY(st->delayed_Exp, Exp, NB_BANDS);
 #if !TRAINING
-  if (in_zero && hp_zero) {
-    if (st->silent_frames < SILENT_SETTLE_FRAMES) st->silent_frames++;
-  } else {
-    st->silent_frames = 0;
+  if (use_fast_path) {
+    if (in_zero && hp_zero) {
+      if (st->silent_frames < SILENT_SETTLE_FRAMES) st->silent_frames++;
+    } else {
+      st->silent_frames = 0;
+    }
   }
 #endif
   return vad_prob;
+}
+
+float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
+  return process_frame_inner(st, out, in, 1);
+}
+
+float rnnoise_process_frame_unskipped(DenoiseState *st, float *out, const float *in) {
+  return process_frame_inner(st, out, in, 0);
 }
