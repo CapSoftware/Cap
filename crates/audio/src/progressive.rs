@@ -884,19 +884,6 @@ impl ProgressiveAudio {
                 .lock()
                 .ok()
                 .and_then(|preloaded| preloaded.clone())
-        {
-            return Ok(Some(audio));
-        }
-        self.get_full().await
-    }
-
-    pub async fn get_full(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
-        if let Some(source) = &self.source
-            && let Some(audio) = source
-                .preloaded
-                .lock()
-                .ok()
-                .and_then(|preloaded| preloaded.clone())
             && decoded_audio_is_complete(&audio)
         {
             return Ok(Some(audio));

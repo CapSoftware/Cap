@@ -1284,10 +1284,10 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
     )
     .await
     .unwrap();
+    let playback_range = 0..(11 * 48_000) / 2;
     let actual = candidate.segment_medias[0]
         .audio
-        .get()
-        .await
+        .decode_ranges(std::slice::from_ref(&playback_range), None)
         .unwrap()
         .unwrap();
     assert!(!Arc::ptr_eq(&expected, &actual));
@@ -1389,7 +1389,11 @@ async fn native_handoff_reuses_pcm_preserves_audio_across_candidate_disposal_and
     let exit = session.stop_handle().stop_and_wait().await;
     assert!(!exit.cleanup_failed, "{:?}", exit.error);
     assert!(next.preparing_adoption().is_none());
-    let next_audio = next.segment_medias[0].audio.get().await.unwrap().unwrap();
+    let next_audio = next.segment_medias[0]
+        .audio
+        .decode_ranges(std::slice::from_ref(&playback_range), None)
+        .unwrap()
+        .unwrap();
     assert!(!Arc::ptr_eq(&expected, &next_audio));
     assert_eq!(
         expected.sample(48_000).map(|sample| sample as *const f32),

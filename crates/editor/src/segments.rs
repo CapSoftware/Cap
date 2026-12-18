@@ -376,7 +376,7 @@ async fn loaded_track(
     loader: &crate::AudioLoader,
     label: &str,
 ) -> Option<Arc<cap_audio::DecodedAudio>> {
-    match loader.get_full().await {
+    match loader.get().await {
         Ok(audio) => audio,
         Err(error) => {
             warn!(%error, "Failed to load {label} track; continuing without it");

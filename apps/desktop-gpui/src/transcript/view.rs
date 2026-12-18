@@ -2770,8 +2770,8 @@ impl EditorWindow {
                     let mut tracks = Vec::with_capacity(instance.segment_medias.len());
                     for media in instance.segment_medias.iter() {
                         tracks.push((
-                            media.audio.get_full().await.ok().flatten(),
-                            media.system_audio.get_full().await.ok().flatten(),
+                            media.audio.get().await.ok().flatten(),
+                            media.system_audio.get().await.ok().flatten(),
                         ));
                     }
                     tracks
