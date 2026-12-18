@@ -127,61 +127,10 @@ impl AutomationHost for CliAutomationHost {
             .as_ref()
             .ok_or("No project path available for export")?;
 
-        let output_path = match destination {
-            ExportDestination::ProjectFolder => None,
-            ExportDestination::CustomPath { dir } => {
-                let ext = match profile.format {
-                    ExportFormat::Mp4 => "mp4",
-                    ExportFormat::Gif => "gif",
-                    ExportFormat::Mov => "mov",
-                };
-                let name = project_path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "export".to_string());
-                Some(PathBuf::from(dir).join(format!("{name}.{ext}")))
-            }
-        };
-
-        let mut builder = cap_export::ExporterBase::builder(project_path.clone());
-        if let Some(ref out) = output_path {
-            builder = builder.with_output_path(out.clone());
-        }
-        let base = builder.build().await.map_err(|e| format!("{e}"))?;
-
-        let result = match profile.format {
-            ExportFormat::Mp4 => {
-                cap_export::mp4::Mp4ExportSettings {
-                    fps: profile.fps,
-                    resolution_base: profile.resolution_base,
-                    compression: map_compression(profile.compression),
-                    custom_bpp: None,
-                    force_ffmpeg_decoder: false,
-                    optimize_filesize: false,
-                }
-                .export(base, |_| true)
-                .await
-            }
-            ExportFormat::Gif => {
-                cap_export::gif::GifExportSettings {
-                    fps: profile.fps,
-                    resolution_base: profile.resolution_base,
-                    quality: None,
-                }
-                .export(base, |_| true)
-                .await
-            }
-            ExportFormat::Mov => {
-                cap_export::mov::MovExportSettings {
-                    fps: profile.fps,
-                    resolution_base: profile.resolution_base,
-                    cursor_only: false,
-                }
-                .export(base, |_| true)
-                .await
-            }
-        }
-        .map_err(|e| format!("Export failed: {e}"))?;
+        let result = prepare_export(project_path, profile, destination)
+            .await?
+            .export(|_| true)
+            .await?;
 
         tracing::info!(output = %result.display(), "automation: export complete");
         Ok(())
@@ -408,6 +357,58 @@ impl AutomationHost for CliAutomationHost {
             .ok_or("No project path for deletion")?;
         crate::instant_integrity::require_complete(path)?;
         std::fs::remove_dir_all(path).map_err(|e| format!("Failed to delete: {e}"))
+    }
+}
+
+async fn prepare_export(
+    project_path: &Path,
+    profile: &ExportProfile,
+    destination: &ExportDestination,
+) -> Result<crate::export::PreparedExport, String> {
+    let output_path = match destination {
+        ExportDestination::ProjectFolder => None,
+        ExportDestination::CustomPath { dir } => {
+            let ext = match profile.format {
+                ExportFormat::Mp4 => "mp4",
+                ExportFormat::Gif => "gif",
+                ExportFormat::Mov => "mov",
+            };
+            let name = project_path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "export".to_string());
+            Some(PathBuf::from(dir).join(format!("{name}.{ext}")))
+        }
+    };
+
+    let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
+    if let Some(out) = output_path {
+        builder = builder.with_output_path(out);
+    }
+    export_settings(profile).prepare(builder).await
+}
+
+fn export_settings(profile: &ExportProfile) -> crate::export::CliExportSettings {
+    use crate::export::CliExportSettings;
+    match profile.format {
+        ExportFormat::Mp4 => CliExportSettings::Mp4(cap_export::mp4::Mp4ExportSettings {
+            fps: profile.fps,
+            resolution_base: profile.resolution_base,
+            compression: map_compression(profile.compression),
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: false,
+        }),
+        ExportFormat::Gif => CliExportSettings::Gif(cap_export::gif::GifExportSettings {
+            fps: profile.fps,
+            resolution_base: profile.resolution_base,
+            quality: None,
+        }),
+        ExportFormat::Mov => CliExportSettings::Mov(cap_export::mov::MovExportSettings {
+            fps: profile.fps,
+            resolution_base: profile.resolution_base,
+            cursor_only: false,
+        }),
     }
 }
 
@@ -700,6 +701,74 @@ pub fn list(format: crate::OutputFormat) -> Result<(), String> {
 mod tests {
     use super::*;
     use cap_automation::{Action, AutomationRule, MatchMode};
+
+    #[test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    fn cli_export_automation_streams_mp4_audio_and_skips_it_for_gif_and_mov() {
+        crate::export::tests::run_render_test(|| async {
+            let project = crate::export::tests::playable_studio_project();
+            let exports = tempfile::tempdir().unwrap();
+            let destination = ExportDestination::CustomPath {
+                dir: exports.path().to_string_lossy().into_owned(),
+            };
+            let ctx = TriggerContext::new().with_project_path(project.path().to_path_buf());
+            let profile = |format| ExportProfile {
+                format,
+                fps: 30,
+                resolution_base: cap_project::XY::new(64, 64),
+                compression: None,
+                preset_name: None,
+            };
+            let name = |extension| {
+                project
+                    .path()
+                    .with_extension(extension)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+
+            let prepared =
+                prepare_export(project.path(), &profile(ExportFormat::Mp4), &destination)
+                    .await
+                    .unwrap();
+            assert!(matches!(
+                &prepared,
+                crate::export::PreparedExport::Mp4(_, base) if base.uses_streaming_audio()
+            ));
+            drop(prepared);
+            CliAutomationHost
+                .export(&ctx, &profile(ExportFormat::Mp4), &destination)
+                .await
+                .unwrap();
+            let mp4 = std::fs::read(exports.path().join(name("mp4"))).unwrap();
+
+            std::fs::write(project.path().join("mic.m4a"), b"not audio").unwrap();
+            for format in [ExportFormat::Gif, ExportFormat::Mov] {
+                CliAutomationHost
+                    .export(&ctx, &profile(format), &destination)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                CliAutomationHost
+                    .export(&ctx, &profile(ExportFormat::Mp4), &destination)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                std::fs::read(exports.path().join(name("mp4"))).unwrap(),
+                mp4
+            );
+            let mut names = std::fs::read_dir(exports.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, [name("gif"), name("mov"), name("mp4")]);
+        });
+    }
 
     #[tokio::test]
     async fn cli_save_to_location_preserves_a_screenshot_already_at_the_destination() {
