@@ -10546,7 +10546,9 @@ const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 async fn release_editor_instance(instance: Arc<cap_editor::EditorInstance>) {
     for segment in instance.segment_medias.iter() {
         for audio in [&segment.audio, &segment.system_audio] {
-            if let Err(error) = audio.get().await {
+            if audio.is_started()
+                && let Err(error) = audio.get().await
+            {
                 tracing::debug!(%error, "audio reader settled with an error before deletion");
             }
         }
