@@ -142,10 +142,17 @@ pub enum PixelFormat {
 #[derive(Clone, Copy)]
 struct SamplePresentation {
     secs: f64,
+    recording_segment: Option<usize>,
     duration_secs: f64,
     verified_clip: bool,
     verified_start: bool,
     damaged: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PresentedPicture {
+    recording_segment: Option<usize>,
+    secs_bits: u64,
 }
 
 #[derive(Clone)]
@@ -667,9 +674,26 @@ impl DecodedFrame {
         self.presentation.map(|sample| sample.secs)
     }
 
+    /// The decoded picture this frame shows: its presentation time and the
+    /// recording segment it was read from, when its decoder knows them.
+    pub fn presented_picture(&self) -> Option<PresentedPicture> {
+        self.presentation.map(|sample| PresentedPicture {
+            recording_segment: sample.recording_segment,
+            secs_bits: sample.secs.to_bits(),
+        })
+    }
+
+    pub(crate) fn in_recording_segment(mut self, segment: usize) -> Self {
+        if let Some(sample) = &mut self.presentation {
+            sample.recording_segment = Some(segment);
+        }
+        self
+    }
+
     pub(crate) fn with_presentation_secs(mut self, secs: f64) -> Self {
         self.presentation = Some(SamplePresentation {
             secs,
+            recording_segment: None,
             duration_secs: 0.0,
             verified_clip: false,
             verified_start: false,
@@ -3779,6 +3803,7 @@ mod managed_worker_tests {
             display_placeholder: false,
             camera: Some(camera.with_max_fallback_distance(crate::CAMERA_MAX_FALLBACK_DISTANCE)),
             source_video: None,
+            segment_index: 0,
             segment_offset: 10.25,
             transition_readers: None,
         };

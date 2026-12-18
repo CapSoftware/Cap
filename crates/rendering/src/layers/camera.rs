@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::{
     CompositeVideoFrameUniforms, DecodedFrame, PixelFormat,
     composite_frame::{CompositeUniformsBuffer, CompositeVideoFramePipeline},
-    decoder::DecodedFrameStorageIdentity,
+    decoder::{DecodedFrameStorageIdentity, PresentedPicture},
     yuv_converter::{YuvConverterPipelines, YuvToRgbaConverter},
 };
 
@@ -13,7 +13,7 @@ use crate::yuv_converter::RetainedImageBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CameraPicture {
-    Presented(u64),
+    Presented(PresentedPicture),
     Uploaded(u64),
 }
 
@@ -217,7 +217,7 @@ impl CameraLayer {
                                             next_texture,
                                             recording_time,
                                             frame_storage,
-                                            camera_frame.presentation_secs(),
+                                            camera_frame.presented_picture(),
                                         );
                                         return;
                                     }
@@ -311,7 +311,7 @@ impl CameraLayer {
                 next_texture,
                 recording_time,
                 frame_storage,
-                camera_frame.presentation_secs(),
+                camera_frame.presented_picture(),
             );
         } else {
             self.last_recording_time = Some(recording_time);
@@ -562,7 +562,7 @@ impl CameraLayer {
                 next_texture,
                 recording_time,
                 frame_storage,
-                camera_frame.presentation_secs(),
+                camera_frame.presented_picture(),
             );
         } else {
             self.last_recording_time = Some(recording_time);
@@ -578,14 +578,14 @@ impl CameraLayer {
         texture: usize,
         recording_time: f32,
         frame_storage: DecodedFrameStorageIdentity,
-        presented_secs: Option<f64>,
+        presented: Option<PresentedPicture>,
     ) {
         self.last_recording_time = Some(recording_time);
         self.last_frame_storage = Some(frame_storage);
         self.current_texture = texture;
         self.uploads += 1;
-        self.shown_picture = match presented_secs {
-            Some(secs) => CameraPicture::Presented(secs.to_bits()),
+        self.shown_picture = match presented {
+            Some(picture) => CameraPicture::Presented(picture),
             None => CameraPicture::Uploaded(self.uploads),
         };
     }

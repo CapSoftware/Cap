@@ -648,6 +648,7 @@ pub struct RecordingSegmentDecoders {
     camera: Option<AsyncVideoDecoderHandle>,
     source_video: Option<Arc<SourceVideo>>,
     pub segment_offset: f64,
+    segment_index: usize,
     transition_readers: Option<Arc<TransitionSideDecoders>>,
 }
 
@@ -837,6 +838,7 @@ impl RecordingSegmentDecoders {
             camera,
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
+            segment_index: segment_i,
             transition_readers: Some(Arc::new(TransitionSideDecoders {
                 screen: screen_source,
                 camera: camera_source,
@@ -885,6 +887,7 @@ impl RecordingSegmentDecoders {
                         camera,
                         source_video: self.source_video.as_ref().map(|video| video.reopened()),
                         segment_offset: self.segment_offset,
+                        segment_index: self.segment_index,
                         transition_readers: None,
                     }),
                     Err(error) => {
@@ -1055,7 +1058,10 @@ impl RecordingSegmentDecoders {
                 )))
             );
 
-            let camera_frame = camera.transpose()?.flatten();
+            let camera_frame = camera
+                .transpose()?
+                .flatten()
+                .map(|frame| frame.in_recording_segment(self.segment_index));
             let screen = screen?;
 
             if screen.is_none() && !matches!(fetch, FrameFetch::PlaybackInitial | FrameFetch::Still)
@@ -1082,7 +1088,8 @@ impl RecordingSegmentDecoders {
             )
             .await
             .transpose()?
-            .flatten();
+            .flatten()
+            .map(|frame| frame.in_recording_segment(self.segment_index));
 
             tracing::debug!(
                 segment_time,
@@ -7925,15 +7932,17 @@ mod style_image_tests {
         for through_encoder in [false, true] {
             let mut layers = RendererLayers::new(&constants.device, &constants.queue);
             let mut blurred = Vec::new();
-            for (frame_number, color, presented_at, segment_offset) in [
-                (60, warm, held_at, 0.0),
-                (61, warm, held_at, 0.0),
-                (62, cool, next_at, 0.0),
-                (63, warm, next_at, 0.5),
+            for (frame_number, color, presented_at, recording_segment, segment_offset) in [
+                (60, warm, held_at, 0, 0.0),
+                (61, warm, held_at, 0, 0.0),
+                (62, cool, next_at, 0, 0.0),
+                (63, warm, next_at, 1, 0.0),
+                (64, warm, next_at, 1, 0.5),
             ] {
                 let time = frame_number as f32 / 60.0;
                 let camera_frame = DecodedFrame::new(color.repeat(160 * 90), 160, 90)
-                    .with_presentation_secs(presented_at);
+                    .with_presentation_secs(presented_at)
+                    .in_recording_segment(recording_segment);
                 let frames = DecodedSegmentFrames {
                     screen_size: size,
                     screen_frame: Some(screen.clone()),
@@ -7992,7 +8001,11 @@ mod style_image_tests {
             assert!(blurred[2].1 > blurred[1].1, "new picture kept the old mask");
             assert!(
                 blurred[3].0 > blurred[2].0,
-                "another segment's picture kept the old blur"
+                "another segment's picture at the same time kept the old blur"
+            );
+            assert_eq!(
+                blurred[4], blurred[3],
+                "a held picture was blurred again after its clip moved"
             );
         }
     }
@@ -8355,6 +8368,7 @@ mod next_index_tests {
             camera: None,
             source_video: None,
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         }
     }
@@ -8480,6 +8494,7 @@ mod next_index_tests {
             display_placeholder: false,
             source_video: None,
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         };
         let result = decode_segment_frames_with_retry(
@@ -8771,6 +8786,7 @@ mod export_order_tests {
                 camera: None,
                 source_video: None,
                 segment_offset: 0.0,
+                segment_index: 0,
                 transition_readers: None,
             },
             render_display: true,
@@ -10231,7 +10247,6 @@ pub struct RendererLayers {
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
     exact_camera_blur_source: Option<CameraBlurSource>,
-    camera_segment_offset: Option<f32>,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10290,18 +10305,6 @@ impl RendererLayers {
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
         self.exact_camera_blur_source = None;
-        self.camera_segment_offset = None;
-    }
-
-    fn follow_camera_segment(&mut self, segment_frames: &DecodedSegmentFrames) {
-        let offset = segment_frames.recording_time - segment_frames.segment_time;
-        if self
-            .camera_segment_offset
-            .is_some_and(|shown| (shown - offset).abs() > 0.001)
-        {
-            self.exact_camera_blur_source = None;
-        }
-        self.camera_segment_offset = Some(offset);
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {
@@ -10562,7 +10565,6 @@ impl RendererLayers {
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
                 exact_camera_blur_source: None,
-                camera_segment_offset: None,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10925,7 +10927,6 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
-        self.follow_camera_segment(segment_frames);
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -11148,7 +11149,6 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
-        self.follow_camera_segment(segment_frames);
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -14837,12 +14837,49 @@ mod source_video_tests {
                 })
             }),
             segment_offset: 0.0,
+            segment_index: 0,
             transition_readers: None,
         }
     }
 
     fn level(frames: Option<DecodedSegmentFrames>) -> u8 {
         frames.unwrap().screen_frame.unwrap().data()[0]
+    }
+
+    fn presented_camera() -> AsyncVideoDecoderHandle {
+        let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        std::thread::spawn(move || {
+            while let Ok(decoder::VideoDecoderMessage::GetFrame(_, _, reply)) = receiver.recv() {
+                let _ = reply
+                    .send(DecodedFrame::new(vec![90; 4 * 4 * 4], 4, 4).with_presentation_secs(0.5));
+            }
+        });
+        AsyncVideoDecoderHandle::for_test(sender, 4, 4)
+    }
+
+    async fn camera_picture(segment_index: usize) -> Option<decoder::PresentedPicture> {
+        let segment = RecordingSegmentDecoders {
+            screen: constant_decoder(10),
+            display_placeholder: false,
+            camera: Some(presented_camera()),
+            source_video: None,
+            segment_offset: 0.0,
+            segment_index,
+            transition_readers: None,
+        };
+        segment
+            .get_frames(0.5, true, true, ClipOffsets::default())
+            .await
+            .and_then(|frames| frames.camera_frame)
+            .and_then(|frame| frame.presented_picture())
+    }
+
+    #[tokio::test]
+    async fn camera_pictures_name_the_recording_segment_they_come_from() {
+        let first = camera_picture(0).await;
+        assert!(first.is_some(), "the camera picture lost its presentation");
+        assert_eq!(first, camera_picture(0).await);
+        assert_ne!(first, camera_picture(1).await);
     }
 
     #[tokio::test]
