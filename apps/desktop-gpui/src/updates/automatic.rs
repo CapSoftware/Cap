@@ -161,6 +161,8 @@ pub(super) fn schedule(cx: &mut App) {
                 };
                 if let Err(error) = crate::app_windows::flush_pending_editor_saves(cx) {
                     tracing::warn!(%version, %error, "automatic update deferred; unsaved edits");
+                    drop(pause);
+                    ask_instead(&version, epoch, &error, cx);
                     return true;
                 }
                 let Some(update) = prepared.take() else {
