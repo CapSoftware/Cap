@@ -10084,9 +10084,9 @@ mod tests {
 
     #[test]
     fn license_release_fails_offline_and_on_timeout() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}/api", closed.local_addr().unwrap());
-        drop(closed);
+        // Port 1 is outside every ephemeral range, so a parallel test's
+        // server can never take it the way a freed port can be taken.
+        let base = "http://127.0.0.1:1/api".to_string();
         assert!(release(base, Duration::from_secs(5)).is_err());
 
         let (base, server) = license_server(None);

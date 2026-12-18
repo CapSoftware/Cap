@@ -11,6 +11,7 @@ export const INFRA_DOC_SLUGS = [
 	"api/rest-api",
 	"api/webhooks",
 	"api/billing",
+	"api/nextjs",
 ] as const;
 
 const infraDocs = () =>
@@ -41,6 +42,7 @@ export const infraMarkdown = (origin: string) =>
 		`- OpenAPI 3.1 description: ${origin}/openapi.json`,
 		`- Webhooks: ${origin}/docs/api/webhooks`,
 		`- Billing: ${origin}/docs/api/billing`,
+		`- Next.js example, ready to deploy on Vercel: ${origin}/docs/api/nextjs`,
 		`- Hosted MCP server: ${CAP_INFRA_MCP_URL}, with the secret key as Authorization: Bearer. Setup: ${origin}/docs/api/get-started#10-use-with-agents-mcp`,
 		`- MCP server card: ${origin}/.well-known/mcp/infra/server-card.json`,
 		"- Local MCP server, which uploads a file from disk in one call: npx -y @cap.so/infra-mcp with the key in CAP_SECRET_KEY. Setup: https://www.npmjs.com/package/@cap.so/infra-mcp",

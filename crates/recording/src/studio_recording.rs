@@ -2882,6 +2882,7 @@ pub struct ActorBuilder {
     cursor_mode: CursorCaptureMode,
     system_audio: bool,
     mic_feed: Option<Arc<MicrophoneFeedLock>>,
+    stereo_mic: bool,
     camera_feed: Option<Arc<CameraFeedLock>>,
     custom_cursor: bool,
     keyboard_capture: bool,
@@ -2913,6 +2914,7 @@ impl ActorBuilder {
             cursor_mode: Default::default(),
             system_audio: false,
             mic_feed: None,
+            stereo_mic: false,
             camera_feed: None,
             custom_cursor: false,
             keyboard_capture: true,
@@ -2957,6 +2959,11 @@ impl ActorBuilder {
 
     pub fn with_mic_feed(mut self, mic_feed: Arc<MicrophoneFeedLock>) -> Self {
         self.mic_feed = Some(mic_feed);
+        self
+    }
+
+    pub fn with_stereo_mic(mut self, stereo_mic: bool) -> Self {
+        self.stereo_mic = stereo_mic;
         self
     }
 
@@ -3067,6 +3074,7 @@ impl ActorBuilder {
                 cursor_mode: self.cursor_mode,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
+                stereo_mic: self.stereo_mic,
                 camera_feed: if audio_only { None } else { self.camera_feed },
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]
@@ -4677,7 +4685,10 @@ async fn create_segment_pipeline(
         let pipeline = if segment_fragmented {
             let output_path = dir.join("audio-input.m4a");
             OutputPipeline::builder(output_path)
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                    lock: mic_feed,
+                    stereo: base_inputs.stereo_mic,
+                })
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
@@ -4692,7 +4703,10 @@ async fn create_segment_pipeline(
                 .await
         } else {
             OutputPipeline::builder(dir.join("audio-input.ogg"))
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                    lock: mic_feed,
+                    stereo: base_inputs.stereo_mic,
+                })
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<OggMuxer>(OggMuxerConfig {
@@ -5257,6 +5271,7 @@ mod tests {
                         cursor_mode: Default::default(),
                         capture_system_audio: false,
                         mic_feed: None,
+                        stereo_mic: false,
                         camera_feed: None,
                         start_gate: None,
                         #[cfg(target_os = "macos")]
@@ -5378,6 +5393,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5463,6 +5479,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5653,6 +5670,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5845,6 +5863,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -6206,6 +6225,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -6334,6 +6354,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 shareable_content: None,
@@ -6451,6 +6472,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: Some(Arc::new(camera.lock().await.unwrap())),
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -6519,6 +6541,7 @@ mod tests {
                     cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
+                    stereo_mic: false,
                     camera_feed: None,
                     start_gate: None,
                     #[cfg(target_os = "macos")]
@@ -6881,6 +6904,7 @@ mod tests {
                     cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
+                    stereo_mic: false,
                     camera_feed,
                     start_gate: None,
                     #[cfg(target_os = "macos")]
@@ -8985,6 +9009,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -9360,6 +9385,7 @@ mod windows_cancel_tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },

@@ -75,6 +75,43 @@ export const screenRecorderContent: SeoPageContent = {
 		},
 	],
 
+	guideSection: {
+		title: "How to capture your screen with Cap",
+		paragraphs: [
+			"Screen capture covers two things: a still screenshot and a video recording of your screen. Cap does both in one app on macOS, Windows and Linux, and captures a whole display, a single window or an area you select.",
+			"For a quick still, the shortcuts built into your computer work too. On a Mac, press Shift-Command-5 to open Screenshot. On Windows 11, press Windows logo key + Shift + S to capture an image snip with Snipping Tool. To annotate a capture, record video with your camera and microphone, or share it as a link, use Cap:",
+		],
+		steps: [
+			"<a href='/download'>Download Cap</a>, open it and choose Instant, Studio or Screenshot mode in the main window.",
+			"Under Choose a capture source, click Display, Window or Area. For Area, click and drag to select the part of the screen you want.",
+			"In Instant or Studio mode, pick a camera and microphone, or leave them set to No camera and No microphone.",
+			"Click Start recording. In Screenshot mode, the button reads Take screenshot.",
+			"In Instant or Studio mode, click Stop recording when you are done. Instant mode has your share link ready the moment you stop, and Studio mode opens the editor.",
+		],
+	},
+
+	comparisonTable: {
+		title: "Three ways to capture your screen in Cap",
+		headers: ["Mode", "What it captures", "What you get"],
+		rows: [
+			[
+				"Instant",
+				"Video of a display, window or area, with your camera and microphone if you want them",
+				"The recording uploads while you record, so the share link is ready the moment you stop",
+			],
+			[
+				"Studio",
+				"Video of a display, window or area, recorded to your computer",
+				"The editor opens when you stop. Export an MP4 at up to 4K and 60 fps, a GIF, or a shareable link",
+			],
+			[
+				"Screenshot",
+				"Stills of a display, window or area",
+				"Annotate with arrows, shapes, text, drawing and blur or pixelate masks, then copy, save or share",
+			],
+		],
+	},
+
 	faqsTitle: "Frequently Asked Questions",
 	faqs: [
 		{
