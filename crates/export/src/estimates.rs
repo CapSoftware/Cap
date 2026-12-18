@@ -2,7 +2,7 @@ use std::{
     collections::{VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::{
-        Arc, LazyLock, Mutex, Weak,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -76,65 +76,6 @@ struct CachedEstimate {
 
 static CACHE: LazyLock<Mutex<VecDeque<CachedEstimate>>> = LazyLock::new(Mutex::default);
 static SAMPLING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-static SAMPLE_MEDIAS: LazyLock<Mutex<Vec<SampleMediasEntry>>> = LazyLock::new(Mutex::default);
-
-struct SampleMediasEntry {
-    editor: Weak<EditorInstance>,
-    force_ffmpeg: bool,
-    medias: Arc<Vec<SegmentMedia>>,
-    setup_seconds: f64,
-}
-
-async fn cached_sample_medias(
-    editor: &Arc<EditorInstance>,
-    force_ffmpeg: bool,
-) -> Result<(Arc<Vec<SegmentMedia>>, f64), String> {
-    if let Ok(entries) = SAMPLE_MEDIAS.lock()
-        && let Some(entry) = entries.iter().find(|entry| {
-            entry.force_ffmpeg == force_ffmpeg
-                && entry
-                    .editor
-                    .upgrade()
-                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
-        })
-    {
-        return Ok((entry.medias.clone(), entry.setup_seconds));
-    }
-    let setup_started = Instant::now();
-    let medias = Arc::new(
-        cap_editor::create_segments_without_audio(
-            editor.meta(),
-            editor
-                .meta()
-                .studio_meta()
-                .ok_or("Cannot estimate this recording")?,
-            force_ffmpeg,
-        )
-        .await?,
-    );
-    let setup_seconds = setup_started.elapsed().as_secs_f64();
-    if let Ok(mut entries) = SAMPLE_MEDIAS.lock() {
-        entries.retain(|entry| entry.editor.strong_count() > 0);
-        if let Some(entry) = entries.iter_mut().find(|entry| {
-            entry.force_ffmpeg == force_ffmpeg
-                && entry
-                    .editor
-                    .upgrade()
-                    .is_some_and(|cached| Arc::ptr_eq(&cached, editor))
-        }) {
-            entry.medias = medias.clone();
-            entry.setup_seconds = setup_seconds;
-        } else {
-            entries.push(SampleMediasEntry {
-                editor: Arc::downgrade(editor),
-                force_ffmpeg,
-                medias: medias.clone(),
-                setup_seconds,
-            });
-        }
-    }
-    Ok((medias, setup_seconds))
-}
 
 struct PreviewGuard<'a>(&'a AtomicBool);
 
@@ -299,10 +240,16 @@ async fn estimate(
             .map_err(|error| error.to_string())?,
     );
     let render_constants = editor.render_constants.clone();
-    let (sample_medias, setup_seconds) = tokio::select! {
+    let setup_started = Instant::now();
+    let sample_medias = tokio::select! {
         _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cached_sample_medias(&editor, settings.force_ffmpeg_decoder()) => result?,
+        result = cap_editor::create_segments_without_audio(
+            editor.meta(),
+            studio_meta,
+            settings.force_ffmpeg_decoder(),
+        ) => result?,
     };
+    let setup_seconds = setup_started.elapsed().as_secs_f64();
     if sample_medias.len() != editor.segment_medias.len() {
         return Err("Recording sources changed during export estimation".into());
     }
@@ -338,7 +285,7 @@ async fn estimate(
         segments: editor
             .segment_medias
             .iter()
-            .zip(sample_medias.iter())
+            .zip(&sample_medias)
             .map(|(segment, sample)| SegmentMedia {
                 audio: sample.audio.clone(),
                 system_audio: sample.system_audio.clone(),
