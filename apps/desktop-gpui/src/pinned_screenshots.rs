@@ -887,21 +887,26 @@ fn same_capture(a: &Path, b: &Path) -> bool {
 }
 
 /// gpui keeps the decode of every image drawn from a path until it is
-/// evicted, so a closed pin lets go of what it drew unless another pin, a
-/// card or an overlay card still shows that capture. Deferred so the windows
-/// it checks are not mid-update.
+/// evicted, so a closed pin lets go of what it drew unless another pin draws
+/// the same file, or a card or an overlay card shows that capture (they may
+/// draw its edit or original). Deferred so the windows it checks are not
+/// mid-update.
 fn release_images(drawn: Vec<PathBuf>, cx: &mut App) {
     cx.defer(move |cx| {
-        let shown: Vec<PathBuf> = cx
+        let pinned: Vec<PathBuf> = cx
             .windows()
             .into_iter()
             .filter_map(|window| window.downcast::<PinView>())
             .filter_map(|pin| pin.read(cx).ok().map(|pin| pin.png.clone()))
-            .chain(crate::screenshot_card::captures(cx))
+            .collect();
+        let captures: Vec<PathBuf> = crate::screenshot_card::captures(cx)
+            .into_iter()
             .chain(crate::recordings_overlay::screenshots(cx))
             .collect();
         for png in drawn {
-            if !shown.iter().any(|other| same_capture(other, &png)) {
+            let shown = pinned.contains(&png)
+                || captures.iter().any(|capture| same_capture(capture, &png));
+            if !shown {
                 gpui::ImageSource::from(png).evict(None, cx);
             }
         }

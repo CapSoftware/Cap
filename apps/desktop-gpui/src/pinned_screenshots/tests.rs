@@ -614,7 +614,7 @@ fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn a_closed_pin_keeps_an_image_while_its_capture_is_still_pinned(
+fn a_closed_pin_lets_go_of_its_file_while_another_file_of_the_capture_is_pinned(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
@@ -625,9 +625,11 @@ fn a_closed_pin_keeps_an_image_while_its_capture_is_still_pinned(
     let of_original = test_pin(&original, cx);
     let of_edit = test_pin(&edited, cx);
     decode(&original, cx);
+    decode(&edited, cx);
 
     close_pin(of_original, cx);
-    assert!(decoded(&original, cx), "the capture is still pinned");
+    assert!(!decoded(&original, cx));
+    assert!(decoded(&edited, cx), "the other pin still draws it");
     close_pin(of_edit, cx);
     assert!(!decoded(&edited, cx));
 }
