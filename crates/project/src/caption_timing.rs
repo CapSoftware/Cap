@@ -218,6 +218,22 @@ fn map_time_range_within_mapping(
     ))
 }
 
+fn map_word_within_mapping(
+    start: f64,
+    end: f64,
+    mapping: &SourceToEditedMapping,
+) -> Option<(f64, f64)> {
+    if start == end {
+        // A zero-length word has no overlap to measure, so keep it only when it
+        // sits strictly inside the clip. A word on a clip edge belongs to the cut.
+        return (mapping.source_start < start && start < mapping.source_end).then(|| {
+            let edited = mapping.edited_start + (start - mapping.source_start) / mapping.timescale;
+            (edited, edited)
+        });
+    }
+    map_time_range_within_mapping(start, end, mapping)
+}
+
 struct IndexedSourceMapping {
     mapping_index: usize,
     maximum_end: f64,
@@ -417,7 +433,7 @@ fn map_captions_to_edited_timeline(
 
                 let mut mapped_words = Vec::new();
                 for word in &caption.words {
-                    let Some((start, end)) = map_time_range_within_mapping(
+                    let Some((start, end)) = map_word_within_mapping(
                         f64::from(word.start),
                         f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
                         mapping,
@@ -425,6 +441,7 @@ fn map_captions_to_edited_timeline(
                         continue;
                     };
                     let (start, end) = hold_adjusted(start, end);
+                    let end = end.max(start);
                     mapped_words.push(CaptionWord {
                         text: word.text.clone(),
                         start: start as f32,
@@ -954,5 +971,78 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("second-clip", 6.0, 6.5)]
         );
+    }
+
+    fn zero_length_word_captions() -> [CaptionSegment; 2] {
+        let word = |text: &str, start: f32, end: f32| CaptionWord {
+            text: text.into(),
+            start,
+            end,
+        };
+        [
+            CaptionSegment {
+                id: "spoken".into(),
+                start: 1.0,
+                end: 2.0,
+                text: "I did it".into(),
+                words: vec![
+                    word("I", 1.0, 1.0),
+                    word("did", 1.0, 1.4),
+                    word("it", 1.4, 2.0),
+                ],
+                recording_clip: None,
+            },
+            CaptionSegment {
+                id: "okay".into(),
+                start: 3.0,
+                end: 3.0,
+                text: "Okay.".into(),
+                words: vec![word("Okay.", 3.0, 3.0)],
+                recording_clip: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn zero_length_words_stay_in_their_projected_caption() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+
+        let track = derive_caption_track_segments(&zero_length_word_captions(), &timeline, &[10.0]);
+
+        assert_eq!(
+            track
+                .iter()
+                .map(|segment| segment.text.as_str())
+                .collect::<Vec<_>>(),
+            ["I did it", "Okay."]
+        );
+        assert_eq!(
+            track[0]
+                .words
+                .iter()
+                .map(|word| (word.text.as_str(), word.start, word.end))
+                .collect::<Vec<_>>(),
+            vec![("I", 1.0, 1.0), ("did", 1.0, 1.4), ("it", 1.4, 2.0)]
+        );
+        assert_eq!((track[1].start, track[1].end), (3.0, 3.0));
+    }
+
+    #[test]
+    fn zero_length_word_at_a_hold_start_is_not_inverted() {
+        let mut timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 3.0, "end": 4.0, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        assert_eq!(timeline.hold_windows().len(), 1);
+
+        let track = derive_caption_track_segments(&zero_length_word_captions(), &timeline, &[10.0]);
+
+        let okay = track
+            .iter()
+            .find(|segment| segment.text == "Okay.")
+            .expect("the zero-length caption should stay on the track");
+        assert!(okay.start <= okay.end);
+        assert!(okay.words.iter().all(|word| word.start <= word.end));
     }
 }
