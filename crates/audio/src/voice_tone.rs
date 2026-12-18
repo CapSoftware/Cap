@@ -274,13 +274,17 @@ impl InterpolateScratch {
     }
 }
 
+const TOP_K_98: usize = 3 * SUB_BLOCK - (3 * SUB_BLOCK * 98 / 100);
+
 struct DeclickScratch {
     coefficients: Vec<Coefficients>,
     padded: Vec<f64>,
     forward: Vec<f64>,
     backward: Vec<f64>,
+    fwd_top: Vec<[f64; TOP_K_98]>,
+    bwd_top: Vec<[f64; TOP_K_98]>,
+    top_scratch: [f64; SUB_BLOCK],
     thresholds: Vec<(f64, f64)>,
-    percentile: Vec<f64>,
     interpolate: InterpolateScratch,
 }
 
@@ -291,11 +295,43 @@ impl DeclickScratch {
             padded: Vec::new(),
             forward: Vec::new(),
             backward: Vec::new(),
+            fwd_top: Vec::new(),
+            bwd_top: Vec::new(),
+            top_scratch: [0.0; SUB_BLOCK],
             thresholds: Vec::new(),
-            percentile: Vec::with_capacity(3 * SUB_BLOCK),
             interpolate: InterpolateScratch::new(),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ToneConfig<'a> {
+    settings: VoiceToneSettings,
+    sections: &'a [Biquad],
+    channels: usize,
+}
+
+struct BlockBuffers {
+    declick: DeclickScratch,
+    input: Vec<f64>,
+    repaired: Vec<f64>,
+}
+
+impl BlockBuffers {
+    fn new() -> Self {
+        Self {
+            declick: DeclickScratch::new(),
+            input: Vec::new(),
+            repaired: Vec::new(),
+        }
+    }
+}
+
+struct DeclickedTail {
+    start: usize,
+    end: usize,
+    total: usize,
+    channels: Vec<Vec<f64>>,
 }
 
 /// Renders a microphone track through the voice EQ and de-click. Every output
@@ -307,9 +343,8 @@ pub struct VoiceTone {
     sections: Vec<Biquad>,
     channels: usize,
     blocks: VecDeque<(usize, usize, Vec<f32>)>,
-    declick_scratch: DeclickScratch,
-    block_input: Vec<f64>,
-    block_repaired: Vec<f64>,
+    declicked_tail: Option<DeclickedTail>,
+    buffers: BlockBuffers,
 }
 
 impl VoiceTone {
@@ -319,9 +354,8 @@ impl VoiceTone {
             settings,
             channels: usize::from(channels.max(1)),
             blocks: VecDeque::with_capacity(CACHED_BLOCKS),
-            declick_scratch: DeclickScratch::new(),
-            block_input: Vec::new(),
-            block_repaired: Vec::new(),
+            declicked_tail: None,
+            buffers: BlockBuffers::new(),
         }
     }
 
@@ -363,19 +397,153 @@ impl VoiceTone {
     ) -> VoiceAudio {
         let total = source.sample_count();
         let end = start.saturating_add(count).min(total);
-        let mut samples = Vec::with_capacity(end.saturating_sub(start) * self.channels);
-        let mut position = start;
-        while position < end {
-            let block_start = position / BLOCK_FRAMES * BLOCK_FRAMES;
-            let block_end = (block_start + BLOCK_FRAMES).min(total);
-            let index = self.block(source, block_start, block_end);
-            let until = end.min(block_end);
+        if end <= start {
+            return VoiceAudio {
+                samples: Vec::new(),
+                channels: self.channels as u16,
+                start,
+                total_samples: total,
+            };
+        }
+        let first_block = start / BLOCK_FRAMES * BLOCK_FRAMES;
+        let last_block = (end - 1) / BLOCK_FRAMES * BLOCK_FRAMES;
+        if first_block == last_block {
+            let block_end = (first_block + BLOCK_FRAMES).min(total);
+            let index = self.block(source, first_block, block_end);
             let data = &self.blocks[index].2;
-            samples.extend_from_slice(
-                &data[(position - block_start) * self.channels
-                    ..(until - block_start) * self.channels],
-            );
-            position = until;
+            let samples = data
+                [(start - first_block) * self.channels..(end - first_block) * self.channels]
+                .to_vec();
+            return VoiceAudio {
+                samples,
+                channels: self.channels as u16,
+                start,
+                total_samples: total,
+            };
+        }
+
+        let mut block_ranges = Vec::new();
+        let mut pos = first_block;
+        while pos <= last_block {
+            block_ranges.push((pos, (pos + BLOCK_FRAMES).min(total)));
+            pos += BLOCK_FRAMES;
+        }
+
+        let channels = self.channels;
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1);
+        let batch_blocks = (workers * 2).max(2);
+        let mut samples = Vec::with_capacity((end - start) * channels);
+        let mut position = start;
+
+        for batch in block_ranges.chunks(batch_blocks) {
+            let uncached: Vec<(usize, usize, usize)> = batch
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &(bs, be))| {
+                    if self.blocks.iter().any(|(s, e, _)| *s == bs && *e == be) {
+                        None
+                    } else {
+                        Some((i, bs, be))
+                    }
+                })
+                .collect();
+
+            let mut computed: Vec<Option<Vec<f32>>> = vec![None; batch.len()];
+            if uncached.len() <= 1 {
+                for (i, bs, be) in uncached {
+                    computed[i] = Some(self.compute_block_sequential(source, bs, be));
+                }
+            } else {
+                let batch_start = batch.first().unwrap().0;
+                let batch_end = batch.last().unwrap().1;
+                let read_range = self.source_range(batch_start, batch_end - batch_start);
+                let read_start = read_range.start.min(total);
+                let read_end = read_range.end.min(total);
+                let flat_len = (read_end - read_start) * channels;
+                let owned;
+                let flat = match source.sample_slice(read_start * channels..read_end * channels) {
+                    Some(slice) if slice.len() == flat_len => slice,
+                    _ => {
+                        owned = (read_start * channels..read_end * channels)
+                            .map(|idx| source.sample(idx).copied().unwrap_or(0.0))
+                            .collect::<Vec<_>>();
+                        &owned
+                    }
+                };
+                let slice_source = WindowSliceSource {
+                    samples: flat,
+                    offset: read_start,
+                    total,
+                    channels: channels as u16,
+                };
+                let active_workers = workers.min(uncached.len());
+                let chunk_size = uncached.len().div_ceil(active_workers);
+                let chunks: Vec<_> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = uncached
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            let this = &*self;
+                            let src = &slice_source;
+                            scope.spawn(move || {
+                                let mut buffers = BlockBuffers::new();
+                                chunk
+                                    .iter()
+                                    .map(|&(i, bs, be)| {
+                                        (
+                                            i,
+                                            this.compute_block_serial(
+                                                src,
+                                                bs..be,
+                                                &mut buffers,
+                                                None,
+                                                false,
+                                            )
+                                            .0,
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("voice tone block worker panicked"))
+                        .collect()
+                });
+                for chunk in chunks {
+                    for (i, data) in chunk {
+                        computed[i] = Some(data);
+                    }
+                }
+            }
+
+            for (&(bs, be), maybe_data) in batch.iter().zip(&computed) {
+                let until = end.min(be);
+                let data = if let Some(data) = maybe_data {
+                    data.as_slice()
+                } else {
+                    let index = self
+                        .blocks
+                        .iter()
+                        .position(|(s, e, _)| *s == bs && *e == be)
+                        .unwrap();
+                    self.blocks[index].2.as_slice()
+                };
+                samples
+                    .extend_from_slice(&data[(position - bs) * channels..(until - bs) * channels]);
+                position = until;
+            }
+            let cache_from = batch.len().saturating_sub(CACHED_BLOCKS);
+            for (&(bs, be), maybe_data) in batch.iter().zip(computed).skip(cache_from) {
+                if let Some(data) = maybe_data {
+                    if self.blocks.len() == CACHED_BLOCKS {
+                        self.blocks.pop_front();
+                    }
+                    self.blocks.push_back((bs, be, data));
+                }
+            }
         }
         VoiceAudio {
             samples,
@@ -398,7 +566,7 @@ impl VoiceTone {
         {
             return index;
         }
-        let data = self.compute_block(source, block_start, block_end);
+        let data = self.compute_block_sequential(source, block_start, block_end);
         if self.blocks.len() == CACHED_BLOCKS {
             self.blocks.pop_front();
         }
@@ -406,35 +574,159 @@ impl VoiceTone {
         self.blocks.len() - 1
     }
 
-    fn compute_block<T: AudioSampleSource>(
+    fn compute_block_sequential<T: AudioSampleSource>(
         &mut self,
         source: &T,
         block_start: usize,
         block_end: usize,
     ) -> Vec<f32> {
         let total = source.sample_count();
-        let channels = self.channels;
         let region_start = self.region_start(block_start);
-        let read_start = region_start.saturating_sub(self.context());
-        let read_end = block_end.saturating_add(self.context()).min(total);
-        let mut output = vec![0.0; (block_end - block_start) * channels];
-        let Self {
+        let reuse_tail = self
+            .declicked_tail
+            .take()
+            .filter(|tail| {
+                self.settings.declick.is_some()
+                    && region_start < block_start
+                    && tail.start == region_start
+                    && tail.end == block_start
+                    && tail.total == total
+                    && tail.channels.len() == self.channels
+            })
+            .map(|tail| tail.channels);
+        let capture_tail = self.settings.declick.is_some()
+            && !self.sections.is_empty()
+            && block_end - block_start >= EQ_PREROLL_FRAMES;
+        let (data, next_tail) = if self.channels == 1 {
+            let config = ToneConfig {
+                settings: self.settings,
+                sections: &self.sections,
+                channels: self.channels,
+            };
+            Self::compute_block_serial_parts(
+                config,
+                source,
+                block_start..block_end,
+                &mut self.buffers,
+                reuse_tail.as_deref(),
+                capture_tail,
+            )
+        } else {
+            self.compute_block_parallel_channels(
+                source,
+                block_start,
+                block_end,
+                reuse_tail.as_deref(),
+                capture_tail,
+            )
+        };
+        if let Some(channels) = next_tail {
+            self.declicked_tail = Some(DeclickedTail {
+                start: block_end - EQ_PREROLL_FRAMES,
+                end: block_end,
+                total,
+                channels,
+            });
+        }
+        data
+    }
+
+    fn compute_block_serial<T: AudioSampleSource>(
+        &self,
+        source: &T,
+        block: Range<usize>,
+        buffers: &mut BlockBuffers,
+        preroll_declicked: Option<&[Vec<f64>]>,
+        capture_tail: bool,
+    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+        Self::compute_block_serial_parts(
+            ToneConfig {
+                settings: self.settings,
+                sections: &self.sections,
+                channels: self.channels,
+            },
+            source,
+            block,
+            buffers,
+            preroll_declicked,
+            capture_tail,
+        )
+    }
+
+    fn compute_block_serial_parts<T: AudioSampleSource>(
+        config: ToneConfig<'_>,
+        source: &T,
+        block: Range<usize>,
+        buffers: &mut BlockBuffers,
+        preroll_declicked: Option<&[Vec<f64>]>,
+        capture_tail: bool,
+    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+        let ToneConfig {
             settings,
             sections,
-            declick_scratch,
-            block_input,
-            block_repaired,
-            ..
-        } = self;
+            channels,
+        } = config;
+        let block_start = block.start;
+        let block_end = block.end;
+        let BlockBuffers {
+            declick: declick_scratch,
+            input: block_input,
+            repaired: block_repaired,
+        } = buffers;
+        let total = source.sample_count();
+        let region_start = if sections.is_empty() {
+            block_start
+        } else {
+            block_start.saturating_sub(EQ_PREROLL_FRAMES)
+        };
+        let context = if settings.declick.is_some() {
+            DETECTION_MARGIN + DEPENDENCY_MARGIN
+        } else {
+            0
+        };
+        let declick_start = if preroll_declicked.is_some() {
+            block_start
+        } else {
+            region_start
+        };
+        let read_start = declick_start.saturating_sub(context);
+        let read_end = block_end.saturating_add(context).min(total);
+        let read_len = read_end - read_start;
+        let mut output = vec![0.0; (block_end - block_start) * channels];
+        let mut next_tails = capture_tail.then(|| Vec::with_capacity(channels));
+        let slice = source.sample_slice(read_start * channels..read_end * channels);
+        let flat_ok = slice.filter(|flat| flat.len() == read_len * channels);
+
         for channel in 0..channels {
             block_input.clear();
-            block_input.extend((read_start..read_end).map(|frame| {
-                source
-                    .sample(frame * channels + channel)
-                    .copied()
-                    .filter(|value| value.is_finite())
-                    .map_or(0.0, f64::from)
-            }));
+            if let Some(flat) = flat_ok {
+                if channels == 1 {
+                    block_input.extend(flat.iter().map(|&value| {
+                        if value.is_finite() {
+                            f64::from(value)
+                        } else {
+                            0.0
+                        }
+                    }));
+                } else {
+                    block_input.extend(flat.chunks_exact(channels).map(|frame| {
+                        let value = frame[channel];
+                        if value.is_finite() {
+                            f64::from(value)
+                        } else {
+                            0.0
+                        }
+                    }));
+                }
+            } else {
+                block_input.extend((read_start..read_end).map(|frame| {
+                    source
+                        .sample(frame * channels + channel)
+                        .copied()
+                        .filter(|value| value.is_finite())
+                        .map_or(0.0, f64::from)
+                }));
+            }
             block_repaired.clear();
             if let Some(strength) = settings.declick {
                 let signal = Signal {
@@ -442,30 +734,194 @@ impl VoiceTone {
                     offset: read_start,
                     total,
                 };
-                block_repaired.extend_from_slice(
-                    &block_input[region_start - read_start..block_end - read_start],
-                );
-                declick(
-                    &signal,
-                    region_start,
-                    block_repaired,
-                    strength,
-                    declick_scratch,
-                );
+                if let Some(prerolls) = preroll_declicked {
+                    block_repaired.extend_from_slice(&prerolls[channel]);
+                    block_repaired.extend_from_slice(
+                        &block_input[block_start - read_start..block_end - read_start],
+                    );
+                    declick(
+                        &signal,
+                        block_start,
+                        &mut block_repaired[block_start - region_start..],
+                        strength,
+                        declick_scratch,
+                    );
+                } else {
+                    block_repaired.extend_from_slice(
+                        &block_input[region_start - read_start..block_end - read_start],
+                    );
+                    declick(
+                        &signal,
+                        region_start,
+                        block_repaired,
+                        strength,
+                        declick_scratch,
+                    );
+                }
+                if let Some(tails) = &mut next_tails {
+                    tails.push(block_repaired[block_repaired.len() - EQ_PREROLL_FRAMES..].to_vec());
+                }
             } else {
                 block_repaired.extend_from_slice(
                     &block_input[region_start - read_start..block_end - read_start],
                 );
             }
             Biquad::process_cascade(sections, block_repaired);
-            for (frame, value) in block_repaired[block_start - region_start..]
-                .iter()
-                .enumerate()
-            {
-                output[frame * channels + channel] = *value as f32;
+            if channels == 1 {
+                for (dst, &value) in output
+                    .iter_mut()
+                    .zip(&block_repaired[block_start - region_start..])
+                {
+                    *dst = value as f32;
+                }
+            } else {
+                for (frame, value) in block_repaired[block_start - region_start..]
+                    .iter()
+                    .enumerate()
+                {
+                    output[frame * channels + channel] = *value as f32;
+                }
             }
         }
-        output
+        (output, next_tails)
+    }
+
+    fn compute_block_parallel_channels<T: AudioSampleSource>(
+        &self,
+        source: &T,
+        block_start: usize,
+        block_end: usize,
+        preroll_declicked: Option<&[Vec<f64>]>,
+        capture_tail: bool,
+    ) -> (Vec<f32>, Option<Vec<Vec<f64>>>) {
+        let total = source.sample_count();
+        let channels = self.channels;
+        let region_start = self.region_start(block_start);
+        let declick_start = if preroll_declicked.is_some() {
+            block_start
+        } else {
+            region_start
+        };
+        let read_start = declick_start.saturating_sub(self.context());
+        let read_end = block_end.saturating_add(self.context()).min(total);
+        let read_len = read_end - read_start;
+        let mut output = vec![0.0; (block_end - block_start) * channels];
+
+        let slice = source.sample_slice(read_start * channels..read_end * channels);
+        let mut channel_inputs: Vec<Vec<f64>> = (0..channels)
+            .map(|_| Vec::with_capacity(read_len))
+            .collect();
+        if let Some(flat) = slice
+            && flat.len() == read_len * channels
+        {
+            for frame in flat.chunks_exact(channels) {
+                for (channel, &value) in frame.iter().enumerate() {
+                    channel_inputs[channel].push(if value.is_finite() {
+                        f64::from(value)
+                    } else {
+                        0.0
+                    });
+                }
+            }
+        } else {
+            for (channel, input) in channel_inputs.iter_mut().enumerate() {
+                input.extend((read_start..read_end).map(|frame| {
+                    source
+                        .sample(frame * channels + channel)
+                        .copied()
+                        .filter(|value| value.is_finite())
+                        .map_or(0.0, f64::from)
+                }));
+            }
+        }
+
+        let results: Vec<(Vec<f64>, Option<Vec<f64>>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = channel_inputs
+                .into_iter()
+                .enumerate()
+                .map(|(channel, mut input)| {
+                    scope.spawn(move || {
+                        let (mut region, tail) = if let Some(strength) = self.settings.declick {
+                            let mut scratch = DeclickScratch::new();
+                            let signal = Signal {
+                                samples: &input,
+                                offset: read_start,
+                                total,
+                            };
+                            let repaired = if let Some(prerolls) = preroll_declicked {
+                                let mut buf = Vec::with_capacity(block_end - region_start);
+                                buf.extend_from_slice(&prerolls[channel]);
+                                buf.extend_from_slice(
+                                    &input[block_start - read_start..block_end - read_start],
+                                );
+                                declick(
+                                    &signal,
+                                    block_start,
+                                    &mut buf[block_start - region_start..],
+                                    strength,
+                                    &mut scratch,
+                                );
+                                buf
+                            } else {
+                                let mut buf = input
+                                    [region_start - read_start..block_end - read_start]
+                                    .to_vec();
+                                declick(&signal, region_start, &mut buf, strength, &mut scratch);
+                                buf
+                            };
+                            let tail = capture_tail
+                                .then(|| repaired[repaired.len() - EQ_PREROLL_FRAMES..].to_vec());
+                            (repaired, tail)
+                        } else {
+                            (std::mem::take(&mut input), None)
+                        };
+                        Biquad::process_cascade(&self.sections, &mut region);
+                        (region, tail)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("voice tone channel worker panicked"))
+                .collect()
+        });
+
+        let mut next_tails = capture_tail.then(|| Vec::with_capacity(channels));
+        for (channel, (region, tail)) in results.into_iter().enumerate() {
+            for (frame, &value) in region[block_start - region_start..].iter().enumerate() {
+                output[frame * channels + channel] = value as f32;
+            }
+            if let (Some(tails), Some(tail)) = (&mut next_tails, tail) {
+                tails.push(tail);
+            }
+        }
+        (output, next_tails)
+    }
+}
+
+struct WindowSliceSource<'a> {
+    samples: &'a [f32],
+    offset: usize,
+    total: usize,
+    channels: u16,
+}
+
+impl AudioSampleSource for WindowSliceSource<'_> {
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_count(&self) -> usize {
+        self.total
+    }
+    fn sample(&self, index: usize) -> Option<&f32> {
+        index
+            .checked_sub(self.offset * usize::from(self.channels))
+            .and_then(|i| self.samples.get(i))
+    }
+    fn sample_slice(&self, range: Range<usize>) -> Option<&[f32]> {
+        let base = self.offset * usize::from(self.channels);
+        self.samples
+            .get(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
     }
 }
 
@@ -504,8 +960,20 @@ static HANN: LazyLock<[f64; WINDOW]> = LazyLock::new(|| {
 fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     let start = (block * SUB_BLOCK) as isize - (SUB_BLOCK / 2) as isize;
     let mut window = [0.0; WINDOW];
-    for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
-        *value = signal.at(start + index as isize) * hann;
+    let valid_end = signal.offset
+        + signal
+            .samples
+            .len()
+            .min(signal.total.saturating_sub(signal.offset));
+    if start >= signal.offset as isize && (start as usize) + WINDOW <= valid_end {
+        let slice = &signal.samples[start as usize - signal.offset..][..WINDOW];
+        for ((value, &sample), &hann) in window.iter_mut().zip(slice).zip(HANN.iter()) {
+            *value = sample * hann;
+        }
+    } else {
+        for (index, (value, &hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
+            *value = signal.at(start + index as isize) * hann;
+        }
     }
     levinson(&autocorrelation(&window)).unwrap_or(IDENTITY)
 }
@@ -562,12 +1030,28 @@ fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
     Some(coefficients)
 }
 
-fn percentile_98(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
+fn sub_block_top_k(values: &[f64], scratch: &mut [f64; SUB_BLOCK]) -> [f64; TOP_K_98] {
+    scratch.copy_from_slice(values);
+    let split = SUB_BLOCK - TOP_K_98;
+    scratch.select_nth_unstable_by(split, f64::total_cmp);
+    let mut top = [0.0; TOP_K_98];
+    top.copy_from_slice(&scratch[split..]);
+    top
+}
+
+fn percentile_98_from_top_k(blocks: &[[f64; TOP_K_98]]) -> f64 {
+    let total_len = blocks.len() * SUB_BLOCK;
+    let rank = (total_len * 98 / 100).min(total_len - 1);
+    let from_top = total_len - rank;
+    let mut merged = [0.0; 3 * TOP_K_98];
+    let merged_len = blocks.len() * TOP_K_98;
+    for (i, block) in blocks.iter().enumerate() {
+        merged[i * TOP_K_98..(i + 1) * TOP_K_98].copy_from_slice(block);
     }
-    let rank = (values.len() * 98 / 100).min(values.len() - 1);
-    *values.select_nth_unstable_by(rank, f64::total_cmp).1
+    let slice = &mut merged[..merged_len];
+    *slice
+        .select_nth_unstable_by(merged_len - from_top, f64::total_cmp)
+        .1
 }
 
 /// Detection measures the forward and backward prediction error of a local AR
@@ -594,56 +1078,88 @@ fn declick(
     let residual_end = last_block + 2;
     let base = residual_first * SUB_BLOCK;
     let length = (residual_end - residual_first) * SUB_BLOCK;
+    let padded_len = length + 2 * AR_ORDER;
     let DeclickScratch {
         coefficients,
         padded,
         forward,
         backward,
+        fwd_top,
+        bwd_top,
+        top_scratch,
         thresholds,
-        percentile,
         interpolate: interpolate_scratch,
     } = scratch;
     coefficients.clear();
     coefficients
         .extend((residual_first..residual_end).map(|block| sub_block_coefficients(signal, block)));
-    padded.resize(length + 2 * AR_ORDER, 0.0);
-    for (index, value) in padded.iter_mut().enumerate() {
-        *value = signal.at((base + index) as isize - AR_ORDER as isize);
+    padded.resize(padded_len, 0.0);
+    let pad_start = base as isize - AR_ORDER as isize;
+    let valid_end = signal.offset
+        + signal
+            .samples
+            .len()
+            .min(signal.total.saturating_sub(signal.offset));
+    let copy_start = (pad_start.max(signal.offset as isize) as usize).min(valid_end);
+    let copy_end = ((pad_start + padded_len as isize).max(0) as usize).min(valid_end);
+    if copy_start < copy_end {
+        let dst_offset = (copy_start as isize - pad_start) as usize;
+        let src_offset = copy_start - signal.offset;
+        let count = copy_end - copy_start;
+        padded[..dst_offset].fill(0.0);
+        padded[dst_offset..dst_offset + count]
+            .copy_from_slice(&signal.samples[src_offset..src_offset + count]);
+        padded[dst_offset + count..].fill(0.0);
+    } else {
+        padded.fill(0.0);
     }
     forward.resize(length, 0.0);
     backward.resize(length, 0.0);
+    fwd_top.clear();
+    bwd_top.clear();
     for (sub_block, a) in coefficients.iter().enumerate() {
         let start = sub_block * SUB_BLOCK;
         let end = start + SUB_BLOCK;
-        let forward_slice = &mut forward[start..end];
-        let backward_slice = &mut backward[start..end];
-        for (offset, (forward_value, backward_value)) in forward_slice
-            .iter_mut()
-            .zip(backward_slice.iter_mut())
-            .enumerate()
-        {
-            let center = start + offset + AR_ORDER;
-            let (mut ahead, mut behind) = (0.0, 0.0);
-            for (lag, &coefficient) in a.iter().enumerate() {
-                behind += coefficient * padded[center - lag];
-                ahead += coefficient * padded[center + lag];
+        let fwd_block = &mut forward[start..end];
+        let bwd_block = &mut backward[start..end];
+        let pad_base = start + AR_ORDER;
+        for offset in (0..SUB_BLOCK).step_by(4) {
+            let c = pad_base + offset;
+            let (mut b0, mut b1, mut b2, mut b3) = (0.0, 0.0, 0.0, 0.0);
+            let (mut f0, mut f1, mut f2, mut f3) = (0.0, 0.0, 0.0, 0.0);
+            for (lag, &coeff) in a.iter().enumerate() {
+                let back = &padded[c - lag..c - lag + 4];
+                let front = &padded[c + lag..c + lag + 4];
+                b0 += coeff * back[0];
+                b1 += coeff * back[1];
+                b2 += coeff * back[2];
+                b3 += coeff * back[3];
+                f0 += coeff * front[0];
+                f1 += coeff * front[1];
+                f2 += coeff * front[2];
+                f3 += coeff * front[3];
             }
-            *forward_value = behind.abs();
-            *backward_value = ahead.abs();
+            fwd_block[offset] = b0.abs();
+            fwd_block[offset + 1] = b1.abs();
+            fwd_block[offset + 2] = b2.abs();
+            fwd_block[offset + 3] = b3.abs();
+            bwd_block[offset] = f0.abs();
+            bwd_block[offset + 1] = f1.abs();
+            bwd_block[offset + 2] = f2.abs();
+            bwd_block[offset + 3] = f3.abs();
         }
+        fwd_top.push(sub_block_top_k(fwd_block, top_scratch));
+        bwd_top.push(sub_block_top_k(bwd_block, top_scratch));
     }
     let threshold = strength.threshold();
     thresholds.clear();
     for block in first_block..=last_block {
-        let from = block.saturating_sub(1) * SUB_BLOCK - base;
-        let to = (block + 2) * SUB_BLOCK - base;
-        percentile.clear();
-        percentile.extend_from_slice(&forward[from..to]);
-        let forward_limit = percentile_98(percentile) * threshold;
-        percentile.clear();
-        percentile.extend_from_slice(&backward[from..to]);
-        let backward_limit = percentile_98(percentile) * threshold;
-        thresholds.push((forward_limit, backward_limit));
+        let from_block = block.saturating_sub(1) - residual_first;
+        let to_block = block + 2 - residual_first;
+        thresholds.push((
+            percentile_98_from_top_k(&fwd_top[from_block..to_block]) * threshold,
+            percentile_98_from_top_k(&bwd_top[from_block..to_block]) * threshold,
+        ));
     }
     let outliers = |frame: usize| {
         let index = frame - base;
@@ -1672,6 +2188,98 @@ mod tests {
                 started.elapsed().as_secs_f64() * 1_000.0 / 60.0
             );
             assert_eq!(output.len(), source.data.len());
+        }
+    }
+
+    #[test]
+    fn top_k_percentile_98_matches_full_window_selection_bit_for_bit() {
+        let mut rng = Random(0x9e37_79b9_7f4a_7c15);
+        let values: Vec<f64> = (0..5 * SUB_BLOCK).map(|_| rng.next()).collect();
+        let mut scratch = [0.0; SUB_BLOCK];
+        let tops: Vec<[f64; TOP_K_98]> = values
+            .chunks_exact(SUB_BLOCK)
+            .map(|chunk| sub_block_top_k(chunk, &mut scratch))
+            .collect();
+        for (start, end) in [(0, 2), (0, 3), (1, 4), (2, 5)] {
+            let mut full = values[start * SUB_BLOCK..end * SUB_BLOCK].to_vec();
+            let rank = (full.len() * 98 / 100).min(full.len() - 1);
+            let expected = *full.select_nth_unstable_by(rank, f64::total_cmp).1;
+            let actual = percentile_98_from_top_k(&tops[start..end]);
+            assert_eq!(actual.to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn sequential_chunks_with_boundary_outliers_match_fresh_per_block_renders() {
+        let settings = VoiceToneSettings {
+            declick: Some(DeclickStrength::Strong),
+            ..eq_only()
+        };
+        for channels in [1u16, 2] {
+            let mono = voice(2.0, 17);
+            let mut data = if channels == 1 {
+                mono
+            } else {
+                mono.into_iter().flat_map(|s| [s, s * 0.85]).collect()
+            };
+            let frames = data.len() / usize::from(channels);
+            let spike = |buf: &mut [f32], frame: usize, amp: f32| {
+                for ch in 0..usize::from(channels) {
+                    buf[frame * usize::from(channels) + ch] += amp;
+                }
+            };
+            // Short clicks straddling block boundaries 24_000 and 48_000.
+            for offset in 0..8 {
+                spike(
+                    &mut data,
+                    BLOCK_FRAMES - 4 + offset,
+                    if offset % 2 == 0 { 0.85 } else { -0.85 },
+                );
+                spike(
+                    &mut data,
+                    2 * BLOCK_FRAMES - 3 + offset,
+                    if offset % 2 == 0 { -0.8 } else { 0.8 },
+                );
+            }
+            // Long run of outliers crossing block_start - DETECTION_MARGIN into block_start.
+            for frame in (BLOCK_FRAMES - DETECTION_MARGIN - 80..=BLOCK_FRAMES + 40).step_by(12) {
+                spike(&mut data, frame, 0.9);
+            }
+            let source = Samples { data, channels };
+
+            let mut chunked = Vec::with_capacity(source.data.len());
+            let mut sequential = VoiceTone::new(channels, settings);
+            let mut pos = 0;
+            while pos < frames {
+                let count = 4_096.min(frames - pos);
+                chunked.extend_from_slice(sequential.render(&source, pos, count).samples());
+                pos += count;
+            }
+
+            let mut per_block = Vec::with_capacity(source.data.len());
+            let mut block_start = 0;
+            while block_start < frames {
+                let count = BLOCK_FRAMES.min(frames - block_start);
+                let fresh = VoiceTone::new(channels, settings).render(&source, block_start, count);
+                per_block.extend_from_slice(fresh.samples());
+                block_start += count;
+            }
+
+            let whole = render_all(settings, &source);
+            assert_eq!(chunked.len(), per_block.len());
+            assert_eq!(chunked.len(), whole.len());
+            for (i, ((a, b), c)) in chunked.iter().zip(&per_block).zip(&whole).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "ch={channels} sample={i} chunked vs fresh"
+                );
+                assert_eq!(
+                    a.to_bits(),
+                    c.to_bits(),
+                    "ch={channels} sample={i} chunked vs whole"
+                );
+            }
         }
     }
 }
