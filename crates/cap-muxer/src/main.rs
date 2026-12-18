@@ -588,6 +588,13 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
             "format_options",
             "movflags=+negative_cts_offsets+skip_trailer",
         )?;
+        // Protected recording on Windows writes every frame as its own
+        // fragment, so a disk that fills mid-segment keeps what came before.
+        #[cfg(windows)]
+        if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some() {
+            set_opt("frag_type", "every_frame")?;
+            set_opt("streaming", "1")?;
+        }
     }
 
     let mut video_stream_index = None;
