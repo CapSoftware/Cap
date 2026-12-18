@@ -415,6 +415,56 @@ describe("SpeedController and TrimmingTool", () => {
 			await flushMicrotasks();
 		});
 		expect(MockAudioContext.sharedAudioStopCalls[0]).not.toHaveBeenCalled();
+
+		await act(async () => {
+			findButton("Trim Again")?.click();
+		});
+		await act(async () => {
+			previewVideo.dispatchEvent(new Event("loadedmetadata"));
+		});
+		await act(async () => {
+			findButton("Choose Different Video")?.click();
+		});
+		expect(MockAudioContext.instances[0]?.close).not.toHaveBeenCalled();
+		expect(MockAudioContext.sharedAudioStopCalls[0]).not.toHaveBeenCalled();
+
+		const nextInput = container.querySelector(
+			"input[type=file]",
+		) as HTMLInputElement;
+		Object.defineProperty(nextInput, "files", {
+			configurable: true,
+			value: [new File(["webm"], "second.webm", { type: "video/webm" })],
+		});
+		await act(async () => {
+			nextInput.dispatchEvent(new Event("change", { bubbles: true }));
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		await act(async () => {
+			previewVideo.dispatchEvent(new Event("loadedmetadata"));
+		});
+		currentTime = 0;
+		seeking = false;
+		await act(async () => {
+			findButton("Trim Video")?.click();
+			await flushMicrotasks();
+		});
+		seeking = false;
+		await act(async () => {
+			previewVideo.dispatchEvent(new Event("seeked"));
+			await flushMicrotasks();
+		});
+		const thirdRecorder = MockRecorder.instances.at(-1) as MockRecorder;
+		expect(MockAudioContext.instances).toHaveLength(1);
+		expect(thirdRecorder.stream.tracks).toHaveLength(1);
+		expect(MockAudioContext.sharedAudioStopCalls[0]).not.toHaveBeenCalled();
+
+		await act(async () => {
+			root.unmount();
+			mounted = false;
+			await flushMicrotasks();
+		});
+		expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
+		expect(MockAudioContext.sharedAudioStopCalls[0]).toHaveBeenCalledOnce();
 	});
 
 	it("cleans up active trim handlers on unmount", async () => {

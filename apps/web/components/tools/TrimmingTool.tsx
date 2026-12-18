@@ -1079,7 +1079,6 @@ export const TrimmingTool = () => {
 								variant="white"
 								onClick={() => {
 									cleanupResources();
-									disposePreviewAudio();
 									setFileState((prev) => ({
 										...prev,
 										file: null,
