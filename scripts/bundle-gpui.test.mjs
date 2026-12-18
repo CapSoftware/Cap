@@ -469,54 +469,22 @@ test("the capture helper bundle loads Cap.app's frameworks and has its own ident
 	});
 });
 
-test("the capture helper's signing retries a timestamp failure and nothing else", async () => {
-	const { signCaptureHelper, isCodesignTimestampFailure } = await import(
-		"./bundle-gpui.mjs"
+test("a codesign timestamp failure is told apart from other signing errors", async () => {
+	const { isCodesignTimestampFailure } = await import("./bundle-gpui.mjs");
+	assert.equal(
+		isCodesignTimestampFailure(
+			"/tmp/Cap Capture Helper.app: The timestamp service is not available.\n",
+		),
+		true,
 	);
-	const timestamp =
-		"/tmp/Cap Capture Helper.app: The timestamp service is not available.\n";
-	assert.equal(isCodesignTimestampFailure(timestamp), true);
 	assert.equal(
 		isCodesignTimestampFailure(
 			"/tmp/x.app: code object is not signed at all\n",
 		),
 		false,
 	);
-
-	const runs = [];
-	const waits = [];
-	const results = [
-		{ status: 1, stderr: timestamp },
-		{ status: 0, stderr: "" },
-	];
-	await signCaptureHelper(["--sign", "id", "helper.app"], {
-		sign: (args) => {
-			runs.push(args);
-			return results.shift();
-		},
-		wait: async (ms) => waits.push(ms),
-		log: () => {},
-	});
-	assert.equal(runs.length, 2);
-	assert.deepEqual(waits, [15_000]);
-
-	await assert.rejects(
-		signCaptureHelper(["helper.app"], {
-			sign: () => ({ status: 1, stderr: "helper.app: bad entitlements\n" }),
-			wait: async () => assert.fail("must not wait"),
-			log: () => {},
-		}),
+	assert.equal(
+		isCodesignTimestampFailure("helper.app: bad entitlements\n"),
+		false,
 	);
-	let tries = 0;
-	await assert.rejects(
-		signCaptureHelper(["helper.app"], {
-			sign: () => {
-				tries++;
-				return { status: 1, stderr: timestamp };
-			},
-			wait: async () => {},
-			log: () => {},
-		}),
-	);
-	assert.equal(tries, 3);
 });

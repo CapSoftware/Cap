@@ -3,9 +3,8 @@
 
 use cap_recording::{screen_capture::ScreenCaptureTarget, studio_recording};
 
-/// Runs this process as a capture helper and exits when it was started as
-/// one (`--capture-helper`). Called before logging and the single-instance
-/// check, like the other helper roles.
+/// Called before logging and the single-instance check, like the other
+/// helper roles.
 pub(crate) fn run_if_requested() {
     if std::env::args()
         .skip(1)
