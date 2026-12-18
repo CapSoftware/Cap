@@ -214,11 +214,13 @@ fn persist_segment_input_events(
 #[cfg(target_os = "macos")]
 const PROTECTED_SYSTEM_AUDIO_FRAGMENT: Duration = Duration::from_millis(100);
 
-fn protected_system_audio_fragment() -> Option<Duration> {
+fn protected_system_audio_fragment(protected: bool) -> Option<Duration> {
     #[cfg(target_os = "macos")]
-    if crate::standby_macos::protected() {
+    if protected {
         return Some(PROTECTED_SYSTEM_AUDIO_FRAGMENT);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = protected;
     None
 }
 
@@ -4873,7 +4875,7 @@ async fn create_segment_pipeline(
                     FragmentedAudioMuxerConfig {
                         shared_pause_state: shared_pause_state.clone(),
                         write_behind: cfg!(target_os = "macos"),
-                        fragment: protected_system_audio_fragment(),
+                        fragment: protected_system_audio_fragment(protected),
                     },
                     #[cfg(windows)]
                     &encoder_preferences,
