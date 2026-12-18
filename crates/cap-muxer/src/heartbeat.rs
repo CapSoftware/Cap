@@ -23,6 +23,9 @@ use std::{
 const PROBE_AFTER: Duration = Duration::from_millis(500);
 const PROBE_EVERY: Duration = Duration::from_millis(250);
 
+/// Starts a named thread running the work; false if it could not.
+type SpawnThread<'a> = dyn Fn(&str, Box<dyn FnOnce() + Send>) -> bool + 'a;
+
 pub(crate) struct Heartbeat {
     epoch: Instant,
     /// When the current frame was taken, in nanoseconds after `epoch` plus
@@ -47,26 +50,37 @@ impl Heartbeat {
             .ok()
             .filter(|ms| *ms > 0)
             .unwrap_or(cap_muxer_protocol::WORK_LIMIT_MS);
+        Self::start_with(Duration::from_millis(limit), &|name, work| {
+            std::thread::Builder::new()
+                .name(name.to_string())
+                .spawn(work)
+                .is_ok()
+        })
+    }
+
+    fn start_with(limit: Duration, spawn: &SpawnThread<'_>) -> Option<Arc<Self>> {
         let heartbeat = Arc::new(Self {
             epoch: Instant::now(),
             busy_since: AtomicU64::new(1),
             grew_at: AtomicU64::new(0),
             longest_still: AtomicU64::new(0),
             output: Mutex::new(None),
-            limit: Duration::from_millis(limit),
+            limit,
         });
         let beat = Arc::clone(&heartbeat);
-        std::thread::Builder::new()
-            .name("cap-muxer-heartbeat".to_string())
-            .spawn(move || beat.beat())
-            .ok()?;
+        if !spawn("cap-muxer-heartbeat", Box::new(move || beat.beat())) {
+            return None;
+        }
         // Checking the files can block on a volume that stopped answering;
         // only this thread waits then, and the beat stops at the work limit.
+        // Without it the beat stays truthful, and a slow write just gets no
+        // credit for growing output.
         let probe = Arc::clone(&heartbeat);
-        std::thread::Builder::new()
-            .name("cap-muxer-progress".to_string())
-            .spawn(move || probe.probe())
-            .ok()?;
+        if !spawn("cap-muxer-progress", Box::new(move || probe.probe())) {
+            crate::report(format_args!(
+                "cap-muxer could not start its progress check; slow writes get no credit"
+            ));
+        }
         Some(heartbeat)
     }
 
@@ -175,13 +189,22 @@ fn still_for(busy_since: u64, grew_at: u64, now: u64) -> Option<Duration> {
     ))
 }
 
-/// The output directory's file count and bytes. Read through each file, as
-/// Windows lists a file still open for writing with its old size.
+/// The output directory's file count, plus the bytes of the files that can
+/// still grow: the init segment and the `.tmp` file being written (segments
+/// and manifests are renamed when closed). Closed segments are only counted,
+/// so a long take on a network volume costs a few stats per check. Sizes are
+/// read through each file, as Windows lists a file still open for writing
+/// with its old size.
 fn output_size(directory: &Path) -> Option<u64> {
     let mut total = 0u64;
     for entry in std::fs::read_dir(directory).ok()?.flatten() {
-        let length = std::fs::metadata(entry.path()).map_or(0, |metadata| metadata.len());
-        total = total.saturating_add(length).saturating_add(1);
+        total = total.saturating_add(1);
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".tmp") || name.starts_with("init") {
+            let length = std::fs::metadata(entry.path()).map_or(0, |metadata| metadata.len());
+            total = total.saturating_add(length);
+        }
     }
     Some(total)
 }
@@ -226,12 +249,51 @@ mod tests {
     fn output_size_sees_new_files_and_growth() {
         let directory = tempfile::tempdir().unwrap();
         let empty = output_size(directory.path()).unwrap();
-        let path = directory.path().join("segment_001.m4s");
+        let path = directory.path().join("segment_001.m4s.tmp");
         std::fs::write(&path, b"").unwrap();
         let created = output_size(directory.path()).unwrap();
         assert_ne!(created, empty);
         std::fs::write(&path, b"moov").unwrap();
-        assert_ne!(output_size(directory.path()).unwrap(), created);
+        let grown = output_size(directory.path()).unwrap();
+        assert_ne!(grown, created);
+        std::fs::rename(&path, directory.path().join("segment_001.m4s")).unwrap();
+        assert_ne!(
+            output_size(directory.path()).unwrap(),
+            grown,
+            "a closed segment"
+        );
         assert_eq!(output_size(&directory.path().join("missing")), None);
+    }
+
+    #[test]
+    fn closed_segments_are_counted_not_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let closed = directory.path().join("segment_001.m4s");
+        std::fs::write(&closed, b"moof").unwrap();
+        let before = output_size(directory.path()).unwrap();
+        std::fs::write(&closed, b"moof and more").unwrap();
+        assert_eq!(output_size(directory.path()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_failed_progress_check_leaves_a_truthful_heartbeat() {
+        let spawned = Mutex::new(Vec::new());
+        let heartbeat = Heartbeat::start_with(Duration::from_secs(6), &|name, _work| {
+            spawned.lock().unwrap().push(name.to_string());
+            name != "cap-muxer-progress"
+        });
+        let heartbeat = Some(heartbeat.expect("the writer keeps its heartbeat"));
+        Heartbeat::set_busy(&heartbeat, false);
+        let beat = heartbeat.as_ref().unwrap();
+        assert_eq!(beat.busy_since.load(Ordering::Acquire), 0);
+        assert_eq!(
+            *spawned.lock().unwrap(),
+            ["cap-muxer-heartbeat", "cap-muxer-progress"]
+        );
+    }
+
+    #[test]
+    fn a_writer_without_a_beat_has_no_heartbeat() {
+        assert!(Heartbeat::start_with(Duration::from_secs(6), &|_, _| false).is_none());
     }
 }

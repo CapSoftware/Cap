@@ -182,6 +182,8 @@ const STOP_SILENT_LIMIT: Duration = Duration::from_millis(1500);
 pub(super) struct Liveness {
     base: Instant,
     last_nanos: AtomicU64,
+    /// Beats and frames only: what Stop counts as the writer making progress.
+    progress_nanos: AtomicU64,
 }
 
 impl Liveness {
@@ -189,17 +191,37 @@ impl Liveness {
         Self {
             base: Instant::now(),
             last_nanos: AtomicU64::new(0),
+            progress_nanos: AtomicU64::new(0),
         }
     }
 
+    fn now_nanos(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// A beat from cap-muxer, or a frame it accepted.
     fn touch(&self) {
-        let nanos = u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let nanos = self.now_nanos();
         self.last_nanos.fetch_max(nanos, Ordering::AcqRel);
+        self.progress_nanos.fetch_max(nanos, Ordering::AcqRel);
+    }
+
+    /// A writer that just started or opened its output: given time to report,
+    /// but not progress.
+    fn touch_alive(&self) {
+        self.last_nanos
+            .fetch_max(self.now_nanos(), Ordering::AcqRel);
     }
 
     pub(super) fn silent_for(&self) -> Duration {
         self.base.elapsed().saturating_sub(Duration::from_nanos(
             self.last_nanos.load(Ordering::Acquire),
+        ))
+    }
+
+    fn progress_silent_for(&self) -> Duration {
+        self.base.elapsed().saturating_sub(Duration::from_nanos(
+            self.progress_nanos.load(Ordering::Acquire),
         ))
     }
 }
@@ -227,7 +249,7 @@ impl WriterProgress {
     /// How long since the writer last made progress; `None` before it was
     /// followed.
     pub(super) fn silent_for(&self) -> Option<Duration> {
-        self.0.get().map(|liveness| liveness.silent_for())
+        self.0.get().map(|liveness| liveness.progress_silent_for())
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -345,7 +367,7 @@ impl MuxerSubprocess {
         let liveness = liveness.cloned();
         if let Some(liveness) = &liveness {
             // A new writer is given the same time to report as a first one.
-            liveness.touch();
+            liveness.touch_alive();
             command.env(
                 cap_muxer_protocol::HEARTBEAT_ENV,
                 cap_muxer_protocol::WORK_LIMIT_MS.to_string(),
@@ -940,7 +962,7 @@ fn spawn_stderr_reader(
                 match line_res {
                     Ok(line) if line == cap_muxer_protocol::OUTPUT_READY => {
                         if let Some(liveness) = &liveness {
-                            liveness.touch();
+                            liveness.touch_alive();
                         }
                         let _ = ready.try_send(());
                     }
@@ -1325,7 +1347,14 @@ impl RespawningMuxerSubprocess {
                 return Err(failure);
             };
             let uptime = self.current_spawned_at.elapsed();
-            if !replay_failed && uptime > RESPAWN_STABILITY_WINDOW {
+            // A replayed writer counts as recovered only if it also closed a
+            // segment: one that gets stuck on the same packet every time
+            // would otherwise outlive the stability window forever.
+            let committed = self
+                .replay
+                .as_mut()
+                .is_none_or(|replay| replay.committed_since_restart(&directory) > 0);
+            if !replay_failed && uptime > RESPAWN_STABILITY_WINDOW && committed {
                 self.consecutive_fast_failures = 0;
             } else {
                 self.consecutive_fast_failures += 1;
@@ -1419,6 +1448,9 @@ impl RespawningMuxerSubprocess {
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
+        // Stop replaces a failed writer at most this often, whatever made it
+        // fail.
+        let mut restarts = 0;
         loop {
             let Some(current) = self.current.take() else {
                 return Err(MuxerSubprocessFinishError::Unconfirmed(anyhow!(
@@ -1436,7 +1468,17 @@ impl RespawningMuxerSubprocess {
                     report.packets_written = self.packets_written;
                     return Ok(report);
                 }
-                Err(error) if self.replay.is_some() => self.restart(directory, error)?,
+                Err(_)
+                    if self.replay.is_some() && restarts > self.max_consecutive_fast_failures =>
+                {
+                    return Err(Reaped(MuxerSubprocessError::RespawnExhausted {
+                        attempts: self.respawn_attempts,
+                    }));
+                }
+                Err(error) if self.replay.is_some() => {
+                    restarts += 1;
+                    self.restart(directory, error)?;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1809,6 +1851,50 @@ mod tests {
         ));
         assert!(started.elapsed() >= WRITER_SILENT_LIMIT);
         assert!(started.elapsed() < WRITER_SILENT_LIMIT + Duration::from_secs(2));
+    }
+
+    /// A writer that gets stuck again after every replacement (it reports past
+    /// the stability window, closes no segment and exits as stuck) uses up its
+    /// restarts at Stop instead of being replaced forever.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_writer_stuck_again_after_every_replacement_ends_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = guarded_writer_starting_within(
+            root.path(),
+            &format!(
+                "echo '{}' >&2\n{}\nexit 70",
+                cap_muxer_protocol::OUTPUT_READY,
+                heartbeats(230)
+            ),
+            1,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(writer.finish().map(|_| ()));
+        });
+        let result = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("Stop ends");
+        assert!(matches!(
+            result,
+            Err(MuxerSubprocessFinishError::Reaped(
+                MuxerSubprocessError::RespawnExhausted { .. }
+            ))
+        ));
+        let respawns = || {
+            std::fs::read_dir(root.path().join("video"))
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("respawn-"))
+                .count()
+        };
+        let after_stop = respawns();
+        assert_eq!(after_stop, 1);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(respawns(), after_stop, "no writer starts after Stop");
     }
 
     /// A whole-process pause shorter than the limit (a scheduling or swap
