@@ -40,7 +40,8 @@ impl Monitor {
             if Instant::now() >= deadline {
                 let silent = liveness.silent_for();
                 if silent < WRITER_SILENT_LIMIT {
-                    state.deadline = Some(Instant::now() + (WRITER_SILENT_LIMIT - silent));
+                    state.deadline =
+                        Some(Instant::now() + WRITER_SILENT_LIMIT.saturating_sub(silent));
                     continue;
                 }
                 // Use a handle to the spawned writer even if its process ID has been reused.
