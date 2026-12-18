@@ -185,15 +185,46 @@ fn raise_playback_thread_priority() {
     }
 }
 
+/// Tracks how late this thread's waitable timer fires, so the timer can be
+/// set to wake early by that much and less time is spun.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug)]
+struct TimerLateness {
+    mean_ns: i64,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl TimerLateness {
+    const MAX_LEAD: Duration = Duration::from_micros(500);
+    const MAX_SAMPLE_NS: i64 = 2_000_000;
+
+    fn new() -> Self {
+        Self {
+            mean_ns: Self::MAX_LEAD.as_nanos() as i64,
+        }
+    }
+
+    fn lead(&self) -> Duration {
+        let lead_ns = self.mean_ns.clamp(0, Self::MAX_LEAD.as_nanos() as i64);
+        Duration::from_nanos(lead_ns as u64)
+    }
+
+    fn record(&mut self, late: Duration) {
+        let sample_ns = i64::try_from(late.as_nanos())
+            .unwrap_or(i64::MAX)
+            .min(Self::MAX_SAMPLE_NS);
+        self.mean_ns += (sample_ns - self.mean_ns) / 8;
+    }
+}
+
 #[cfg(target_os = "windows")]
-struct WindowsWaitableTimer(windows::Win32::Foundation::HANDLE);
+struct WindowsWaitableTimer {
+    handle: windows::Win32::Foundation::HANDLE,
+    lateness: std::cell::Cell<TimerLateness>,
+}
 
 #[cfg(target_os = "windows")]
 impl WindowsWaitableTimer {
-    /// How long before the deadline the timer wait ends and spinning starts.
-    /// The timer fires up to about 0.5 ms late.
-    const SPIN: Duration = Duration::from_micros(500);
-
     /// `None` before Windows 10 1803, which rejects the high-resolution flag.
     fn high_resolution() -> Option<Self> {
         use windows::Win32::System::Threading::{
@@ -208,7 +239,27 @@ impl WindowsWaitableTimer {
             )
         }
         .ok()
-        .map(Self)
+        .map(|handle| Self {
+            handle,
+            lateness: std::cell::Cell::new(TimerLateness::new()),
+        })
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> bool {
+        let mut lateness = self.lateness.get();
+        let Some(wake_at) = deadline.checked_sub(lateness.lead()) else {
+            return true;
+        };
+        let now = Instant::now();
+        let Some(duration) = wake_at.checked_duration_since(now).filter(|d| !d.is_zero()) else {
+            return true;
+        };
+        if !self.sleep(duration) {
+            return false;
+        }
+        lateness.record(Instant::now().saturating_duration_since(wake_at));
+        self.lateness.set(lateness);
+        true
     }
 
     fn sleep(&self, duration: Duration) -> bool {
@@ -221,8 +272,8 @@ impl WindowsWaitableTimer {
             .unwrap_or(i64::MAX)
             .max(1);
         unsafe {
-            SetWaitableTimer(self.0, &due, 0, None, None, false).is_ok()
-                && WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0
+            SetWaitableTimer(self.handle, &due, 0, None, None, false).is_ok()
+                && WaitForSingleObject(self.handle, INFINITE) == WAIT_OBJECT_0
         }
     }
 }
@@ -231,7 +282,7 @@ impl WindowsWaitableTimer {
 impl Drop for WindowsWaitableTimer {
     fn drop(&mut self) {
         unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
         }
     }
 }
@@ -242,22 +293,20 @@ fn precision_sleep_sync(deadline: Instant) {
         return;
     }
 
-    let remaining = deadline.saturating_duration_since(now);
-
     #[cfg(target_os = "windows")]
     {
         thread_local! {
             static WAITABLE_TIMER: Option<WindowsWaitableTimer> =
                 WindowsWaitableTimer::high_resolution();
         }
-        // A high-resolution timer wakes within a fraction of a millisecond,
-        // so only the last 500 us are spun. Without one, `thread::sleep` can
-        // wake a full 1 ms timer period late and the last 2 ms are spun.
+        // The high-resolution timer fires up to about 0.5 ms late, so it is set
+        // to wake early by its measured lateness and only the rest is spun.
+        // Without one, `thread::sleep` can wake a full 1 ms timer period late
+        // and the last 2 ms are spun.
         let timed = WAITABLE_TIMER.with(|timer| {
-            timer.as_ref().is_some_and(|timer| {
-                remaining <= WindowsWaitableTimer::SPIN
-                    || timer.sleep(remaining.saturating_sub(WindowsWaitableTimer::SPIN))
-            })
+            timer
+                .as_ref()
+                .is_some_and(|timer| timer.sleep_until(deadline))
         });
         if !timed {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -273,7 +322,7 @@ fn precision_sleep_sync(deadline: Instant) {
 
     #[cfg(not(target_os = "windows"))]
     {
-        std::thread::sleep(remaining);
+        std::thread::sleep(deadline.saturating_duration_since(now));
     }
 }
 
@@ -2802,6 +2851,36 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(100));
     }
 
+    #[test]
+    fn timer_lateness_lead_tracks_measured_lateness() {
+        let mut lateness = TimerLateness::new();
+        assert_eq!(lateness.lead(), TimerLateness::MAX_LEAD);
+
+        for _ in 0..200 {
+            lateness.record(Duration::from_micros(40));
+        }
+        let steady = lateness.lead();
+        assert!(steady >= Duration::from_micros(35), "{steady:?}");
+        assert!(steady <= Duration::from_micros(60), "{steady:?}");
+
+        for late in [Duration::from_micros(20), Duration::from_micros(300)].repeat(100) {
+            lateness.record(late);
+        }
+        let jittery = lateness.lead();
+        assert!(jittery >= Duration::from_micros(130), "{jittery:?}");
+        assert!(jittery <= Duration::from_micros(190), "{jittery:?}");
+
+        for _ in 0..200 {
+            lateness.record(Duration::from_millis(50));
+        }
+        assert_eq!(lateness.lead(), TimerLateness::MAX_LEAD);
+
+        for _ in 0..400 {
+            lateness.record(Duration::ZERO);
+        }
+        assert!(lateness.lead() < Duration::from_micros(5));
+    }
+
     // Every supported runner is Windows 10 1803 or later; the spin fallback
     // is for older builds.
     #[cfg(target_os = "windows")]
@@ -2840,12 +2919,22 @@ mod tests {
             Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
         }
 
+        fn thread_cycles() -> u64 {
+            use windows::Win32::System::{
+                Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
+            };
+            let mut cycles = 0u64;
+            unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles).unwrap() };
+            cycles
+        }
+
         let _timer_guard = WindowsTimerResolution::set_high_precision();
         raise_playback_thread_priority();
         for fps in [30u32, 60] {
             let frame = Duration::from_secs(1) / fps;
             let frames = fps * 10;
             let cpu_start = thread_cpu();
+            let cycles_start = thread_cycles();
             let start = Instant::now();
             let mut late_us = Vec::with_capacity(frames as usize);
             for n in 1..=frames {
@@ -2853,13 +2942,16 @@ mod tests {
                 precision_sleep_sync(deadline);
                 late_us.push(Instant::now().duration_since(deadline).as_secs_f64() * 1e6);
             }
-            let cpu = thread_cpu().saturating_sub(cpu_start).as_secs_f64()
-                / start.elapsed().as_secs_f64();
+            let elapsed = start.elapsed().as_secs_f64();
+            let cpu = thread_cpu().saturating_sub(cpu_start).as_secs_f64() / elapsed;
+            let mcycles_per_sec =
+                thread_cycles().saturating_sub(cycles_start) as f64 / elapsed / 1e6;
             late_us.sort_by(f64::total_cmp);
             let at = |q: f64| late_us[((late_us.len() - 1) as f64 * q).round() as usize];
             println!(
-                "pacing fps={fps} cpu={:.1}% late_us p50={:.0} p95={:.0} p99={:.0} max={:.0}",
+                "pacing fps={fps} cpu={:.1}% mcycles_per_sec={:.2} late_us p50={:.0} p95={:.0} p99={:.0} max={:.0}",
                 cpu * 100.0,
+                mcycles_per_sec,
                 at(0.5),
                 at(0.95),
                 at(0.99),
