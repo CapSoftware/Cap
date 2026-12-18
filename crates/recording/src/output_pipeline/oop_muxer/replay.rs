@@ -107,6 +107,14 @@ impl VideoReplay {
         }
     }
 
+    /// Segments the writer in `directory` has closed since it started.
+    pub(super) fn committed_since_restart(&mut self, directory: &Path) -> u64 {
+        if let Err(error) = self.checkpoint(directory) {
+            tracing::debug!(%error, "Reading the replaced writer's segments");
+        }
+        self.completed_segments
+    }
+
     pub(super) fn verify_finished(&mut self, directory: &Path) -> Result<()> {
         self.checkpoint(directory)?;
         ensure!(
