@@ -62,22 +62,29 @@ fn recognize_text(image: &image::RgbaImage, language: Option<&str>) -> Result<Re
         .map_err(|error| format!("No text recognition language is installed: {error}"))?;
 
     let max = OcrEngine::MaxImageDimension().unwrap_or(4096).max(1);
-    let image = if image.width() > max || image.height() > max {
+    let (width, height, bgra) = if image.width() > max || image.height() > max {
         let scale = f64::from(max) / f64::from(image.width().max(image.height()));
-        image::imageops::resize(
+        let resized = image::imageops::resize(
             image,
             ((f64::from(image.width()) * scale) as u32).max(1),
             ((f64::from(image.height()) * scale) as u32).max(1),
             image::imageops::FilterType::Triangle,
-        )
+        );
+        let (width, height) = resized.dimensions();
+        let mut bgra = resized.into_raw();
+        cap_gpui_kernels::frame::swap_red_blue(&mut bgra);
+        (width, height, bgra)
     } else {
-        image.clone()
+        let (width, height) = image.dimensions();
+        let bgra = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
+            image.as_raw(),
+            width as usize,
+            width as usize * 4,
+            height as usize,
+        )
+        .ok_or_else(|| "Invalid text capture dimensions".to_string())?;
+        (width, height, bgra)
     };
-    let (width, height) = image.dimensions();
-    let mut bgra = image.into_raw();
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
 
     let read = || -> windows::core::Result<Recognized> {
         let writer = DataWriter::new()?;
