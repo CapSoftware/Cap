@@ -69,6 +69,7 @@ struct DenoiseState {
   RNNoise model;
 #if !TRAINING
   int arch;
+  int silent_frames;
 #endif
   float analysis_mem[FRAME_SIZE];
   int memid;
@@ -465,6 +466,10 @@ void rnn_pitch_filter(kiss_fft_cpx *X, const kiss_fft_cpx *P, const float *Ex, c
   }
 }
 
+#if !TRAINING
+#define SILENT_SETTLE_FRAMES ((PITCH_BUF_SIZE + FRAME_SIZE - 1) / FRAME_SIZE + 2)
+#endif
+
 float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   int i;
   kiss_fft_cpx X[FREQ_SIZE];
@@ -479,6 +484,32 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   int silence;
   static const float a_hp[2] = {-1.99599, 0.99600};
   static const float b_hp[2] = {-2, 1};
+#if !TRAINING
+  int in_zero = 1;
+  int hp_zero = 0;
+  {
+    opus_uint32 b0, b1;
+    memcpy(&b0, &st->mem_hp_x[0], sizeof(b0));
+    memcpy(&b1, &st->mem_hp_x[1], sizeof(b1));
+    hp_zero = (b0 == 0 && b1 == 0);
+  }
+  if (hp_zero) {
+    for (i=0;i<FRAME_SIZE;i++) {
+      opus_uint32 bits;
+      memcpy(&bits, &in[i], sizeof(bits));
+      if (bits != 0) {
+        in_zero = 0;
+        break;
+      }
+    }
+    if (in_zero && st->silent_frames >= SILENT_SETTLE_FRAMES) {
+      memset(out, 0, FRAME_SIZE * sizeof(float));
+      return 0.0f;
+    }
+  } else {
+    in_zero = 0;
+  }
+#endif
   rnn_biquad(x, st->mem_hp_x, in, b_hp, a_hp, FRAME_SIZE);
   /* A decaying high-pass tail can keep pitch analysis in subnormal arithmetic
      throughout a mute. Clear only the filter memory after a frame of zeros. */
@@ -519,5 +550,12 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   RNN_COPY(st->delayed_Ex, Ex, NB_BANDS);
   RNN_COPY(st->delayed_Ep, Ep, NB_BANDS);
   RNN_COPY(st->delayed_Exp, Exp, NB_BANDS);
+#if !TRAINING
+  if (in_zero && hp_zero) {
+    if (st->silent_frames < SILENT_SETTLE_FRAMES) st->silent_frames++;
+  } else {
+    st->silent_frames = 0;
+  }
+#endif
   return vad_prob;
 }

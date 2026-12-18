@@ -137,4 +137,97 @@ mod tests {
             assert!(output.iter().all(|sample| sample.is_finite()));
         }
     }
+
+    #[test]
+    fn silence_fast_path_preserves_state_and_resume() {
+        unsafe extern "C" {
+            fn rnnoise_get_size() -> i32;
+        }
+        let state_bytes = |state: &DenoiseState| -> Vec<u8> {
+            let len = unsafe { rnnoise_get_size() } as usize;
+            unsafe { std::slice::from_raw_parts(state.state.as_ptr().cast::<u8>(), len).to_vec() }
+        };
+        let tone_frame = |frame: usize| -> [f32; FRAME_SIZE] {
+            std::array::from_fn(|sample| {
+                let phase =
+                    (frame * FRAME_SIZE + sample) as f32 * std::f32::consts::TAU * 220.0 / 48_000.0;
+                phase.sin() * 10_000.0
+            })
+        };
+        let zeros = [0.0_f32; FRAME_SIZE];
+        let mut out = [0.0_f32; FRAME_SIZE];
+
+        let mut fresh_short = DenoiseState::new();
+        let mut fresh_long = DenoiseState::new();
+        for _ in 0..6 {
+            assert_eq!(fresh_short.process_frame(&mut out, &zeros).to_bits(), 0);
+            assert!(out.iter().all(|s| s.to_bits() == 0));
+            assert_eq!(fresh_long.process_frame(&mut out, &zeros).to_bits(), 0);
+            assert!(out.iter().all(|s| s.to_bits() == 0));
+        }
+        let snapshot = state_bytes(&fresh_long);
+        for _ in 0..200 {
+            let vad = fresh_long.process_frame(&mut out, &zeros);
+            assert_eq!(vad.to_bits(), 0);
+            assert!(out.iter().all(|s| s.to_bits() == 0));
+        }
+        assert_eq!(state_bytes(&fresh_long), snapshot);
+
+        let mut out_short = [0.0_f32; FRAME_SIZE];
+        let mut out_long = [0.0_f32; FRAME_SIZE];
+        for frame in 0..20 {
+            let input = tone_frame(frame);
+            let vs = fresh_short.process_frame(&mut out_short, &input);
+            let vl = fresh_long.process_frame(&mut out_long, &input);
+            assert_eq!(vs.to_bits(), vl.to_bits());
+            assert_eq!(
+                out_short.map(f32::to_bits),
+                out_long.map(f32::to_bits),
+                "fresh resume mismatch at frame {frame}"
+            );
+        }
+
+        let mut after_short = DenoiseState::new();
+        let mut after_long = DenoiseState::new();
+        for frame in 0..20 {
+            let input = tone_frame(frame);
+            after_short.process_frame(&mut out, &input);
+            after_long.process_frame(&mut out, &input);
+        }
+        for _ in 0..80 {
+            after_short.process_frame(&mut out, &zeros);
+            after_long.process_frame(&mut out, &zeros);
+        }
+        assert!(out.iter().all(|s| s.to_bits() == 0));
+        let settled = state_bytes(&after_long);
+        for _ in 0..300 {
+            let vad = after_long.process_frame(&mut out, &zeros);
+            assert_eq!(vad.to_bits(), 0);
+            assert!(out.iter().all(|s| s.to_bits() == 0));
+        }
+        assert_eq!(state_bytes(&after_long), settled);
+        for frame in 20..40 {
+            let input = tone_frame(frame);
+            let vs = after_short.process_frame(&mut out_short, &input);
+            let vl = after_long.process_frame(&mut out_long, &input);
+            assert_eq!(vs.to_bits(), vl.to_bits());
+            assert_eq!(
+                out_short.map(f32::to_bits),
+                out_long.map(f32::to_bits),
+                "post-audio resume mismatch at frame {frame}"
+            );
+        }
+
+        for special in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut state = DenoiseState::new();
+            for _ in 0..10 {
+                state.process_frame(&mut out, &zeros);
+            }
+            let settled_special = state_bytes(&state);
+            let mut bad = [0.0_f32; FRAME_SIZE];
+            bad[0] = special;
+            state.process_frame(&mut out, &bad);
+            assert_ne!(state_bytes(&state), settled_special);
+        }
+    }
 }
