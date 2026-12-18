@@ -326,12 +326,19 @@ pub struct OnboardingWindow {
 
 impl OnboardingWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_permissions(PermissionsState::for_onboarding(), window, cx)
+    }
+
+    fn with_permissions(
+        state: PermissionsState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         window.on_window_should_close(cx, |_window, cx| {
             cx.defer(crate::app_windows::onboarding_closed);
             true
         });
         let forced = crate::permissions_ui::surface_forced();
-        let state = PermissionsState::initial();
         let revisit = store::has_completed_onboarding() && !state.necessary_granted();
         let permissions_only = revisit || forced;
         let first_step = Step::first(cfg!(target_os = "macos"), permissions_only);
@@ -537,12 +544,6 @@ impl OnboardingWindow {
         self.demo_task = None;
         self.audio = None;
         self.macos_keys_refresh = None;
-        // A Screen Recording grant made in this session only takes effect in a
-        // new process, however onboarding was left (Skip the tour included).
-        if self.needs_relaunch() {
-            permissions::relaunch(cx);
-            return;
-        }
         cx.defer(crate::app_windows::onboarding_finished);
     }
 
@@ -618,10 +619,6 @@ impl OnboardingWindow {
 
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.welcome || (self.step == Step::Permissions && !self.state.necessary_granted()) {
-            return;
-        }
-        if self.step == Step::Permissions && self.needs_relaunch() {
-            permissions::relaunch(cx);
             return;
         }
         if self.permissions_only || self.step == Step::Faq {
@@ -2076,10 +2073,7 @@ impl OnboardingWindow {
         };
         let disabled = self.step == Step::Permissions && !self.state.necessary_granted();
         let last = self.permissions_only || self.step == Step::Faq;
-        let relaunch = self.step == Step::Permissions && !disabled && self.needs_relaunch();
-        let label = if relaunch {
-            tr::onboarding::nav::relaunch()
-        } else if self.permissions_only {
+        let label = if self.permissions_only {
             tr::onboarding::nav::continue_to_cap()
         } else if last {
             tr::onboarding::nav::start()
@@ -2166,9 +2160,7 @@ impl OnboardingWindow {
                                             .child(label),
                                     )
                                     .child(glyph(
-                                        if relaunch {
-                                            "icons/rotate-ccw.svg"
-                                        } else if last {
+                                        if last {
                                             "icons/check.svg"
                                         } else {
                                             "icons/move-right.svg"
@@ -3364,6 +3356,38 @@ mod tests {
             );
             assert!(!state.all_shown_granted());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_same_onboarding_window_advances_after_a_live_grant(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(directory.path().join("store")));
+        assert!(store::set_has_completed_startup(true));
+        let mut raw = RawPermissions {
+            screen_granted: false,
+            accessibility_granted: false,
+            input_monitoring: MediaAuthorization::NotDetermined,
+            microphone: MediaAuthorization::Denied,
+            camera: MediaAuthorization::Denied,
+        };
+        let state = PermissionsState::from_raw_settings_only(Some(raw));
+        let window = cx.open_window(
+            gpui::size(px(ONBOARDING_WIDTH), px(ONBOARDING_HEIGHT)),
+            |window, cx| OnboardingWindow::with_permissions(state, window, cx),
+        );
+        window
+            .update(cx, |view, window, cx| {
+                view.next(window, cx);
+                assert_eq!(view.step, Step::Permissions);
+                raw.screen_granted = true;
+                raw.input_monitoring = MediaAuthorization::Authorized;
+                assert!(view.state.apply_raw(Some(raw)));
+                view.next(window, cx);
+                assert_eq!(view.step, Step::Overview);
+            })
+            .unwrap();
+        store::set_test_tauri_store_path(None);
     }
 
     #[test]
