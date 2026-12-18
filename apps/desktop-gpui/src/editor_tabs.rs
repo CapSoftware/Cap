@@ -1906,11 +1906,19 @@ impl EditorWindow {
     // -- Camera --------------------------------------------------------------
 
     fn release_replaced_camera_picture(&self, picture: Option<&str>, cx: &mut gpui::App) {
-        let drawn = picture.map(|relative| self.project_path.join(relative));
-        let previous = self.camera_picture_drawn.replace(drawn.clone());
-        if let Some(previous) = previous.filter(|previous| drawn.as_ref() != Some(previous)) {
-            crate::screenshot_card::evict_images(vec![previous], cx);
+        let Some(drawn) = picture.map(|relative| self.project_path.join(relative)) else {
+            return;
+        };
+        let mut kept = self.camera_pictures_drawn.borrow_mut();
+        if kept.last() == Some(&drawn) {
+            return;
         }
+        kept.retain(|path| *path != drawn);
+        kept.push(drawn);
+        let stale = kept.len().saturating_sub(2);
+        let released: Vec<_> = kept.drain(..stale).collect();
+        drop(kept);
+        crate::screenshot_card::evict_images(released, cx);
     }
 
     /// `CameraConfig` (`ConfigSidebar.tsx:2978-3330`).
@@ -2090,7 +2098,6 @@ impl EditorWindow {
             None => true,
         };
         if no_camera {
-            self.release_replaced_camera_picture(None, cx);
             return crate::editor_side_panel::panel_empty_state(
                 &theme,
                 "icons/camera.svg",
@@ -6787,10 +6794,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_replaced_or_removed_camera_picture_is_let_go_of(cx: &mut gpui::TestAppContext) {
+    fn the_camera_tab_keeps_only_its_last_two_pictures(cx: &mut gpui::TestAppContext) {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join("content/images")).unwrap();
-        let pictures = ["content/images/first.png", "content/images/second.png"];
+        let pictures = [
+            "content/images/first.png",
+            "content/images/second.png",
+            "content/images/third.png",
+        ];
         for relative in pictures {
             image::RgbImage::new(4, 4)
                 .save(project.path().join(relative))
@@ -6821,13 +6832,15 @@ mod tests {
         };
 
         show(Some(pictures[0]), cx);
-        assert!(decoded(pictures[0], cx));
-        show(Some(pictures[0]), cx);
-        assert!(decoded(pictures[0], cx), "kept while it is still drawn");
         show(Some(pictures[1]), cx);
-        assert!(!decoded(pictures[0], cx));
-        assert!(decoded(pictures[1], cx));
+        assert!(decoded(pictures[0], cx), "Undo can show it at once");
         show(None, cx);
+        show(Some(pictures[0]), cx);
+        assert!(decoded(pictures[0], cx));
+        assert!(decoded(pictures[1], cx));
+        show(Some(pictures[2]), cx);
         assert!(!decoded(pictures[1], cx));
+        assert!(decoded(pictures[0], cx));
+        assert!(decoded(pictures[2], cx));
     }
 }
