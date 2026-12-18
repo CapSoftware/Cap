@@ -2,8 +2,10 @@ import { writeFile } from "node:fs/promises";
 import { file } from "bun";
 import { type EncodeStallWindows, watchEncodeProgress } from "./encode-stall";
 import { collectFfmpegErrorLine, FfmpegExitError } from "./ffmpeg-errors";
+import { hlsLadderSourceFps } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import { redactLogText } from "./log-redaction";
+import { ProbeBusyError, probeFastestFrameRate } from "./media-probe";
 import { spawn } from "./media-spawn";
 import {
 	buildNvencEncodeArgs,
@@ -548,12 +550,27 @@ export async function renderEditedVideo({
 	}
 
 	const timeoutMs = getTimeoutMs(normalizedRanges);
+	// The probed rate averages the opening packets only. A recording that opens
+	// on a still screen would be re-timed to that rate and lose most frames of
+	// its moving parts, so the edit follows the fastest stretch like the ladder.
+	const fastestFps = await probeFastestFrameRate(inputPath, abortSignal).catch(
+		(error) => {
+			if (error instanceof ProbeBusyError) throw error;
+			abortSignal?.throwIfAborted();
+			console.warn(
+				"[media-edit] Could not read frame timing, using the probed frame rate:",
+				error,
+			);
+			return null;
+		},
+	);
+	const fps = hlsLadderSourceFps(metadata.fps, fastestFps);
 	const render = (nvenc: NvencOptions | null) =>
 		renderTranscodedEdit(
 			inputPath,
 			normalizedRanges,
 			Boolean(metadata.audioCodec),
-			metadata.fps,
+			fps,
 			timeoutMs,
 			nvenc,
 			onProgress,

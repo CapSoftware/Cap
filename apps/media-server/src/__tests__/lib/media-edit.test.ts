@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	buildStreamCopySegmentArgs,
@@ -9,7 +10,7 @@ import {
 	normalizeEditRanges,
 	renderEditedVideo,
 } from "../../lib/media-edit";
-import { probeVideo } from "../../lib/media-probe";
+import { probeVideo, probeVideoFile } from "../../lib/media-probe";
 
 const FIXTURES_DIR = join(import.meta.dir, "..", "fixtures");
 const TEST_VIDEO_WITH_AUDIO = join(FIXTURES_DIR, "test-with-audio.mp4");
@@ -39,6 +40,26 @@ function readH264Encoding(filePath: string) {
 		throw new Error("Edited video has no H.264 stream");
 	}
 	return { level: stream.level, timeBase: stream.time_base };
+}
+
+function countVideoFrames(filePath: string) {
+	return Number(
+		execFileSync("ffprobe", [
+			"-hide_banner",
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-count_packets",
+			"-show_entries",
+			"stream=nb_read_packets",
+			"-of",
+			"csv=p=0",
+			filePath,
+		])
+			.toString()
+			.trim(),
+	);
 }
 
 afterAll(() => {
@@ -230,4 +251,57 @@ describe("renderEditedVideo integration tests", () => {
 
 		await editedFile.cleanup();
 	}, 60000);
+});
+
+describe("renderEditedVideo on a recording that opens on a still screen", () => {
+	const dir = mkdtempSync(join(tmpdir(), "media-edit-vfr-"));
+	const source = join(dir, "still-then-motion.mp4");
+
+	beforeAll(() => {
+		execFileSync("ffmpeg", [
+			"-hide_banner",
+			"-v",
+			"error",
+			"-y",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=s=160x120:r=30:d=6",
+			"-vf",
+			"setpts='if(lt(N,120),N/4,30+(N-120)/30)/TB'",
+			"-fps_mode",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"ultrafast",
+			"-pix_fmt",
+			"yuv420p",
+			"-video_track_timescale",
+			"90000",
+			source,
+		]);
+	});
+
+	afterAll(() => {
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("keeps the frames of the moving part", async () => {
+		const metadata = await probeVideoFile(source);
+		expect(metadata.fps).toBe(4);
+
+		const editedFile = await renderEditedVideo({
+			inputPath: source,
+			keepRanges: [{ start: 30, end: 32 }],
+			metadata,
+		});
+		tempFiles.push(editedFile.path);
+
+		const frames = countVideoFrames(editedFile.path);
+		expect(frames).toBeGreaterThanOrEqual(55);
+		expect(frames).toBeLessThanOrEqual(61);
+
+		await editedFile.cleanup();
+	});
 });
