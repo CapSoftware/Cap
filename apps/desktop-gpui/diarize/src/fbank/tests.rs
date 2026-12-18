@@ -70,3 +70,64 @@ fn every_mel_bin_has_weights() {
         assert!(first + weights.len() <= FFT_LEN / 2);
     }
 }
+
+#[test]
+fn power_spectrum_and_frame_prep_match_scalar_reference() {
+    let samples = tone(1_250.0, 50);
+    let fb = Fbank::new(Window::Povey);
+    let chunk = &samples[..FRAME_LEN];
+
+    let mut actual_frame = vec![0.0_f32; FFT_LEN];
+    prepare_frame(chunk, &fb.window, 32_768.0, &mut actual_frame);
+
+    let mean = chunk.iter().sum::<f32>() * 32_768.0 / FRAME_LEN as f32;
+    let mut expected_frame = vec![0.0_f32; FFT_LEN];
+    for (dst, &s) in expected_frame.iter_mut().zip(chunk) {
+        *dst = s * 32_768.0 - mean;
+    }
+    for i in (1..FRAME_LEN).rev() {
+        expected_frame[i] -= PREEMPHASIS * expected_frame[i - 1];
+    }
+    expected_frame[0] -= PREEMPHASIS * expected_frame[0];
+    for (x, w) in expected_frame.iter_mut().zip(&fb.window) {
+        *x *= w;
+    }
+
+    let max_diff = actual_frame
+        .iter()
+        .zip(&expected_frame)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_diff < 1e-3, "max frame prep diff {max_diff}");
+
+    let spectrum: Vec<Complex32> = (0..FFT_LEN / 2 + 1)
+        .map(|i| Complex32::new((i as f32 * 0.13).sin(), (i as f32 * 0.29).cos()))
+        .collect();
+    let mut actual_power = vec![0.0_f32; spectrum.len()];
+    compute_power_spectrum(&spectrum, &mut actual_power);
+    for (i, (&got, c)) in actual_power.iter().zip(&spectrum).enumerate() {
+        assert_eq!(got.to_bits(), c.norm_sqr().to_bits(), "bin {i}");
+    }
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn fbank_benchmark() {
+    let samples: Vec<f32> = (0..16_000 * 600)
+        .map(|i| ((i as f32) * 0.013).sin() * 0.3)
+        .collect();
+    let mut fb = Fbank::new(Window::Povey);
+    let mut out = Vec::new();
+    let started = std::time::Instant::now();
+    fb.compute(&samples, 1.0, true, &mut out);
+    let ms = started.elapsed().as_secs_f64() * 1_000.0;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &v in &out {
+        hash ^= u64::from(v.to_bits());
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    eprintln!(
+        "FBANK_BENCH 600s frames={} time_ms={ms:.3} hash={hash:016x}",
+        out.len() / NUM_BINS
+    );
+}
