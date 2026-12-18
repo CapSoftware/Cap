@@ -396,6 +396,20 @@ fn decoded_audio_frames(output: &Path) -> String {
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn recording_only_mp4_matches_full_audio_across_cuts_and_overwrites() {
+    assert_streamed_mp4_audio(serde_json::json!([])).await;
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn mixed_mp4_matches_full_audio_across_cuts_and_overwrites() {
+    assert_streamed_mp4_audio(serde_json::json!([{
+        "path": "mic.wav", "start": 0.13, "end": 0.79, "trimStart": 0.08,
+        "volumeDb": -9.0, "fadeIn": 0.05, "fadeOut": 0.08
+    }]))
+    .await;
+}
+
+async fn assert_streamed_mp4_audio(audio_segments: serde_json::Value) {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("project.cap");
     create_project(&project);
@@ -407,7 +421,8 @@ async fn recording_only_mp4_matches_full_audio_across_cuts_and_overwrites() {
                 {"recordingSegment": 0, "start": 0.328, "end": 0.613, "timescale": 1.0},
                 {"recordingSegment": 0, "start": 0.716, "end": 0.989, "timescale": 1.0}
             ],
-            "zoomSegments": []
+            "zoomSegments": [],
+            "audioSegments": audio_segments
         }
     }))
     .unwrap();
