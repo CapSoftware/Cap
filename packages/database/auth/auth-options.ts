@@ -167,7 +167,7 @@ const OIDC_PROVIDER_ID = "oidc";
 type OidcClaims = {
 	sub: string;
 	email?: string;
-	email_verified?: boolean;
+	email_verified?: boolean | string;
 	name?: string;
 	preferred_username?: string;
 	picture?: string;
@@ -472,7 +472,24 @@ export const authOptions = (
 			async signIn({ user, email, credentials, account, profile }) {
 				if (account?.provider === OIDC_PROVIDER_ID) {
 					const claims = profile as OidcClaims | undefined;
-					if (!claims?.email || claims.email_verified !== true) {
+					// Some IdPs (e.g. Microsoft Entra ID) never emit
+					// email_verified, and claims mapping can emit it as the
+					// string "true"/"false". Accept the string form, and let
+					// self-hosters who trust their IdP opt in to sign-in when
+					// the claim is absent. An explicit false always rejects.
+					const emailVerified =
+						claims?.email_verified === true ||
+						claims?.email_verified === "true";
+					const emailExplicitlyUnverified =
+						claims?.email_verified === false ||
+						claims?.email_verified === "false";
+					const allowUnknownVerification =
+						serverEnv().OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION;
+					if (
+						!claims?.email ||
+						(!emailVerified &&
+							(emailExplicitlyUnverified || !allowUnknownVerification))
+					) {
 						return "/login?error=OidcEmailUnverified";
 					}
 				}
