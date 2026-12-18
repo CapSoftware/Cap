@@ -12,7 +12,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 mod heartbeat;
+mod segment_sync;
 use heartbeat::Heartbeat;
+use segment_sync::SegmentSync;
 
 const EXIT_OK: u8 = 0;
 const EXIT_PROTOCOL_ERROR: u8 = 10;
@@ -118,14 +120,23 @@ fn classify_io_error(err: &ffmpeg::Error) -> bool {
 }
 
 const DEFAULT_FRAME_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+/// Protected recording's writer reads only this far ahead of what it has
+/// written. The parent holds the rest, where a disk slower than the recording
+/// drops frames as it does for the in-app writer, instead of queueing them
+/// here for Stop to write out.
+const PROTECTED_FRAME_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 
-fn resolve_queue_capacity() -> usize {
+fn resolve_queue_capacity(protected: bool) -> usize {
     std::env::var("CAP_MUXER_IO_BUF_MB")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&mb| mb > 0 && mb <= 1024)
         .map(|mb| mb * 1024 * 1024)
-        .unwrap_or(DEFAULT_FRAME_QUEUE_BYTES)
+        .unwrap_or(if protected {
+            PROTECTED_FRAME_QUEUE_BYTES
+        } else {
+            DEFAULT_FRAME_QUEUE_BYTES
+        })
 }
 
 struct FrameQueueInner {
@@ -273,7 +284,7 @@ fn run() -> Result<(), MuxerError> {
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
     let read_buffer = if protected { 32 * 1024 } else { 1024 * 1024 };
 
-    let capacity_bytes = resolve_queue_capacity();
+    let capacity_bytes = resolve_queue_capacity(protected);
     let queue = Arc::new(FrameQueue::new(capacity_bytes));
     tracing::info!(
         capacity_mb = capacity_bytes / 1024 / 1024,
@@ -313,6 +324,7 @@ fn run() -> Result<(), MuxerError> {
     let mut state = State::default();
     let mut result = Ok(());
     let heartbeat = Heartbeat::start();
+    let mut segments = None;
 
     loop {
         Heartbeat::set_busy(&heartbeat, false);
@@ -322,9 +334,17 @@ fn run() -> Result<(), MuxerError> {
             PopResult::Frame(frame) => {
                 if let Frame::Start(params) = &frame {
                     Heartbeat::set_output(&heartbeat, Path::new(&params.output_directory));
+                    if heartbeat.is_some() {
+                        segments = SegmentSync::new(params);
+                    }
                 }
                 match handle_frame(&mut state, frame) {
-                    Ok(Control::Continue) => Heartbeat::note_slow(&heartbeat, "frame"),
+                    Ok(Control::Continue) => {
+                        Heartbeat::note_slow(&heartbeat, "frame");
+                        if let Some(segments) = segments.as_mut() {
+                            segments.poll(&heartbeat, false);
+                        }
+                    }
                     Ok(Control::Finish) => {
                         break;
                     }
@@ -355,6 +375,11 @@ fn run() -> Result<(), MuxerError> {
 
     cancel_reader(&queue, reader_handle);
     let finish_result = state.finish();
+    if finish_result.is_ok()
+        && let Some(segments) = segments.as_mut()
+    {
+        segments.poll(&heartbeat, true);
+    }
     Heartbeat::note_slow(&heartbeat, "finish");
 
     result?;
