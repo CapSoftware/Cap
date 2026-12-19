@@ -177,7 +177,10 @@ unsafe fn unpad_rgba_to_bgra_ssse3(
 
 pub fn swap_red_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+        let value = u32::from_le_bytes(*pixel);
+        let green_alpha = value & 0xff00_ff00;
+        let red_blue = value & 0x00ff_00ff;
+        *pixel = (green_alpha | red_blue.rotate_left(16)).to_le_bytes();
     }
 }
 
@@ -236,10 +239,9 @@ pub fn camera_upload_pixels<'a>(
     }
     let bgra = bgra.get(..stride.checked_mul(height)?)?;
     if mirrored {
+        mirror_rows_into(bgra, row_bytes, stride, staging);
         if swap_channels {
-            mirror_rows_into::<true>(bgra, row_bytes, stride, staging);
-        } else {
-            mirror_rows_into::<false>(bgra, row_bytes, stride, staging);
+            swap_red_blue(staging);
         }
         return Some(staging);
     }
@@ -288,33 +290,27 @@ pub fn copy_rows(
         return Some(pixels);
     }
     let mut pixels = Vec::new();
-    mirror_rows_into::<false>(&data[..rows * stride], row_bytes, stride, &mut pixels);
+    mirror_rows_into(&data[..rows * stride], row_bytes, stride, &mut pixels);
     Some(pixels)
 }
 
-fn mirror_rows_into<const SWAP: bool>(
-    data: &[u8],
-    row_bytes: usize,
-    stride: usize,
-    pixels: &mut Vec<u8>,
-) {
+fn mirror_rows_into(data: &[u8], row_bytes: usize, stride: usize, pixels: &mut Vec<u8>) {
     let rows = data.chunks_exact(stride);
     let output_len = rows.len() * row_bytes;
     pixels.clear();
     pixels.reserve(output_len);
     let spare = &mut pixels.spare_capacity_mut()[..output_len];
     for (input, output) in rows.zip(spare.chunks_exact_mut(row_bytes)) {
-        mirror_32bit_row::<SWAP>(&input[..row_bytes], output);
+        mirror_32bit_row(&input[..row_bytes], output);
     }
     // SAFETY: mirror_32bit_row initializes every pixel and zeroes any trailing bytes.
     unsafe { pixels.set_len(output_len) };
 }
 
-fn mirror_32bit_row<const SWAP: bool>(input: &[u8], output: &mut [MaybeUninit<u8>]) {
+fn mirror_32bit_row(input: &[u8], output: &mut [MaybeUninit<u8>]) {
     let (target, padding) = output.as_chunks_mut::<4>();
     for (pixel, source) in target.iter_mut().zip(input.as_chunks::<4>().0.iter().rev()) {
-        let [b, g, r, a] = *source;
-        *pixel = if SWAP { [r, g, b, a] } else { *source }.map(MaybeUninit::new);
+        *pixel = source.map(MaybeUninit::new);
     }
     padding.fill(MaybeUninit::new(0));
 }
@@ -735,7 +731,9 @@ mod tests {
                 for swap in [false, true] {
                     let mut expected = zeroed_copy_rows(&data, width * 4, stride, height, mirrored);
                     if swap {
-                        swap_red_blue(&mut expected);
+                        for pixel in expected.chunks_exact_mut(4) {
+                            pixel.swap(0, 2);
+                        }
                     }
                     let previous = staging.as_ptr();
                     let fits = staging.capacity() >= expected.len();
@@ -835,6 +833,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn swaps_red_and_blue_in_place_without_touching_partial_pixels() {
+        let mut bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        swap_red_blue(&mut bytes[1..]);
+        assert_eq!(bytes, [0, 3, 2, 1, 4, 7, 6, 5, 8, 9, 10, 11]);
     }
 
     #[test]
