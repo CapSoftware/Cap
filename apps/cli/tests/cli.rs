@@ -4144,6 +4144,8 @@ fn account_command_failures_keep_their_typed_fields_in_json() {
     };
     for args in [
         vec!["account", "get", "--json"],
+        vec!["account", "get", "--format", "json"],
+        vec!["account", "get", "--format=json"],
         vec!["organizations", "list", "--json"],
         vec!["library", "folders", "list", "org_test", "--json"],
         vec!["notifications", "list", "--json"],
