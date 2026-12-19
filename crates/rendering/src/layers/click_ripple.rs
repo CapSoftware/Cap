@@ -153,7 +153,7 @@ impl ClickRippleLayer {
             return;
         }
 
-        let ripple = &uniforms.project.cursor.ripple;
+        let ripple = &uniforms.project.cursor().ripple;
         let color = [
             ripple.color[0] as f32 / 255.0,
             ripple.color[1] as f32 / 255.0,

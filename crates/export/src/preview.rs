@@ -361,7 +361,9 @@ async fn render_preview_frame(
     }
     let frame_number = (frame_time * f64::from(settings.fps)).floor() as u32;
     let frame_time = f64::from(frame_number) / f64::from(settings.fps);
-    let project_config = &Arc::new(project_config.clone());
+    let project_config = Arc::new(project_config.clone());
+    cap_project::register_project_snapshot(&project_config);
+    let project_config = &project_config;
     let transition_mapping = project_config.timeline.as_ref().and_then(|timeline| {
         if timeline.transitions.is_empty() {
             return None;

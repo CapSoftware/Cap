@@ -2439,14 +2439,14 @@ mod gpu_tests {
             &zoom,
         );
         uniforms.output_size = (size.x, size.y);
-        std::sync::Arc::make_mut(&mut uniforms.project).keyboard = Some(KeyboardData {
+        uniforms.project.config_mut().keyboard = Some(KeyboardData {
             settings: KeyboardSettings {
                 enabled: true,
                 style: "classic".to_string(),
                 ..Default::default()
             },
         });
-        std::sync::Arc::make_mut(&mut uniforms.project).timeline = Some(TimelineConfiguration {
+        uniforms.project.config_mut().timeline = Some(TimelineConfiguration {
             segments: vec![],
             transitions: vec![],
             zoom_segments: vec![],
@@ -2578,7 +2578,9 @@ mod gpu_tests {
             (KeyboardSettings::default().size, overridden, false),
         ] {
             let mut uniforms = uniforms(&constants, std::slice::from_ref(&segment), size);
-            std::sync::Arc::make_mut(&mut uniforms.project)
+            uniforms
+                .project
+                .config_mut()
                 .keyboard
                 .as_mut()
                 .unwrap()
@@ -2631,7 +2633,9 @@ mod gpu_tests {
                 let mut uniforms = uniforms(&constants, &segments, size);
                 uniforms.frame_number = 96;
                 edit(
-                    &mut std::sync::Arc::make_mut(&mut uniforms.project)
+                    &mut uniforms
+                        .project
+                        .config_mut()
                         .keyboard
                         .as_mut()
                         .unwrap()
@@ -2690,7 +2694,9 @@ mod gpu_tests {
     }
 
     fn with_keycaps(uniforms: &mut ProjectUniforms, style: &str, theme: &str) {
-        let settings = &mut std::sync::Arc::make_mut(&mut uniforms.project)
+        let settings = &mut uniforms
+            .project
+            .config_mut()
             .keyboard
             .as_mut()
             .unwrap()
@@ -2796,7 +2802,9 @@ mod gpu_tests {
         let size = XY::new(1920, 1080);
         let mut uniforms = uniforms(constants, segments, size);
         with_keycaps(&mut uniforms, "macos", "dark");
-        std::sync::Arc::make_mut(&mut uniforms.project)
+        uniforms
+            .project
+            .config_mut()
             .keyboard
             .as_mut()
             .unwrap()
@@ -3104,7 +3112,9 @@ mod gpu_tests {
                 for theme in ["light", "dark", "retro"] {
                     let mut uniforms = uniforms(&constants, std::slice::from_ref(&segment), size);
                     with_keycaps(&mut uniforms, style, theme);
-                    std::sync::Arc::make_mut(&mut uniforms.project)
+                    uniforms
+                        .project
+                        .config_mut()
                         .keyboard
                         .as_mut()
                         .unwrap()
@@ -3198,7 +3208,7 @@ mod gpu_tests {
             }
         };
         let mut uniforms = uniforms(&constants, &segments, size);
-        std::sync::Arc::make_mut(&mut uniforms.project).keyboard = keyboard;
+        uniforms.project.config_mut().keyboard = keyboard;
         let mut layer = KeyboardLayer::new(&constants.device, &constants.queue);
         for frame in (range[0] * FPS as f64) as u32..(range[1] * FPS as f64) as u32 {
             uniforms.frame_number = frame;
@@ -3296,7 +3306,7 @@ mod gpu_tests {
                 };
                 let mut uniforms = uniforms(&constants, std::slice::from_ref(&segment), size);
                 with_keycaps(&mut uniforms, style, theme);
-                let project = std::sync::Arc::make_mut(&mut uniforms.project);
+                let project = uniforms.project.config_mut();
                 project.captions = Some(cap_project::CaptionsData {
                     segments: vec![caption.clone()],
                     settings: cap_project::CaptionSettings {

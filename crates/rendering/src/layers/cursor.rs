@@ -467,7 +467,7 @@ impl CursorLayer {
         constants: &RenderVideoConstants,
     ) {
         let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
-        if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
+        if uniforms.project.cursor().hide || clip_visibility <= f32::EPSILON {
             self.bind_group = None;
             return;
         }
@@ -538,10 +538,10 @@ impl CursorLayer {
         };
 
         let mut cursor_opacity = 1.0f32;
-        if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
+        if uniforms.project.cursor().hide_when_idle && !cursor.moves.is_empty() {
             let hide_delay_secs = uniforms
                 .project
-                .cursor
+                .cursor()
                 .hide_when_idle_delay
                 .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
             let hide_delay_ms = (hide_delay_secs as f64 * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
@@ -557,7 +557,7 @@ impl CursorLayer {
         }
         cursor_opacity *= clip_visibility;
 
-        let cursor_type = uniforms.project.cursor.cursor_type().clone();
+        let cursor_type = uniforms.project.cursor().cursor_type().clone();
 
         // The family a cursor id resolves to is baked into its texture, so a
         // type change has to evict every cached sprite, not just the circle.
@@ -568,8 +568,8 @@ impl CursorLayer {
             self.cursor_assets_preloaded = false;
         }
 
-        if self.prev_is_svg_assets_enabled != Some(uniforms.project.cursor.use_svg) {
-            self.prev_is_svg_assets_enabled = Some(uniforms.project.cursor.use_svg);
+        if self.prev_is_svg_assets_enabled != Some(uniforms.project.cursor().use_svg) {
+            self.prev_is_svg_assets_enabled = Some(uniforms.project.cursor().use_svg);
             self.cursors.drain();
             self.cursor_assets_preloaded = false;
         }
@@ -583,7 +583,7 @@ impl CursorLayer {
             if !self.cursor_assets_preloaded {
                 self.preload_cursor_textures(
                     constants,
-                    uniforms.project.cursor.use_svg,
+                    uniforms.project.cursor().use_svg,
                     &cursor_type,
                 );
                 self.cursor_assets_preloaded = true;
@@ -592,7 +592,7 @@ impl CursorLayer {
                 && let Some(texture) = Self::load_cursor_texture(
                     constants,
                     &interpolated_cursor.cursor_id,
-                    uniforms.project.cursor.use_svg,
+                    uniforms.project.cursor().use_svg,
                     &cursor_type,
                 )
             {
@@ -609,7 +609,7 @@ impl CursorLayer {
 
         let size = {
             let time_ms = (time_s as f64) * 1000.0;
-            let cursor_config = &uniforms.project.cursor;
+            let cursor_config = &uniforms.project.cursor();
             let click_scale_factor = match cursor_config.press_animation {
                 CursorPressAnimation::Quick => {
                     let click_t =
@@ -691,7 +691,7 @@ impl CursorLayer {
             ],
             rotation_params: [
                 0.0,
-                uniforms.project.cursor.base_rotation,
+                uniforms.project.cursor().base_rotation,
                 uniforms.cursor_x_axis_tilt_radians,
                 0.0,
             ],

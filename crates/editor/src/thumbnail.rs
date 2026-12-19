@@ -56,6 +56,7 @@ impl EditorInstance {
             return Ok(None);
         };
         let project = Arc::new(project);
+        cap_project::register_project_snapshot(&project);
         let (source_time, segment) = project
             .get_segment_time(0.0)
             .ok_or("No first frame in the edited timeline")?;
