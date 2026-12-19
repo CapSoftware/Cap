@@ -28,6 +28,31 @@ pub struct AudioPreview {
     full: OnceLock<ProgressiveAudio>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PreviewLimits {
+    pub mic: Option<usize>,
+    pub system_audio: Option<usize>,
+}
+
+impl PreviewLimits {
+    pub fn for_trim(
+        seconds: usize,
+        display_duration: f64,
+        mic_duration: Option<f64>,
+        system_duration: Option<f64>,
+    ) -> Self {
+        if !display_duration.is_finite() || display_duration <= seconds as f64 {
+            return Self::default();
+        }
+        let skips_tail =
+            |duration: f64| (duration.is_finite() && duration > seconds as f64).then_some(seconds);
+        Self {
+            mic: mic_duration.and_then(skips_tail),
+            system_audio: system_duration.and_then(skips_tail),
+        }
+    }
+}
+
 // Decode from zero to preserve the source clock and codec priming. Leave a
 // second for the mixer's last partial block and rounding at the trim.
 pub(crate) fn preview_seconds(project: &ProjectConfiguration) -> Option<usize> {
@@ -211,6 +236,40 @@ impl AudioLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untrimmed_and_head_only_edits_keep_full_loaders_even_with_longer_audio() {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {"segments": [{"start": 0., "end": 30., "timescale": 1.}], "zoomSegments":[]}
+        })).unwrap();
+        for start in [0., 5.] {
+            project.timeline.as_mut().unwrap().segments[0].start = start;
+            let seconds = preview_seconds(&project).unwrap();
+            let limits = PreviewLimits::for_trim(seconds, 30., Some(30.), Some(35.));
+            assert_eq!(limits.mic, None);
+            assert_eq!(limits.system_audio, None);
+        }
+    }
+
+    #[test]
+    fn only_tracks_longer_than_the_buffered_trim_use_preview() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {"segments": [{"start": 0., "end": 10., "timescale": 1.}], "zoomSegments":[]},
+            "clips": [{"index":0, "offsets":{"mic":0.25, "system_audio":0., "camera":0.}}]
+        })).unwrap();
+        let seconds = preview_seconds(&project).unwrap();
+        let limits = PreviewLimits::for_trim(seconds, 30., Some(12.), Some(30.));
+        assert_eq!(limits.mic, None);
+        assert_eq!(limits.system_audio, Some(12));
+
+        let limits = PreviewLimits::for_trim(seconds, 30., Some(30.), Some(8.));
+        assert_eq!(limits.mic, Some(12));
+        assert_eq!(limits.system_audio, None);
+
+        let limits = PreviewLimits::for_trim(seconds, 30., None, Some(f64::INFINITY));
+        assert_eq!(limits.mic, None);
+        assert_eq!(limits.system_audio, None);
+    }
 
     #[test]
     fn preview_covers_positive_offsets_and_rejects_edits_outside_the_budget() {

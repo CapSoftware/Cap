@@ -1,3 +1,4 @@
+use crate::audio_loader::PreviewLimits;
 use crate::completed_audio::{CompletedAudioHandoff, CompletedAudioSegment};
 use crate::playback::{self, PlaybackHandle, PlaybackStartError};
 use crate::{AudioLoader, editor};
@@ -579,7 +580,7 @@ impl EditorInstance {
         inputs: EditorStartupInputs,
     ) -> Result<Arc<Self>, String> {
         let EditorStartupInputs {
-            recordings: preloaded_recordings,
+            recordings: mut preloaded_recordings,
             completed_audio,
         } = inputs;
         if !project_path.exists() {
@@ -733,9 +734,27 @@ impl EditorInstance {
         let completed_track_identity = completed_audio
             .as_deref()
             .map(crate::preparing_handoff::completed_track_identity);
-        let preview = (segment_count == 1)
-            .then(|| crate::audio_loader::preview_seconds(&project))
-            .flatten();
+        let load_recordings = || {
+            ProjectRecordingsMeta::new(&recording_meta.project_path, meta.as_ref()).map(Arc::new)
+        };
+        let preview = if segment_count == 1
+            && let Some(seconds) = crate::audio_loader::preview_seconds(&project)
+        {
+            let recordings = match &preloaded_recordings {
+                Some(recordings) => recordings,
+                None => preloaded_recordings.insert(load_recordings()?),
+            };
+            recordings.segments.first().map(|source| {
+                PreviewLimits::for_trim(
+                    seconds,
+                    source.display.duration,
+                    source.mic.map(|mic| mic.duration),
+                    source.system_audio.map(|system| system.duration),
+                )
+            })
+        } else {
+            None
+        };
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
@@ -790,10 +809,7 @@ impl EditorInstance {
 
         let recordings = match preloaded_recordings {
             Some(recordings) => recordings,
-            None => Arc::new(ProjectRecordingsMeta::new(
-                &recording_meta.project_path,
-                meta.as_ref(),
-            )?),
+            None => load_recordings()?,
         };
 
         cap_project::clamp_timeline_to_sources(
@@ -2317,8 +2333,9 @@ async fn create_segments_with_audio(
     force_ffmpeg: bool,
     load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
-    preview: Option<usize>,
+    preview: Option<PreviewLimits>,
 ) -> Result<Vec<SegmentMedia>, String> {
+    let preview = preview.unwrap_or_default();
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
@@ -2336,7 +2353,7 @@ async fn create_segments_with_audio(
                         completed_audio
                             .and_then(|segments| segments.first())
                             .and_then(|segment| segment.mic.as_ref()),
-                        preview,
+                        preview.mic,
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2407,7 +2424,7 @@ async fn create_segments_with_audio(
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.mic.as_ref()),
-                            preview,
+                            preview.mic,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
@@ -2422,7 +2439,7 @@ async fn create_segments_with_audio(
                             completed_audio
                                 .and_then(|segments| segments.get(i))
                                 .and_then(|segment| segment.system_audio.as_ref()),
-                            preview,
+                            preview.system_audio,
                         )
                     })
                     .unwrap_or_else(AudioLoader::none);
