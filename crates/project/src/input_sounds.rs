@@ -54,100 +54,72 @@ impl KeySoundClass {
     }
 }
 
-const KEY_ROWS: &[(f32, &[&str])] = &[
-    (
-        0.0,
-        &[
-            "Escape", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-        ],
-    ),
-    (
-        0.0,
-        &[
-            "Grave",
-            "Key1",
-            "Key2",
-            "Key3",
-            "Key4",
-            "Key5",
-            "Key6",
-            "Key7",
-            "Key8",
-            "Key9",
-            "Key0",
-            "Minus",
-            "Equal",
-            "Backspace",
-        ],
-    ),
-    (
-        0.0,
-        &[
-            "Tab",
-            "Q",
-            "W",
-            "E",
-            "R",
-            "T",
-            "Y",
-            "U",
-            "I",
-            "O",
-            "P",
-            "LeftBracket",
-            "RightBracket",
-            "BackSlash",
-        ],
-    ),
-    (
-        0.25,
-        &[
-            "CapsLock",
-            "A",
-            "S",
-            "D",
-            "F",
-            "G",
-            "H",
-            "J",
-            "K",
-            "L",
-            "Semicolon",
-            "Apostrophe",
-            "Enter",
-        ],
-    ),
-    (
-        0.75,
-        &[
-            "LShift", "Z", "X", "C", "V", "B", "N", "M", "Comma", "Dot", "Slash", "RShift",
-        ],
-    ),
-];
-
 /// Where a key sits across a full-size keyboard, so a mono recording can be
 /// placed the way the press would reach a microphone in front of it.
 fn key_pan(key_code: &str) -> f32 {
-    const WIDTH: f32 = 14.0;
     let column = match key_code {
-        "Space" => Some(6.5),
-        "LControl" => Some(0.5),
-        "LAlt" | "LOption" => Some(1.75),
-        "Meta" | "LMeta" | "Command" => Some(3.0),
-        "RMeta" | "RCommand" => Some(10.0),
-        "RAlt" | "ROption" => Some(11.25),
-        "RControl" | "Left" => Some(12.5),
-        "Up" | "Down" => Some(13.25),
-        "Right" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" | "Insert" => Some(14.0),
-        _ => KEY_ROWS.iter().find_map(|(offset, row)| {
-            row.iter()
-                .position(|candidate| *candidate == key_code)
-                .map(|column| offset + column as f32 + 0.5)
-        }),
+        "Space" => 6.5,
+        "LControl" => 0.5,
+        "LAlt" | "LOption" => 1.75,
+        "Meta" | "LMeta" | "Command" => 3.0,
+        "RMeta" | "RCommand" => 10.0,
+        "RAlt" | "ROption" => 11.25,
+        "RControl" | "Left" => 12.5,
+        "Up" | "Down" => 13.25,
+        "Right" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" | "Insert" => 14.0,
+        _ => return row_pan(key_code),
     };
-    column.map_or(0.0, |column| {
-        ((column / WIDTH - 0.5) * 0.7).clamp(-0.35, 0.35)
+    pan_at(column)
+}
+
+fn row_pan(key_code: &str) -> f32 {
+    pan_at(match key_code {
+        "Escape" | "Grave" | "Tab" => 0.5,
+        "F1" | "Key1" | "Q" => 1.5,
+        "F2" | "Key2" | "W" => 2.5,
+        "F3" | "Key3" | "E" => 3.5,
+        "F4" | "Key4" | "R" => 4.5,
+        "F5" | "Key5" | "T" => 5.5,
+        "F6" | "Key6" | "Y" => 6.5,
+        "F7" | "Key7" | "U" => 7.5,
+        "F8" | "Key8" | "I" => 8.5,
+        "F9" | "Key9" | "O" => 9.5,
+        "F10" | "Key0" | "P" => 10.5,
+        "F11" | "Minus" | "LeftBracket" => 11.5,
+        "F12" | "Equal" | "RightBracket" => 12.5,
+        "Backspace" | "BackSlash" => 13.5,
+        "CapsLock" => 0.75,
+        "A" => 1.75,
+        "S" => 2.75,
+        "D" => 3.75,
+        "F" => 4.75,
+        "G" => 5.75,
+        "H" => 6.75,
+        "J" => 7.75,
+        "K" => 8.75,
+        "L" => 9.75,
+        "Semicolon" => 10.75,
+        "Apostrophe" => 11.75,
+        "Enter" => 12.75,
+        "LShift" => 1.25,
+        "Z" => 2.25,
+        "X" => 3.25,
+        "C" => 4.25,
+        "V" => 5.25,
+        "B" => 6.25,
+        "N" => 7.25,
+        "M" => 8.25,
+        "Comma" => 9.25,
+        "Dot" => 10.25,
+        "Slash" => 11.25,
+        "RShift" => 12.25,
+        _ => return 0.0,
     })
+}
+
+fn pan_at(column: f32) -> f32 {
+    const WIDTH: f32 = 14.0;
+    ((column / WIDTH - 0.5) * 0.7).clamp(-0.35, 0.35)
 }
 
 fn mix_seed(mut value: u64) -> u64 {
