@@ -405,7 +405,13 @@ pub fn render(
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
-        imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
+        let _ = cap_gpui_kernels::screenshot::copy_overlap(
+            canvas.as_mut(),
+            (bounds.width as usize, bounds.height as usize),
+            original.as_raw(),
+            (original.width() as usize, original.height() as usize),
+            (-i128::from(bounds.x), -i128::from(bounds.y)),
+        );
         for (layer, x, y) in layers {
             imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
         }
@@ -504,9 +510,13 @@ pub fn fit_within(out: CanvasOutput, max_side: u32) -> CanvasOutput {
 }
 
 pub fn crop_or_expand(image: &RgbaImage, rect: IRect, fill: Rgba<u8>) -> RgbaImage {
-    let mut out = RgbaImage::from_pixel(rect.width.max(1), rect.height.max(1), fill);
-    imageops::replace(&mut out, image, -rect.x, -rect.y);
-    out
+    let (out_w, out_h, buf) = cap_gpui_kernels::screenshot::crop_or_expand(
+        image.as_raw(),
+        image.dimensions(),
+        (rect.x, rect.y, rect.width, rect.height),
+        fill.0,
+    );
+    RgbaImage::from_raw(out_w, out_h, buf).expect("buffer length matches dimensions")
 }
 
 pub fn edge_color(image: &RgbaImage) -> Rgba<u8> {
@@ -542,25 +552,14 @@ pub fn edge_color(image: &RgbaImage) -> Rgba<u8> {
         .unwrap_or(Rgba([0, 0, 0, 0]))
 }
 
-fn differs(a: &Rgba<u8>, b: &Rgba<u8>) -> bool {
-    a.0.iter()
-        .zip(b.0.iter())
-        .any(|(x, y)| x.abs_diff(*y) > 24)
-}
-
 pub fn content_bounds(image: &RgbaImage, background: Rgba<u8>) -> Option<IRect> {
-    let (w, h) = image.dimensions();
-    let (mut left, mut top, mut right, mut bottom) = (w, h, 0u32, 0u32);
-    for (x, y, pixel) in image.enumerate_pixels() {
-        if differs(pixel, &background) {
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + 1);
-            bottom = bottom.max(y + 1);
-        }
-    }
-    (right > left && bottom > top)
-        .then(|| IRect::new(i64::from(left), i64::from(top), right - left, bottom - top))
+    cap_gpui_kernels::screenshot::content_bounds(
+        image.as_raw(),
+        image.dimensions(),
+        background.0,
+        24,
+    )
+    .map(|(x, y, w, h)| IRect::new(i64::from(x), i64::from(y), w, h))
 }
 
 pub fn auto_balance(image: &RgbaImage) -> Option<(RgbaImage, (i64, i64))> {
@@ -1449,5 +1448,97 @@ mod tests {
         assert!(reset.auto_balance);
         assert_eq!(reset.quarter_turns, 0);
         assert_eq!(reset.crop, None);
+    }
+
+    #[test]
+    fn content_bounds_matches_reference_across_widths_and_edges() {
+        fn reference(image: &RgbaImage, background: Rgba<u8>) -> Option<IRect> {
+            let (w, h) = image.dimensions();
+            let (mut left, mut top, mut right, mut bottom) = (w, h, 0u32, 0u32);
+            for (x, y, pixel) in image.enumerate_pixels() {
+                if pixel
+                    .0
+                    .iter()
+                    .zip(background.0.iter())
+                    .any(|(a, b)| a.abs_diff(*b) > 24)
+                {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+            (right > left && bottom > top)
+                .then(|| IRect::new(i64::from(left), i64::from(top), right - left, bottom - top))
+        }
+
+        let bg = Rgba([30, 40, 50, 255]);
+        assert_eq!(content_bounds(&RgbaImage::new(0, 0), bg), None);
+        for w in 1u32..=40 {
+            let uniform = RgbaImage::from_pixel(w, 3, bg);
+            assert_eq!(content_bounds(&uniform, bg), None);
+
+            let mut tol = uniform.clone();
+            tol.put_pixel(w / 2, 1, Rgba([54, 16, 74, 231]));
+            assert_eq!(content_bounds(&tol, bg), None);
+
+            let mut single = uniform;
+            single.put_pixel(w - 1, 2, Rgba([30, 40, 50, 230]));
+            assert_eq!(content_bounds(&single, bg), reference(&single, bg));
+        }
+
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(w, h) in &[(7, 5), (31, 17), (32, 16), (33, 19), (97, 43), (128, 64)] {
+            for _ in 0..16 {
+                let mut img = RgbaImage::from_pixel(w, h, bg);
+                let dots = (next() % 12) as usize;
+                for _ in 0..dots {
+                    let x = (next() % u64::from(w)) as u32;
+                    let y = (next() % u64::from(h)) as u32;
+                    let ch = (next() % 4) as usize;
+                    let mut px = bg.0;
+                    px[ch] = px[ch].wrapping_add(25 + (next() % 100) as u8);
+                    img.put_pixel(x, y, Rgba(px));
+                }
+                assert_eq!(content_bounds(&img, bg), reference(&img, bg));
+            }
+        }
+    }
+
+    #[test]
+    fn crop_or_expand_matches_imageops_replace_across_cases() {
+        let mut src = RgbaImage::new(23, 17);
+        for (x, y, p) in src.enumerate_pixels_mut() {
+            *p = Rgba([(x * 11) as u8, (y * 13) as u8, (x + y) as u8, 255]);
+        }
+
+        let cases = [
+            ("identity", IRect::new(0, 0, 23, 17)),
+            ("pure crop", IRect::new(4, 3, 12, 9)),
+            ("full expand", IRect::new(-5, -4, 33, 25)),
+            ("left and bottom expand", IRect::new(-3, 5, 15, 18)),
+            ("top and right expand", IRect::new(10, -2, 20, 12)),
+            ("disjoint positive", IRect::new(50, 50, 10, 10)),
+            ("disjoint negative", IRect::new(-50, -50, 8, 8)),
+            ("zero sized clamps to 1x1", IRect::new(5, 5, 0, 0)),
+        ];
+        let fills = [Rgba([0, 0, 0, 0]), Rgba([12, 34, 56, 255])];
+
+        for fill in fills {
+            for (name, rect) in cases {
+                let actual = crop_or_expand(&src, rect, fill);
+                let mut expected =
+                    RgbaImage::from_pixel(rect.width.max(1), rect.height.max(1), fill);
+                imageops::replace(&mut expected, &src, -rect.x, -rect.y);
+                assert_eq!(actual.dimensions(), expected.dimensions(), "{name}");
+                assert_eq!(actual.as_raw(), expected.as_raw(), "{name}");
+            }
+        }
     }
 }
