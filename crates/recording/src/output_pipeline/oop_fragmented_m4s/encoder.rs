@@ -43,6 +43,17 @@ pub(super) struct Encoder {
     limit: u32,
 }
 
+const STARTUP_DEADLINE: Duration = Duration::from_secs(8);
+const FIRST_LAUNCH: Duration = Duration::from_secs(4);
+const SHARED_LAUNCH: Duration = Duration::from_millis(1500);
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
 impl Encoder {
     pub fn start(
         binary: PathBuf,
@@ -57,29 +68,39 @@ impl Encoder {
             .then(|| Frames::create(&config))
             .transpose()?;
         let startup = Instant::now();
-        // The worker starts while the take already records, so one that dies
-        // during its handshake is replaced like a later crash: same transport
-        // first, reported as a rebuild. Only a second failure changes it.
+        let deadline = startup + STARTUP_DEADLINE;
+        let spawn = |config: &Config, frames: Option<&Frames>, most: Duration| {
+            let left = deadline.saturating_duration_since(Instant::now()).min(most);
+            if left.is_zero() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "encoder startup took too long",
+                ));
+            }
+            Worker::spawn_with_timeout(&binary, config, &tail, frames, left)
+        };
+        // The worker starts while the take already records, so one that fails
+        // or hangs during startup falls through under one deadline within
+        // Stop's 10 s bound and reports as a rebuild.
         let mut replaced = false;
-        let (worker, stream) = Worker::spawn(&binary, &config, &tail, frames.as_ref())
+        let (worker, stream) = spawn(&config, frames.as_ref(), FIRST_LAUNCH)
             .or_else(|error| {
-                tracing::warn!(%error, "Restarting the recording encoder during startup");
                 replaced = true;
-                Worker::spawn(&binary, &config, &tail, frames.as_ref())
-            })
-            .or_else(|error| {
-                if !config.uses_surfaces() {
+                if !config.uses_surfaces() || is_timeout(&error) {
                     return Err(error);
                 }
                 tracing::warn!(%error, "Retrying encoder startup with shared video frames");
                 config.use_shared_frames();
                 frames = Some(Frames::create(&config)?);
-                Worker::spawn(&binary, &config, &tail, frames.as_ref())
+                spawn(&config, frames.as_ref(), SHARED_LAUNCH)
             })
             .or_else(|error| {
                 tracing::warn!(%error, "Retrying encoder startup with software H.264");
                 config.use_software();
-                Worker::spawn(&binary, &config, &tail, frames.as_ref())
+                if frames.is_none() {
+                    frames = Some(Frames::create(&config)?);
+                }
+                spawn(&config, frames.as_ref(), STARTUP_DEADLINE)
             })?;
         if stream.codec == "libx264" {
             config.use_software();
@@ -262,5 +283,94 @@ impl Encoder {
             "Encoder exceeded the pending frame limit"
         );
         Ok(packets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cap_enc_ffmpeg::h264::H264Preset;
+    use cap_media_info::{RawVideoFormat, VideoInfo};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_script(dir: &std::path::Path, body: &str) -> PathBuf {
+        let path = dir.join("fake-worker.sh");
+        std::fs::write(&path, body).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn test_config() -> Config {
+        let info = VideoInfo::from_raw(RawVideoFormat::Nv12, 640, 360, 30);
+        Config::new(info, H264Preset::Medium, 0.3, None).unwrap()
+    }
+
+    #[test]
+    fn startup_caps_shared_fallback_and_still_tries_software() {
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("calls");
+        let script = write_script(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\nprintf x >> '{}'\nn=$(wc -c < '{}')\nif [ \"$n\" -eq 2 ]; then exec sleep 30; fi\nexit 1\n",
+                count_file.display(),
+                count_file.display()
+            ),
+        );
+        let (tail, _peer) = UnixStream::pair().unwrap();
+        let started = Instant::now();
+        let result = Encoder::start(
+            script,
+            test_config(),
+            SharedHealthSender::new(),
+            3,
+            tail,
+            Duration::from_secs(1),
+        );
+        let elapsed = started.elapsed();
+        assert!(result.is_err());
+        let calls = std::fs::read_to_string(&count_file).unwrap().len();
+        assert_eq!(calls, 3, "expected surfaces, shared, and software attempts");
+        assert!(
+            elapsed >= Duration::from_millis(1300) && elapsed < Duration::from_secs(5),
+            "expected shared fallback capped at ~1.5s, got {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn startup_skips_shared_fallback_after_first_launch_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("calls");
+        let script = write_script(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\nprintf x >> '{}'\nn=$(wc -c < '{}')\nif [ \"$n\" -eq 1 ]; then exec sleep 30; fi\nexit 1\n",
+                count_file.display(),
+                count_file.display()
+            ),
+        );
+        let (tail, _peer) = UnixStream::pair().unwrap();
+        let started = Instant::now();
+        let result = Encoder::start(
+            script,
+            test_config(),
+            SharedHealthSender::new(),
+            3,
+            tail,
+            Duration::from_secs(1),
+        );
+        let elapsed = started.elapsed();
+        assert!(result.is_err());
+        let calls = std::fs::read_to_string(&count_file).unwrap().len();
+        assert_eq!(
+            calls, 2,
+            "expected shared fallback to be skipped after timeout"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(3800) && elapsed < Duration::from_secs(7),
+            "expected first launch timeout (~4s) followed by immediate software attempt, got {elapsed:?}"
+        );
     }
 }
