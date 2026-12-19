@@ -211,6 +211,28 @@ fn audio_window_at(windows: &[Arc<AudioData>], frame: usize) -> Option<&Arc<Audi
     (frame < window.source_start_sample() + window.sample_count()).then_some(window)
 }
 
+fn windows_tile_ranges_exactly(windows: &[Arc<AudioData>], ranges: &[Range<usize>]) -> bool {
+    let mut index = 0;
+    for range in ranges {
+        let mut position = range.start;
+        while position < range.end {
+            let Some(window) = windows.get(index) else {
+                return false;
+            };
+            if window.source_start_sample() != position {
+                return false;
+            }
+            let end = window.covered_source_end_sample();
+            if end <= position || end > range.end {
+                return false;
+            }
+            position = end;
+            index += 1;
+        }
+    }
+    index == windows.len()
+}
+
 fn merged_ranges(ranges: &[Range<usize>]) -> Result<Vec<Range<usize>>, String> {
     if ranges.iter().any(|range| range.start > range.end) {
         return Err("Invalid audio sample range".into());
@@ -745,6 +767,13 @@ impl ProgressiveAudio {
                 }
             };
             if let Some(cached_audio) = cached.as_ref() {
+                if let AudioStorage::Windows(windows) = &cached_audio.storage
+                    && windows_tile_ranges_exactly(windows, ranges)
+                {
+                    let result = Some(Arc::clone(cached_audio));
+                    cache_result(&result);
+                    return Ok(result);
+                }
                 match reuse_decoded_audio_for_ranges(Arc::clone(cached_audio), ranges) {
                     Ok(Some(audio)) => {
                         let result = Some(audio);
@@ -1393,6 +1422,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
+        assert!(Arc::ptr_eq(&restarted, &first));
         assert_eq!(restarted.sample(rate), first.sample(rate));
         assert_eq!(
             restarted
