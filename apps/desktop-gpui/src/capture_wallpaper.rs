@@ -182,7 +182,7 @@ pub fn decode(path: &Path) -> Option<RgbImage> {
     #[cfg(not(target_os = "linux"))]
     let decoded = cap_gpui_kernels::codec::decode_image_file(path);
     match decoded {
-        Ok(image) => Some(image.to_rgb8()),
+        Ok(image) => Some(image.into_rgb8()),
         Err(error) => {
             #[cfg(target_os = "macos")]
             if let Some(image) = decode_with_sips(path) {
@@ -216,7 +216,7 @@ fn decode_with_sips(path: &Path) -> Option<RgbImage> {
         .success()
         .then(|| cap_gpui_kernels::codec::decode_image_file(&out).ok())
         .flatten()
-        .map(|image| image.to_rgb8());
+        .map(image::DynamicImage::into_rgb8);
     let _ = std::fs::remove_file(&out);
     image
 }
@@ -289,6 +289,29 @@ mod tests {
         let filled = crate::window_shot::cover(&image, 300, 200);
         assert_eq!(filled.dimensions(), (300, 200));
         assert_eq!(filled.get_pixel(299, 199).0, [1, 2, 3]);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_wallpaper_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wallpaper.jpg");
+        let rgb = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgb8();
+        rgb.save(&path).unwrap();
+        let expected = image::open(&path).unwrap().into_rgb8();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(decode(&path).unwrap());
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("wallpaper_decode {} us", samples[10]);
     }
 
     #[test]
