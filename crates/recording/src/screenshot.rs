@@ -57,16 +57,14 @@ fn unsupported_error() -> anyhow::Error {
     anyhow!(WINDOWS_CAPTURE_UNSUPPORTED)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Clone, Copy, Debug)]
-enum ChannelOrder {
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) enum ChannelOrder {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Rgba,
     Bgra,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn rgb_from_rgba(
+pub(crate) fn rgb_from_rgba(
     data: &[u8],
     width: usize,
     height: usize,
@@ -133,7 +131,7 @@ fn rgb_from_rgba(
 /// # Safety
 ///
 /// `write_row` must initialize every element of the destination slice it receives.
-#[cfg(all(target_arch = "aarch64", any(not(target_os = "linux"), test)))]
+#[cfg(target_arch = "aarch64")]
 unsafe fn pack_rows_uninit(
     data: &[u8],
     height: usize,
@@ -160,10 +158,7 @@ unsafe fn pack_rows_uninit(
     Some(out)
 }
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", test),
-    target_arch = "aarch64"
-))]
+#[cfg(target_arch = "aarch64")]
 fn reorder_rgb_row_neon(src: &[u8], dst: &mut [std::mem::MaybeUninit<u8>], order: ChannelOrder) {
     use std::arch::aarch64::*;
 
@@ -244,13 +239,7 @@ fn reorder_rgba_row_neon(src: &[u8], dst: &mut [std::mem::MaybeUninit<u8>], orde
     }
 }
 
-#[cfg(any(
-    all(
-        any(target_os = "macos", target_os = "windows"),
-        not(target_arch = "aarch64")
-    ),
-    test
-))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn rgb_row_pair<'a>(
     data: &'a [u8],
     rgb: &'a mut [u8],
@@ -268,13 +257,7 @@ fn rgb_row_pair<'a>(
     Some((src_row, dst_row))
 }
 
-#[cfg(any(
-    all(
-        any(target_os = "macos", target_os = "windows"),
-        not(target_arch = "aarch64")
-    ),
-    test
-))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn reorder_rgb_row_scalar(src: &[u8], dst: &mut [u8], order: ChannelOrder) {
     match order {
         ChannelOrder::Rgba => rgba_to_rgb_scalar(src, dst),
@@ -282,13 +265,7 @@ fn reorder_rgb_row_scalar(src: &[u8], dst: &mut [u8], order: ChannelOrder) {
     }
 }
 
-#[cfg(any(
-    all(
-        any(target_os = "macos", target_os = "windows"),
-        not(target_arch = "aarch64")
-    ),
-    test
-))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn rgba_to_rgb_scalar(src: &[u8], dst: &mut [u8]) {
     for (src, dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
         dst[0] = src[0];
@@ -297,13 +274,7 @@ fn rgba_to_rgb_scalar(src: &[u8], dst: &mut [u8]) {
     }
 }
 
-#[cfg(any(
-    all(
-        any(target_os = "macos", target_os = "windows"),
-        not(target_arch = "aarch64")
-    ),
-    test
-))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn bgra_to_rgb_scalar(src: &[u8], dst: &mut [u8]) {
     for (src, dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
         dst[0] = src[2];
@@ -312,10 +283,7 @@ fn bgra_to_rgb_scalar(src: &[u8], dst: &mut [u8]) {
     }
 }
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", test),
-    target_arch = "x86_64"
-))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3")]
 unsafe fn reorder_rgb_row_ssse3(src: &[u8], dst: &mut [u8], order: ChannelOrder) {
     use std::arch::x86_64::*;
@@ -1939,31 +1907,19 @@ fn kwin_raw_to_rgb(
     // QImage formats: RGB32, ARGB32 and ARGB32_Premultiplied are 32-bit
     // words, BGRA in memory on little-endian machines; RGBX8888, RGBA8888
     // and RGBA8888_Premultiplied are RGBA bytes.
-    let (red, green, blue) = match format {
-        4..=6 => (2, 1, 0),
-        16..=18 => (0, 1, 2),
+    let order = match format {
+        4..=6 => ChannelOrder::Bgra,
+        16..=18 => ChannelOrder::Rgba,
         other => return Err(anyhow!("KWin's screenshot has an unknown format {other}")),
     };
-    let row = width as usize * 4;
-    anyhow::ensure!(
-        stride as usize >= row && bytes.len() >= stride as usize * height as usize,
-        "KWin's screenshot is shorter than {width}x{height}"
-    );
-    let mut image = RgbImage::new(width, height);
-    for (y, line) in bytes
-        .chunks(stride as usize)
-        .take(height as usize)
-        .enumerate()
-    {
-        for (x, pixel) in line[..row].chunks_exact(4).enumerate() {
-            image.put_pixel(
-                x as u32,
-                y as u32,
-                image::Rgb([pixel[red], pixel[green], pixel[blue]]),
-            );
-        }
-    }
-    Ok(image)
+    rgb_from_rgba(
+        bytes,
+        width as usize,
+        height as usize,
+        stride as usize,
+        order,
+    )
+    .ok_or_else(|| anyhow!("KWin's screenshot is shorter than {width}x{height}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -4807,5 +4763,90 @@ mod kwin_screenshot_tests {
     fn an_unknown_format_or_a_short_buffer_is_refused() {
         assert!(kwin_raw_to_rgb(&[0; 4], 1, 1, 4, 99).is_err());
         assert!(kwin_raw_to_rgb(&[0; 4], 2, 1, 8, 6).is_err());
+    }
+
+    fn per_pixel_rgb(
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: u32,
+    ) -> image::RgbImage {
+        let (red, green, blue) = if format <= 6 { (2, 1, 0) } else { (0, 1, 2) };
+        let row = width as usize * 4;
+        let mut image = image::RgbImage::new(width, height);
+        for (y, line) in bytes
+            .chunks(stride as usize)
+            .take(height as usize)
+            .enumerate()
+        {
+            for (x, pixel) in line[..row].chunks_exact(4).enumerate() {
+                image.put_pixel(
+                    x as u32,
+                    y as u32,
+                    image::Rgb([pixel[red], pixel[green], pixel[blue]]),
+                );
+            }
+        }
+        image
+    }
+
+    fn patterned(height: u32, stride: u32) -> Vec<u8> {
+        (0..stride as usize * height as usize)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 7) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn every_format_and_width_matches_the_per_pixel_conversion() {
+        for format in [4, 5, 6, 16, 17, 18] {
+            for width in 1..=37 {
+                for padding in [0, 4, 12] {
+                    let height = 3;
+                    let stride = width * 4 + padding;
+                    let bytes = patterned(height, stride);
+                    assert_eq!(
+                        kwin_raw_to_rgb(&bytes, width, height, stride, format)
+                            .unwrap()
+                            .as_raw(),
+                        per_pixel_rgb(&bytes, width, height, stride, format).as_raw(),
+                        "format {format}, width {width}, padding {padding}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual KWin screenshot conversion benchmark"]
+    fn benchmark_kwin_screenshot_conversion() {
+        const PAIRS: usize = 21;
+        for (width, height) in [(3840, 2160), (2560, 1440), (1920, 1080)] {
+            let stride = width * 4;
+            let bytes = patterned(height, stride);
+            assert_eq!(
+                kwin_raw_to_rgb(&bytes, width, height, stride, 6)
+                    .unwrap()
+                    .as_raw(),
+                per_pixel_rgb(&bytes, width, height, stride, 6).as_raw()
+            );
+            let mut before = Vec::with_capacity(PAIRS);
+            let mut after = Vec::with_capacity(PAIRS);
+            for _ in 0..PAIRS {
+                let start = std::time::Instant::now();
+                std::hint::black_box(per_pixel_rgb(&bytes, width, height, stride, 6));
+                before.push(start.elapsed());
+                let start = std::time::Instant::now();
+                std::hint::black_box(kwin_raw_to_rgb(&bytes, width, height, stride, 6).unwrap());
+                after.push(start.elapsed());
+            }
+            before.sort();
+            after.sort();
+            println!(
+                "{width}x{height}: per-pixel median {:?}, row conversion median {:?}",
+                before[PAIRS / 2],
+                after[PAIRS / 2]
+            );
+        }
     }
 }
