@@ -348,7 +348,9 @@ fn keys_are_classed_and_placed_across_the_keyboard() {
     assert_eq!(KeySoundClass::of("Backspace"), KeySoundClass::Backspace);
     assert_eq!(KeySoundClass::of("LShift"), KeySoundClass::Modifier);
     assert_eq!(KeySoundClass::of("Meta"), KeySoundClass::Modifier);
-    assert_eq!(KeySoundClass::of("a"), KeySoundClass::Letter);
+    for key in ["a", "A", "1", " ", "!", "é", "⌘"] {
+        assert_eq!(KeySoundClass::of(key), KeySoundClass::Letter, "{key}");
+    }
     assert!(key_pan("Q") < key_pan("P"));
     assert!(key_pan("LShift") < 0.0 && key_pan("Enter") > 0.0);
     assert!(key_pan("Space").abs() < 0.05);
@@ -731,6 +733,30 @@ fn a_joined_character_typed_by_hand_sounds_once() {
     assert!((downs[1] - 1.11).abs() < 1e-9);
     assert!((downs[2] - 1.33).abs() < 1e-9);
     assert_eq!(key_times(&events, false).len(), 3);
+}
+
+#[test]
+fn older_shortcuts_keep_inclusive_ranges_and_gaps() {
+    let mut project = one_clip(true);
+    let mut listed = shown(5.0, 7.0);
+    listed.keys = crate::keyboard::manual_key_presses("a");
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![
+        shown(7.0, 8.0),
+        shown(2.0, 3.0),
+        shown(1.0, 4.0),
+        shown(3.5, 4.5),
+        shown(4.5, 5.0),
+        manual("1", 5.5, 6.5, "hi"),
+        listed,
+    ];
+    let shortcuts = ShownShortcuts::new(&project);
+    assert_eq!(shortcuts.unlisted, [(1.0, 5.0), (7.0, 8.0)]);
+    for time in [1.0, 3.25, 4.5, 5.0, 7.0, 8.0] {
+        assert!(shortcuts.shows("b", time, None));
+    }
+    for time in [0.99, 5.01, 6.0, 6.99, 8.01, f64::NAN] {
+        assert!(!shortcuts.shows("b", time, None));
+    }
 }
 
 #[test]

@@ -42,6 +42,9 @@ pub struct InputSoundEvent {
 
 impl KeySoundClass {
     pub fn of(key: &str) -> Self {
+        if key.len() == 1 {
+            return Self::Letter;
+        }
         match key {
             "Space" => Self::Space,
             "Enter" | "Return" => Self::Enter,
@@ -282,6 +285,7 @@ const SHOWN_KEY_DEFERRAL_SECS: f64 = crate::keyboard::SHORTCUT_MIN_VISIBLE_MS / 
 const SHOWN_KEY_TOLERANCE_SECS: f64 = 0.002;
 
 impl<'a> ShownShortcuts<'a> {
+    #[inline(never)]
     fn new(project: &'a ProjectConfiguration) -> Self {
         let mut shown = Self {
             keys: Vec::new(),
@@ -313,6 +317,17 @@ impl<'a> ShownShortcuts<'a> {
             }));
         }
         shown.keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if shown.unlisted.len() > 1 {
+            shown.unlisted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            shown.unlisted.dedup_by(|next, previous| {
+                if next.0 <= previous.1 {
+                    previous.1 = previous.1.max(next.1);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         shown
     }
 
@@ -321,6 +336,9 @@ impl<'a> ShownShortcuts<'a> {
     /// belongs only to the last press of it before then, so a hidden typed
     /// key just ahead of the real shortcut never takes its sound.
     fn shows(&self, key: &str, time: f64, next: Option<f64>) -> bool {
+        if self.keys.is_empty() {
+            return within(&self.unlisted, time);
+        }
         let first = self
             .keys
             .partition_point(|(at, _, _)| *at < time - SHOWN_KEY_TOLERANCE_SECS);
@@ -336,10 +354,7 @@ impl<'a> ShownShortcuts<'a> {
                     && (time >= at - SHOWN_KEY_TOLERANCE_SECS
                         || next.is_none_or(|next| next > at + SHOWN_KEY_TOLERANCE_SECS))
             })
-            || self
-                .unlisted
-                .iter()
-                .any(|(start, end)| *start <= time && time <= *end)
+            || (!self.unlisted.is_empty() && within(&self.unlisted, time))
     }
 
     /// For each clip window, which of its presses belong to a shortcut on
@@ -394,17 +409,18 @@ impl<'a> ShownShortcuts<'a> {
                 )
             };
             // When each key is struck next within this clip, for `shows`.
-            let mut next_strike: Vec<Option<f64>> = vec![None; presses.len()];
+            let tracked = if self.keys.is_empty() { &[] } else { presses };
+            let mut next_strike = vec![None; tracked.len()];
             let mut upcoming: std::collections::HashMap<&str, f64> =
                 std::collections::HashMap::new();
-            for (index, press) in presses.iter().enumerate().rev() {
+            for (index, press) in tracked.iter().enumerate().rev() {
                 if press.down && !is_modifier_key(&press.key) {
                     next_strike[index] = upcoming.get(press.key.as_str()).copied();
                     upcoming.insert(press.key.as_str(), output_time(press));
                 }
             }
             for (index, press) in presses.iter().enumerate() {
-                if is_modifier_key(&press.key) {
+                if press.key.len() > 1 && is_modifier_key(&press.key) {
                     if press.down {
                         held.push((window_index, index, press.key.as_str()));
                     } else {
@@ -416,7 +432,8 @@ impl<'a> ShownShortcuts<'a> {
                     continue;
                 }
                 let time = output_time(press);
-                if self.shows(&press.key, time, next_strike[index]) {
+                let next = next_strike.get(index).copied().flatten();
+                if self.shows(&press.key, time, next) {
                     heard[window_index][index] = true;
                     for &(modifier_window, modifier, _) in &held {
                         heard[modifier_window][modifier] = true;
@@ -440,6 +457,9 @@ fn ordered_presses<'a>(take: &InputSoundTake<'a>) -> Vec<&'a KeyPressEvent> {
 }
 
 fn within(ranges: &[(f64, f64)], time: f64) -> bool {
+    if let &[(start, end)] = ranges {
+        return start <= time && time <= end;
+    }
     let index = ranges.partition_point(|range| range.1 < time);
     ranges
         .get(index)
