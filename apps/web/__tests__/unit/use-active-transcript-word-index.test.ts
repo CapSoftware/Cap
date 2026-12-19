@@ -157,6 +157,81 @@ describe("useActiveTranscriptWordIndex", () => {
 		});
 	});
 
+	it("ignores unrelated mutations and follows video replacement and remount", async () => {
+		const mutations = vi.fn();
+		vi.stubGlobal(
+			"MutationObserver",
+			class extends MutationObserver {
+				constructor(callback: MutationCallback) {
+					super((records, observer) => {
+						mutations();
+						callback(records, observer);
+					});
+				}
+			},
+		);
+		const player = document.createElement("div");
+		const other = document.createElement("div");
+		const container = document.createElement("div");
+		const firstVideo = createVideo(0.15, true);
+		const videoRef: RefObject<HTMLVideoElement | null> = {
+			current: firstVideo,
+		};
+		player.append(firstVideo);
+		document.body.append(player, other, container);
+		const root = createRoot(container);
+		const Harness = () =>
+			createElement(
+				"output",
+				null,
+				useActiveTranscriptWordIndex(videoRef, words),
+			);
+
+		await act(async () => root.render(createElement(Harness)));
+		expect(container.textContent).toBe("0");
+		other.append(document.createElement("span"));
+		document.body.append(document.createElement("aside"));
+		await Promise.resolve();
+		expect(mutations).not.toHaveBeenCalled();
+
+		const secondVideo = createVideo(0.65, true);
+		await act(async () => {
+			videoRef.current = secondVideo;
+			firstVideo.replaceWith(secondVideo);
+		});
+		expect(mutations).toHaveBeenCalledTimes(1);
+		expect(container.textContent).toBe("1");
+
+		await act(async () => secondVideo.remove());
+		expect(mutations).toHaveBeenCalledTimes(2);
+		await act(async () => {
+			secondVideo.currentTime = 0.15;
+			secondVideo.dispatchEvent(new Event("timeupdate"));
+		});
+		expect(container.textContent).toBe("1");
+
+		const thirdVideo = createVideo(1.1, true);
+		await act(async () => {
+			videoRef.current = thirdVideo;
+			other.append(thirdVideo);
+		});
+		expect(container.textContent).toBe("2");
+		player.append(document.createElement("div"));
+		await Promise.resolve();
+		expect(mutations).toHaveBeenCalledTimes(3);
+
+		await act(async () => {
+			videoRef.current = null;
+			thirdVideo.remove();
+		});
+		await act(async () => {
+			videoRef.current = firstVideo;
+			player.append(firstVideo);
+		});
+		expect(container.textContent).toBe("0");
+		await act(async () => root.unmount());
+	});
+
 	it("rebinds when the player replaces its video element", async () => {
 		const firstVideo = createVideo(0.15, true);
 		const videoRef: RefObject<HTMLVideoElement | null> = {
