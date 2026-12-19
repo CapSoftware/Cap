@@ -36,6 +36,22 @@ const PREVIEW_STILL_SETTLE: Duration = Duration::from_millis(150);
 
 type PreviewRequest = Option<PreviewFrameInstruction>;
 
+struct AtomicCancelGuard(Option<Arc<AtomicBool>>);
+
+impl AtomicCancelGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AtomicCancelGuard {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.0.take() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
 // A scrub sends a new request faster than a seek can decode. Abandoning the
 // in-flight frame for every newer request starves the preview until the mouse
 // stops, so a newer request only wins while a frame was presented recently.
@@ -734,12 +750,18 @@ impl EditorInstance {
         let completed_track_identity = completed_audio
             .as_deref()
             .map(crate::preparing_handoff::completed_track_identity);
+        let audio_prewarm_cancel = Arc::new(AtomicBool::new(false));
+        let mut audio_prewarm_startup_guard =
+            AtomicCancelGuard(Some(Arc::clone(&audio_prewarm_cancel)));
+        let (project_tx, mut project_rx) = watch::channel(project.clone());
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
             let project = project.clone();
+            let project_rx = project_rx.clone();
+            let cancel = Arc::clone(&audio_prewarm_cancel);
             async move {
-                create_segments_with_audio(
+                let segments = create_segments_with_audio(
                     &recording_meta,
                     &studio_meta,
                     force_ffmpeg_for_editor,
@@ -748,7 +770,10 @@ impl EditorInstance {
                     completed_audio,
                     Some(&project),
                 )
-                .await
+                .await?;
+                let segments = Arc::new(segments);
+                predecode_playback_audio(project_rx, Arc::clone(&segments), cancel);
+                Ok::<Arc<Vec<SegmentMedia>>, String>(segments)
             }
         }));
 
@@ -816,6 +841,8 @@ impl EditorInstance {
                 .map(|segment| segment.display.duration)
                 .collect::<Vec<_>>(),
         );
+        project_tx.send_replace(project.clone());
+        project_rx.borrow_and_update();
 
         let render_constants = if let Some(shared) = shared_device {
             let rc = RenderVideoConstants::new_with_device(
@@ -869,8 +896,8 @@ impl EditorInstance {
             })),
             on_state_change: Box::new(on_state_change),
             preview_tx,
-            project_config: watch::channel(project),
-            segment_medias: Arc::new(segments),
+            project_config: (project_tx, project_rx),
+            segment_medias: segments,
             music_cache,
             meta: recording_meta,
             playback_active: playback_active_tx,
@@ -883,7 +910,7 @@ impl EditorInstance {
             audio_output,
             preview_speed: crate::PreviewSpeedHandle::default(),
             background_cancel: Arc::new(AtomicBool::new(false)),
-            audio_prewarm_cancel: Arc::new(AtomicBool::new(false)),
+            audio_prewarm_cancel,
             hover_analysis_started: AtomicBool::new(false),
             preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
@@ -891,7 +918,7 @@ impl EditorInstance {
         this.state.lock().await.preview_task =
             Some(this.clone().spawn_preview_renderer(preview_rx));
         this.ensure_hover_analysis();
-        this.predecode_playback_audio();
+        audio_prewarm_startup_guard.disarm();
 
         Ok(this)
     }
@@ -903,59 +930,6 @@ impl EditorInstance {
 
     fn cancel_audio_prewarm(&self) {
         self.audio_prewarm_cancel.store(true, Ordering::Release);
-    }
-
-    fn predecode_playback_audio(&self) {
-        let mut project_rx = self.project_config.1.clone();
-        let project = project_rx.borrow_and_update().clone();
-        let repairs = self
-            .segment_medias
-            .iter()
-            .map(|segment| segment.audio_timing_repair)
-            .collect::<Vec<_>>();
-        let ranges = crate::segments::recording_track_ranges(&project, &repairs);
-        let jobs = self
-            .segment_medias
-            .iter()
-            .zip(&ranges)
-            .flat_map(|(segment, ranges)| {
-                [
-                    (segment.audio.clone(), ranges.mic.clone()),
-                    (segment.system_audio.clone(), ranges.system_audio.clone()),
-                ]
-            })
-            .filter(|(_, ranges)| !ranges.is_empty())
-            .collect::<Vec<_>>();
-        if jobs.is_empty() {
-            return;
-        }
-
-        let segment_medias = Arc::clone(&self.segment_medias);
-        let cancel = Arc::clone(&self.audio_prewarm_cancel);
-        let initial_ranges = ranges.clone();
-        tokio::spawn(async move {
-            let monitor_cancel = Arc::clone(&cancel);
-            let monitor = tokio::spawn(async move {
-                while project_rx.changed().await.is_ok() {
-                    let next = project_rx.borrow_and_update().clone();
-                    if crate::segments::recording_track_ranges(&next, &repairs) != initial_ranges {
-                        monitor_cancel.store(true, Ordering::Release);
-                        break;
-                    }
-                }
-            });
-            let mut decodes = Vec::with_capacity(jobs.len());
-            for (loader, ranges) in jobs {
-                decodes.push(predecode_audio_track(loader, ranges, Arc::clone(&cancel)));
-            }
-            for decode in decodes {
-                if let Err(error) = decode.await {
-                    tracing::debug!(%error, "Editor audio pre-decode worker failed");
-                }
-            }
-            monitor.abort();
-            drop(segment_medias);
-        });
     }
 
     fn ensure_hover_analysis(&self) {
@@ -1202,7 +1176,11 @@ impl EditorInstance {
         next.state.lock().await.preview_task =
             Some(next.clone().spawn_preview_renderer(preview_rx));
         next.ensure_hover_analysis();
-        next.predecode_playback_audio();
+        predecode_playback_audio(
+            next.project_config.1.clone(),
+            Arc::clone(&next.segment_medias),
+            Arc::clone(&next.audio_prewarm_cancel),
+        );
         Ok(next)
     }
 
@@ -2358,6 +2336,79 @@ enum SegmentAudioDecode {
     Deferred,
 }
 
+type AudioPrewarmJob = (AudioLoader, Vec<(usize, usize)>);
+
+fn spawn_audio_prewarm(
+    mut project_rx: watch::Receiver<ProjectConfiguration>,
+    jobs: Vec<AudioPrewarmJob>,
+    initial_ranges: Vec<crate::segments::RecordingAudioRanges>,
+    repairs: Vec<SegmentAudioTimingRepair>,
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    cancel: Arc<AtomicBool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if jobs.is_empty() {
+        return None;
+    }
+
+    let monitor_cancel = Arc::clone(&cancel);
+    let monitor = tokio::spawn(async move {
+        while project_rx.changed().await.is_ok() {
+            let next = project_rx.borrow_and_update().clone();
+            if crate::segments::recording_track_ranges(&next, &repairs) != initial_ranges {
+                monitor_cancel.store(true, Ordering::Release);
+                break;
+            }
+        }
+    });
+    let decodes = jobs
+        .into_iter()
+        .map(|(loader, ranges)| predecode_audio_track(loader, ranges, Arc::clone(&cancel)))
+        .collect::<Vec<_>>();
+
+    Some(tokio::spawn(async move {
+        for decode in decodes {
+            if let Err(error) = decode.await {
+                tracing::debug!(%error, "Editor audio pre-decode worker failed");
+            }
+        }
+        monitor.abort();
+        drop(segment_medias);
+    }))
+}
+
+fn predecode_playback_audio(
+    project_rx: watch::Receiver<ProjectConfiguration>,
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut project_rx = project_rx;
+    let project = project_rx.borrow_and_update().clone();
+    let repairs = segment_medias
+        .iter()
+        .map(|segment| segment.audio_timing_repair)
+        .collect::<Vec<_>>();
+    let ranges = crate::segments::recording_track_ranges(&project, &repairs);
+    let jobs = segment_medias
+        .iter()
+        .zip(&ranges)
+        .flat_map(|(segment, ranges)| {
+            [
+                (segment.audio.clone(), ranges.mic.clone()),
+                (segment.system_audio.clone(), ranges.system_audio.clone()),
+            ]
+        })
+        .filter(|(_, ranges)| !ranges.is_empty())
+        .collect::<Vec<_>>();
+    drop(spawn_audio_prewarm(
+        project_rx,
+        jobs,
+        ranges,
+        repairs,
+        segment_medias,
+        cancel,
+    ));
+}
+
 fn predecode_audio_track(
     loader: AudioLoader,
     ranges: Vec<(usize, usize)>,
@@ -2829,17 +2880,20 @@ mod tests {
         write_mono_wav(&path, rate);
         let loader = AudioLoader::deferred(path.clone(), "mic".into());
         let project = predecode_project(start, end);
-        let ranges = crate::segments::recording_track_ranges(
-            &project,
-            &[SegmentAudioTimingRepair::default()],
-        );
+        let repairs = vec![SegmentAudioTimingRepair::default()];
+        let ranges = crate::segments::recording_track_ranges(&project, &repairs);
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].mic.len(), 1);
-        predecode_audio_track(
-            loader.clone(),
-            ranges[0].mic.clone(),
+        let (_project_tx, project_rx) = watch::channel(project.clone());
+        spawn_audio_prewarm(
+            project_rx,
+            vec![(loader.clone(), ranges[0].mic.clone())],
+            ranges.clone(),
+            repairs,
+            Arc::new(Vec::new()),
             Arc::new(AtomicBool::new(false)),
         )
+        .expect("the prewarm job should start")
         .await
         .unwrap();
 
