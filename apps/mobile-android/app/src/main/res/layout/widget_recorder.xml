@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card"
+    android:gravity="center_vertical"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp">
+
+        <ImageView
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:contentDescription="@null"
+            android:src="@drawable/widget_cap_mark" />
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="8dp"
+            android:autoSizeMaxTextSize="28sp"
+            android:autoSizeMinTextSize="12sp"
+            android:autoSizeTextType="uniform"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center_vertical"
+            android:maxLines="1"
+            android:text="@string/app_name"
+            android:textColor="@color/widget_text" />
+
+        <LinearLayout
+            android:id="@+id/widget_progress"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginHorizontal="8dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/widget_state"
+                android:layout_width="match_parent"
+                android:layout_height="22dp"
+                android:autoSizeMaxTextSize="14sp"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeTextType="uniform"
+                android:gravity="bottom"
+                android:maxLines="1"
+                android:textColor="@color/widget_text_secondary" />
+
+            <TextView
+                android:id="@+id/widget_clock"
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:autoSizeMaxTextSize="26sp"
+                android:autoSizeMinTextSize="12sp"
+                android:autoSizeTextType="uniform"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="@string/widget_zero"
+                android:textColor="@color/widget_text" />
+        </LinearLayout>
+
+        <ImageView
+            android:id="@+id/widget_record"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/widget_record_button"
+            android:contentDescription="@string/widget_start_recording"
+            android:padding="12dp"
+            android:src="@drawable/ic_cap_play" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_modes"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_marginTop="8dp"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_mode_instant"
+            style="@style/RecorderWidgetButton"
+            android:drawableTop="@drawable/ic_widget_instant"
+            android:text="@string/widget_instant" />
+
+        <TextView
+            android:id="@+id/widget_mode_studio"
+            style="@style/RecorderWidgetButton"
+            android:layout_marginStart="6dp"
+            android:drawableTop="@drawable/ic_content_cut"
+            android:text="@string/surface_mode_studio" />
+
+        <TextView
+            android:id="@+id/widget_mode_screenshot"
+            style="@style/RecorderWidgetButton"
+            android:layout_marginStart="6dp"
+            android:drawableTop="@drawable/ic_widget_screenshot"
+            android:text="@string/widget_screenshot" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/widget_shortcuts"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="8dp"
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_instant"
+            style="@style/RecorderWidgetButton"
+            android:maxLines="2"
+            android:text="@string/widget_instant_shortcut" />
+
+        <TextView
+            android:id="@+id/widget_screenshot"
+            style="@style/RecorderWidgetButton"
+            android:layout_marginStart="6dp"
+            android:maxLines="2"
+            android:text="@string/widget_screenshot_shortcut" />
+    </LinearLayout>
+</LinearLayout>
