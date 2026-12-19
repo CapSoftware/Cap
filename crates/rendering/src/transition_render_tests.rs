@@ -375,6 +375,29 @@ async fn legacy_transitions_mix_whole_frames_exactly_as_before() {
 }
 
 #[tokio::test]
+async fn dips_only_upload_the_visible_side() {
+    let fixture = fixture(false).await;
+    let cursor = CursorEvents::default();
+    for (kind, dip) in [
+        (ClipTransitionType::FadeThroughBlack, [0, 0, 0, 255]),
+        (ClipTransitionType::FadeThroughWhite, [255, 255, 255, 255]),
+    ] {
+        for (progress, visible) in [(0.25, RED), (0.5, dip), (0.75, GREEN)] {
+            let mut sides = sides(&fixture, &cursor);
+            if progress <= 0.5 {
+                sides.incoming.0.screen_frame = None;
+            }
+            if progress >= 0.5 {
+                sides.outgoing.0.screen_frame = None;
+            }
+            let actual = render_transition(&fixture, &sides, &cursor, kind, progress).await;
+            let expected = std::array::from_fn(|i| visible[i].midpoint(dip[i]));
+            assert_close(pixel(&actual, 80, 45), expected, 1, "visible side of dip");
+        }
+    }
+}
+
+#[tokio::test]
 async fn moving_transitions_move_the_clips_over_a_still_background() {
     let fixture = fixture(false).await;
     let cursor = CursorEvents::default();
