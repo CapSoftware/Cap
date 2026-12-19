@@ -1317,7 +1317,7 @@ impl EditorWindow {
         let editor = cx.weak_entity();
         if crate::platform::popup_menu::show_select_popup(
             window,
-            crate::platform::popup_menu::PopupAnchor::Trigger(trigger_bounds),
+            trigger_bounds,
             &items,
             move |index, window, cx| {
                 let _ = editor.update(cx, |this, cx| {

@@ -1844,7 +1844,7 @@ impl SettingsWindow {
         let settings = cx.weak_entity();
         if crate::platform::popup_menu::show_select_popup(
             window,
-            crate::platform::popup_menu::PopupAnchor::Trigger(trigger_bounds),
+            trigger_bounds,
             &items,
             move |index, window, cx| {
                 let _ = settings.update(cx, |this, cx| this.choose(kind, index, window, cx));
