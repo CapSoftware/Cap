@@ -215,6 +215,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "download.svg",
     "flip-vertical-2.svg",
     "maximize.svg",
+    "minimize.svg",
     "mouse-pointer-2.svg",
     "mouse-pointer-ban.svg",
     "move.svg",
@@ -436,6 +437,7 @@ mod tests {
         // The screenshot card and the preview beside it.
         include_str!("screenshot_card/view.rs"),
         include_str!("screenshot_card/preview.rs"),
+        include_str!("editor_watch.rs"),
         // The screenshot editor's toolbar, popovers and zoom HUD; the
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),
