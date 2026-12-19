@@ -19,10 +19,20 @@ pub fn read_cursor_events(
 pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     let len = rgba.len() / 4 * 3;
     let mut rgb = vec![0u8; len];
-    for (src, dst) in rgba.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
+    let (groups, tail) = rgba.as_chunks::<16>();
+    let (packed, rest) = rgb.as_chunks_mut::<12>();
+    for (dst, s) in packed.iter_mut().zip(groups) {
+        *dst = [
+            s[0], s[1], s[2], s[4], s[5], s[6], s[8], s[9], s[10], s[12], s[13], s[14],
+        ];
+    }
+    for (dst, src) in rest
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(tail.as_chunks::<4>().0)
+    {
+        dst.copy_from_slice(&src[..3]);
     }
     rgb
 }
@@ -229,6 +239,40 @@ mod tests {
                 0x42, 0x7e
             ]
         );
+    }
+
+    #[test]
+    fn rgb_packing_handles_partial_groups_and_ignores_incomplete_pixels() {
+        let rgba = rgba_with_alpha(21, |i| i as u8);
+        for n in 0..=rgba.len() {
+            let expected: Vec<_> = rgba[..n]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| p[..3].iter().copied())
+                .collect();
+            assert_eq!(rgba_to_rgb(&rgba[..n]), expected);
+        }
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_screenshot_rgb() {
+        let rgba = rgba_with_alpha(1920 * 1080, |_| 255);
+        let expected: Vec<_> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p[..3].iter().copied())
+            .collect();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(rgba_to_rgb(&rgba));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("screenshot_rgb {} us", samples[10]);
     }
 
     #[test]
