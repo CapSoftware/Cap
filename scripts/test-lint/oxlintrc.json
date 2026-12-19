@@ -109,7 +109,6 @@
 			"error",
 			{
 				"allow": {
-					"apps/web/__tests__/unit/analytics-track-route.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-messages.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-source.test.ts": 3,
 					"apps/web/__tests__/unit/desktop-recording-source.test.ts": 2,
