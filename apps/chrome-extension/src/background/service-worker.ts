@@ -86,6 +86,9 @@ let mediaPermissionsCache: MediaPermissionSnapshot = {
 let uploadProgressTabId: number | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
+let overlaysHiddenForNonCapture = false;
+let cameraPreviewsDisconnected = false;
+let overlayHideInFlight: Promise<void> | null = null;
 let offscreenDocumentCreation: Promise<void> | null = null;
 let browserWindowFocused = true;
 let externalCaptureAutoPipPending = false;
@@ -575,6 +578,10 @@ let lastSharedRecordingStateJson: string | null = null;
 
 const setRecordingStatus = (nextStatus: RecordingStatus) => {
 	recordingStatus = nextStatus;
+	if (isRecordingPreviewStatus(nextStatus)) {
+		overlaysHiddenForNonCapture = false;
+		cameraPreviewsDisconnected = false;
+	}
 	void updateActionForStatus(nextStatus);
 	// Session storage is the cross-tab source of truth: every tab's floating
 	// bar subscribes to this key, so switching tabs never shows stale state.
@@ -897,7 +904,9 @@ const disconnectAllCameraPreviews = async () => {
 };
 
 const broadcastOverlayHide = async () => {
-	await disconnectAllCameraPreviews().catch(() => undefined);
+	activePreviewTabId = null;
+	pendingPreviewTabId = null;
+	const disconnected = await disconnectAllCameraPreviews().catch(() => false);
 	const tabs = await getTabs();
 	await Promise.all(
 		tabs.map((tab) => {
@@ -909,8 +918,64 @@ const broadcastOverlayHide = async () => {
 			);
 		}),
 	);
-	activePreviewTabId = null;
-	pendingPreviewTabId = null;
+	return disconnected;
+};
+
+const hasActivePreviewTab = () =>
+	activePreviewTabId !== null || pendingPreviewTabId !== null;
+
+const needsNonCaptureOverlayHide = () =>
+	!overlaysHiddenForNonCapture ||
+	!cameraPreviewsDisconnected ||
+	hasActivePreviewTab();
+
+const ensureNonCaptureOverlaysHidden = async () => {
+	while (true) {
+		if (overlayHideInFlight) {
+			await overlayHideInFlight;
+			if (
+				!needsNonCaptureOverlayHide() ||
+				isRecordingPreviewStatus(recordingStatus)
+			) {
+				return;
+			}
+			continue;
+		}
+		if (!needsNonCaptureOverlayHide()) return;
+
+		const shouldBroadcastTabs =
+			!overlaysHiddenForNonCapture || hasActivePreviewTab();
+		const hideRun = (async () => {
+			if (shouldBroadcastTabs) {
+				await saveWebcamPreviewDismissed(true);
+				const disconnected = await broadcastOverlayHide();
+				if (!isRecordingPreviewStatus(recordingStatus)) {
+					cameraPreviewsDisconnected = disconnected;
+					if (!hasActivePreviewTab()) {
+						overlaysHiddenForNonCapture = true;
+					}
+				}
+				return;
+			}
+			const disconnected = await disconnectAllCameraPreviews().catch(
+				() => false,
+			);
+			if (!isRecordingPreviewStatus(recordingStatus)) {
+				cameraPreviewsDisconnected = disconnected;
+			}
+		})();
+		overlayHideInFlight = hideRun;
+		try {
+			await hideRun;
+		} finally {
+			if (overlayHideInFlight === hideRun) {
+				overlayHideInFlight = null;
+			}
+		}
+		if (isRecordingPreviewStatus(recordingStatus) || !hasActivePreviewTab()) {
+			return;
+		}
+	}
 };
 
 const broadcastOverlayCountdown = async (
@@ -1635,8 +1700,7 @@ const stopRecordingAndOpenDestination = async () => {
 		setRecordingStatus(response.status);
 		if (!isCapturingRecordingStatus(response.status)) {
 			externalCaptureAutoPipPending = false;
-			await saveWebcamPreviewDismissed(true);
-			await broadcastOverlayHide();
+			await ensureNonCaptureOverlaysHidden();
 		}
 		void openRecordingDestination(response.status).catch(() => undefined);
 	}
@@ -2156,14 +2220,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		if (isCapturingRecordingStatus(message.status)) return false;
 
 		externalCaptureAutoPipPending = false;
+		const completedShareUrl =
+			message.status.phase === "completed" ? message.status.shareUrl : null;
+		const shouldHide =
+			overlayHideInFlight !== null || needsNonCaptureOverlayHide();
+		if (!shouldHide && completedShareUrl === null) {
+			sendResponse({ ok: true });
+			return false;
+		}
 		void (async () => {
-			await saveWebcamPreviewDismissed(true);
-			await broadcastOverlayHide();
-			if (message.status.phase !== "completed") return;
+			if (shouldHide) {
+				await ensureNonCaptureOverlaysHidden();
+			}
+			if (completedShareUrl === null) return;
 			const tabId = await getUploadProgressTabId();
 			if (tabId === null) return;
 			setUploadProgressTabId(null);
-			await updateTab(tabId, message.status.shareUrl);
+			await updateTab(tabId, completedShareUrl);
 		})()
 			.then(() => sendResponse({ ok: true }))
 			.catch(() => sendResponse({ ok: false }));
