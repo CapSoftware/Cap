@@ -26,6 +26,7 @@ vi.mock("motion/react", async () => {
 		const {
 			layout: _layout,
 			layoutId: _layoutId,
+			layoutDependency: _layoutDependency,
 			initial: _initial,
 			animate: _animate,
 			exit: _exit,
@@ -205,8 +206,10 @@ describe("Share", () => {
 
 				expect(video.currentTime).toBe(42);
 				video.currentTime = 50;
-				video.dispatchEvent(new Event("loadedmetadata"));
-				video.dispatchEvent(new Event("canplay"));
+				await act(async () => {
+					video.dispatchEvent(new Event("loadedmetadata"));
+					video.dispatchEvent(new Event("canplay"));
+				});
 				expect(video.currentTime).toBe(50);
 			} finally {
 				await act(async () => root.unmount());

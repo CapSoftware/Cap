@@ -68,7 +68,14 @@ import { RelativeTime } from "./RelativeTime";
 import { describeShareAudience } from "./share-audience";
 import { useVideoDownload } from "./use-video-download";
 import { fromNow } from "./utils/from-now";
-import { VideoDownloadMenu } from "./VideoDownloadMenu";
+
+/**
+ * Only signed-in space/org members on an edited Cap reach the download menu,
+ * so plain viewers never parse it. SSR keeps the trigger in the first paint.
+ */
+const VideoDownloadMenu = dynamic(() =>
+	import("./VideoDownloadMenu").then((m) => m.VideoDownloadMenu),
+);
 
 /**
  * Off the header's critical path: brand SVGs and the embed snippet are dead
