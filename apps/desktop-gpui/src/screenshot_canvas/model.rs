@@ -405,16 +405,20 @@ pub fn render(
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
-        use image::GenericImage;
-        canvas
-            .copy_from(&original, (-bounds.x) as u32, (-bounds.y) as u32)
-            .map_err(|error| error.to_string())?;
+        let place = |canvas: &mut RgbaImage, source: &RgbaImage, x: i64, y: i64| {
+            use image::GenericImage;
+            if let (Ok(left), Ok(top)) = (u32::try_from(x), u32::try_from(y))
+                && canvas.copy_from(source, left, top).is_ok()
+            {
+                return;
+            }
+            imageops::replace(canvas, source, x, y);
+        };
+        place(&mut canvas, &original, -bounds.x, -bounds.y);
         for (layer, x, y) in layers {
             let (left, top) = (x - bounds.x, y - bounds.y);
             if cap_gpui_kernels::screenshot::is_opaque(layer.as_raw()) {
-                canvas
-                    .copy_from(layer, left as u32, top as u32)
-                    .map_err(|error| error.to_string())?;
+                place(&mut canvas, layer, left, top);
             } else {
                 imageops::overlay(&mut canvas, layer, left, top);
             }
@@ -1111,6 +1115,23 @@ mod tests {
         assert_eq!(out.image.get_pixel(5, 5).0, [0, 0, 0, 0]);
         assert_eq!(out.image.get_pixel(25, 15).0, [0, 0, 255, 255]);
         assert!(close(out.transform.apply((0., 0.)), (20., 10.)));
+    }
+
+    #[test]
+    fn distant_layers_do_not_wrap_onto_the_visible_canvas() {
+        let base = solid(4, 4, [0, 1, 2, 255]);
+        let layer = solid(1, 1, [255, 0, 0, 255]);
+        let offset = (1_i64 << 32) + 3;
+        let out = render(
+            base.clone(),
+            &[(layer.clone(), offset, 0)],
+            &CanvasEdit::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(out.image, base);
+        let left = render(base, &[(layer, -offset, 0)], &CanvasEdit::default(), 0).unwrap();
+        assert_eq!(left.image.get_pixel(3, 0).0, [0; 4]);
     }
 
     #[test]
