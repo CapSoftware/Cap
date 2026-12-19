@@ -53,28 +53,36 @@ pub fn should_cancel_mask_build(previous: &[MaskRequest], requests: &[MaskReques
     {
         return true;
     }
+    if let ([old], [new]) = (previous, requests) {
+        return old.id != new.id;
+    }
     let mut used = vec![false; requests.len()];
-    previous.iter().any(|request| {
-        let duplicated = previous
+    previous.iter().enumerate().any(|(index, request)| {
+        // A drag usually leaves every other mask in place. Earlier matches may
+        // have consumed this slot after a reorder, even for identical IDs.
+        if requests.get(index) == Some(request) && !used[index] {
+            used[index] = true;
+            return false;
+        }
+        if let Some(matched) = requests
+            .iter()
+            .enumerate()
+            .position(|(i, next)| !used[i] && next == request)
+        {
+            used[matched] = true;
+            return false;
+        }
+        // Only unique IDs may change while their mask is being built.
+        previous
             .iter()
             .filter(|other| other.id == request.id)
             .count()
-            > 1
+            != 1
             || requests
                 .iter()
                 .filter(|other| other.id == request.id)
                 .count()
-                > 1;
-        let matched = requests.iter().enumerate().position(|(index, next)| {
-            !used[index] && next.id == request.id && (!duplicated || next == request)
-        });
-        match matched {
-            Some(index) => {
-                used[index] = true;
-                false
-            }
-            None => true,
-        }
+                != 1
     })
 }
 
@@ -289,6 +297,60 @@ mod tests {
         let identical = vec![original[0].clone(); 2];
         assert!(!should_cancel_mask_build(&identical, &identical));
         assert!(should_cancel_mask_build(&identical, &identical[..1]));
+    }
+
+    #[test]
+    fn cancellation_matches_occurrence_counts_for_short_lists() {
+        let base = requests(1).remove(0);
+        let variants: Vec<MaskRequest> = (0..4)
+            .map(|v| MaskRequest {
+                id: (v % 2).to_string(),
+                region: (v / 2 * 8, 4, 32, 24),
+                ..base.clone()
+            })
+            .collect();
+        let mut lists = vec![Vec::new()];
+        for len in 1..=3u32 {
+            for code in 0..4usize.pow(len) {
+                lists.push(
+                    (0..len)
+                        .map(|i| variants[code / 4usize.pow(i) % 4].clone())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        let count = |list: &[MaskRequest], f: &dyn Fn(&MaskRequest) -> bool| {
+            list.iter().filter(|r| f(r)).count()
+        };
+        for previous in &lists {
+            for next in &lists {
+                // Cancel unless every request survives exactly, or its id is
+                // unique in both lists and so may have changed in place.
+                let expected = previous.is_empty()
+                    || previous.iter().any(|request| {
+                        let same_id = |r: &MaskRequest| r.id == request.id;
+                        let same = |r: &MaskRequest| r == request;
+                        let unique = count(previous, &same_id) == 1 && count(next, &same_id) == 1;
+                        !unique && count(previous, &same) > count(next, &same)
+                    });
+                assert_eq!(
+                    should_cancel_mask_build(previous, next),
+                    expected,
+                    "{previous:?} -> {next:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reordered_duplicates_cannot_reuse_a_consumed_slot() {
+        let mut previous = requests(3);
+        previous[1] = previous[0].clone();
+        let mut next = previous.clone();
+        next.swap(0, 2);
+        assert!(!should_cancel_mask_build(&previous, &next));
+        next[2].region.0 += 1;
+        assert!(should_cancel_mask_build(&previous, &next));
     }
 
     #[test]
