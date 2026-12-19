@@ -1,0 +1,11 @@
+# whisper.cpp otherwise compiles for the build machine's own CPU. Pin the
+# instructions `ensure_whisper_cpu_support` checks for, and a generic Apple
+# Silicon baseline.
+[env]
+GGML_NATIVE = "OFF"
+GGML_SSE42 = "ON"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "OFF"
