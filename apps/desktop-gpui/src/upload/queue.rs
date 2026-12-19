@@ -763,6 +763,8 @@ struct Job {
 struct Manager<B> {
     backend: B,
     jobs: tokio::sync::Mutex<HashMap<PathBuf, Job>>,
+    activity: Arc<tokio::sync::RwLock<()>>,
+    active: Arc<std::sync::atomic::AtomicUsize>,
     stopping: AtomicBool,
     wake: tokio::sync::Notify,
     confirmation_timeout: Duration,
@@ -770,11 +772,49 @@ struct Manager<B> {
     skipped_meta: Mutex<SkippedMeta>,
 }
 
+/// Held while an upload runs or is about to start. An update takes the write
+/// side through [`pause_if_idle`] before it installs; [`uploads_active`] reads
+/// the count without touching the lock.
+struct Activity {
+    _guard: tokio::sync::OwnedRwLockReadGuard<()>,
+    active: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.active
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+impl<B> Manager<B> {
+    fn track(&self, guard: tokio::sync::OwnedRwLockReadGuard<()>) -> Activity {
+        self.active
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Activity {
+            _guard: guard,
+            active: self.active.clone(),
+        }
+    }
+
+    async fn begin_activity(&self) -> Activity {
+        let guard = self.activity.clone().read_owned().await;
+        self.track(guard)
+    }
+
+    fn try_begin_activity(&self) -> Option<Activity> {
+        let guard = self.activity.clone().try_read_owned().ok()?;
+        Some(self.track(guard))
+    }
+}
+
 impl<B: UploadBackend> Manager<B> {
     fn new(backend: B, confirmation_timeout: Duration) -> Self {
         Self {
             backend,
             jobs: tokio::sync::Mutex::new(HashMap::new()),
+            activity: Arc::default(),
+            active: Arc::default(),
             stopping: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
             confirmation_timeout,
@@ -909,7 +949,9 @@ impl<B: UploadBackend> Manager<B> {
         };
         let manager = self.clone();
         let path = canonical.clone();
+        let activity = self.begin_activity().await;
         let task = tokio::spawn(async move {
+            let _activity = activity;
             manager.run_job(path, owned, state, cancelled).await;
         });
         jobs.insert(
@@ -1155,11 +1197,22 @@ fn manager() -> &'static Arc<Manager<LiveBackend>> {
     MANAGER.get_or_init(|| Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT)))
 }
 
+pub(crate) fn pause_if_idle() -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+    manager().activity.clone().try_write_owned().ok()
+}
+
+/// Whether an upload is running or starting, read without taking the lock, so
+/// checking never makes an upload resume pass skip its turn.
+pub(crate) fn uploads_active() -> bool {
+    manager().active.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
 pub(crate) async fn enqueue(
     project: PathBuf,
     upload: InstantUpload,
     preserve_local: bool,
 ) -> Result<(), String> {
+    let _activity = manager().begin_activity().await;
     manager().admit(project, upload, preserve_local).await
 }
 
@@ -1297,6 +1350,9 @@ impl Manager<LiveBackend> {
                 if !state.pending(now(), auth_changed) {
                     continue;
                 }
+                let Some(_activity) = self.try_begin_activity() else {
+                    return;
+                };
                 let result = self.resume(project.clone(), state.clone(), ownership).await;
                 if let Err(error) = result {
                     tracing::warn!(%error, "Upload resume deferred");
@@ -1450,6 +1506,7 @@ pub(crate) fn status(
 }
 
 pub(crate) async fn retry(project: PathBuf) -> Result<(), String> {
+    let _activity = manager().begin_activity().await;
     let canonical = project.canonicalize().map_err(|error| error.to_string())?;
     cap_recording::instant_video::ensure_finished(&canonical.join("content"))?;
     manager().cancel(&canonical).await;
@@ -1915,12 +1972,16 @@ mod tests {
         .unwrap()
         .unwrap();
         manager.backend.started.notified().await;
+        assert!(manager.activity.try_write().is_err());
+        assert_eq!(manager.active.load(Ordering::Acquire), 1);
         fixture.assert_retained();
         assert!(matches!(
             UploadLock::acquire(&fixture.project()),
             Err(UploadLockError::Busy)
         ));
         manager.shutdown().await;
+        assert!(manager.activity.try_write().is_ok());
+        assert_eq!(manager.active.load(Ordering::Acquire), 0);
         fixture.assert_retained();
         let state = fixture.state();
         assert_eq!(state.phase, UploadPhase::Uploading);

@@ -533,6 +533,7 @@ pub(crate) async fn save_file_panel_async_unowned(
     extensions: &[&str],
     cx: &mut gpui::AsyncWindowContext,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    let _activity = gpui::AsyncApp::update(cx, crate::screenshot::CaptureActivity::begin);
     let parent = cx
         .update(|window, _| LinuxFileDialogParent::from_window(window))
         .ok()
@@ -560,11 +561,12 @@ fn unowned_dialog_message(error: &LinuxFileDialogError) -> String {
 pub(crate) async fn save_file_panel_async(
     suggested: &str,
     extensions: &[&str],
-    _cx: &mut gpui::AsyncWindowContext,
+    cx: &mut gpui::AsyncWindowContext,
 ) -> Option<std::path::PathBuf> {
+    let _activity = gpui::AsyncApp::update(cx, crate::screenshot::CaptureActivity::begin);
     #[cfg(target_os = "linux")]
     {
-        let (owner, parent) = _cx
+        let (owner, parent) = cx
             .update_root(|root, window, _| {
                 (
                     (window.window_handle(), root.entity_id()),
@@ -572,8 +574,8 @@ pub(crate) async fn save_file_panel_async(
                 )
             })
             .ok()?;
-        let result = linux_save_file_panel(suggested, extensions, Some(owner), parent, _cx).await;
-        finish_linux_file_dialog(result, Some(owner), _cx).await
+        let result = linux_save_file_panel(suggested, extensions, Some(owner), parent, cx).await;
+        finish_linux_file_dialog(result, Some(owner), cx).await
     }
     #[cfg(not(target_os = "linux"))]
     {

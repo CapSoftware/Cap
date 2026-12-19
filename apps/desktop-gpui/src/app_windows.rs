@@ -503,6 +503,13 @@ pub struct AppWindows {
     /// closed rather than bringing back a window the user put away; the tray,
     /// the dock and the shortcuts still reach it.
     main_closed_by_user: bool,
+    /// The main window was created hidden (a login or background update
+    /// start), so gpui still holds the placement it was opened with. Its
+    /// first show goes through `activate_window`, which applies that
+    /// placement and brings it forward; a plain show would leave it where
+    /// Windows created it, in the corner at its client size.
+    #[cfg(target_os = "windows")]
+    main_awaits_first_placement: bool,
     /// Whether the main window was on screen when Settings took its place.
     /// Closing Settings over a video editor brings it back only when it was.
     main_showing_before_settings: bool,
@@ -801,6 +808,47 @@ pub(crate) fn remove_popup_window_chrome(native: Option<platform::NativeWindow>,
         .detach();
 }
 
+pub(crate) fn capture_in_flight(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    if STOP_RELEASE_WAIT.load(std::sync::atomic::Ordering::Acquire)
+        || cx
+            .try_global::<AppWindows>()
+            .is_some_and(|windows| windows.visible_capture.is_some())
+    {
+        return true;
+    }
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows.main_hidden_for_picker
+            || windows.editor_hidden_for_picker.is_some()
+            || !windows.overlays.is_empty()
+            || windows.controls.is_some()
+            || windows.mode_select.is_some()
+            || preparing_recording(cx)
+            || clean_capture_owned(cx)
+    }) || crate::target_overlay::TargetSelect::armed(cx)
+        || crate::all_in_one::active(cx)
+        || crate::capture_overlay::countdown(cx).is_some()
+        || crate::scrolling_capture::capture_pending(cx)
+        || crate::text_capture::is_pending()
+}
+
+pub(crate) fn only_hidden_main(cx: &mut App) -> bool {
+    let Some(windows) = cx.try_global::<AppWindows>() else {
+        return false;
+    };
+    let main = windows.main;
+    windows.deleting_editors.is_empty()
+        && !crate::pinned_screenshots::has_pins(cx)
+        && matches!(cx.windows().as_slice(), [window] if window.window_id() == main.window_id())
+        && main
+            .update(cx, |_, window, _| {
+                !window.has_active_prompt()
+                    && !main_window_on_screen(window)
+                    && !platform::window_is_minimized(window)
+            })
+            .unwrap_or(false)
+}
+
 pub(crate) fn export_in_flight(cx: &App) -> bool {
     if !cx.has_global::<AppWindows>() {
         return false;
@@ -874,6 +922,8 @@ pub(crate) fn register_windows(main: WindowHandle<MainWindow>, cx: &mut App) {
         main_visible_before_picker: false,
         main_hidden_by_app: false,
         main_closed_by_user: false,
+        #[cfg(target_os = "windows")]
+        main_awaits_first_placement: false,
         main_showing_before_settings: false,
         editor_hidden_for_picker: None,
         camera_park: CameraPark::default(),
@@ -1367,9 +1417,17 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
         }
         cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
     }
+    #[cfg(target_os = "windows")]
+    let first_placement =
+        std::mem::take(&mut cx.global_mut::<AppWindows>().main_awaits_first_placement);
+    #[cfg(not(target_os = "windows"))]
+    let first_placement = false;
     let main = cx.global::<AppWindows>().main;
     let native = main
         .update(cx, |view, window, cx| {
+            if first_placement {
+                window.activate_window();
+            }
             if resume_inputs {
                 view.resume_device_restore(cx);
             }
@@ -1396,8 +1454,11 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
             // hidden window (see `restore_borderless_style`); strip them
             // before the window is visible again.
             platform::restore_borderless_style(native);
-            platform::show_native(native);
-            tracing::info!("main window shown");
+            // The first show after a hidden start is `activate_window`'s.
+            if !first_placement {
+                platform::show_native(native);
+            }
+            tracing::info!(first_placement, "main window shown");
         }
         // The unit-3 macOS 26 display-link repair, and the reason a window
         // hidden before its FIRST paint reshows as nothing at all: AppKit
@@ -1491,6 +1552,12 @@ fn offer_main_activation(cx: &mut App) {
 /// `getCurrentWindow().hide()` -- same rule, same reason.
 pub fn hide_main_window(cx: &mut App) {
     hide_main_window_then(cx, || {});
+}
+
+/// See [`AppWindows::main_awaits_first_placement`].
+#[cfg(target_os = "windows")]
+pub(crate) fn main_started_hidden(cx: &mut App) {
+    cx.global_mut::<AppWindows>().main_awaits_first_placement = true;
 }
 
 /// [`hide_main_window`], then `then` in the same run-loop turn as the hide.
@@ -4838,6 +4905,8 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
         main_visible_before_picker: _,
         main_hidden_by_app: _,
         main_closed_by_user: _,
+        #[cfg(target_os = "windows")]
+            main_awaits_first_placement: _,
         main_showing_before_settings: _,
         editor_hidden_for_picker: _,
         camera_park: _,

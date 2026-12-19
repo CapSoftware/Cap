@@ -232,6 +232,19 @@ fn verify_file(file: &Path, key: &PublicKey, signature: &Signature) -> Result<()
     verifier.finish(key, signature, file)
 }
 
+pub(crate) fn verify_package(
+    file: &Path,
+    signature: &str,
+    kind: ArtifactKind,
+) -> Result<(), String> {
+    verify_file(
+        file,
+        &trusted_key(UPDATER_PUBLIC_KEY)?,
+        &decode_signature(signature)?,
+    )?;
+    check_artifact_kind(file, kind)
+}
+
 pub(crate) fn check_artifact_kind(file: &Path, kind: ArtifactKind) -> Result<(), String> {
     let mut header = [0_u8; 8];
     let read = std::fs::File::open(file)
@@ -402,7 +415,7 @@ pub(crate) fn install_app_bundle(archive: &Path, destination: &Path) -> Result<(
 }
 
 #[cfg(target_os = "macos")]
-fn extract_app_archive(archive: &Path, staging: &Path) -> Result<PathBuf, String> {
+pub(crate) fn extract_app_archive(archive: &Path, staging: &Path) -> Result<PathBuf, String> {
     let output = std::process::Command::new("/usr/bin/tar")
         .arg("-xzf")
         .arg(archive)
