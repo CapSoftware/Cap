@@ -10,7 +10,7 @@ use std::{
 };
 
 use cap_editor::{
-    AudioRenderer, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
+    AudioRenderer, ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, InputSounds,
     audio_segment_from_decoded,
 };
 use cap_enc_ffmpeg::mp3::Mp3Encoder;
@@ -173,12 +173,12 @@ pub async fn export_audio(
         let preparation = preparation
             .await
             .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(audio_error)?;
         let segments = segments.map_err(TrackExportError::Failed)?;
         AudioSource::Streaming(Box::new(
             preparation
                 .finish(&segments)
-                .map_err(|error| error.to_string())?
+                .map_err(audio_error)?
                 .with_input_sounds(InputSounds::for_segments(&project, &segments)),
         ))
     } else {
@@ -317,11 +317,7 @@ impl AudioSource {
                         written += frames;
                         Ok(())
                     })
-                    .map_err(|error| {
-                        sink_error
-                            .take()
-                            .unwrap_or_else(|| TrackExportError::Failed(error.to_string()))
-                    })?;
+                    .map_err(|error| sink_error.take().unwrap_or_else(|| audio_error(error)))?;
                 Ok(if rendered.is_some() { written } else { 0 })
             }
         }
@@ -330,9 +326,7 @@ impl AudioSource {
     fn finish(&mut self) -> Result<(), TrackExportError> {
         match self {
             Self::Renderer(_) => Ok(()),
-            Self::Streaming(renderer) => renderer
-                .validate_to_end()
-                .map_err(|error| TrackExportError::Failed(error.to_string())),
+            Self::Streaming(renderer) => renderer.validate_to_end().map_err(audio_error),
         }
     }
 }
@@ -542,6 +536,16 @@ fn wav_header(sample_rate: u32, data_bytes: u32) -> [u8; WAV_HEADER_BYTES as usi
     header
 }
 
+fn audio_error(error: ExportAudioError) -> TrackExportError {
+    match &error {
+        ExportAudioError::Cancelled => TrackExportError::Cancelled,
+        ExportAudioError::Source { source, .. } if source.is_cancelled() => {
+            TrackExportError::Cancelled
+        }
+        _ => TrackExportError::Failed(error.to_string()),
+    }
+}
+
 fn pcm16(sample: f32) -> [u8; 2] {
     let sample = if sample.is_finite() { sample } else { 0.0 };
     ((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes()
@@ -589,6 +593,41 @@ mod tests {
             MP3_OVERHEAD_BYTES
         );
         assert_eq!(AudioExportFormat::Wav.estimated_bytes(-1.0), 44);
+    }
+
+    #[test]
+    fn cancelled_streaming_audio_stays_cancelled() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("recording-meta.json"),
+            r#"{
+                "pretty_name": "Cancelled audio export",
+                "segments": [
+                    { "display": { "path": "display.mp4" }, "mic": { "path": "mic.ogg" } },
+                    { "display": { "path": "display.mp4" }, "mic": { "path": "mic.ogg" } }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let recording = cap_project::RecordingMeta::load_for_project(directory.path()).unwrap();
+        let error = ExportAudioPreparation::open(
+            &recording,
+            recording.studio_meta().unwrap(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, ExportAudioError::Source { .. }));
+        assert!(matches!(audio_error(error), TrackExportError::Cancelled));
+        assert!(matches!(
+            audio_error(ExportAudioError::Cancelled),
+            TrackExportError::Cancelled
+        ));
+        assert!(matches!(
+            audio_error(ExportAudioError::Sink("disk full".into())),
+            TrackExportError::Failed(message) if message == "disk full"
+        ));
     }
 
     #[test]

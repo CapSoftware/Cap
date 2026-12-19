@@ -5,7 +5,9 @@ use cap_audio::{
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
     VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
 };
-use cap_project::{ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
+use cap_project::{
+    ClipOffsets, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, TimelineConfiguration,
+};
 use std::{
     collections::HashMap,
     fmt,
@@ -228,10 +230,15 @@ impl ExportAudioPreparation {
                 }
             }
         }
+        let keep_open = inputs.len() <= MAX_PARALLEL_AUDIO_SOURCES;
         let mut inputs = inputs.into_iter().enumerate().collect::<Vec<_>>();
         let opened = run_source_jobs(&mut inputs, &abort, |source_index, (index, path, mic)| {
-            ExportAudioTrack::open(path, source_index, *mic, 0.0, &cancellation, &abort)
-                .map(|track| (*index, track))
+            let mut track =
+                ExportAudioTrack::open(path, source_index, *mic, 0.0, &cancellation, &abort)?;
+            if !keep_open {
+                track.reader = TrackReader::Closed;
+            }
+            Ok((*index, track))
         })?;
         let mut tracks = (0..Self::segment_count(meta))
             .map(|_| Vec::new())
@@ -291,8 +298,10 @@ impl ExportAudioValidation {
 
 impl ExportAudioRenderer {
     pub fn eligible(project: &ProjectConfiguration, meta: &StudioRecordingMeta) -> bool {
-        let source_count = match meta {
-            StudioRecordingMeta::SingleSegment { segment } => usize::from(segment.audio.is_some()),
+        let clip_sources = match meta {
+            StudioRecordingMeta::SingleSegment { segment } => {
+                vec![usize::from(segment.audio.is_some())]
+            }
             StudioRecordingMeta::MultipleSegments { inner, .. } => inner
                 .segments
                 .iter()
@@ -300,13 +309,14 @@ impl ExportAudioRenderer {
                     usize::from(segment.mic.is_some())
                         + usize::from(segment.usable_system_audio().is_some())
                 })
-                .sum(),
+                .collect(),
         };
-        Self::eligible_sources(project, source_count)
+        Self::eligible_sources(project, &clip_sources)
     }
 
-    fn eligible_sources(project: &ProjectConfiguration, source_count: usize) -> bool {
-        if !(1..=MAX_PARALLEL_AUDIO_SOURCES).contains(&source_count)
+    fn eligible_sources(project: &ProjectConfiguration, clip_sources: &[usize]) -> bool {
+        let source_count = clip_sources.iter().sum::<usize>();
+        if source_count == 0
             || project.clips.iter().any(|clip| {
                 [clip.offsets.mic, clip.offsets.system_audio]
                     .iter()
@@ -318,7 +328,7 @@ impl ExportAudioRenderer {
             return false;
         }
         let Some(timeline) = &project.timeline else {
-            return true;
+            return source_count <= MAX_PARALLEL_AUDIO_SOURCES;
         };
         if !timeline.audio_segments.is_empty() || timeline.has_invalid_fullscreen_holds() {
             return false;
@@ -349,7 +359,7 @@ impl ExportAudioRenderer {
                 return false;
             }
         }
-        true
+        peak_open_sources(timeline, clip_sources) <= MAX_PARALLEL_AUDIO_SOURCES
     }
 
     pub fn open(
@@ -428,6 +438,44 @@ impl ExportAudioRenderer {
     }
 }
 
+/// A clip's readers open on its first rendered block and close once the
+/// timeline has moved past its last segment and any transition out of it
+/// (`ExportAudioSources::release_finished_clips`), so this bounds how many
+/// decoders a streaming export holds open at once however many takes the
+/// project has.
+fn peak_open_sources(timeline: &TimelineConfiguration, clip_sources: &[usize]) -> usize {
+    let mut spans = HashMap::<u32, (usize, usize)>::new();
+    for (index, segment) in timeline.segments.iter().enumerate() {
+        spans
+            .entry(segment.recording_clip)
+            .or_insert((index, index))
+            .1 = index;
+    }
+    let spans = spans
+        .into_iter()
+        .map(|(clip, (first, last))| {
+            let transitions_out = timeline
+                .transitions
+                .iter()
+                .any(|transition| transition.segment_index as usize == last + 1);
+            (
+                first..=last + usize::from(transitions_out),
+                clip_sources.get(clip as usize).copied().unwrap_or(0),
+            )
+        })
+        .collect::<Vec<_>>();
+    (0..timeline.segments.len())
+        .map(|index| {
+            spans
+                .iter()
+                .filter(|(span, _)| span.contains(&index))
+                .map(|(_, count)| count)
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 pub(crate) struct ExportAudioSources {
     tracks: Vec<Vec<ExportAudioTrack>>,
     cancellation: Arc<AtomicBool>,
@@ -449,21 +497,45 @@ impl ExportAudioSources {
             .tracks
             .iter_mut()
             .flatten()
+            .filter(|track| !matches!(track.reader, TrackReader::Finished))
             .map(|track| (track.source_index, track))
             .collect::<Vec<_>>();
-        run_source_jobs(&mut tracks, &self.abort, |_, track| {
-            track
-                .source
-                .validate_to_end()
-                .map_err(|source| ExportAudioError::Source {
-                    source_index: track.source_index,
-                    path: track.path.clone(),
-                    source,
-                })?;
-            track.samples.clear();
-            Ok(())
-        })?;
+        tracks.sort_by_key(|(_, track)| !matches!(track.reader, TrackReader::Open(_)));
+        run_source_jobs(&mut tracks, &self.abort, |_, track| track.finish())?;
         self.check_cancelled()
+    }
+
+    pub(crate) fn release_finished_clips(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        segment_index: usize,
+    ) -> Result<(), ExportAudioError> {
+        let (passed, remaining) = timeline
+            .segments
+            .split_at(segment_index.min(timeline.segments.len()));
+        let mut finished = self
+            .tracks
+            .iter_mut()
+            .enumerate()
+            .filter(|(clip_index, tracks)| {
+                let uses = |segment: &cap_project::TimelineSegment| {
+                    segment.recording_clip as usize == *clip_index
+                };
+                tracks
+                    .iter()
+                    .any(|track| matches!(track.reader, TrackReader::Open(_)))
+                    && passed.iter().any(uses)
+                    && !remaining.iter().any(uses)
+            })
+            .flat_map(|(_, tracks)| tracks.iter_mut())
+            .filter(|track| matches!(track.reader, TrackReader::Open(_)))
+            .map(|track| (track.source_index, track))
+            .collect::<Vec<_>>();
+        if finished.is_empty() {
+            return Ok(());
+        }
+        run_source_jobs(&mut finished, &self.abort, |_, track| track.finish())?;
+        Ok(())
     }
 
     pub(crate) fn render(
@@ -479,6 +551,9 @@ impl ExportAudioSources {
         let Some(tracks) = self.tracks.get_mut(clip_index as usize) else {
             return Ok(0);
         };
+        for track in tracks.iter_mut() {
+            track.open_reader()?;
+        }
         let offsets = project
             .clips
             .iter()
@@ -497,7 +572,7 @@ impl ExportAudioSources {
             let processable = track.mic
                 && !project.audio.mute
                 && project.audio.mic_volume_db > -30.0
-                && (1..=2).contains(&track.source.channels());
+                && (1..=2).contains(&track.channels);
             let improve = processable && project.audio.improve;
             let voice_tone = voice_tone.filter(|_| processable);
             let history = if clip_has_tone && track.mic {
@@ -506,8 +581,7 @@ impl ExportAudioSources {
                 0
             };
             if track.tone.as_ref().map(VoiceTone::settings) != voice_tone {
-                track.tone =
-                    voice_tone.map(|settings| VoiceTone::new(track.source.channels(), settings));
+                track.tone = voice_tone.map(|settings| VoiceTone::new(track.channels, settings));
                 track.enhancer = None;
             }
             let mut tone = track.tone.take();
@@ -573,8 +647,17 @@ impl ExportAudioSources {
     }
 }
 
+enum TrackReader {
+    Open(Box<AudioStream>),
+    Closed,
+    Finished,
+}
+
 struct ExportAudioTrack {
-    source: AudioStream,
+    reader: TrackReader,
+    channels: u16,
+    cancellation: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
     source_index: usize,
     path: PathBuf,
     mic: bool,
@@ -606,7 +689,10 @@ impl ExportAudioTrack {
                 source,
             })?;
         Ok(Self {
-            source,
+            channels: source.channels(),
+            reader: TrackReader::Open(Box::new(source)),
+            cancellation: cancellation.clone(),
+            abort: abort.clone(),
             source_index,
             path: path.to_path_buf(),
             mic,
@@ -621,6 +707,49 @@ impl ExportAudioTrack {
             isolation: cap_project::VoiceIsolation::default(),
             tone: None,
         })
+    }
+
+    fn source_error(&self, source: AudioStreamError) -> ExportAudioError {
+        ExportAudioError::Source {
+            source_index: self.source_index,
+            path: self.path.clone(),
+            source,
+        }
+    }
+
+    fn open_reader(&mut self) -> Result<(), ExportAudioError> {
+        match self.reader {
+            TrackReader::Open(_) => Ok(()),
+            TrackReader::Closed => {
+                let source = AudioStream::open_with_abort(
+                    &self.path,
+                    self.cancellation.clone(),
+                    self.abort.clone(),
+                )
+                .map_err(|source| self.source_error(source))?;
+                self.channels = source.channels();
+                self.reader = TrackReader::Open(Box::new(source));
+                Ok(())
+            }
+            TrackReader::Finished => Err(ExportAudioError::InvalidWindow),
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), ExportAudioError> {
+        self.open_reader()?;
+        let TrackReader::Open(stream) = &mut self.reader else {
+            return Err(ExportAudioError::InvalidWindow);
+        };
+        let end = stream
+            .validate_to_end()
+            .map_err(|source| self.source_error(source))?;
+        self.eof = Some(usize::try_from(end).map_err(|_| ExportAudioError::InvalidWindow)?);
+        self.reader = TrackReader::Finished;
+        self.samples = Vec::new();
+        self.enhancer = None;
+        self.enhanced = None;
+        self.tone = None;
+        Ok(())
     }
 
     /// Voice EQ and Studio Sound run in the order and with the windows the
@@ -668,7 +797,7 @@ impl ExportAudioTrack {
                 });
                 let mut enhancer = self.enhancer.take().unwrap_or_else(|| {
                     VoiceEnhancer::with_settings(
-                        self.source.channels(),
+                        self.channels,
                         project.audio.isolation.strength(),
                         profile,
                     )
@@ -711,7 +840,10 @@ impl ExportAudioTrack {
         if end < start || end - start > MAX_ENHANCED_WINDOW_SAMPLES || start < self.source_start {
             return Err(ExportAudioError::InvalidWindow);
         }
-        let channels = self.source.channels() as usize;
+        let TrackReader::Open(stream) = &mut self.reader else {
+            return Err(ExportAudioError::InvalidWindow);
+        };
+        let channels = self.channels as usize;
         let retained_start = start.saturating_sub(history).max(self.source_start);
         let discard = retained_start
             .saturating_sub(self.source_start)
@@ -720,10 +852,9 @@ impl ExportAudioTrack {
         self.samples.copy_within(discard.., 0);
         self.samples.truncate(self.samples.len() - discard);
         self.source_start = retained_start;
-        while self.eof.is_none() && self.source.position() < end as u64 {
-            let wanted = (end as u64 - self.source.position()).min(12_000) as usize;
-            match self
-                .source
+        while self.eof.is_none() && stream.position() < end as u64 {
+            let wanted = (end as u64 - stream.position()).min(12_000) as usize;
+            match stream
                 .read_chunk(wanted)
                 .map_err(|source| ExportAudioError::Source {
                     source_index: self.source_index,
@@ -747,14 +878,14 @@ impl ExportAudioTrack {
                 }
             }
         }
-        self.available_end = self.eof.unwrap_or(end.max(self.source.position() as usize));
+        self.available_end = self.eof.unwrap_or(end.max(stream.position() as usize));
         Ok(())
     }
 
     fn view(&self) -> ExportAudioView<'_> {
         ExportAudioView {
             samples: &self.samples,
-            channels: self.source.channels(),
+            channels: self.channels,
             source_start: self.source_start,
             available_end: self.available_end,
         }
@@ -954,6 +1085,21 @@ mod tests {
         assert!(abort.load(Ordering::Relaxed));
     }
 
+    fn reader(track: &ExportAudioTrack) -> &AudioStream {
+        match &track.reader {
+            TrackReader::Open(source) => source,
+            _ => panic!("source {} is not open", track.source_index),
+        }
+    }
+
+    fn position(track: &ExportAudioTrack) -> u64 {
+        match &track.reader {
+            TrackReader::Open(source) => source.position(),
+            TrackReader::Closed => 0,
+            TrackReader::Finished => track.eof.unwrap() as u64,
+        }
+    }
+
     fn write_wav(path: &Path, frames: usize, channels: u16) {
         let data_size = frames as u32 * u32::from(channels) * 2;
         let mut bytes = Vec::new();
@@ -1018,11 +1164,11 @@ mod tests {
         .unwrap();
         let identity = |track: &ExportAudioTrack| {
             (
-                std::ptr::from_ref(&track.source) as usize,
+                std::ptr::from_ref(reader(track)) as usize,
                 track.source_index,
                 track.path.clone(),
                 track.mic,
-                track.source.position(),
+                position(track),
             )
         };
         let before = prepared
@@ -1080,7 +1226,10 @@ mod tests {
         );
         for track in renderer.sources.tracks.iter_mut().flatten() {
             let reference = AudioData::from_file(&track.path).unwrap();
-            let ChunkRead::Chunk(chunk) = track.source.read_chunk(257).unwrap() else {
+            let TrackReader::Open(source) = &mut track.reader else {
+                panic!("prepared source closed");
+            };
+            let ChunkRead::Chunk(chunk) = source.read_chunk(257).unwrap() else {
                 panic!("prepared source unexpectedly empty");
             };
             assert_eq!(chunk.source_start_sample, 0);
@@ -1199,44 +1348,37 @@ mod tests {
         }
     }
 
+    fn mic_track(data: &Arc<AudioData>) -> AudioSegmentTrack {
+        AudioSegmentTrack::new(
+            data.clone(),
+            |config| config.mic_volume_db,
+            |config| match config.mic_stereo_mode {
+                cap_project::StereoMode::Stereo => StereoMode::Stereo,
+                cap_project::StereoMode::MonoL => StereoMode::MonoL,
+                cap_project::StereoMode::MonoR => StereoMode::MonoR,
+            },
+            |offset| offset.mic,
+        )
+        .with_microphone_enhancement()
+    }
+
+    fn system_track(data: &Arc<AudioData>) -> AudioSegmentTrack {
+        AudioSegmentTrack::new(
+            data.clone(),
+            |config| config.system_volume_db,
+            |_| StereoMode::Stereo,
+            |offset| offset.system_audio,
+        )
+    }
+
     fn fixture(paths: &[PathBuf], data: &[Arc<AudioData>]) -> (AudioRenderer, ExportAudioRenderer) {
         let cancellation = Arc::new(AtomicBool::new(false));
         let full = vec![
             AudioSegment {
-                tracks: vec![
-                    AudioSegmentTrack::new(
-                        data[0].clone(),
-                        |config| config.mic_volume_db,
-                        |config| match config.mic_stereo_mode {
-                            cap_project::StereoMode::Stereo => StereoMode::Stereo,
-                            cap_project::StereoMode::MonoL => StereoMode::MonoL,
-                            cap_project::StereoMode::MonoR => StereoMode::MonoR,
-                        },
-                        |offset| offset.mic,
-                    )
-                    .with_microphone_enhancement(),
-                    AudioSegmentTrack::new(
-                        data[1].clone(),
-                        |config| config.system_volume_db,
-                        |_| StereoMode::Stereo,
-                        |offset| offset.system_audio,
-                    ),
-                ],
+                tracks: vec![mic_track(&data[0]), system_track(&data[1])],
             },
             AudioSegment {
-                tracks: vec![
-                    AudioSegmentTrack::new(
-                        data[2].clone(),
-                        |config| config.mic_volume_db,
-                        |config| match config.mic_stereo_mode {
-                            cap_project::StereoMode::Stereo => StereoMode::Stereo,
-                            cap_project::StereoMode::MonoL => StereoMode::MonoL,
-                            cap_project::StereoMode::MonoR => StereoMode::MonoR,
-                        },
-                        |offset| offset.mic,
-                    )
-                    .with_microphone_enhancement(),
-                ],
+                tracks: vec![mic_track(&data[2])],
             },
         ];
         let tracks = vec![
@@ -1263,6 +1405,483 @@ mod tests {
                 failure: None,
             },
         )
+    }
+
+    const TAKES: usize = 4;
+
+    struct MultiTake {
+        _directory: tempfile::TempDir,
+        recording: RecordingMeta,
+        paths: Vec<PathBuf>,
+        data: Vec<Arc<AudioData>>,
+    }
+
+    fn multi_take() -> MultiTake {
+        let directory = tempfile::tempdir().unwrap();
+        let segments = (0..TAKES)
+            .map(|take| {
+                serde_json::json!({
+                    "display": { "path": "unused.mp4" },
+                    "mic": { "path": format!("take-{take}-mic.wav") },
+                    "system_audio": { "path": format!("take-{take}-system.wav") },
+                })
+            })
+            .collect::<Vec<_>>();
+        std::fs::write(
+            directory.path().join("recording-meta.json"),
+            serde_json::json!({
+                "pretty_name": "Multi-take export test",
+                "segments": segments,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut paths = Vec::new();
+        for take in 0..TAKES {
+            let frames = 38_011 + take * 4_007;
+            for (kind, channels, frames) in [("mic", 1, frames), ("system", 2, frames - 1_201)] {
+                let path = directory.path().join(format!("take-{take}-{kind}.wav"));
+                write_clicky_voice_wav(&path, frames, channels, 3 + paths.len() as u64 * 7);
+                paths.push(path);
+            }
+        }
+        let data = paths
+            .iter()
+            .map(|path| Arc::new(AudioData::from_file(path).unwrap()))
+            .collect();
+        MultiTake {
+            recording: RecordingMeta::load_for_project(directory.path()).unwrap(),
+            _directory: directory,
+            paths,
+            data,
+        }
+    }
+
+    impl MultiTake {
+        fn reference(&self) -> AudioRenderer {
+            AudioRenderer::new(
+                self.data
+                    .chunks(2)
+                    .map(|take| AudioSegment {
+                        tracks: vec![mic_track(&take[0]), system_track(&take[1])],
+                    })
+                    .collect(),
+            )
+        }
+
+        fn candidate(
+            &self,
+            cancellation: Arc<AtomicBool>,
+        ) -> Result<ExportAudioRenderer, ExportAudioError> {
+            ExportAudioPreparation::open(
+                &self.recording,
+                self.recording.studio_meta().unwrap(),
+                cancellation,
+                Arc::new(AtomicBool::new(false)),
+            )?
+            .finish_with_timing_repair(
+                (0..TAKES).map(|_| crate::editor_instance::SegmentAudioTimingRepair::default()),
+            )
+        }
+    }
+
+    fn open_readers(renderer: &ExportAudioRenderer) -> usize {
+        renderer
+            .sources
+            .tracks
+            .iter()
+            .flatten()
+            .filter(|track| matches!(track.reader, TrackReader::Open(_)))
+            .count()
+    }
+
+    fn multi_take_project(variant: usize) -> ProjectConfiguration {
+        use cap_project::{VoiceDeclick, VoiceEq, VoiceEqPreset};
+        let mut project = project();
+        project.clips = (0..TAKES as u32)
+            .map(|index| ClipConfiguration {
+                index,
+                ..Default::default()
+            })
+            .collect();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments = (0..TAKES as u32)
+            .map(|take| segment(take, 0.0, 0.75 + f64::from(take) * 0.08))
+            .collect();
+        match variant {
+            0 => {}
+            1 => {
+                timeline.segments = vec![
+                    segment(0, 0.051_234, 0.5),
+                    segment(1, 0.1, 0.62),
+                    segment(2, 0.0, 0.3),
+                    segment(2, 0.410_01, 0.7),
+                    segment(3, 0.2, 0.6),
+                ];
+                timeline.segments[1].speed_audio_mode = Some(ClipSpeedAudioMode::Mute);
+                timeline.segments[4].volume = Some(0.5);
+                project.clips[0].offsets.mic = 0.137_125;
+                project.clips[0].offsets.system_audio = -0.031_25;
+                project.clips[2].offsets.mic = -0.117_125;
+                project.clips[3].offsets.system_audio = 0.2;
+            }
+            2 => {
+                for index in 1..TAKES as u32 {
+                    timeline.transitions.push(ClipTransition {
+                        segment_index: index,
+                        kind: if index % 2 == 0 {
+                            ClipTransitionType::FadeThroughBlack
+                        } else {
+                            ClipTransitionType::CrossFade
+                        },
+                        duration: 0.131_234_567,
+                    });
+                }
+                project.audio.mic_stereo_mode = cap_project::StereoMode::MonoR;
+            }
+            3 => {
+                timeline.segments = vec![
+                    segment(0, 0.0, 0.2),
+                    segment(1, 0.0, 0.3),
+                    segment(0, 0.25, 0.5),
+                    segment(2, 0.1, 0.4),
+                    segment(3, 0.0, 0.5),
+                    segment(3, 0.6, 0.8),
+                ];
+            }
+            4 => {
+                project.audio.improve = true;
+                timeline.segments = vec![
+                    segment(0, 0.051_234, 0.5),
+                    segment(1, 0.1, 0.62),
+                    segment(2, 0.0, 0.3),
+                    segment(2, 0.410_01, 0.7),
+                    segment(3, 0.2, 0.6),
+                ];
+                timeline.segments[0].voice_eq = Some(VoiceEq {
+                    declick: VoiceDeclick::Strong,
+                    ..VoiceEq::from_preset(VoiceEqPreset::Warm)
+                });
+                timeline.segments[3].voice_eq = Some(VoiceEq::from_preset(VoiceEqPreset::Clear));
+                project.clips[1].offsets.mic = 0.07;
+            }
+            5 => {
+                timeline.segments.remove(1);
+            }
+            6 => project.audio.mute = true,
+            _ => unreachable!(),
+        }
+        project
+    }
+
+    fn render_multi_take(
+        reference: &mut AudioRenderer,
+        candidate: &mut ExportAudioRenderer,
+        project: &ProjectConfiguration,
+        request: usize,
+        context: &str,
+    ) -> usize {
+        reference.set_playhead(0.0, project);
+        let mut peak_open = open_readers(candidate);
+        let mut position = 0;
+        loop {
+            let expected = reference.render_frame_raw(request, project);
+            let mut actual = Vec::new();
+            let written = candidate
+                .render_chunks(request, project, |offset, samples| {
+                    assert_eq!(offset * 2, actual.len(), "{context}");
+                    assert!(samples.len() <= EXPORT_AUDIO_BLOCK_SAMPLES * 2, "{context}");
+                    actual.extend_from_slice(samples);
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("{context} at {position}: {error}"));
+            assert_eq!(
+                written,
+                expected.as_ref().map(|(count, _)| *count),
+                "{context} at {position}"
+            );
+            let expected = expected.as_ref().map_or(&[][..], |(_, data)| data);
+            assert_eq!(actual.len(), expected.len(), "{context} at {position}");
+            if let Some(index) = actual
+                .iter()
+                .zip(expected)
+                .position(|(a, b)| a.to_bits() != b.to_bits())
+            {
+                panic!(
+                    "{context}: output sample {} differs: {} vs {}",
+                    position * 2 + index,
+                    actual[index],
+                    expected[index]
+                );
+            }
+            peak_open = peak_open.max(open_readers(candidate));
+            let Some(written) = written else {
+                return peak_open;
+            };
+            position += written;
+        }
+    }
+
+    #[test]
+    fn multi_take_projects_stream_when_takes_play_sequentially() {
+        let takes = [2; 8];
+        for variant in 0..7 {
+            let project = multi_take_project(variant);
+            assert!(
+                ExportAudioRenderer::eligible_sources(&project, &takes[..TAKES]),
+                "variant {variant}"
+            );
+            assert!(
+                ExportAudioRenderer::eligible_sources(&project, &[1, 1, 1, 1]),
+                "variant {variant}"
+            );
+            assert!(
+                !ExportAudioRenderer::eligible_sources(&project, &[5, 0, 0, 0]),
+                "variant {variant}"
+            );
+        }
+        let mut long = multi_take_project(0);
+        long.clips = (0..8)
+            .map(|index| ClipConfiguration {
+                index,
+                ..Default::default()
+            })
+            .collect();
+        long.timeline.as_mut().unwrap().segments =
+            (0..8).map(|take| segment(take, 0.0, 600.0)).collect();
+        assert!(ExportAudioRenderer::eligible_sources(&long, &takes));
+
+        let mut interleaved = multi_take_project(0);
+        interleaved.timeline.as_mut().unwrap().segments = vec![
+            segment(0, 0.0, 0.1),
+            segment(1, 0.0, 0.1),
+            segment(2, 0.0, 0.1),
+            segment(0, 0.2, 0.3),
+            segment(1, 0.2, 0.3),
+        ];
+        assert!(!ExportAudioRenderer::eligible_sources(
+            &interleaved,
+            &takes[..TAKES]
+        ));
+        assert!(ExportAudioRenderer::eligible_sources(
+            &interleaved,
+            &[1, 1, 1, 1]
+        ));
+        interleaved.timeline.as_mut().unwrap().segments[3].start = 0.05;
+        assert!(!ExportAudioRenderer::eligible_sources(
+            &interleaved,
+            &[1, 1, 1, 1]
+        ));
+
+        let mut faster = multi_take_project(2);
+        faster.timeline.as_mut().unwrap().segments[2].timescale = 1.5;
+        assert!(!ExportAudioRenderer::eligible_sources(
+            &faster,
+            &takes[..TAKES]
+        ));
+        let mut wide_transition = multi_take_project(2);
+        assert!(!ExportAudioRenderer::eligible_sources(
+            &wide_transition,
+            &[2, 3, 2, 2]
+        ));
+        wide_transition
+            .timeline
+            .as_mut()
+            .unwrap()
+            .transitions
+            .clear();
+        assert!(ExportAudioRenderer::eligible_sources(
+            &wide_transition,
+            &[2, 3, 2, 2]
+        ));
+
+        let fixture = multi_take();
+        let meta = fixture.recording.studio_meta().unwrap();
+        assert!(ExportAudioRenderer::eligible(&multi_take_project(1), meta));
+        assert!(ExportAudioRenderer::eligible(&multi_take_project(2), meta));
+        let mut unbounded = multi_take_project(0);
+        unbounded.timeline = None;
+        assert!(!ExportAudioRenderer::eligible(&unbounded, meta));
+    }
+
+    #[test]
+    fn multi_take_streaming_matches_full_renderer_with_bounded_open_readers() {
+        ffmpeg::init().unwrap();
+        let fixture = multi_take();
+        for variant in 0..7 {
+            let project = multi_take_project(variant);
+            let requests: &[usize] = if variant == 4 {
+                &[997, 48_001]
+            } else {
+                &[1_601, 4_096, 48_001]
+            };
+            for &request in requests {
+                let context = format!("variant {variant}, request {request}");
+                let mut reference = fixture.reference();
+                let mut candidate = fixture.candidate(Arc::new(AtomicBool::new(false))).unwrap();
+                assert_eq!(open_readers(&candidate), 0, "{context}");
+                assert!(
+                    candidate
+                        .sources
+                        .tracks
+                        .iter()
+                        .flatten()
+                        .zip(&fixture.data)
+                        .all(|(track, data)| track.channels == data.channels()),
+                    "{context}"
+                );
+                let peak_open =
+                    render_multi_take(&mut reference, &mut candidate, &project, request, &context);
+                assert!(peak_open <= MAX_PARALLEL_AUDIO_SOURCES, "{context}");
+                assert!(peak_open > 0, "{context}");
+                candidate.validate_to_end().unwrap();
+                assert_eq!(open_readers(&candidate), 0, "{context}");
+                for (track, data) in candidate.sources.tracks.iter().flatten().zip(&fixture.data) {
+                    assert!(matches!(track.reader, TrackReader::Finished), "{context}");
+                    assert!(track.samples.capacity() == 0, "{context}");
+                    assert_eq!(track.eof, Some(data.sample_count()), "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_take_releases_each_take_after_its_last_segment() {
+        ffmpeg::init().unwrap();
+        let fixture = multi_take();
+        let project = multi_take_project(0);
+        let mut candidate = fixture.candidate(Arc::new(AtomicBool::new(false))).unwrap();
+        let segments = &project.timeline.as_ref().unwrap().segments;
+        let mut take_starts = segments
+            .iter()
+            .scan(0.0, |start, segment| {
+                let current = *start;
+                *start += segment.duration();
+                Some((current * 48_000.0).round() as usize)
+            })
+            .collect::<Vec<_>>();
+        take_starts.remove(0);
+        let mut position = 0;
+        while candidate
+            .render_chunks(4_096, &project, |_, _| Ok(()))
+            .unwrap()
+            .is_some()
+        {
+            position += 4_096;
+            let states = candidate
+                .sources
+                .tracks
+                .iter()
+                .map(|tracks| match tracks[0].reader {
+                    TrackReader::Open(_) => 'o',
+                    TrackReader::Closed => 'c',
+                    TrackReader::Finished => 'f',
+                })
+                .collect::<String>();
+            let current = take_starts
+                .iter()
+                .filter(|start| position > **start)
+                .count();
+            assert_eq!(
+                states,
+                (0..TAKES)
+                    .map(|take| match take.cmp(&current) {
+                        std::cmp::Ordering::Less => 'f',
+                        std::cmp::Ordering::Equal => 'o',
+                        std::cmp::Ordering::Greater => 'c',
+                    })
+                    .collect::<String>(),
+                "at {position}"
+            );
+            assert!(open_readers(&candidate) <= 2);
+        }
+        candidate.validate_to_end().unwrap();
+    }
+
+    #[test]
+    fn multi_take_missing_take_fails_during_preparation() {
+        let fixture = multi_take();
+        std::fs::remove_file(&fixture.paths[5]).unwrap();
+        let error = fixture
+            .candidate(Arc::new(AtomicBool::new(false)))
+            .err()
+            .unwrap();
+        assert_eq!(error.source_index(), Some(5));
+        assert!(matches!(error, ExportAudioError::Source { .. }));
+    }
+
+    #[test]
+    fn multi_take_unreadable_later_take_fails_with_its_source_and_stays_failed() {
+        ffmpeg::init().unwrap();
+        let fixture = multi_take();
+        let project = multi_take_project(0);
+        let mut candidate = fixture.candidate(Arc::new(AtomicBool::new(false))).unwrap();
+        std::fs::write(&fixture.paths[4], b"not audio").unwrap();
+        let mut reference = fixture.reference();
+        reference.set_playhead(0.0, &project);
+        let mut rendered = 0;
+        let error = loop {
+            let expected = reference.render_frame_raw(4_096, &project).unwrap();
+            let mut actual = Vec::new();
+            match candidate.render_chunks(4_096, &project, |_, samples| {
+                actual.extend_from_slice(samples);
+                Ok(())
+            }) {
+                Ok(written) => {
+                    assert_eq!(written, Some(expected.0));
+                    assert_eq!(actual, expected.1);
+                    rendered += expected.0;
+                }
+                Err(error) => break error,
+            }
+        };
+        let segments = &project.timeline.as_ref().unwrap().segments;
+        let take_two_start =
+            ((segments[0].duration() + segments[1].duration()) * 48_000.0) as usize;
+        assert!(rendered <= take_two_start && take_two_start - rendered < 4_096);
+        assert_eq!(error.source_index(), Some(4));
+        assert!(!error.is_cancelled());
+        assert_eq!(
+            candidate.validate_to_end().unwrap_err().to_string(),
+            error.to_string()
+        );
+        assert_eq!(open_readers(&candidate), 0);
+    }
+
+    #[test]
+    fn multi_take_cancellation_stops_between_takes_without_reading_later_takes() {
+        ffmpeg::init().unwrap();
+        let fixture = multi_take();
+        let project = multi_take_project(0);
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let mut candidate = fixture.candidate(cancellation.clone()).unwrap();
+        let take_one_start =
+            (project.timeline.as_ref().unwrap().segments[0].duration() * 48_000.0) as usize;
+        let mut position = 0;
+        let error = loop {
+            match candidate.render_chunks(4_096, &project, |offset, _| {
+                if position + offset >= take_one_start {
+                    cancellation.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            }) {
+                Ok(Some(written)) => position += written,
+                Ok(None) => panic!("export finished despite cancellation"),
+                Err(error) => break error,
+            }
+        };
+        assert!(error.is_cancelled());
+        assert!(!candidate.sources.abort.load(Ordering::Relaxed));
+        assert!(
+            candidate.sources.tracks[2..]
+                .iter()
+                .flatten()
+                .all(|track| matches!(track.reader, TrackReader::Closed))
+        );
+        assert!(matches!(
+            candidate.validate_to_end(),
+            Err(ExportAudioError::Cancelled)
+        ));
     }
 
     #[test]
@@ -1297,7 +1916,7 @@ mod tests {
                 (
                     track.source_index,
                     track.path.clone(),
-                    track.source.position(),
+                    position(track),
                     track.samples.as_ptr() as usize,
                     track.samples.len(),
                 )
@@ -1514,7 +2133,7 @@ mod tests {
                         .flatten()
                         .map(|track| {
                             assert!(
-                                track.samples.len() / usize::from(track.source.channels())
+                                track.samples.len() / usize::from(track.channels)
                                     <= MAX_ENHANCED_WINDOW_SAMPLES
                             );
                             track.samples.capacity() * size_of::<f32>()
@@ -1558,11 +2177,11 @@ mod tests {
             .unwrap()
             .segments
             .push(segment(0, 0.34, 0.36));
-        assert!(ExportAudioRenderer::eligible_sources(&short_cut, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&short_cut, &[2, 1]));
         short_cut.audio.improve = true;
-        assert!(ExportAudioRenderer::eligible_sources(&short_cut, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&short_cut, &[2, 1]));
         short_cut.audio.mute = true;
-        assert!(ExportAudioRenderer::eligible_sources(&short_cut, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&short_cut, &[2, 1]));
 
         let mut long_cut = project();
         long_cut.audio.improve = true;
@@ -1572,7 +2191,7 @@ mod tests {
             .unwrap()
             .segments
             .push(segment(0, 1.0, 1.5));
-        assert!(ExportAudioRenderer::eligible_sources(&long_cut, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&long_cut, &[2, 1]));
 
         let mut exact_split = project();
         exact_split.audio.improve = true;
@@ -1582,10 +2201,10 @@ mod tests {
             .unwrap()
             .segments
             .push(segment(0, 0.33, 0.9));
-        assert!(ExportAudioRenderer::eligible_sources(&exact_split, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&exact_split, &[2, 1]));
 
         short_cut.timeline.as_mut().unwrap().segments[2].start = 0.32;
-        assert!(!ExportAudioRenderer::eligible_sources(&short_cut, 3));
+        assert!(!ExportAudioRenderer::eligible_sources(&short_cut, &[2, 1]));
     }
 
     #[test]
@@ -1673,9 +2292,7 @@ mod tests {
                             } else {
                                 EXPORT_AUDIO_BLOCK_SAMPLES
                             };
-                            assert!(
-                                track.samples.len() <= limit * track.source.channels() as usize
-                            );
+                            assert!(track.samples.len() <= limit * track.channels as usize);
                         }
                         if written.is_none() {
                             break;
@@ -1870,7 +2487,7 @@ mod tests {
                             + STUDIO_SOUND_HISTORY_SAMPLES
                             + VOICE_TONE_LOOKBEHIND_SAMPLES;
                         assert!(
-                            track.samples.len() <= limit * track.source.channels() as usize,
+                            track.samples.len() <= limit * track.channels as usize,
                             "{context}: source window grew to {}",
                             track.samples.len()
                         );
@@ -2017,7 +2634,7 @@ mod tests {
                 cursors[clip] = end;
             }
             project.timeline.as_mut().unwrap().segments = segments;
-            if !ExportAudioRenderer::eligible_sources(&project, 3) {
+            if !ExportAudioRenderer::eligible_sources(&project, &[2, 1]) {
                 continue;
             }
             let request = [1, 480, 997, 4_096, 4_097, 48_001][next(6) as usize];
@@ -2085,7 +2702,7 @@ mod tests {
         }))
         .unwrap();
         project.timeline.as_mut().unwrap().text_segments.push(hold);
-        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         for (start, end) in [
             (f64::NAN, 0.2),
             (f64::NEG_INFINITY, 0.2),
@@ -2101,17 +2718,17 @@ mod tests {
             hold.start = start;
             hold.end = end;
             assert!(
-                !ExportAudioRenderer::eligible_sources(&project, 3),
+                !ExportAudioRenderer::eligible_sources(&project, &[2, 1]),
                 "{start}..{end}"
             );
         }
         project.timeline.as_mut().unwrap().text_segments[0].enabled = false;
-        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         let hold = &mut project.timeline.as_mut().unwrap().text_segments[0];
         hold.enabled = true;
         hold.start = 10.;
         hold.end = 11.;
-        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
     }
 
     #[test]
@@ -2191,7 +2808,7 @@ mod tests {
                 .tracks
                 .iter()
                 .flatten()
-                .all(|track| track.source.position() == 0)
+                .all(|track| position(track) == 0)
         );
 
         let cancellation = candidate.sources.cancellation.clone();
@@ -2212,7 +2829,7 @@ mod tests {
                 .tracks
                 .iter()
                 .flatten()
-                .all(|track| track.source.position() == 0)
+                .all(|track| position(track) == 0)
         );
         assert!(matches!(
             candidate.validate_to_end(),
@@ -2396,7 +3013,7 @@ mod tests {
                                     MAX_ENHANCED_WINDOW_SAMPLES + STUDIO_SOUND_HISTORY_SAMPLES
                                 } else {
                                     EXPORT_AUDIO_BLOCK_SAMPLES
-                                }) * track.source.channels() as usize
+                                }) * track.channels as usize
                         );
                     }
                     if expected.is_none() {
@@ -2410,7 +3027,7 @@ mod tests {
                         .tracks
                         .iter()
                         .flatten()
-                        .map(|track| track.source.position())
+                        .map(position)
                         .collect::<Vec<_>>(),
                     data.iter()
                         .map(|data| data.sample_count() as u64)
@@ -2423,13 +3040,18 @@ mod tests {
     #[test]
     fn eligibility_rejects_unbounded_or_nonsequential_shapes() {
         let original = project();
-        assert!(ExportAudioRenderer::eligible_sources(&original, 3));
-        assert!(!ExportAudioRenderer::eligible_sources(&original, 0));
-        assert!(!ExportAudioRenderer::eligible_sources(&original, 5));
+        assert!(ExportAudioRenderer::eligible_sources(&original, &[2, 1]));
+        assert!(!ExportAudioRenderer::eligible_sources(&original, &[0, 0]));
+        assert!(!ExportAudioRenderer::eligible_sources(&original, &[5, 0]));
+        assert!(!ExportAudioRenderer::eligible_sources(&original, &[1, 5]));
+        let mut unbounded = original.clone();
+        unbounded.timeline = None;
+        assert!(ExportAudioRenderer::eligible_sources(&unbounded, &[2, 2]));
+        assert!(!ExportAudioRenderer::eligible_sources(&unbounded, &[2, 3]));
         for offset in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
             let mut project = original.clone();
             project.clips[0].offsets.mic = offset;
-            assert!(!ExportAudioRenderer::eligible_sources(&project, 3));
+            assert!(!ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         }
         for (start, end, speed) in [
             (f64::NAN, 1.0, 1.0),
@@ -2443,7 +3065,7 @@ mod tests {
             segment.start = start;
             segment.end = end;
             segment.timescale = speed;
-            assert!(!ExportAudioRenderer::eligible_sources(&project, 3));
+            assert!(!ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         }
         let mut project = original.clone();
         project
@@ -2452,7 +3074,7 @@ mod tests {
             .unwrap()
             .segments
             .push(segment(0, 0.34, 0.4));
-        assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         project
             .timeline
             .as_mut()
@@ -2463,7 +3085,7 @@ mod tests {
                 kind: ClipTransitionType::CrossFade,
                 duration: 0.01,
             });
-        assert!(!ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(!ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
         let mut project = original;
         project
             .timeline
@@ -2471,7 +3093,7 @@ mod tests {
             .unwrap()
             .segments
             .push(segment(0, 0.01, 0.1));
-        assert!(!ExportAudioRenderer::eligible_sources(&project, 3));
+        assert!(!ExportAudioRenderer::eligible_sources(&project, &[2, 1]));
     }
 
     #[test]
@@ -2678,12 +3300,12 @@ mod tests {
         track
             .prepare(50_000, 52_000, STUDIO_SOUND_HISTORY_SAMPLES)
             .unwrap();
-        let position = track.source.position();
+        let read_position = position(&track);
         let oldest = track.source_start;
         track
             .prepare(25_000, 27_000, STUDIO_SOUND_HISTORY_SAMPLES)
             .unwrap();
-        assert_eq!(track.source.position(), position);
+        assert_eq!(position(&track), read_position);
         assert_eq!(track.source_start, oldest);
         assert_eq!(
             track.view().sample_slice(25_000 * 2..27_000 * 2).unwrap(),
@@ -2701,7 +3323,7 @@ mod tests {
             track
                 .prepare(start, start + 1_632, STUDIO_SOUND_HISTORY_SAMPLES)
                 .unwrap();
-            let end = track.source.position() as usize;
+            let end = position(&track) as usize;
             assert_eq!(
                 track.samples,
                 full.samples()[track.source_start * 2..end * 2]
@@ -2732,7 +3354,7 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "sink stopped");
-        assert_eq!(candidate.sources.tracks[1][0].source.position(), 0);
+        assert_eq!(position(&candidate.sources.tracks[1][0]), 0);
         assert_eq!(
             candidate.validate_to_end().unwrap_err().to_string(),
             "sink stopped"
