@@ -2412,9 +2412,16 @@ impl CacheRelease {
 struct DirectTrack {
     data: Arc<DecodedAudio>,
     offset: isize,
+    gain: f32,
+    gain_linear: f32,
+    stereo_mode: StereoMode,
 }
 
 impl DirectTrack {
+    fn is_inline_stereo(&self) -> bool {
+        self.gain_linear.is_finite() && matches!(self.stereo_mode, StereoMode::Stereo)
+    }
+
     fn limit_frames(&self, start: usize, requested: usize) -> usize {
         let Some(first) = start.checked_add_signed(self.offset) else {
             return requested;
@@ -2439,8 +2446,12 @@ impl DirectTrack {
     fn renderer_track(&self) -> AudioRendererTrack<'_, DecodedAudio> {
         AudioRendererTrack {
             data: self.data.as_ref(),
-            gain: 0.0,
-            stereo_mode: StereoMode::Stereo,
+            gain: self.gain,
+            stereo_mode: match self.stereo_mode {
+                StereoMode::Stereo => StereoMode::Stereo,
+                StereoMode::MonoL => StereoMode::MonoL,
+                StereoMode::MonoR => StereoMode::MonoR,
+            },
             offset: self.offset,
         }
     }
@@ -2469,7 +2480,8 @@ impl DirectPlayback {
             return None;
         };
         let tracks = &segments.get(segment.recording_clip as usize)?.tracks;
-        if segment.start != 0.0
+        if !segment.start.is_finite()
+            || segment.start < 0.0
             || segment.timescale != 1.0
             || segment.speed_audio_muted()
             || segment.volume() != 1.0
@@ -2477,11 +2489,9 @@ impl DirectPlayback {
             || !timeline.audio_segments.is_empty()
             || project.audio.mute
             || !(1..=2).contains(&tracks.len())
-            || tracks.iter().any(|track| {
-                track.gain(&project.audio) != 0.0
-                    || !matches!(track.stereo_mode(&project.audio), StereoMode::Stereo)
-                    || !(1..=2).contains(&track.data.channels())
-            })
+            || tracks
+                .iter()
+                .any(|track| !(1..=2).contains(&track.data.channels()))
         {
             return None;
         }
@@ -2491,9 +2501,27 @@ impl DirectPlayback {
             .find(|clip| clip.index == segment.recording_clip)
             .map(|clip| clip.offsets)
             .unwrap_or_default();
-        let direct_track = |track: &AudioSegmentTrack| DirectTrack {
-            data: track.data.clone(),
-            offset: (track.offset(&offsets) * AudioData::SAMPLE_RATE as f32).round() as isize,
+        let segment_start_frames = (segment.start * AudioData::SAMPLE_RATE as f64).round();
+        if segment_start_frames >= isize::MAX as f64 {
+            return None;
+        }
+        let segment_start_offset = segment_start_frames as isize;
+        let direct_track = |track: &AudioSegmentTrack| {
+            let gain = track.gain(&project.audio);
+            let (gain, gain_linear) = if gain <= -30.0 {
+                (f32::NEG_INFINITY, f32::NEG_INFINITY)
+            } else {
+                (gain, 10.0_f32.powf(gain / 20.0))
+            };
+            Some(DirectTrack {
+                data: track.data.clone(),
+                offset: segment_start_offset.checked_add(
+                    (track.offset(&offsets) * AudioData::SAMPLE_RATE as f32).round() as isize,
+                )?,
+                gain,
+                gain_linear,
+                stereo_mode: track.stereo_mode(&project.audio),
+            })
         };
         let content_frames = stateless_content_frames(project, output, duration)?;
         let shift = origin_shift(origin)?;
@@ -2501,20 +2529,23 @@ impl DirectPlayback {
         let total = output_sample_index(duration, AudioData::SAMPLE_RATE, 1, usize::MAX);
         // The progressive worker stops after the last chunk covering the truncated
         // duration. A clip rounded up by one frame can extend past that chunk.
-        let render_end = start
-            + shift
-            + total
-                .saturating_sub(start)
-                .next_multiple_of(PROGRESSIVE_CHUNK_FRAMES);
-        let content_samples = content_frames.min(render_end) * 2;
+        let render_end = total
+            .saturating_sub(start)
+            .checked_next_multiple_of(PROGRESSIVE_CHUNK_FRAMES)?
+            .checked_add(start.checked_add(shift)?)?;
+        let content_samples = content_frames.min(render_end).checked_mul(2)?;
         let shift_from = if shift == 1 {
-            (start * 2).min(content_samples)
+            start.checked_mul(2)?.min(content_samples)
         } else {
             content_samples
         };
+        let second = match tracks.get(1) {
+            Some(track) => Some(direct_track(track)?),
+            None => None,
+        };
         Some(Self {
-            first: direct_track(&tracks[0]),
-            second: tracks.get(1).map(direct_track),
+            first: direct_track(&tracks[0])?,
+            second,
             read_position: 0,
             content_samples,
             shift_from,
@@ -2568,31 +2599,36 @@ impl DirectPlayback {
             let available = if channel == 0
                 && count.is_multiple_of(2)
                 && self.second.is_none()
+                && self.first.gain_linear.is_finite()
                 && self.first.data.channels() == 1
                 && let Some(mono) = self.first.slice(start / 2, frames)
             {
+                let gain = self.first.gain_linear;
                 for (sample, out) in mono.iter().zip(remaining[..count].chunks_exact_mut(2)) {
-                    let center = convert((0.0 + sample * 0.707).clamp(-1.0, 1.0));
+                    let center = convert((0.0 + sample * 0.707 * gain).clamp(-1.0, 1.0));
                     out.fill(center);
                 }
                 count
             } else if channel == 0
                 && count.is_multiple_of(2)
+                && self.first.gain_linear.is_finite()
                 && let Some(second) = &self.second
+                && second.is_inline_stereo()
                 && self.first.data.channels() == 1
                 && second.data.channels() == 2
                 && let Some(mono) = self.first.slice(start / 2, frames)
                 && let Some(stereo) = second.slice(start / 2, frames)
             {
+                let (mono_gain, stereo_gain) = (self.first.gain_linear, second.gain_linear);
                 for ((sample, pair), out) in mono
                     .iter()
                     .zip(stereo.chunks_exact(2))
                     .zip(remaining[..count].chunks_exact_mut(2))
                 {
                     // Match cap_audio's mono gain and addition order, including signed zero.
-                    let center = 0.0 + sample * 0.707;
-                    out[0] = convert((center + pair[0]).clamp(-1.0, 1.0));
-                    out[1] = convert((center + pair[1]).clamp(-1.0, 1.0));
+                    let center = 0.0 + sample * 0.707 * mono_gain;
+                    out[0] = convert((center + pair[0] * stereo_gain).clamp(-1.0, 1.0));
+                    out[1] = convert((center + pair[1] * stereo_gain).clamp(-1.0, 1.0));
                 }
 
                 count
@@ -2726,30 +2762,28 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> PrerenderedAudioBuffer<T> {
         );
         let estimated_memory_bytes = progressive_buffer_bytes(estimated_output_samples);
 
+        if music.is_empty()
+            && input_sounds.is_none()
+            && let Some(source) = DirectPlayback::new(
+                &segments,
+                project,
+                output_info,
+                duration_secs,
+                ProgressiveAudioBuffer::<T>::pass1_start_secs(start_playhead_secs, duration_secs),
+                estimated_output_samples,
+            )
+        {
+            if let Some(cache) = cache {
+                cache.clear();
+            }
+            return Self {
+                mode: PrerenderedAudioBufferMode::Direct(source),
+            };
+        }
+
         let (segments, music, input_sounds) = if estimated_memory_bytes
             <= MAX_PROGRESSIVE_BUFFER_BYTES
         {
-            if music.is_empty()
-                && input_sounds.is_none()
-                && let Some(source) = DirectPlayback::new(
-                    &segments,
-                    project,
-                    output_info,
-                    duration_secs,
-                    ProgressiveAudioBuffer::<T>::pass1_start_secs(
-                        start_playhead_secs,
-                        duration_secs,
-                    ),
-                    estimated_output_samples,
-                )
-            {
-                if let Some(cache) = cache {
-                    cache.clear();
-                }
-                return Self {
-                    mode: PrerenderedAudioBufferMode::Direct(source),
-                };
-            }
             let plan = cache.and_then(|_| {
                 ProgressiveAudioBuffer::<T>::cache_plan(
                     segments.clone(),
@@ -7745,5 +7779,194 @@ mod tests {
             total.abs_diff(expected) <= 2,
             "{rate} Hz: resampled {total} frames, expected {expected}"
         );
+    }
+
+    #[test]
+    fn direct_playback_matches_progressive_for_trims_gain_stereo_modes_and_mute() {
+        let rate = f64::from(AudioData::SAMPLE_RATE);
+        let (_dir, _, mut project) = single_clip_fixture(&[0], vec![segment(0, 0.0, 1.0, 1.0)]);
+        let frames = 3 * AudioData::SAMPLE_RATE as usize + 517;
+        let mono_mic = Arc::new(AudioData::from_raw_f32(
+            (0..frames)
+                .map(|i| ((i % 211) as f32 - 105.0) * 0.015)
+                .collect(),
+            1,
+        ));
+        let stereo_mic = Arc::new(AudioData::from_raw_f32(
+            (0..frames * 2)
+                .map(|i| ((i % 197) as f32 - 98.0) * if i % 2 == 0 { 0.013 } else { -0.007 })
+                .collect(),
+            2,
+        ));
+        let system = Arc::new(AudioData::from_raw_f32(
+            (0..frames * 2)
+                .map(|i| ((i % 173) as f32 - 86.0) * 0.012)
+                .collect(),
+            2,
+        ));
+        let mic_track = |data: &Arc<AudioData>| {
+            AudioSegmentTrack::new(
+                data.clone(),
+                |c| c.mic_volume_db,
+                |c| match c.mic_stereo_mode {
+                    cap_project::StereoMode::Stereo => StereoMode::Stereo,
+                    cap_project::StereoMode::MonoL => StereoMode::MonoL,
+                    cap_project::StereoMode::MonoR => StereoMode::MonoR,
+                },
+                no_offset,
+            )
+            .with_timing_offset_secs(-0.017)
+        };
+        let system_track = || {
+            AudioSegmentTrack::new(system.clone(), |c| c.system_volume_db, stereo, no_offset)
+                .with_timing_offset_secs(0.011)
+        };
+        let layouts = [
+            vec![mic_track(&mono_mic)],
+            vec![mic_track(&stereo_mic)],
+            vec![mic_track(&mono_mic), system_track()],
+            vec![mic_track(&stereo_mic), system_track()],
+            vec![mic_track(&mono_mic), mic_track(&stereo_mic)],
+        ];
+        let mixes = [
+            (0.0, 0.0, cap_project::StereoMode::Stereo),
+            (-6.0, 3.0, cap_project::StereoMode::MonoL),
+            (4.0, -6.0, cap_project::StereoMode::MonoR),
+            (-30.0, 0.0, cap_project::StereoMode::Stereo),
+            (0.0, -30.0, cap_project::StereoMode::MonoR),
+            (-31.0, -45.0, cap_project::StereoMode::MonoL),
+            (9.0, 6.0, cap_project::StereoMode::Stereo),
+        ];
+        let mut clipped = false;
+        for tracks in layouts {
+            let segments = vec![AudioSegment { tracks }];
+            for trim in [
+                0.37,
+                0.37 + 0.3 / rate,
+                0.5 + 0.7 / rate,
+                0.25 + 0.2 / rate,
+                0.005 + 0.3 / rate,
+                2.5 + 0.3 / rate,
+            ] {
+                let duration = 2.0 + 0.4 / rate;
+                project.timeline.as_mut().unwrap().segments =
+                    vec![segment(0, trim, trim + duration, 1.0)];
+                let duration = project.timeline.as_ref().unwrap().duration();
+                for (mic_db, system_db, mode) in &mixes {
+                    project.audio.mic_volume_db = *mic_db;
+                    project.audio.system_volume_db = *system_db;
+                    project.audio.mic_stereo_mode = mode.clone();
+                    for origin in [0.0, 1.0 + 0.3 / rate, 1.25 + 0.6 / rate] {
+                        let expected = reference_progressive_render(
+                            segments.clone(),
+                            MusicTracks::new(),
+                            &project,
+                            stereo_48k(),
+                            duration,
+                            origin,
+                        );
+                        clipped |= expected.iter().any(|sample| sample.abs() == 1.0);
+                        let mut source = PrerenderedAudioBuffer::<f32>::new_cached(
+                            segments.clone(),
+                            MusicTracks::new(),
+                            None,
+                            &project,
+                            stereo_48k(),
+                            duration,
+                            origin,
+                            &PlaybackAudioCache::default(),
+                        );
+                        assert!(matches!(source.mode, PrerenderedAudioBufferMode::Direct(_)));
+                        let context = format!(
+                            "trim {trim} origin {origin} mic {mic_db} dB system {system_db} dB {mode:?}"
+                        );
+                        for seconds in [0.0, 1.5, 0.125 + 0.3 / rate] {
+                            source.set_playhead(seconds);
+                            let start = output_sample_index(seconds, 48_000, 2, expected.len());
+                            let mut actual = vec![1.0; expected.len() - start];
+                            for block in actual.chunks_mut(1531) {
+                                source.fill(block);
+                            }
+                            assert_bit_identical(&actual, &expected[start..], &context);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(clipped);
+    }
+
+    #[test]
+    fn direct_playback_qualifies_beyond_max_progressive_buffer_bytes() {
+        let output_info = stereo_48k();
+        let bytes_per_second = (output_info.sample_rate as usize)
+            .saturating_mul(output_info.channels)
+            .saturating_mul(std::mem::size_of::<u32>());
+        let long_duration = (MAX_PROGRESSIVE_BUFFER_BYTES / bytes_per_second) as f64 + 60.0;
+        let estimated_bytes = progressive_buffer_bytes(progressive_buffer_samples(
+            long_duration,
+            output_info.sample_rate,
+            output_info.channels,
+        ));
+        assert!(estimated_bytes > MAX_PROGRESSIVE_BUFFER_BYTES);
+
+        let (_dir, renderer, project) =
+            single_clip_fixture(&[1000, 2000], vec![segment(0, 0.0, long_duration, 1.0)]);
+        let mut buffer = PrerenderedAudioBuffer::<f32>::new_cached(
+            renderer.data,
+            MusicTracks::new(),
+            None,
+            &project,
+            output_info,
+            long_duration,
+            0.0,
+            &PlaybackAudioCache::default(),
+        );
+        assert!(matches!(buffer.mode, PrerenderedAudioBufferMode::Direct(_)));
+
+        let mut head = [0.0f32; 1024];
+        buffer.fill(&mut head);
+        assert!(head.iter().any(|&sample| sample != 0.0));
+    }
+
+    #[test]
+    fn direct_playback_rejects_durations_and_offsets_it_cannot_index() {
+        for start in [-0.1, f64::NAN, 0.5 / 48_000.0] {
+            let (_dir, renderer, project) =
+                single_clip_fixture(&[1000], vec![segment(0, start, start + 0.5, 1.0)]);
+            assert!(
+                DirectPlayback::new(&renderer.data, &project, stereo_48k(), 0.5, 0.0, 48_000)
+                    .is_none(),
+                "start {start}"
+            );
+        }
+        for end in [2e14, 1e16] {
+            let (_dir, renderer, project) =
+                single_clip_fixture(&[1000], vec![segment(0, 0.0, end, 1.0)]);
+            let duration = project.timeline.as_ref().unwrap().duration();
+            assert!(
+                DirectPlayback::new(&renderer.data, &project, stereo_48k(), duration, 0.0, 0)
+                    .is_none(),
+                "duration {end}"
+            );
+        }
+        for (start, timing_offset) in [(0.5, f32::INFINITY), (2e14, 0.011), (2e14, 0.0)] {
+            let (_dir, renderer, project) =
+                single_clip_fixture(&[1000], vec![segment(0, start, start + 1.0, 1.0)]);
+            let mut segments = renderer.data.clone();
+            segments[0].tracks[0] = AudioSegmentTrack::new(
+                Arc::new(AudioData::from_raw_f32(vec![0.5; 96_000], 2)),
+                gain,
+                stereo,
+                no_offset,
+            )
+            .with_timing_offset_secs(timing_offset);
+            let duration = project.timeline.as_ref().unwrap().duration();
+            assert!(
+                DirectPlayback::new(&segments, &project, stereo_48k(), duration, 0.0, 96_000)
+                    .is_none(),
+                "start {start}, timing offset {timing_offset}"
+            );
+        }
     }
 }
