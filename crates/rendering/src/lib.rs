@@ -10090,6 +10090,7 @@ enum CompositePipelines<'a> {
     Full,
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_editor`].
     Editor(&'a wgpu::AdapterInfo),
+    Screenshot(&'a wgpu::AdapterInfo),
     SoftwareGlPreview,
     /// [`composite_frame::CompositeVideoFramePipeline::new_for_export`].
     Export(&'a wgpu::AdapterInfo, bool),
@@ -10166,6 +10167,20 @@ impl RendererLayers {
             prefer_cpu_conversion,
             LayerPlan::ALL,
             CompositePipelines::Full,
+        )
+    }
+
+    pub fn new_for_screenshot(constants: &RenderVideoConstants) -> Self {
+        Self::new_with_overlay_layers(
+            &constants.device,
+            &constants.queue,
+            constants.is_software_adapter,
+            LayerPlan {
+                cursor: false,
+                overlays: OverlayPlan::DeferAll,
+                ..LayerPlan::ALL
+            },
+            CompositePipelines::Screenshot(&constants._adapter.get_info()),
         )
     }
 
@@ -10333,6 +10348,11 @@ impl RendererLayers {
                     }
                     CompositePipelines::Editor(adapter) => {
                         composite_frame::CompositeVideoFramePipeline::new_for_editor(
+                            device, adapter,
+                        )
+                    }
+                    CompositePipelines::Screenshot(adapter) => {
+                        composite_frame::CompositeVideoFramePipeline::new_for_screenshot(
                             device, adapter,
                         )
                     }
