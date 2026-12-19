@@ -746,6 +746,13 @@ pub fn emphasised(text: SharedString, query: &str, palette: &Palette) -> StyledT
     StyledText::new(text).with_highlights(ranges.into_iter().map(move |r| (r, style)))
 }
 
+fn doc_title_kind(kind: &DocKind) -> crate::streaming_mode::TitleKind {
+    match kind {
+        DocKind::Meeting => crate::streaming_mode::TitleKind::Meeting,
+        _ => crate::streaming_mode::TitleKind::Note,
+    }
+}
+
 pub fn people_line(meta: &DocMeta) -> Option<String> {
     let meeting = meta.meeting.as_ref()?;
     let people = export::participants(meta);
@@ -753,7 +760,7 @@ pub fn people_line(meta: &DocMeta) -> Option<String> {
         let mut names = people
             .iter()
             .take(2)
-            .cloned()
+            .map(|person| crate::streaming_mode::contact(person).into_owned())
             .collect::<Vec<_>>()
             .join(", ");
         if people.len() > 2 {
@@ -761,11 +768,14 @@ pub fn people_line(meta: &DocMeta) -> Option<String> {
         }
         return Some(names);
     }
+    if let Some(app) = meeting.app_name.as_deref().filter(|a| !a.trim().is_empty()) {
+        return Some(app.to_string());
+    }
+    // No call app and no names: the voices the transcript heard.
     meeting
-        .app_name
-        .as_deref()
-        .filter(|a| !a.trim().is_empty())
-        .map(str::to_string)
+        .speaker_count()
+        .filter(|count| *count > 1)
+        .map(|count| tr::documents::home::people(count as usize).to_string())
 }
 
 impl Home {
@@ -878,15 +888,33 @@ impl Home {
                             .flex_col()
                             .gap(px(14.))
                             .children(now_card)
-                            .child(style::heading(
-                                &palette,
-                                if calendars {
-                                    tr::documents::sidebar::coming_up()
-                                } else {
-                                    tr::documents::home::notes()
-                                },
-                                self.shown_at,
-                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(style::heading(
+                                        &palette,
+                                        if calendars {
+                                            tr::documents::sidebar::coming_up()
+                                        } else {
+                                            tr::documents::home::notes()
+                                        },
+                                        self.shown_at,
+                                    ))
+                                    .when(self.calendar == Calendar::NotConnected, |el| {
+                                        let label = tr::settings::meetings::calendars::add();
+                                        el.child(
+                                            style::quiet_pill(&palette, "home-add-calendar")
+                                                .aria_label(label)
+                                                .mt(px(2.))
+                                                .child(svg().path("icons/calendar.svg").size(px(14.)).text_color(palette.muted))
+                                                .child(label)
+                                                .on_click(|_, _, cx| cx.defer(crate::meetings_ui::settings::open_calendars)),
+                                        )
+                                    }),
+                            )
                             .when(calendars, |el| el.child(self.render_coming_up(entity))),
                     )
                     .into_any_element();
@@ -931,7 +959,7 @@ impl Home {
         let title = if meta.title.trim().is_empty() {
             tr::documents::untitled().to_string()
         } else {
-            meta.title.clone()
+            crate::streaming_mode::title(doc_title_kind(&meta.kind), &meta.title).into_owned()
         };
         let entity = entity.clone();
         Some(
@@ -1049,7 +1077,7 @@ impl Home {
                             style::quiet_pill(&palette, "coming-up-settings")
                                 .child(label)
                                 .on_click(move |_, _, cx| {
-                                    if setup {
+                                    if setup && !crate::meetings_ui::live::can_record(cx) {
                                         cx.defer(crate::meetings_ui::setup::open);
                                     } else {
                                         cx.defer(crate::meetings_ui::settings::open);
@@ -1143,7 +1171,13 @@ impl Home {
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.text)
-                            .child(event.title.clone()),
+                            .child(
+                                crate::streaming_mode::title(
+                                    crate::streaming_mode::TitleKind::Meeting,
+                                    &event.title,
+                                )
+                                .into_owned(),
+                            ),
                     )
                     .child(
                         div()
@@ -1260,7 +1294,12 @@ impl Home {
         let (title, untitled): (SharedString, bool) = if title.is_empty() {
             (tr::documents::untitled().into(), true)
         } else {
-            (title.to_string().into(), false)
+            (
+                crate::streaming_mode::title(doc_title_kind(&meta.kind), title)
+                    .into_owned()
+                    .into(),
+                false,
+            )
         };
         let meeting = meta.kind == DocKind::Meeting;
         let line = people_line(meta).unwrap_or_else(|| {
@@ -1285,7 +1324,7 @@ impl Home {
             .extra
             .get(super::pane::PREVIEW_KEY)
             .and_then(|v| v.as_str())
-            .filter(|p| !p.is_empty())
+            .filter(|p| !p.is_empty() && !crate::streaming_mode::enabled())
             .map(|p| SharedString::from(p.to_string()));
         let line = [Some(time.clone()), length, Some(line)]
             .into_iter()
@@ -1396,10 +1435,13 @@ impl Home {
         let palette = self.palette;
         let cursor = index == self.search_cursor;
         let title = hit.title.trim();
+        let streaming = crate::streaming_mode::enabled();
         let title: SharedString = if title.is_empty() {
             tr::documents::untitled().into()
         } else {
-            title.to_string().into()
+            crate::streaming_mode::title(doc_title_kind(&hit.kind), title)
+                .into_owned()
+                .into()
         };
         let field = match hit.field {
             SearchField::Title => tr::documents::sidebar::in_title(),
@@ -1442,7 +1484,7 @@ impl Home {
                                 .text_size(px(14.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text)
-                                .child(if hit.field == SearchField::Title {
+                                .child(if hit.field == SearchField::Title && !streaming {
                                     emphasised(title, &query, &palette).into_any_element()
                                 } else {
                                     title.into_any_element()
@@ -1456,7 +1498,7 @@ impl Home {
                                 .child(format!("{field} · {when}")),
                         ),
                 )
-                .when(hit.field != SearchField::Title, |el| {
+                .when(hit.field != SearchField::Title && !streaming, |el| {
                     el.child(
                         div()
                             .text_size(px(13.))
@@ -1528,6 +1570,7 @@ impl Home {
                                 "documents-search-clear",
                                 "icons/x.svg",
                                 28.,
+                                tr::documents::home::clear_search(),
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.clear_search(window, cx)),
@@ -1541,6 +1584,7 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         let sidebar_open = self
             .root
             .upgrade()
@@ -1616,6 +1660,7 @@ impl Render for Home {
                     // for when the sidebar is closed.
                     .when(!sidebar_open, |el| el.child(self.start.clone())),
             )
+            .children(super::window::notice_bar(&self.root, &palette, cx))
             .child(
                 div()
                     .id("documents-list")

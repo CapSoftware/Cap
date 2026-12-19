@@ -334,6 +334,23 @@ describe("Signed BAA payment and signing", () => {
 		expect(purchaseSignedBaa).not.toHaveBeenCalled();
 	});
 
+	it("keeps a redacted confirmation failure out of the payment alert", async () => {
+		redirect();
+		vi.mocked(confirmSignedBaaPayment).mockRejectedValueOnce(
+			Object.assign(new Error("Internal details"), { digest: "123456" }),
+		);
+		await render();
+		await waitFor(() => {
+			expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+				"Your BAA payment could not be confirmed.",
+			);
+		});
+		expect(container.textContent).toContain("Do not pay again");
+		expect(button("Retry payment confirmation")?.disabled).toBe(false);
+		expect(button("Get Signed BAA")).toBeUndefined();
+		expect(purchaseSignedBaa).not.toHaveBeenCalled();
+	});
+
 	it("does not overwrite verified payment with an earlier in-flight status lookup", async () => {
 		redirect();
 		const oldStatus = deferred<SignedBaaStatus>();

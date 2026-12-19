@@ -81,6 +81,7 @@ export async function enqueueDeveloperVideoEvent(
 		id: eventId,
 		type,
 		createdAt: new Date().toISOString(),
+		test: video.test,
 		data: serializeDeveloperVideo(video),
 	});
 	const started = await Promise.allSettled(

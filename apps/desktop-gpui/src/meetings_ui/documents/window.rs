@@ -4,17 +4,17 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    prelude::FluentBuilder, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    Task, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    div, point, prelude::FluentBuilder, px, size,
 };
 use serde_json::{Value, json};
 
 use super::start::StartChoice;
 use super::{
-    CloseDocuments, Dismiss, FocusSearch, GoHome, KEY_CONTEXT, NewMeetingNotes, NewNote,
+    CloseDocuments, Dismiss, FocusSearch, GoHome, KEY_CONTEXT, NewMeetingNotes, NewNote, ShareNote,
     ShowGeneratedNotes, ShowMyNotes, ShowTranscript, ToggleAsk, ToggleRecording, ToggleSidebar,
     WriteNotes, glass,
     home::{Home, HomeEvent},
@@ -57,6 +57,19 @@ pub struct Toast {
     message: SharedString,
     action: Option<(SharedString, ToastAction)>,
     on_expire: Option<ToastExpire>,
+    /// Toasts can name people, so one made before streaming mode came on is
+    /// dismissed when it does.
+    made_while_streaming: bool,
+}
+
+/// Something that went wrong while the window was not in front, such as an
+/// automatic start that failed. It stays, in its own space under the page's
+/// toolbar, until the person dismisses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub message: SharedString,
+    /// A second, quieter line: why, when Cap can tell.
+    pub detail: Option<SharedString>,
 }
 
 pub struct DocumentsWindow {
@@ -70,7 +83,9 @@ pub struct DocumentsWindow {
     sidebar_open: bool,
     sidebar_choice: Option<bool>,
     narrow: bool,
+    naming_folder: bool,
     toast: Option<Toast>,
+    notice: Option<Notice>,
     toast_serial: u64,
     toast_task: Option<Task<()>>,
     frame_task: Option<Task<()>>,
@@ -103,6 +118,12 @@ pub fn sidebar_default(saved: Option<bool>) -> bool {
     saved.unwrap_or(true)
 }
 
+/// A narrow window hides the sidebar, except while a folder is being named:
+/// the name field is in the sidebar.
+pub fn too_narrow_for_sidebar(width: f32, naming_folder: bool) -> bool {
+    width < NARROW_WIDTH && !naming_folder
+}
+
 fn on_screen(bounds: Bounds<Pixels>, cx: &App) -> bool {
     cx.displays().iter().any(|display| {
         let area = display.bounds();
@@ -131,19 +152,30 @@ fn placement(cx: &App) -> Bounds<Pixels> {
 }
 
 pub fn open(doc_id: Option<String>, cx: &mut App) {
-    open_with(doc_id, false, cx);
+    open_with(doc_id, false, true, cx);
 }
 
 /// `open` for a meeting just started: the cursor lands in its notes.
 pub fn open_to_type(doc_id: String, cx: &mut App) {
-    open_with(Some(doc_id), true, cx);
+    open_with(Some(doc_id), true, true, cx);
 }
 
-fn open_with(doc_id: Option<String>, type_into: bool, cx: &mut App) {
+/// `open` for a meeting that needs the person while they may be typing in
+/// the call (it started on its own, or is about to stop): the window comes
+/// up in front without taking the keyboard from the app in use.
+pub fn open_quietly(cx: &mut App) {
+    open_with(None, false, false, cx);
+}
+
+fn open_with(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut App) {
     crate::app_windows::hide_main_for_meeting_window(cx);
     if let Some(handle) = MeetingWindows::get(cx).documents {
         let revealed = handle.update(cx, |root, window, cx| {
-            if let Ok(root) = root.downcast::<DocumentsWindow>() {
+            let root = root.downcast::<DocumentsWindow>().ok();
+            if root.as_ref().is_some_and(|root| root.read(cx).closing) {
+                return None;
+            }
+            if let Some(root) = root {
                 root.update(cx, |root, cx| {
                     if type_into && let Some(id) = &doc_id {
                         root.pane
@@ -152,41 +184,124 @@ fn open_with(doc_id: Option<String>, type_into: bool, cx: &mut App) {
                     root.reveal(doc_id.clone(), cx);
                 });
             }
-            window.activate_window();
-            platform::native_window(window)
+            Some(platform::native_window(window))
         });
         match revealed {
-            Ok(Some(native)) => cx
-                .spawn(async move |_| platform::show_native(&native))
+            Ok(Some(_)) if activate => crate::meetings_ui::bring_to_front(handle, cx),
+            Ok(Some(Some(native))) => cx
+                .spawn(async move |_| platform::show_native_quietly(&native))
                 .detach(),
-            // Off macOS there is no native handle to raise: the open window
-            // is already revealed and activated, and is the only one.
-            Ok(None) => {}
-            Err(_) => {
+            Ok(Some(None)) => {}
+            Ok(None) | Err(_) => {
+                tracing::info!("notes window is closing or gone; opening a new one");
                 MeetingWindows::get(cx).documents = None;
-                open_new(doc_id, type_into, cx);
+                open_new(doc_id, type_into, activate, cx);
             }
         }
         return;
     }
-    open_new(doc_id, type_into, cx);
+    open_new(doc_id, type_into, activate, cx);
 }
 
 /// Open the notes window and say `message` there, for something that went
 /// wrong where no window was showing (a start from the tray or a hotkey).
-pub fn open_with_message(message: impl Into<SharedString>, cx: &mut App) {
+/// Open the notes window to say something went wrong elsewhere. The window
+/// may open while the person looks at something else, so the message stays
+/// (see [`Notice`]) instead of fading after a few seconds.
+pub fn open_with_message(
+    message: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    cx: &mut App,
+) {
     open(None, cx);
     let Some(handle) = MeetingWindows::get(cx).documents else {
         return;
     };
-    let message = message.into();
+    let notice = Notice {
+        message: message.into(),
+        detail: detail.filter(|detail| !detail.is_empty()),
+    };
     handle
         .update(cx, |root, _, cx| {
             if let Ok(root) = root.downcast::<DocumentsWindow>() {
-                root.update(cx, |root, cx| root.show_toast(message, None, None, cx));
+                root.update(cx, |root, cx| root.show_notice(notice, cx));
             }
         })
         .ok();
+}
+
+/// The window's [`Notice`], laid out in the page under its toolbar so it
+/// never covers what is on the page. `None` when there is nothing to say.
+pub(super) fn notice_bar(
+    root: &WeakEntity<DocumentsWindow>,
+    palette: &Palette,
+    cx: &App,
+) -> Option<AnyElement> {
+    let notice = root.upgrade()?.read(cx).notice.clone()?;
+    let root = root.clone();
+    let palette = *palette;
+    let dismiss = tr::common::dismiss();
+    Some(
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(16.))
+            .pb(px(8.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("documents-notice")
+                    .w_full()
+                    .max_w(px(style::COLUMN_WIDTH))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .py(px(8.))
+                    .pl(px(14.))
+                    .pr(px(8.))
+                    .rounded(px(12.))
+                    .bg(palette.capsule)
+                    .border_1()
+                    .border_color(palette.capsule_border)
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .py(px(3.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_color(palette.text)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(notice.message),
+                            )
+                            .children(
+                                notice
+                                    .detail
+                                    .map(|detail| div().text_color(palette.muted).child(detail)),
+                            ),
+                    )
+                    .child(
+                        crate::ui::keyboard_nav::stop(style::icon_button(
+                            &palette,
+                            "documents-notice-dismiss",
+                            "icons/x.svg",
+                            24.,
+                            dismiss,
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            root.update(cx, |root, cx| root.dismiss_notice(cx)).ok();
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Open the notes window on a new, plain note: no recording, no setup.
@@ -205,7 +320,7 @@ pub fn new_note(cx: &mut App) {
         .ok();
 }
 
-fn open_new(doc_id: Option<String>, type_into: bool, cx: &mut App) {
+fn open_new(doc_id: Option<String>, type_into: bool, activate: bool, cx: &mut App) {
     let typed_doc = doc_id.clone().filter(|_| type_into);
     let opened_at = Instant::now();
     let bounds = placement(cx);
@@ -220,8 +335,11 @@ fn open_new(doc_id: Option<String>, type_into: bool, cx: &mut App) {
                 traffic_light_position: Some(TRAFFIC_LIGHTS),
             }),
             kind: WindowKind::Normal,
-            focus: true,
+            focus: activate,
             show: true,
+            // A meeting that started on its own, or is about to stop, brings
+            // the note up without taking the keyboard from the app in use.
+            show_quietly: !activate,
             is_resizable: true,
             is_minimizable: true,
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
@@ -250,6 +368,13 @@ fn open_new(doc_id: Option<String>, type_into: bool, cx: &mut App) {
         })
         .ok()
         .flatten();
+    if !activate && let Some(native) = &native {
+        platform::show_native_quietly(native);
+    }
+    #[cfg(target_os = "macos")]
+    if activate {
+        crate::meetings_ui::bring_to_front(handle.into(), cx);
+    }
     cx.spawn(async move |cx| {
         if let Some(native) = &native {
             let kind = platform::install_window_material(native, style::MATERIAL_RADIUS);
@@ -292,8 +417,27 @@ impl DocumentsWindow {
         let sidebar_choice = saved_sidebar_choice();
         let sidebar_open = sidebar_default(sidebar_choice);
         pane.update(cx, |pane, cx| pane.set_leading_inset(!sidebar_open, cx));
+        let keyboard_nav = crate::ui::keyboard_nav::install_keeping(
+            window,
+            cx,
+            |_, _, _| false,
+            // The notes editors use Tab for list indent; Ctrl-Tab moves on.
+            |this: &Self, window, cx| {
+                let pane = this.pane.read(cx);
+                pane.notes.focus_handle(cx).contains_focused(window, cx)
+                    || pane.enhanced.focus_handle(cx).contains_focused(window, cx)
+            },
+        );
         let subscriptions = vec![
+            keyboard_nav,
             cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
+            cx.observe(&sidebar, |this, sidebar, cx| {
+                let naming = sidebar.read(cx).naming();
+                if this.naming_folder != naming {
+                    this.naming_folder = naming;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&home, window, Self::on_home_event),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 match event {
@@ -324,14 +468,7 @@ impl DocumentsWindow {
             }),
             cx.on_release({
                 let this_window = window.window_handle();
-                move |_, cx| {
-                    // Only this window's own slot: a newer notes window
-                    // stays the one every open() reveals.
-                    let windows = MeetingWindows::get(cx);
-                    if windows.documents == Some(this_window) {
-                        windows.documents = None;
-                    }
-                }
+                move |_, cx| forget(this_window, cx)
             }),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active()
@@ -362,7 +499,9 @@ impl DocumentsWindow {
             sidebar_open,
             sidebar_choice,
             narrow: false,
+            naming_folder: false,
             toast: None,
+            notice: None,
             toast_serial: 0,
             toast_task: None,
             frame_task: None,
@@ -444,16 +583,22 @@ impl DocumentsWindow {
                     pane.start_recording(crate::meetings::StartSource::Event(event_id), cx)
                 });
             }
-            HomeEvent::NewFolderWith(ids) => {
-                if !self.sidebar_open() {
-                    self.toggle_sidebar(&ToggleSidebar, window, cx);
-                }
-                let ids = ids.clone();
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.start_new_folder(ids, window, cx));
-            }
+            HomeEvent::NewFolderWith(ids) => self.new_folder_with(ids.clone(), window, cx),
             HomeEvent::Start(choice) => self.start(*choice, window, cx),
         }
+    }
+
+    pub fn new_folder_with(
+        &mut self,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sidebar_open() {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.start_new_folder(ids, window, cx));
     }
 
     pub fn show_home(&mut self, scope: Option<Scope>, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,6 +630,7 @@ impl DocumentsWindow {
             message: message.into(),
             action,
             on_expire,
+            made_while_streaming: crate::streaming_mode::enabled(),
         });
         self.toast_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_FOR).await;
@@ -512,6 +658,27 @@ impl DocumentsWindow {
             }
             cx.notify();
         }
+    }
+
+    /// Shows `notice` under the page's toolbar until it is dismissed or
+    /// replaced.
+    pub fn show_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.notice = Some(notice);
+        self.refresh_pages(cx);
+    }
+
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice.take().is_some() {
+            self.refresh_pages(cx);
+        }
+    }
+
+    /// The page views are cached, so a change to the notice they draw has to
+    /// reach them.
+    fn refresh_pages(&mut self, cx: &mut Context<Self>) {
+        self.home.update(cx, |_, cx| cx.notify());
+        self.pane.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
@@ -557,6 +724,7 @@ impl DocumentsWindow {
             return;
         }
         self.closing = true;
+        forget(window.window_handle(), cx);
         self.frame_task = None;
         self.save_layout(window);
         self.flush(cx);
@@ -565,6 +733,10 @@ impl DocumentsWindow {
     }
 
     fn close(&mut self, _: &CloseDocuments, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window(window, cx);
+    }
+
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_close(window, cx);
         window.defer(cx, |window, _| window.remove_window());
     }
@@ -645,6 +817,8 @@ impl DocumentsWindow {
             || self.home.update(cx, |home, cx| home.dismiss(window, cx));
         if !handled && self.toast.is_some() {
             self.dismiss_toast(cx);
+        } else if !handled && self.notice.is_some() {
+            self.dismiss_notice(cx);
         }
     }
 
@@ -780,6 +954,16 @@ impl DocumentsWindow {
     }
 }
 
+/// Clears the notes slot while it still holds `handle`: a newer notes
+/// window stays the one every open() reveals, and one that is closing is
+/// never revealed again.
+fn forget(handle: AnyWindowHandle, cx: &mut App) {
+    let windows = MeetingWindows::get(cx);
+    if windows.documents == Some(handle) {
+        windows.documents = None;
+    }
+}
+
 fn save_frame(bounds: Bounds<Pixels>) {
     crate::store::set_store_setting(
         FRAME_SECTION,
@@ -801,8 +985,16 @@ impl Focusable for DocumentsWindow {
 
 impl Render for DocumentsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         crate::keylat::frame_started();
         self.sync_theme(window, cx);
+        if crate::streaming_mode::enabled()
+            && self.toast.as_ref().is_some_and(|t| !t.made_while_streaming)
+            && let Some(toast) = self.toast.take()
+            && let Some(expire) = toast.on_expire
+        {
+            cx.defer(move |cx| expire(cx));
+        }
         style::set_reduce_motion(cx.reduce_motion());
         if !self.first_paint {
             self.first_paint = true;
@@ -815,11 +1007,9 @@ impl Render for DocumentsWindow {
             });
         }
         let palette = self.palette;
-        let radius = self
-            .theme
-            .settings_window_radius()
-            .min(style::MATERIAL_RADIUS as f32);
-        let narrow = f32::from(window.viewport_size().width) < NARROW_WIDTH;
+        let radius = shell_radius(&self.theme);
+        let narrow =
+            too_narrow_for_sidebar(f32::from(window.viewport_size().width), self.naming_folder);
         if narrow != self.narrow {
             self.narrow = narrow;
             let visible = self.sidebar_open();
@@ -928,6 +1118,10 @@ impl Render for DocumentsWindow {
                 this.pane
                     .update(cx, |pane, cx| pane.toggle_ask_sheet(window, cx))
             }))
+            .on_action(cx.listener(|this, _: &ShareNote, window, cx| {
+                this.pane
+                    .update(cx, |pane, cx| pane.share_action(window, cx))
+            }))
             .size_full()
             .relative()
             .flex()
@@ -941,29 +1135,51 @@ impl Render for DocumentsWindow {
             .locale_font()
             .text_color(palette.text);
 
-        #[cfg(target_os = "windows")]
-        let shell = shell.child(
-            div()
-                .h(px(32.))
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .window_control_area(gpui::WindowControlArea::Drag)
-                .child(crate::ui::windows_caption_controls(
-                    self.theme,
-                    window.is_window_active(),
-                    window.is_maximized(),
-                    true,
-                    true,
-                )),
+        let shell = shell.when(
+            crate::ui::needs_client_caption_controls(window),
+            |shell| {
+                shell.child(
+                    div()
+                        .h(px(32.))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .when(cfg!(target_os = "windows"), |bar| {
+                            bar.window_control_area(gpui::WindowControlArea::Drag)
+                        })
+                        .when(cfg!(target_os = "linux"), |bar| {
+                            crate::ui::attach_client_titlebar_drag(bar, true)
+                        })
+                        .child(crate::ui::windows_caption_controls(
+                            self.theme,
+                            window.is_window_active(),
+                            window.is_maximized(),
+                            true,
+                            true,
+                        )),
+                )
+            },
         );
         shell
+            .child(crate::ui::keyboard_nav::pointer_watcher())
             .child(body)
             .child(self.render_leading_controls(cx))
             .children(self.render_toast(cx))
             .children(self.render_upgrade(cx))
             .children(crate::keylat::probe())
+    }
+}
+
+/// Windows keeps its native frame, so DWM supplies the outer corners; a
+/// rounded shell there drew its own curve inside them at the top.
+fn shell_radius(theme: &Theme) -> f32 {
+    if cfg!(target_os = "windows") {
+        0.
+    } else {
+        theme
+            .settings_window_radius()
+            .min(style::MATERIAL_RADIUS as f32)
     }
 }
 
@@ -989,6 +1205,12 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_shell_leaves_the_corners_to_windows() {
+        assert_eq!(super::shell_radius(&crate::theme::Theme::light()), 0.);
+    }
+
     /// Opening the notes window while it is open raises that window. It
     /// never stacks a second one, on any platform (off macOS there is no
     /// native window handle, which used to read as "the window is gone").
@@ -1006,23 +1228,125 @@ mod tests {
         assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), first);
     }
 
-    /// A start that fails from the tray or a hotkey, with no window showing,
-    /// opens the notes window and says so instead of doing nothing.
+    /// Notes opened again while the open window is closing gets a new
+    /// window instead of raising the one going away, and the old window's
+    /// release leaves the new one in place.
+    #[gpui::test]
+    fn opening_notes_while_the_window_closes_opens_a_new_one(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let old = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        old.update(cx, |root, _, cx| {
+            let root = root.downcast::<super::DocumentsWindow>().unwrap();
+            root.update(cx, |root, _| root.closing = true);
+        })
+        .unwrap();
+
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let reopened = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        assert_ne!(reopened, old);
+        assert_eq!(notes_windows(cx), 2);
+
+        old.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| MeetingWindows::get(cx).documents),
+            Some(reopened)
+        );
+        assert_eq!(notes_windows(cx), 1);
+    }
+
+    /// A closing window lets go of the notes slot at once, not when it is
+    /// finally released, and only its own slot.
+    #[gpui::test]
+    fn a_closing_notes_window_lets_go_of_only_its_own_slot(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let open = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        let newer = cx
+            .add_empty_window()
+            .update(|window, _| window.window_handle());
+
+        cx.update(|cx| super::forget(newer, cx));
+        assert_eq!(
+            cx.update(|cx| MeetingWindows::get(cx).documents),
+            Some(open)
+        );
+        cx.update(|cx| super::forget(open, cx));
+        assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), None);
+    }
+
+    /// A start that fails from the tray, a hotkey or by itself, with no
+    /// window showing, opens the notes window and says so and why. The
+    /// window may open while the person looks elsewhere, so the message
+    /// stays until they dismiss it.
     #[gpui::test]
     fn a_failed_start_from_outside_the_window_says_so(cx: &mut TestAppContext) {
         assert_eq!(notes_windows(cx), 0);
-        cx.update(|cx| super::open_with_message("Recording couldn't start.", cx));
+        cx.update(|cx| {
+            super::open_with_message(
+                "Recording couldn't start.",
+                Some("Check the free space on your disk and try again.".into()),
+                cx,
+            )
+        });
         cx.run_until_parked();
         assert_eq!(notes_windows(cx), 1);
         let handle = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
-        let shown = handle
+        let shown = |cx: &mut TestAppContext| {
+            handle
+                .update(cx, |root, _, cx| {
+                    root.downcast::<super::DocumentsWindow>()
+                        .ok()
+                        .and_then(|root| root.read(cx).notice.clone())
+                })
+                .unwrap()
+        };
+        let expected = Some(super::Notice {
+            message: "Recording couldn't start.".into(),
+            detail: Some("Check the free space on your disk and try again.".into()),
+        });
+        assert_eq!(shown(cx), expected);
+        cx.executor().advance_clock(super::TOAST_FOR * 10);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), expected);
+        // An everyday message does not replace it, and fades on its own.
+        handle
             .update(cx, |root, _, cx| {
-                root.downcast::<super::DocumentsWindow>()
-                    .ok()
-                    .and_then(|root| root.read(cx).toast.as_ref().map(|t| t.message.clone()))
+                if let Ok(root) = root.downcast::<super::DocumentsWindow>() {
+                    root.update(cx, |root, cx| root.show_toast("Copied", None, None, cx));
+                }
             })
             .unwrap();
-        assert_eq!(shown.as_deref(), Some("Recording couldn't start."));
+        cx.executor().advance_clock(super::TOAST_FOR * 2);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), expected);
+        let toast = handle
+            .update(cx, |root, _, cx| {
+                root.downcast::<super::DocumentsWindow>()
+                    .is_ok_and(|root| root.read(cx).toast.is_some())
+            })
+            .unwrap();
+        assert!(!toast);
+        // Escape dismisses it.
+        cx.update(|cx| {
+            handle
+                .update(cx, |root, window, cx| {
+                    let focus = root
+                        .downcast::<super::DocumentsWindow>()
+                        .unwrap()
+                        .read(cx)
+                        .focus
+                        .clone();
+                    window.focus(&focus, cx);
+                    window.dispatch_action(Box::new(super::super::Dismiss), cx)
+                })
+                .unwrap()
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
     }
 
     /// A notes window that goes away clears only its own slot, so a newer
@@ -1053,5 +1377,40 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), None);
+    }
+
+    /// A folder is named in the sidebar. A window too narrow to show the
+    /// sidebar shows it for the name, asked for from inside the note pane's
+    /// own update as its menu does, and hides it again after.
+    #[gpui::test]
+    fn naming_a_folder_from_a_note_shows_the_sidebar_in_a_narrow_window(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let handle = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        let root = handle
+            .update(cx, |root, _, _| {
+                root.downcast::<super::DocumentsWindow>().unwrap()
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(handle, cx);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                (root.sidebar_open(), root.sidebar.read(cx).naming())
+            })
+        };
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(760.)));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (false, false), "too narrow for the sidebar");
+
+        let pane = root.read_with(cx, |root, _| root.pane.clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.name_new_folder("a-note".into(), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (true, true), "the name field is in view");
+
+        cx.dispatch_action(crate::ui::text_input::Cancel);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (false, false), "and hidden again after");
     }
 }

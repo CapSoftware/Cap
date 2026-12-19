@@ -97,8 +97,7 @@ export const RecordingModeSelector = ({
 									</span>
 									{isFullscreen && (
 										<span className="text-xs italic text-gray-10 pl-6">
-											Recommended to capture camera window when picture in
-											picture is activated
+											Includes your floating camera
 										</span>
 									)}
 								</span>

@@ -184,26 +184,44 @@ export const CopyLabelButton = ({
 export const Snippet = ({
 	lines,
 	label,
+	title,
+	actions,
 	prompt = true,
 	onCopy,
 	className,
+	preClassName,
 }: {
 	lines: readonly string[];
 	label: string;
+	title?: ReactNode;
+	actions?: ReactNode;
 	prompt?: boolean;
 	onCopy?: () => void;
 	className?: string;
+	preClassName?: string;
 }) => (
 	<div
 		className={classNames(
-			"group/snippet relative rounded-[12px] bg-[#111111] text-[#F8FAFC] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]",
+			"min-w-0 rounded-[16px] bg-[#F4F6F9] shadow-[inset_0_0_0_1px_rgba(17,17,17,0.05)]",
 			className,
 		)}
 	>
+		<div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[rgba(17,17,17,0.06)] py-1.5 pl-4 pr-1.5">
+			<span className="min-w-0 flex-1 text-[13px] leading-[1.35] text-[rgba(17,17,17,0.6)]">
+				{title}
+			</span>
+			{actions ? (
+				<div className="max-sm:order-last max-sm:basis-full max-sm:pb-1">
+					{actions}
+				</div>
+			) : null}
+			<CopyIconButton text={lines.join("\n")} label={label} onCopy={onCopy} />
+		</div>
 		<pre
 			className={classNames(
 				MONO,
-				"m-0 overflow-x-auto px-4 py-3.5 pr-12 text-[12.5px] leading-[1.7]",
+				"m-0 overflow-x-auto px-4 py-3.5 text-[13px] leading-[1.7] text-[#111111]",
+				preClassName,
 			)}
 		>
 			{lines.map((line, i) => (
@@ -212,20 +230,11 @@ export const Snippet = ({
 					className="block whitespace-pre-wrap break-words"
 				>
 					{prompt ? (
-						<span className="select-none text-[rgba(255,255,255,0.38)]">
-							${" "}
-						</span>
+						<span className="select-none text-[rgba(17,17,17,0.35)]">$ </span>
 					) : null}
 					{prompt ? <Tokens text={line} /> : line}
 				</span>
 			))}
 		</pre>
-		<CopyIconButton
-			text={lines.join("\n")}
-			label={label}
-			dark
-			onCopy={onCopy}
-			className="absolute right-2 top-2"
-		/>
 	</div>
 );

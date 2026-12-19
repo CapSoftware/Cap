@@ -46,15 +46,15 @@ pub enum NotesEvent {
     SourceHovered(Option<u64>),
     /// A point's timestamp was clicked.
     SourceClicked(u64),
+    SourcePlay(u64),
 }
 
-/// A point in text someone else wrote that came from a known place: its
-/// block, the block's text length when the link was made (a stale mark is
-/// never drawn), the timestamp shown after it and the host's key for it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceMark {
     pub block: usize,
-    pub text_len: usize,
+    pub text: SharedString,
+    pub range: std::ops::Range<usize>,
+    pub playable: bool,
     pub label: SharedString,
     pub key: u64,
 }
@@ -739,6 +739,7 @@ impl NotesEditor {
     /// Points whose source is known, each with its timestamp.
     pub fn set_sources(&mut self, sources: Vec<SourceMark>, cx: &mut Context<Self>) {
         if self.sources != sources {
+            self.store.borrow_mut().source_hits.clear();
             self.sources = sources;
             self.source_hover = None;
             cx.notify();

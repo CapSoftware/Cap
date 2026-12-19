@@ -54,7 +54,7 @@ export class AgentPrincipal extends Context.Tag("AgentPrincipal")<
 		activeOrganizationId: OrganisationId;
 		scopes: ReadonlySet<AgentScope>;
 		tokenId: string;
-		tokenKind: "agent" | "legacy";
+		tokenKind: "agent" | "legacy" | "mcp";
 		expiresAt: Date | null;
 	}
 >() {}
@@ -336,6 +336,32 @@ export const AgentReaction = Schema.Struct({
 	}),
 });
 
+export const AgentCapCommentEntry = Schema.Struct({
+	id: CommentId,
+	videoId: VideoId,
+	type: Schema.Literal("text", "audio", "video"),
+	content: Schema.String,
+	timestampMs: Schema.NullOr(Schema.Number),
+	durationMs: Schema.NullOr(Schema.Number),
+	parentCommentId: Schema.NullOr(CommentId),
+	url: Schema.String,
+	createdAt: Schema.String,
+	updatedAt: Schema.String,
+	author: Schema.Struct({
+		id: UserId,
+		name: Schema.NullOr(Schema.String),
+	}),
+});
+
+export const AgentCapComments = Schema.extend(
+	AgentContent,
+	Schema.Struct({
+		id: VideoId,
+		comments: Schema.NullOr(Schema.Array(AgentCapCommentEntry)),
+		requestId: Schema.String,
+	}),
+);
+
 export const AgentCapContext = Schema.Struct({
 	cap: AgentCapSummary,
 	title: Schema.Struct({
@@ -434,7 +460,7 @@ export const AgentTokenResponse = Schema.Struct({
 
 export const AgentAuthStatusResponse = Schema.Struct({
 	authenticated: Schema.Literal(true),
-	tokenKind: Schema.Literal("agent", "legacy"),
+	tokenKind: Schema.Literal("agent", "legacy", "mcp"),
 	expiresAt: Schema.NullOr(Schema.String),
 	scopes: Schema.Array(AgentScope),
 	requestId: Schema.String,
@@ -1007,11 +1033,20 @@ export const AgentDeveloperAppsResponse = Schema.Struct({
 	requestId: Schema.String,
 });
 
+export const AgentDeveloperKeyMode = Schema.Literal("live", "test");
+
 export const AgentDeveloperCredentialsResponse = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(AgentDeveloperKeyMode),
 	publicKey: Schema.String,
 	secretKey: Schema.String,
+	testPublicKey: Schema.optional(Schema.String),
+	testSecretKey: Schema.optional(Schema.String),
 	requestId: Schema.String,
+});
+
+export const AgentDeveloperKeyRotateParams = Schema.Struct({
+	mode: Schema.optional(AgentDeveloperKeyMode),
 });
 
 export const AgentDeveloperAppContextResponse = Schema.Struct({
@@ -1027,6 +1062,7 @@ export const AgentDeveloperAppContextResponse = Schema.Struct({
 		Schema.Struct({
 			id: Schema.String,
 			keyType: Schema.Literal("public", "secret"),
+			mode: Schema.optional(AgentDeveloperKeyMode),
 			keyPrefix: Schema.String,
 			lastUsedAt: Schema.NullOr(Schema.String),
 			revokedAt: Schema.NullOr(Schema.String),
@@ -1121,6 +1157,7 @@ export const AgentDeveloperVideo = Schema.Struct({
 	),
 	transcriptionStatus: Schema.NullOr(Schema.String),
 	takenDown: Schema.optional(Schema.Boolean),
+	test: Schema.optional(Schema.Boolean),
 	hlsUrl: Schema.NullOr(Schema.String),
 	mp4Url: Schema.NullOr(Schema.String),
 	posterUrl: Schema.NullOr(Schema.String),
@@ -1527,6 +1564,11 @@ export class AgentHttpApi extends HttpApiGroup.make("agent")
 			.addSuccess(AgentCapContext),
 	)
 	.add(
+		withReadErrors(HttpApiEndpoint.get("getComments", "/caps/:id/comments"))
+			.setPath(AgentVideoPath)
+			.addSuccess(AgentCapComments),
+	)
+	.add(
 		withReadErrors(HttpApiEndpoint.get("getStatus", "/caps/:id/status"))
 			.setPath(AgentVideoPath)
 			.addSuccess(AgentCapStatus),
@@ -1840,6 +1882,7 @@ export class AgentManagementHttpApi extends HttpApiGroup.make("agentManagement")
 			),
 		)
 			.setPath(AgentDeveloperAppPath)
+			.setUrlParams(AgentDeveloperKeyRotateParams)
 			.addSuccess(AgentDeveloperCredentialsResponse),
 	)
 	.add(
