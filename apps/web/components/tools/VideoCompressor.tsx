@@ -252,6 +252,7 @@ export const VideoCompressor = () => {
 
 			conversionRef.current = conversion;
 			conversion.onProgress = (value) => {
+				if (isStale()) return;
 				setProgress(Math.min(Math.round(value * 100), 99));
 			};
 

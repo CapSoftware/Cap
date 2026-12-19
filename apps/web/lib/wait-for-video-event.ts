@@ -1,6 +1,6 @@
 export function waitForVideoEvent(
 	video: HTMLVideoElement,
-	event: "loadedmetadata" | "seeked",
+	event: "loadedmetadata" | "loadeddata" | "seeked",
 	start: () => void,
 ) {
 	return new Promise<void>((resolve, reject) => {
