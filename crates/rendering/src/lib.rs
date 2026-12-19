@@ -61,6 +61,7 @@ mod mask;
 pub mod notch_shape;
 mod overlay_layers;
 mod project_recordings;
+mod readback_buffers;
 mod readiness;
 mod recorded_cursor_assets;
 mod scene;
@@ -104,6 +105,7 @@ pub use managed_segment::{
 };
 use overlay_layers::{OverlayLayers, OverlayPlan};
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
+pub use readback_buffers::release_readback_buffer;
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
 pub use screen_enhance::{RenderQuality, ScreenEnhanceFrame};
 pub use transition::{

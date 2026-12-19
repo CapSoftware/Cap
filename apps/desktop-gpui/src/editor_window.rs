@@ -1057,7 +1057,11 @@ fn stream_frame(stream: &gpui::StreamingImage, frame: RenderedFrame) -> bool {
     );
     let stride = frame.padded_bytes_per_row as usize;
     let streamed = match Arc::try_unwrap(frame.data) {
-        Ok(rows) => stream.set_frame(size, stride, rows).map(drop),
+        Ok(rows) => stream.set_frame(size, stride, rows).map(|previous| {
+            if let Some(buffer) = previous {
+                cap_rendering::release_readback_buffer(buffer);
+            }
+        }),
         Err(rows) => stream.copy_frame(size, stride, &rows),
     };
     if let Err(error) = &streamed {
