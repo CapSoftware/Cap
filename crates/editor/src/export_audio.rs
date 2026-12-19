@@ -1,7 +1,7 @@
 use crate::{AudioRenderer, InputSounds, SegmentMedia};
 use cap_audio::{
-    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, ChunkRead,
-    StereoMode, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
+    AudioData, AudioRendererTrack, AudioSampleSource, AudioStream, AudioStreamError, StereoMode,
+    VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES, VOICE_TONE_LOOKAHEAD_SAMPLES,
     VOICE_TONE_LOOKBEHIND_SAMPLES, VOICE_WINDOW_PADDING_SAMPLES, VoiceAudio, VoiceEnhancer,
     VoiceProfile, VoiceSource, VoiceTone, VoiceToneSettings,
 };
@@ -66,7 +66,7 @@ impl ExportAudioError {
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
             || matches!(self, Self::Source { source, .. } if source.is_cancelled())
     }
@@ -248,6 +248,14 @@ impl ExportAudioPreparation {
         })
     }
 
+    fn start_read_ahead(&mut self) {
+        if self.sources.tracks.iter().flatten().count() <= MAX_PARALLEL_AUDIO_SOURCES {
+            for track in self.sources.tracks.iter_mut().flatten() {
+                track.source.start_read_ahead(None);
+            }
+        }
+    }
+
     pub fn finish(
         self,
         segments: &[SegmentMedia],
@@ -320,7 +328,7 @@ impl ExportAudioRenderer {
         let Some(timeline) = &project.timeline else {
             return true;
         };
-        if !timeline.audio_segments.is_empty() || timeline.has_invalid_fullscreen_holds() {
+        if timeline.has_invalid_fullscreen_holds() {
             return false;
         }
         let holds = timeline.hold_windows();
@@ -365,6 +373,91 @@ impl ExportAudioRenderer {
         ExportAudioPreparation::open(recording, meta, cancellation, abort)?.finish(segments)
     }
 
+    /// WAV and MP3 only need segment timing. Opening display and camera
+    /// decoders here can cost more than mixing a short recording.
+    pub fn open_for_audio_export(
+        recording: &RecordingMeta,
+        meta: &StudioRecordingMeta,
+        cancellation: Arc<AtomicBool>,
+        has_music: bool,
+    ) -> Result<Self, ExportAudioError> {
+        let mut preparation =
+            ExportAudioPreparation::open(recording, meta, cancellation, Default::default())?;
+        if has_music {
+            preparation.start_read_ahead();
+        }
+        let log = std::fs::read_to_string(recording.project_path.join("recording-logs.log")).ok();
+        let repairs = crate::segment_audio_timing_repairs(meta, log.as_deref());
+        preparation.finish_with_timing_repair(repairs.into_iter())
+    }
+
+    /// For forward cuts, the final recording block can be decoded before the
+    /// last video frame arrives. Drain the unused tail while video is running.
+    pub fn start_trimmed_audio_read_ahead(
+        &mut self,
+        project: &ProjectConfiguration,
+        recordings: &cap_rendering::ProjectRecordingsMeta,
+    ) {
+        let Some(timeline) = &project.timeline else {
+            return;
+        };
+        if self.sources.tracks.iter().flatten().count() > MAX_PARALLEL_AUDIO_SOURCES
+            || timeline.audio_segments.is_empty()
+            || !timeline.transitions.is_empty()
+            || !timeline.hold_windows().is_empty()
+        {
+            return;
+        }
+        for (index, tracks) in self.sources.tracks.iter_mut().enumerate() {
+            if tracks.is_empty() {
+                continue;
+            }
+            let Some(segment) = recordings.segments.get(index) else {
+                continue;
+            };
+            let Some(last) = timeline
+                .segments
+                .iter()
+                .rev()
+                .find(|s| s.recording_clip as usize == index)
+            else {
+                continue;
+            };
+            let offsets = project
+                .clips
+                .iter()
+                .find(|clip| clip.index == last.recording_clip)
+                .map(|clip| clip.offsets)
+                .unwrap_or_default();
+            let rate = f64::from(AudioData::SAMPLE_RATE);
+            for track in tracks {
+                let audio = if track.mic {
+                    segment.mic
+                } else {
+                    segment.system_audio
+                };
+                let needs_voice_window = track.mic
+                    && (project.audio.improve
+                        || timeline.segments.iter().any(|segment| {
+                            segment.recording_clip == last.recording_clip
+                                && crate::audio::segment_voice_tone(segment).is_some()
+                        }));
+                let padding = if needs_voice_window {
+                    MAX_ENHANCED_WINDOW_SAMPLES
+                } else {
+                    EXPORT_AUDIO_BLOCK_SAMPLES
+                };
+                let end = ((last.end * rate).ceil() as usize)
+                    .saturating_add_signed(track.offset(&offsets))
+                    .saturating_add(padding);
+                // Container duration is a scheduling hint only, never an EOF.
+                if audio.is_some_and(|audio| audio.duration * rate > end as f64) {
+                    track.source.start_read_ahead(Some(end as u64));
+                }
+            }
+        }
+    }
+
     pub fn take_unused_sources(
         &mut self,
         project: &ProjectConfiguration,
@@ -391,6 +484,11 @@ impl ExportAudioRenderer {
                 abort: self.sources.abort.clone(),
             },
         })
+    }
+
+    pub fn with_music(mut self, music: crate::MusicTracks) -> Self {
+        self.renderer = self.renderer.with_music(music);
+        self
     }
 
     pub fn with_input_sounds(mut self, input_sounds: Option<Arc<InputSounds>>) -> Self {
@@ -721,30 +819,25 @@ impl ExportAudioTrack {
         self.samples.truncate(self.samples.len() - discard);
         self.source_start = retained_start;
         while self.eof.is_none() && self.source.position() < end as u64 {
-            let wanted = (end as u64 - self.source.position()).min(12_000) as usize;
-            match self
+            let position = usize::try_from(self.source.position())
+                .map_err(|_| ExportAudioError::InvalidWindow)?;
+            let wanted = (end - position).min(12_000);
+            let previous_len = self.samples.len();
+            let read = self
                 .source
-                .read_chunk(wanted)
+                .read_into(wanted, &mut self.samples)
                 .map_err(|source| ExportAudioError::Source {
                     source_index: self.source_index,
                     path: self.path.clone(),
                     source,
-                })? {
-                ChunkRead::Chunk(chunk) => {
-                    let chunk_start = usize::try_from(chunk.source_start_sample)
-                        .map_err(|_| ExportAudioError::InvalidWindow)?;
-                    let discard = retained_start
-                        .saturating_sub(chunk_start)
-                        .min(chunk.samples.len() / channels)
-                        * channels;
-                    self.samples.extend_from_slice(&chunk.samples[discard..]);
-                }
-                ChunkRead::Eof { next_sample } => {
-                    self.eof = Some(
-                        usize::try_from(next_sample)
-                            .map_err(|_| ExportAudioError::InvalidWindow)?,
-                    );
-                }
+                })?;
+            if read == 0 {
+                self.eof = Some(position);
+                break;
+            }
+            let skip = retained_start.saturating_sub(position).min(read) * channels;
+            if skip > 0 {
+                self.samples.drain(previous_len..previous_len + skip);
             }
         }
         self.available_end = self.eof.unwrap_or(end.max(self.source.position() as usize));
@@ -791,7 +884,7 @@ impl AudioSampleSource for ExportAudioView<'_> {
 mod tests {
     use super::*;
     use crate::audio::{AudioSegment, AudioSegmentTrack};
-    use cap_audio::AudioData;
+    use cap_audio::{AudioData, ChunkRead};
     use cap_project::{
         ClipConfiguration, ClipSpeedAudioMode, ClipTransition, ClipTransitionType,
         TimelineConfiguration, TimelineSegment,
@@ -996,6 +1089,31 @@ mod tests {
         )
         .unwrap();
         RecordingMeta::load_for_project(directory).unwrap()
+    }
+
+    #[test]
+    fn audio_export_applies_legacy_timing_without_opening_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let recording = preparation_recording(directory.path());
+        for (name, channels) in [("mic.wav", 1), ("system.wav", 2), ("incoming.wav", 2)] {
+            write_wav(&directory.path().join(name), 17_003, channels);
+        }
+        let log = "segment{index=0}:system-audio-out: Dropping overlapping audio frame frame_count=1 overlap_ms=50\n\
+                   segment{index=2}:mic-out: Dropping overlapping audio frame frame_count=1 overlap_ms=100\n";
+        std::fs::write(directory.path().join("recording-logs.log"), log.repeat(3)).unwrap();
+        let mut renderer = ExportAudioRenderer::open_for_audio_export(
+            &recording,
+            recording.studio_meta().unwrap(),
+            Default::default(),
+            true,
+        )
+        .unwrap();
+        let tracks = &renderer.sources.tracks;
+        assert_eq!(tracks[0][0].timing_offset_secs, 0.0);
+        assert_eq!(tracks[0][1].timing_offset_secs, -0.15);
+        assert!(tracks[1].is_empty());
+        assert_eq!(tracks[2][0].timing_offset_secs, -0.3);
+        renderer.validate_to_end().unwrap();
     }
 
     #[test]
@@ -2078,6 +2196,13 @@ mod tests {
     }
 
     #[test]
+    fn timeline_music_matches_full_renderer_across_cuts_holds_transitions_and_tails() {
+        for prefetch in [false, true] {
+            assert_sink_variants(32..=34, &[7, 800, 1_600, 4_097, 48_001], prefetch);
+        }
+    }
+
+    #[test]
     fn streaming_eligibility_accepts_valid_fullscreen_holds() {
         let mut project = project();
         let hold = serde_json::from_value(serde_json::json!({
@@ -2221,6 +2346,14 @@ mod tests {
     }
 
     fn assert_bounded_sink_variants(variants: impl IntoIterator<Item = usize>, requests: &[usize]) {
+        assert_sink_variants(variants, requests, false);
+    }
+
+    fn assert_sink_variants(
+        variants: impl IntoIterator<Item = usize>,
+        requests: &[usize],
+        prefetch: bool,
+    ) {
         ffmpeg::init().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let paths =
@@ -2234,6 +2367,8 @@ mod tests {
             .collect::<Vec<_>>();
         for variant in variants {
             let mut project = project();
+            let mut music = crate::MusicTracks::new();
+            let mut sounds = None;
             match variant {
                 0 => project.timeline = None,
                 1 => {}
@@ -2348,10 +2483,65 @@ mod tests {
                         });
                     }
                 }
+                32..=34 => {
+                    let timeline = project.timeline.as_mut().unwrap();
+                    if variant == 33 {
+                        timeline.text_segments.push(
+                            serde_json::from_value(serde_json::json!({
+                                "start": 0.13, "end": 0.21, "layout": "fullscreen"
+                            }))
+                            .unwrap(),
+                        );
+                    } else if variant == 34 {
+                        timeline.transitions.push(ClipTransition {
+                            segment_index: 1,
+                            kind: ClipTransitionType::CrossFade,
+                            duration: 0.131_234_567,
+                        });
+                    }
+                    let end = timeline.video_duration();
+                    timeline.audio_segments = serde_json::from_value(serde_json::json!([
+                        { "path": "mono", "start": 0.11, "end": 0.42, "trimStart": 0.03,
+                          "fadeIn": 0.07, "fadeOut": 0.12 },
+                        { "path": "stereo", "start": 0.23, "end": 0.55, "volumeDb": 3.0 },
+                        { "path": "mono", "start": end - 0.02, "end": end + 0.2 },
+                    ]))
+                    .unwrap();
+                    music.insert("mono".into(), Arc::from([data[0].clone()]));
+                    music.insert("stereo".into(), Arc::from([data[2].clone()]));
+                    project.cursor.click_sounds = true;
+                    sounds = InputSounds::new(
+                        &project,
+                        &[cap_project::input_sounds::InputSoundTake {
+                            keyboard: &Default::default(),
+                            keyboard_offset_secs: 0.0,
+                            clicks: &[cap_project::CursorClickEvent {
+                                active_modifiers: Vec::new(),
+                                cursor_num: 0,
+                                cursor_id: "0".into(),
+                                time_ms: 260.0,
+                                down: true,
+                            }],
+                        }],
+                    );
+                    assert!(sounds.is_some());
+                    assert!(ExportAudioRenderer::eligible_sources(&project, 3));
+                }
                 _ => unreachable!(),
             }
             for &request in requests {
                 let (mut reference, mut candidate) = fixture(&paths, &data);
+                if prefetch {
+                    for track in candidate.sources.tracks.iter_mut().flatten() {
+                        track.source.start_read_ahead(None);
+                    }
+                }
+                reference = reference
+                    .with_music(music.clone())
+                    .with_input_sounds(sounds.clone());
+                candidate = candidate
+                    .with_music(music.clone())
+                    .with_input_sounds(sounds.clone());
                 reference.set_playhead(0.0, &project);
                 loop {
                     let expected = reference.render_frame_raw(request, &project);
@@ -2623,6 +2813,56 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn prefetched_sources_preserve_windows_and_validate_unread_samples() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let frames = 480_007;
+        write_wav(&path, frames, 2);
+        let full = AudioData::from_file(&path).unwrap();
+        let user = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        for plan in [None, Some(76_000)] {
+            let mut track = ExportAudioTrack::open(&path, 0, true, 0.0, &user, &abort).unwrap();
+            track.source.start_read_ahead(plan);
+            track.prepare(0, 0, 0).unwrap();
+            assert_eq!(track.source.position(), 0);
+            for (start, end) in [(7, 15), (23_977, 24_123), (71_998, 75_001)] {
+                track.prepare(start, end, 0).unwrap();
+                assert_eq!(
+                    track.samples,
+                    full.samples()[start as usize * 2..end as usize * 2]
+                );
+                assert_eq!(track.source.position(), end as u64);
+            }
+            assert_eq!(track.source.validate_to_end().unwrap(), frames as u64);
+            assert_eq!(track.source.position(), frames as u64);
+        }
+        assert_eq!(Arc::strong_count(&user), 1);
+        assert!(!abort.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn dropping_or_cancelling_with_unread_audio_joins_the_decoder() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        write_wav(&path, 480_007, 1);
+        let user = Arc::new(AtomicBool::new(false));
+        let abort = Arc::new(AtomicBool::new(false));
+        for cancel in [false, true] {
+            let mut track = ExportAudioTrack::open(&path, 0, true, 0.0, &user, &abort).unwrap();
+            track.source.start_read_ahead(None);
+            track.prepare(0, 1, 0).unwrap();
+            if cancel {
+                user.store(true, Ordering::Relaxed);
+                assert!(track.source.validate_to_end().unwrap_err().is_cancelled());
+            }
+            drop(track);
+            assert_eq!(Arc::strong_count(&user), 1);
+            assert!(!abort.load(Ordering::Relaxed));
         }
     }
 
