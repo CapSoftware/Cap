@@ -79,7 +79,9 @@ impl Muxer for Mp4Muxer {
             .transpose()
             .context("audio encoder")?;
 
-        output.write_header()?;
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("movflags", "+faststart");
+        output.write_header_with(options)?;
 
         Ok(Self {
             output,
