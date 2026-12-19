@@ -23,6 +23,109 @@ use std::{
     },
 };
 
+pub(crate) fn segment_cursor_timeline(
+    cursor: &Arc<cap_project::CursorEvents>,
+    hover_changes: &cap_rendering::HoverChanges,
+    memo: &cap_editor::CursorTimelineMemo,
+    cursor_config: &cap_project::CursorConfiguration,
+) -> Arc<cap_rendering::PrecomputedCursorTimeline> {
+    memo.get(cursor, hover_changes, cursor_config)
+}
+
+pub(crate) fn cursor_timelines_for_segments(
+    segments: &[SegmentMedia],
+    cursor: &cap_project::CursorConfiguration,
+) -> Vec<Arc<cap_rendering::PrecomputedCursorTimeline>> {
+    segments
+        .iter()
+        .map(|segment| {
+            segment_cursor_timeline(
+                &segment.cursor,
+                &segment.hover_changes,
+                &segment.cursor_timelines,
+                cursor,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod cursor_timeline_memo_tests {
+    use super::*;
+    use cap_project::{
+        CursorClickEvent, CursorConfiguration, CursorEvents, CursorMoveEvent, ProjectConfiguration,
+    };
+
+    fn cursor_events() -> CursorEvents {
+        CursorEvents {
+            moves: (0..600)
+                .map(|index| CursorMoveEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_id: "0".into(),
+                    time_ms: f64::from(index) * 16.0,
+                    x: 0.25 + f64::from(index) * 0.0005,
+                    y: 0.5,
+                })
+                .collect(),
+            clicks: vec![
+                CursorClickEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_num: 0,
+                    cursor_id: "0".into(),
+                    time_ms: 2000.0,
+                    down: true,
+                },
+                CursorClickEvent {
+                    active_modifiers: Vec::new(),
+                    cursor_num: 0,
+                    cursor_id: "0".into(),
+                    time_ms: 2080.0,
+                    down: false,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn segment_cursor_timeline_reuses_the_memo_and_matches_a_fresh_build() {
+        let cursor = Arc::new(cursor_events());
+        let hover = cap_rendering::HoverChanges::default();
+        let memo = cap_editor::CursorTimelineMemo::default();
+        let config = CursorConfiguration::for_new_project();
+        let first = segment_cursor_timeline(&cursor, &hover, &memo, &config);
+        let second = segment_cursor_timeline(&cursor, &hover, &memo, &config);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let project = ProjectConfiguration {
+            cursor: config,
+            ..Default::default()
+        };
+        let fresh = cap_rendering::PrecomputedCursorTimeline::from_project(
+            &cursor,
+            &hover.times_ms(),
+            &project,
+        );
+        for step in 0..=120 {
+            let time = step as f32 * 0.05;
+            match (first.interpolate(time), fresh.interpolate(time)) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(actual.cursor_id, expected.cursor_id);
+                    assert_eq!(
+                        actual.position.coord.x.to_bits(),
+                        expected.position.coord.x.to_bits()
+                    );
+                    assert_eq!(
+                        actual.position.coord.y.to_bits(),
+                        expected.position.coord.y.to_bits()
+                    );
+                }
+                (None, None) => {}
+                _ => panic!("memoized and fresh cursor timelines differ at {time}s"),
+            }
+        }
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum ExportError {
     #[error("FFmpeg: {0}")]
