@@ -128,6 +128,13 @@ pub fn downmix_interleaved(samples: &[f32], channels: usize, output: &mut Vec<f3
     match channels {
         0 => {}
         1 => output.extend_from_slice(samples),
+        2 => output.extend(
+            samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| pair.iter().sum::<f32>() * 0.5),
+        ),
         _ => {
             let scale = 1.0 / channels as f32;
             output.extend(
@@ -245,5 +252,13 @@ mod tests {
         let mut output = Vec::new();
         downmix_interleaved(&[1.0, 0.0, 0.5, 0.5, -1.0, 1.0], 2, &mut output);
         assert_eq!(output, vec![0.5, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn stereo_downmix_appends_only_complete_frames() {
+        let mut output = vec![0.25];
+        downmix_interleaved(&[0.75, -0.25, -1.0, 0.0, 1.0], 2, &mut output);
+        downmix_interleaved(&[0.5], 2, &mut output);
+        assert_eq!(output, [0.25, 0.25, -0.5]);
     }
 }
