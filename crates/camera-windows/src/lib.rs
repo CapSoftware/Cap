@@ -326,11 +326,24 @@ impl VideoDeviceInfo {
                 VideoDeviceInfoInner::MediaFoundation { device, .. },
                 VideoFormatInner::MediaFoundation(mf_format),
             ) => {
-                let format = VideoFormat::new_mf(mf_format.clone())?;
+                let mut format = VideoFormat::new_mf(mf_format.clone())?;
+                let mut shared_format = None;
 
                 let handle = device.start_capturing(
                     mf_format,
                     Box::new(move |data| {
+                        if let Some(shared) = &data.shared_media_type
+                            && shared_format.as_ref() != Some(shared)
+                        {
+                            // Describing these buffers with the requested size
+                            // would read past them, so an unreadable shared
+                            // format drops the sample instead.
+                            let Ok(delivered) = VideoFormat::new_mf(shared.clone()) else {
+                                return;
+                            };
+                            format = delivered;
+                            shared_format = Some(shared.clone());
+                        }
                         let sample = &data.sample;
                         let len = unsafe { sample.GetBufferCount() }.unwrap();
                         for i in 0..len {
