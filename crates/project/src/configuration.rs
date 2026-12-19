@@ -2777,12 +2777,20 @@ impl TimelineConfiguration {
             return self.get_frame_mapping_unheld(frame_time);
         }
         let holds = self.hold_windows();
+        self.get_frame_mapping_with_holds(frame_time, &holds)
+    }
+
+    pub fn get_frame_mapping_with_holds(
+        &self,
+        frame_time: f64,
+        holds: &[(f64, f64)],
+    ) -> Option<TimelineFrameMapping<'_>> {
         if holds.is_empty() {
             return self.get_frame_mapping_unheld(frame_time);
         }
 
-        if let Some((hold_start, hold_end)) = active_hold_window(&holds, frame_time) {
-            let effective = hold_start - held_time_before(&holds, hold_start);
+        if let Some((hold_start, hold_end)) = active_hold_window(holds, frame_time) {
+            let effective = hold_start - held_time_before(holds, hold_start);
             let source = match self.get_frame_mapping_unheld(effective) {
                 Some(
                     TimelineFrameMapping::Single { source, .. }
@@ -2801,7 +2809,7 @@ impl TimelineConfiguration {
             });
         }
 
-        let effective = frame_time - held_time_before(&holds, frame_time);
+        let effective = frame_time - held_time_before(holds, frame_time);
         let next_hold_start = holds
             .iter()
             .map(|(start, _)| *start)
@@ -2811,7 +2819,7 @@ impl TimelineConfiguration {
         // (audio chunking) never render contiguous recording samples across a
         // pause.
         let clamp_end = |output_end: f64| {
-            let output_end = effective_to_output(&holds, output_end);
+            let output_end = effective_to_output(holds, output_end);
             next_hold_start.map_or(output_end, |hold| output_end.min(hold))
         };
         Some(match self.get_frame_mapping_unheld(effective)? {
