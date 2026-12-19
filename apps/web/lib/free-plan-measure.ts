@@ -105,6 +105,40 @@ export async function isVideoOverFreePlanDuration(video: {
 	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return false;
 	const measure = readFreePlanMeasure(video.metadata);
 	if (!measureHoldsVideo(measure)) return false;
+	return freePlanHoldsOverLimitVideo(video);
+}
+
+export type FreePlanFit = "fits" | "over" | "unknown";
+
+// Only videos the free plan applies to are measured, so one kept on Pro by its
+// organization has no saved length. In an organization without Pro, its first
+// view would measure and hold it, so its processed duration stands in. With
+// neither, the length is unknown and the video can't be shown to fit. Viewers
+// never measure a screenshot, so one without a saved length fits.
+export async function freePlanFitInOrganization(video: {
+	id: Video.VideoId;
+	ownerId: Video.Video["ownerId"];
+	orgId: Video.Video["orgId"];
+	createdAt: Date;
+	metadata: MetadataInput;
+	duration: number | null;
+	isScreenshot: boolean;
+}): Promise<FreePlanFit> {
+	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return "fits";
+	const measure = readFreePlanMeasure(video.metadata);
+	if (!measure && (video.isScreenshot || !measuredByAge(video))) return "fits";
+	const seconds = measure ? measure.seconds : video.duration;
+	const unknown = !measure && seconds === null;
+	if (!unknown && !exceedsFreePlanMeasuredDuration(seconds)) return "fits";
+	if (!(await freePlanHoldsOverLimitVideo(video))) return "fits";
+	return unknown ? "unknown" : "over";
+}
+
+async function freePlanHoldsOverLimitVideo(video: {
+	id: Video.VideoId;
+	ownerId: Video.Video["ownerId"];
+	orgId: Video.Video["orgId"];
+}): Promise<boolean> {
 	if (!(await desktopLimitApplies(video.id))) return false;
 	const [imported] = await db()
 		.select({ id: importedVideos.id })
