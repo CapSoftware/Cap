@@ -16,6 +16,7 @@ import {
 import {
 	canSkipMissingSegments,
 	EmptyHlsPlaylistError,
+	firstSegmentPastEnd,
 	listMediaPlaylistResources,
 	parseHlsAttributes,
 	selectHlsTracks,
@@ -434,6 +435,28 @@ describe("Semaphore", () => {
 			}),
 		).rejects.toThrow("boom");
 		expect(await semaphore.run(async () => "ok")).toBe("ok");
+	});
+});
+
+describe("firstSegmentPastEnd", () => {
+	test("finds the first segment that starts after the length Loom reports", () => {
+		expect(firstSegmentPastEnd([6.033, 6, 6, 6, 2.27], 18)).toBe(3);
+		expect(firstSegmentPastEnd([6.033, 6, 6, 2.27], 12)).toBe(2);
+	});
+
+	test("treats a segment that starts over a second before the end as media", () => {
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 19.5)).toBe(4);
+		expect(firstSegmentPastEnd([6, 6, 6, 6], 19)).toBe(3);
+	});
+
+	test("never treats the first segment as past the end", () => {
+		expect(firstSegmentPastEnd([6, 6], 0.5)).toBe(1);
+	});
+
+	test("keeps every segment when the length is unknown", () => {
+		expect(firstSegmentPastEnd([6, 6, 6], undefined)).toBe(3);
+		expect(firstSegmentPastEnd([6, 6, 6], 0)).toBe(3);
+		expect(firstSegmentPastEnd([6, 6, 6], Number.NaN)).toBe(3);
 	});
 });
 
