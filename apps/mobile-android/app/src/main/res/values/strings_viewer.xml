@@ -1,0 +1,4 @@
+<resources>
+    <string name="viewer_you">You</string>
+    <string name="viewer_processing">Processing video</string>
+</resources>
