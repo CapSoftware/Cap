@@ -772,8 +772,10 @@ impl EditorInstance {
                     true,
                     SegmentAudioDecode::Deferred,
                     completed_audio,
-                    Some(&project),
-                    Some(prewarm.as_ref()),
+                    SegmentPlaybackAudioSetup {
+                        project: Some(&project),
+                        prewarm: Some(prewarm.as_ref()),
+                    },
                 )
                 .await?;
                 let segments = Arc::new(segments);
@@ -2528,6 +2530,12 @@ fn audio_loader_with_completed(
     audio_loader(path, label, decode)
 }
 
+#[derive(Default)]
+struct SegmentPlaybackAudioSetup<'a> {
+    project: Option<&'a ProjectConfiguration>,
+    prewarm: Option<&'a RecordingAudioPrewarm>,
+}
+
 pub async fn create_segments(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
@@ -2540,8 +2548,7 @@ pub async fn create_segments(
         true,
         SegmentAudioDecode::Eager,
         None,
-        None,
-        None,
+        SegmentPlaybackAudioSetup::default(),
     )
     .await
 }
@@ -2558,8 +2565,7 @@ pub async fn create_segments_without_audio(
         false,
         SegmentAudioDecode::Eager,
         None,
-        None,
-        None,
+        SegmentPlaybackAudioSetup::default(),
     )
     .await
 }
@@ -2571,9 +2577,12 @@ async fn create_segments_with_audio(
     load_audio: bool,
     audio_decode: SegmentAudioDecode,
     completed_audio: Option<Vec<crate::completed_audio::CompletedAudioSegment>>,
-    project: Option<&ProjectConfiguration>,
-    audio_prewarm: Option<&RecordingAudioPrewarm>,
+    playback_audio: SegmentPlaybackAudioSetup<'_>,
 ) -> Result<Vec<SegmentMedia>, String> {
+    let SegmentPlaybackAudioSetup {
+        project,
+        prewarm: audio_prewarm,
+    } = playback_audio;
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
@@ -3028,8 +3037,10 @@ mod tests {
             true,
             SegmentAudioDecode::Deferred,
             None,
-            Some(&project),
-            Some(&prewarm),
+            SegmentPlaybackAudioSetup {
+                project: Some(&project),
+                prewarm: Some(&prewarm),
+            },
         )
         .await;
         assert!(result.is_err());
