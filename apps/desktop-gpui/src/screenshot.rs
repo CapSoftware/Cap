@@ -11,6 +11,7 @@
 //! Known deviation from that command: no native notification.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
@@ -74,6 +75,20 @@ fn save_original_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub(crate) use cap_recording::screenshot::CAPTURE_VISIBILITY;
+
+#[derive(Default)]
+struct PendingScreenshots(Rc<()>);
+
+impl gpui::Global for PendingScreenshots {}
+
+fn begin_screenshot(cx: &mut App) -> Rc<()> {
+    Rc::clone(&cx.default_global::<PendingScreenshots>().0)
+}
+
+pub(crate) fn in_flight(cx: &App) -> bool {
+    cx.try_global::<PendingScreenshots>()
+        .is_some_and(|pending| Rc::strong_count(&pending.0) > 1)
+}
 
 pub fn take_screenshot(target: ScreenCaptureTarget, cx: &mut App) {
     take_screenshot_with(target, CaptureOptions::default(), cx);
@@ -146,7 +161,9 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
             cx,
             cap_recording::screenshot::request_wayland_screenshot_permission(),
         );
+        let pending = begin_screenshot(cx);
         cx.spawn(async move |cx| {
+            let _pending = pending;
             let answer = request.await;
             cx.update(|cx| {
                 turn.resume(cx, |cx| match answer {
@@ -347,7 +364,9 @@ fn capture(
     {
         let turn = app_windows::CaptureTurn::begin_wait(cx);
         let hold = copies_on_landing(after, &options);
+        let pending = begin_screenshot(cx);
         cx.spawn(async move |cx| {
+            let _pending = pending;
             emptied.await;
             cx.update(|cx| {
                 turn.resume(cx, |cx| {
@@ -616,7 +635,9 @@ fn deliver(
     let bar_hold = finish.bar_hold;
     #[cfg(target_os = "linux")]
     let says_failure = finish.says_failure;
+    let pending = begin_screenshot(cx);
     cx.spawn(async move |cx| {
+        let _pending = pending;
         let captured = task.await;
         let failed = captured.is_err();
         cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
@@ -1059,6 +1080,23 @@ async fn write_png(
     })
     .await
     .context("the PNG encode task died")?
+}
+
+#[cfg(test)]
+mod capture_tests {
+    #[gpui::test]
+    fn screenshots_block_updates_until_the_last_one_finishes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert!(!super::in_flight(cx));
+            let first = super::begin_screenshot(cx);
+            let second = super::begin_screenshot(cx);
+            assert!(crate::updates::work_in_flight(cx));
+            drop(second);
+            assert!(super::in_flight(cx));
+            drop(first);
+            assert!(!super::in_flight(cx));
+        });
+    }
 }
 
 #[cfg(test)]
