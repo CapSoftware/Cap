@@ -188,5 +188,5 @@ When analyzing benchmark results, focus on:
 ## Related Documentation
 
 - [Recording Benchmarks](../recording/BENCHMARKS.md) - Recording performance tracking
-- [cap-rendering/decoder](../rendering/src/decoder.rs) - Decoder implementation
+- [cap-rendering/decoder](../rendering/src/decoder/mod.rs) - Decoder implementation
 - [cap-video-decode](../video-decode/) - Platform-specific decoders
