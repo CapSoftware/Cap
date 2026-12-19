@@ -20,7 +20,10 @@ const freePlan = vi.hoisted(() => ({
 }));
 
 const schema = {
-	organizations: { table: "organizations" },
+	organizations: {
+		table: "organizations",
+		tombstoneAt: "organizations.tombstoneAt",
+	},
 	organizationMembers: { table: "organizationMembers" },
 	users: { table: "users" },
 	videos: { table: "videos" },
@@ -162,11 +165,15 @@ vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((field: unknown, value: unknown) => ({ field, value })),
 	inArray: vi.fn((field: unknown, values: unknown) => ({ field, values })),
+	isNull: vi.fn((field: string) => `${field} IS NULL`),
 	count: vi.fn(() => "count()"),
 	lte: vi.fn(() => "lte()"),
 }));
 
 const mockGetCurrentUser = getCurrentUser as ReturnType<typeof vi.fn>;
+const { ensurePersonalOrganization } = await import(
+	"@cap/database/organization-pointer"
+);
 const { Storage } = await import("@cap/web-backend");
 const { invalidateGoogleDriveStorageQuotaCache } = await import(
 	"@/lib/google-drive-storage-quota"
@@ -545,6 +552,37 @@ describe("DELETE /delete", () => {
 
 describe("GET /create", () => {
 	let app: typeof import("@/app/api/desktop/[...route]/video")["app"];
+	const tombstonedOrg = {
+		id: "org-deleted",
+		name: "Deleted",
+		createdAt: new Date("2025-01-01"),
+		tombstoneAt: new Date("2025-02-01"),
+	};
+	const liveOrg = {
+		id: "org-live",
+		name: "Live",
+		createdAt: new Date("2025-03-01"),
+		tombstoneAt: null,
+	};
+
+	function organizationRows(
+		...rows: (typeof tombstonedOrg | typeof liveOrg)[]
+	) {
+		return async (predicate: unknown) =>
+			Array.isArray(predicate) &&
+			predicate.includes("organizations.tombstoneAt IS NULL")
+				? rows.filter((org) => org.tombstoneAt === null)
+				: rows;
+	}
+
+	function stubTombstonedDefaultOrg() {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: tombstonedOrg.id,
+			activeOrganizationId: tombstonedOrg.id,
+		});
+	}
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
@@ -554,6 +592,63 @@ describe("GET /create", () => {
 		freePlan.getFreePlanRecordingLimit.mockResolvedValue(null);
 		const mod = await import("@/app/api/desktop/[...route]/video");
 		app = mod.app;
+	});
+
+	it.each([
+		{
+			source: "owner",
+			query: "",
+			owned: tombstonedOrg,
+			member: liveOrg,
+		},
+		{
+			source: "membership",
+			query: `?orgId=${tombstonedOrg.id}`,
+			owned: liveOrg,
+			member: tombstonedOrg,
+		},
+	])(
+		"filters tombstoned orgs from the $source query and repairs the default",
+		async ({ query, owned, member }) => {
+			stubTombstonedDefaultOrg();
+			mockDb.where
+				.mockImplementationOnce(organizationRows(owned))
+				.mockImplementationOnce(organizationRows(member));
+
+			const response = await app.request(`https://cap.test/create${query}`);
+
+			expect(response.status).toBe(200);
+			expect(insertedValues(schema.videos)).toMatchObject({
+				orgId: liveOrg.id,
+			});
+			expect(mockDb.update).toHaveBeenCalledExactlyOnceWith(schema.users);
+			expect(mockDb.set).toHaveBeenCalledExactlyOnceWith({
+				defaultOrgId: liveOrg.id,
+			});
+		},
+	);
+
+	it("provisions a personal org when the user's only org is tombstoned", async () => {
+		stubTombstonedDefaultOrg();
+		mockDb.where
+			.mockImplementationOnce(organizationRows(tombstonedOrg))
+			.mockImplementationOnce(organizationRows(tombstonedOrg));
+
+		const response = await app.request("https://cap.test/create");
+
+		expect(response.status).toBe(200);
+		expect(ensurePersonalOrganization).toHaveBeenCalledExactlyOnceWith(
+			mockDb,
+			"user-1",
+		);
+		const personalOrg = insertedValues(schema.organizations);
+		expect(personalOrg).toMatchObject({
+			id: expect.any(String),
+			ownerId: "user-1",
+		});
+		expect(insertedValues(schema.videos)).toMatchObject({
+			orgId: personalOrg?.id,
+		});
 	});
 
 	it("provisions a personal org and creates the video there when the user has none", async () => {
