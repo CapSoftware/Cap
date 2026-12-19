@@ -2092,6 +2092,28 @@ pub fn trim_clip_to_playhead(
     (outcome, playhead)
 }
 
+fn ripple_insert_audio_track(segments: &mut Vec<AudioTrackSegment>, boundary: f64, shift: f64) {
+    let mut next = Vec::with_capacity(segments.len() + 1);
+    for mut segment in std::mem::take(segments) {
+        if segment.start >= boundary {
+            segment.start += shift;
+            segment.end += shift;
+            next.push(segment);
+        } else if segment.end > boundary {
+            let mut tail = segment.split_tail(boundary - segment.start);
+            tail.start += shift;
+            tail.end += shift;
+            segment.end = boundary;
+            segment.split_head();
+            next.push(segment);
+            next.push(tail);
+        } else {
+            next.push(segment);
+        }
+    }
+    *segments = next;
+}
+
 pub fn ripple_insert_output_tracks(
     timeline: &mut TimelineConfiguration,
     boundary: f64,
@@ -2106,7 +2128,7 @@ pub fn ripple_insert_output_tracks(
     ripple_track(&mut timeline.shape_segments, boundary, shift);
     ripple_track(&mut timeline.caption_segments, boundary, shift);
     ripple_keyboard_track(&mut timeline.keyboard_segments, boundary, shift);
-    ripple_track(&mut timeline.audio_segments, boundary, shift);
+    ripple_insert_audio_track(&mut timeline.audio_segments, boundary, shift);
     for segment in &mut timeline.mask_segments {
         if segment.start >= boundary {
             segment.start += shift;
@@ -5760,6 +5782,35 @@ mod tests {
             ),
             (20.0, 23.0)
         );
+    }
+
+    #[test]
+    fn inserted_clips_split_audio_across_the_boundary_and_push_its_tail_right() {
+        let mut timeline = two_clips();
+        let mut audio =
+            default_audio_segment(8., 14., 0, "music.wav".into(), "Music".into(), Some(20.));
+        audio.trim_start = 1.;
+        audio.fade_in = 0.5;
+        audio.fade_out = 0.5;
+        timeline.audio_segments.push(audio);
+        let copy = timeline.segments[0].clone();
+
+        insert_clip_segments(&mut timeline, 1, &[copy]);
+
+        let pieces = timeline
+            .audio_segments
+            .iter()
+            .map(|piece| {
+                (
+                    piece.start,
+                    piece.end,
+                    piece.trim_start,
+                    piece.fade_in,
+                    piece.fade_out,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pieces, [(8., 10., 1., 0.5, 0.), (20., 24., 3., 0., 0.5)]);
     }
 
     #[test]
