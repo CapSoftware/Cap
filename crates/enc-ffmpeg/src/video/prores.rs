@@ -397,18 +397,27 @@ mod frame_thread_tests {
                 "{fps} fps: track timescale {}",
                 time_base.denominator()
             );
-            let pts: Vec<i64> = input
+            let ticks_per_frame = i64::from(time_base.denominator()) / i64::from(fps);
+            let packets: Vec<(i64, i64)> = input
                 .packets()
                 .filter(|(stream, _)| stream.index() == index)
-                .filter_map(|(_, packet)| packet.pts())
+                .map(|(_, packet)| (packet.pts().unwrap(), packet.duration()))
                 .collect();
-            assert_eq!(pts.len(), 7, "{fps} fps");
-            let steps: Vec<i64> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
-            assert!(
-                steps.iter().all(|step| *step == steps[0]),
-                "{fps} fps: uneven frame durations {steps:?} in 1/{}",
-                time_base.denominator()
-            );
+            assert_eq!(packets.len(), 7, "{fps} fps");
+            for (frame, (pts, duration)) in packets.iter().enumerate() {
+                assert_eq!(
+                    *pts,
+                    frame as i64 * ticks_per_frame,
+                    "{fps} fps: frame {frame} pts in 1/{}",
+                    time_base.denominator()
+                );
+                assert_eq!(
+                    *duration,
+                    ticks_per_frame,
+                    "{fps} fps: frame {frame} duration in 1/{}",
+                    time_base.denominator()
+                );
+            }
         }
     }
 
