@@ -64,6 +64,7 @@ pub(super) struct ClipSamples {
     eof: bool,
     active: bool,
     needs_seek: bool,
+    moved_backwards: bool,
 }
 
 impl ClipSamples {
@@ -105,14 +106,15 @@ impl ClipSamples {
         request: ClipRequest,
     ) -> Result<DecodedFrame, String> {
         self.active = true;
+        let before_cache = !self.at_start
+            && self
+                .frames
+                .front()
+                .is_some_and(|sample| !request.includes(sample.secs));
+        self.moved_backwards |= before_cache;
         if self.needs_seek
             || self.cut.is_some_and(|end| request.end > end)
-            || (!self.at_start
-                && self
-                    .frames
-                    .front()
-                    .map(|sample| sample.secs)
-                    .is_some_and(|secs| !request.includes(secs)))
+            || before_cache
             || (!self.eof
                 && self
                     .frames
@@ -213,6 +215,12 @@ impl ClipSamples {
                     || matches_presentation_time(last, request.time, request.fps))
             {
                 break;
+            }
+            // Forward reads need only the current picture and its successor. A repeat
+            // behind that pair restores the longer history for subsequent passes.
+            if !self.moved_backwards && self.frames.len() == 2 {
+                self.frames.pop_front();
+                self.at_start = false;
             }
             let Some(next) = iter.next() else {
                 self.eof = true;
