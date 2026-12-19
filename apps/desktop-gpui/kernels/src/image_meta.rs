@@ -157,16 +157,21 @@ pub fn tag_png(png: Vec<u8>, meta: &ImageMeta) -> Vec<u8> {
     if chunks.is_empty() && replaced.is_empty() {
         return png;
     }
-    let mut out = Vec::with_capacity(png.len() + chunks.len());
-    out.extend_from_slice(&png[..PNG_HEAD]);
-    out.extend_from_slice(&chunks);
+    replace_png_chunks(png, chunks, replaced)
+}
+
+fn replace_png_chunks(
+    mut png: Vec<u8>,
+    mut chunks: Vec<u8>,
+    replaced: Vec<std::ops::Range<usize>>,
+) -> Vec<u8> {
     let mut at = PNG_HEAD;
     for range in replaced {
-        out.extend_from_slice(&png[at..range.start]);
+        chunks.extend_from_slice(&png[at..range.start]);
         at = range.end;
     }
-    out.extend_from_slice(&png[at..]);
-    out
+    png.splice(PNG_HEAD..at, chunks);
+    png
 }
 
 pub fn read_png(png: &[u8]) -> ImageMeta {
@@ -223,16 +228,7 @@ pub fn with_text(png: Vec<u8>, keyword: &str, text: &str) -> Vec<u8> {
         .map(|(_, data)| data.start - 8..data.end + 4)
         .filter(|range| range.start >= PNG_HEAD)
         .collect();
-    let mut out = Vec::with_capacity(png.len() + chunk.len());
-    out.extend_from_slice(&png[..PNG_HEAD]);
-    out.extend_from_slice(&chunk);
-    let mut at = PNG_HEAD;
-    for range in replaced {
-        out.extend_from_slice(&png[at..range.start]);
-        at = range.end;
-    }
-    out.extend_from_slice(&png[at..]);
-    out
+    replace_png_chunks(png, chunk, replaced)
 }
 
 /// The text a PNG's `tEXt` chunk holds for `keyword`, before its image data.
@@ -463,6 +459,41 @@ mod tests {
             .last()
             .map_or(PNG_SIGNATURE.len(), |(_, r)| r.end + 4);
         &png[start..]
+    }
+
+    #[test]
+    fn changing_a_marker_keeps_the_other_headers_and_pixels() {
+        let plain = png(33, 17);
+        let before = with_text(with_text(plain.clone(), "edit", "old"), "source", "xyz");
+        let changed = with_text(before, "edit", "updated");
+        assert_eq!(read_text(&changed, "edit").as_deref(), Some("updated"));
+        assert_eq!(read_text(&changed, "source").as_deref(), Some("xyz"));
+        assert_eq!(idat(&plain), idat(&changed));
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_png_markers() {
+        let mut rgb = vec![0u8; 1920 * 1080 * 3];
+        let mut seed = 7u32;
+        for byte in &mut rgb {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (seed >> 24) as u8;
+        }
+        let encode =
+            || crate::png::encode(&rgb, 1920, 1080, image::ExtendedColorType::Rgb8).unwrap();
+        let plain = encode();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let mut input = Vec::with_capacity(plain.capacity());
+            input.extend_from_slice(&plain);
+            let start = std::time::Instant::now();
+            let result =
+                std::hint::black_box(with_text(with_text(input, "edit", "1"), "source", "abcdef"));
+            *sample = start.elapsed().as_micros();
+            assert_eq!(idat(&result), idat(&plain));
+        }
+        samples.sort_unstable();
+        eprintln!("png_markers {} us", samples[10]);
     }
 
     #[test]
