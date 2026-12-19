@@ -419,11 +419,23 @@ pub fn render(
         3 => imageops::rotate270(&image),
         _ => image,
     };
-    if edit.flip_horizontal {
-        imageops::flip_horizontal_in_place(&mut image);
-    }
-    if edit.flip_vertical {
-        imageops::flip_vertical_in_place(&mut image);
+    if (edit.flip_horizontal || edit.flip_vertical) && image.width() != 0 {
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let pixels = &mut image.as_chunks_mut::<4>().0[..width * height];
+        if edit.flip_horizontal {
+            for row in pixels.chunks_exact_mut(width) {
+                row.reverse();
+            }
+        }
+        if edit.flip_vertical {
+            let (top, bottom) = pixels.split_at_mut(height / 2 * width);
+            for (a, b) in top
+                .chunks_exact_mut(width)
+                .zip(bottom.rchunks_exact_mut(width))
+            {
+                a.swap_with_slice(b);
+            }
+        }
     }
     transform = orient_affine(
         composed,
@@ -1134,6 +1146,55 @@ mod tests {
                 assert_eq!(pixel.0, [255, 0, 0, 255], "turns {turns} flip {flip_h} {flip_v}");
             }
         }
+    }
+
+    #[test]
+    fn flips_preserve_odd_centre_rows_and_columns() {
+        for (w, h) in [(1, 9), (11, 1), (7, 5), (8, 6)] {
+            let image = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, 70, (x + y) as u8]));
+            for (horizontal, vertical) in [(true, false), (false, true), (true, true)] {
+                let edit = CanvasEdit {
+                    flip_horizontal: horizontal,
+                    flip_vertical: vertical,
+                    ..CanvasEdit::default()
+                };
+                let mut expected = image.clone();
+                if horizontal {
+                    imageops::flip_horizontal_in_place(&mut expected);
+                }
+                if vertical {
+                    imageops::flip_vertical_in_place(&mut expected);
+                }
+                assert_eq!(
+                    render(image.clone(), &[], &edit, 0).unwrap().image,
+                    expected
+                );
+            }
+        }
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_canvas_flip() {
+        let original = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgba8();
+        let edit = CanvasEdit {
+            flip_vertical: true,
+            ..CanvasEdit::default()
+        };
+        let expected = imageops::flip_vertical(&original);
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let input = original.clone();
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(render(input, &[], &edit, 0).unwrap().image);
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("canvas_flip {} us", samples[10]);
     }
 
     #[test]
