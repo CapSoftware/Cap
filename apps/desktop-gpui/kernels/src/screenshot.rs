@@ -953,18 +953,16 @@ fn noisy_pixelate(
             let count = u64::from(bw * bh).max(1);
             let average = sum.map(|total| (total / count) as i32);
             let color = noisy_color(average, seed, (bx / block, by / block), amplitude);
-            let dst_x_start = bx as usize * 4;
-            let dst_x_end = dst_x_start + bw as usize * 4;
-            for y in by..by + bh {
-                let row_start = y as usize * out_stride;
-                for px in raw[row_start + dst_x_start..row_start + dst_x_end]
-                    .as_chunks_mut::<4>()
-                    .0
-                {
-                    *px = color;
-                }
-            }
+            let start = by as usize * out_stride + bx as usize * 4;
+            raw[start..start + bw as usize * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .fill(color);
             bx += block;
+        }
+        let first = by as usize * out_stride;
+        for y in by + 1..by + bh {
+            raw.copy_within(first..first + out_stride, y as usize * out_stride);
         }
         by += block;
     }
@@ -1020,6 +1018,47 @@ mod tests {
             }
         }
         rgba
+    }
+
+    #[test]
+    fn partial_noise_blocks_keep_their_colour_to_the_edge() {
+        let rgba = gradient(39, 28);
+        let whole = noisy_pixelate(&rgba, 39 * 4, (3, 5, 33, 19), 8, 7, 10);
+        for (x, y, pixel) in whole.enumerate_pixels() {
+            let bx = x / 8 * 8;
+            let by = y / 8 * 8;
+            assert_eq!(pixel, whole.get_pixel(bx, by));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_noisy_redaction() {
+        let rgba = gradient(1920, 1080);
+        for level in [6., 10., 16., 17.4, 24., 34., 46.] {
+            let redact = || {
+                redact_filter(
+                    &rgba,
+                    1920,
+                    1080,
+                    (0, 0, 1920, 1080),
+                    Redaction::NoisyPixelate,
+                    level,
+                    7,
+                )
+                .unwrap()
+            };
+            let expected = redact();
+            let mut samples = [0; 21];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                let result = std::hint::black_box(redact());
+                *sample = start.elapsed().as_micros();
+                assert!(result == expected);
+            }
+            samples.sort_unstable();
+            eprintln!("redact{level} {} us", samples[10]);
+        }
     }
 
     #[test]
