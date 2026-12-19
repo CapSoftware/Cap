@@ -5856,7 +5856,7 @@ text_help = "टेक्स्ट कॉपी करने के लिए �
 text_keys = "ऐरो से 1 pt खिसकाएँ · Esc रद्द करें"
 
 [capture_overlay.magnifier]
-hex_hint = "{hex} · C से कॉपी करें"
+hex_hint = "{hex} · C कॉपी · D पाठ · V औसत · X प्रारूप"
 hex_copied = "{hex} कॉपी हुआ"
 
 [main.after_capture]
