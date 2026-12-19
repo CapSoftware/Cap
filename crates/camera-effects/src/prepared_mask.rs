@@ -16,10 +16,8 @@ pub struct SegmentedPicture {
     pub(crate) mask: Vec<f32>,
 }
 
-type FillPicture = Box<dyn FnOnce(&mut Vec<u8>) + Send>;
-
 struct Job {
-    fill: FillPicture,
+    picture: Box<dyn FnOnce() -> Vec<u8> + Send>,
     done: mpsc::Sender<SegmentedPicture>,
 }
 
@@ -73,16 +71,16 @@ impl MaskPreparer {
         })
     }
 
-    /// `fill` writes the picture as 256x256 RGBA and runs on a worker. The
+    /// `picture` returns 256x256 RGBA and runs on a worker. The
     /// receiver disconnects if the mask could not be made.
     pub fn prepare(
         &self,
-        fill: impl FnOnce(&mut Vec<u8>) + Send + 'static,
+        picture: impl FnOnce() -> Vec<u8> + Send + 'static,
     ) -> mpsc::Receiver<SegmentedPicture> {
         let (done, mask) = mpsc::channel();
         if let Some(running) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             let _ = running.jobs.send(Job {
-                fill: Box::new(fill),
+                picture: Box::new(picture),
                 done,
             });
         }
@@ -129,8 +127,7 @@ fn run(queue: &Mutex<mpsc::Receiver<Job>>) {
         let Ok(Ok(job)) = queue.lock().map(|queue| queue.recv()) else {
             return;
         };
-        let mut rgba = Vec::new();
-        (job.fill)(&mut rgba);
+        let rgba = (job.picture)();
         let mut mask = Vec::new();
         match segmentation::infer(&mut session, &mut input, &rgba, &mut mask) {
             Ok(()) => {
@@ -176,7 +173,7 @@ mod tests {
         release.send(()).unwrap();
         stopped.stop();
         done.try_recv().unwrap();
-        assert!(stopped.prepare(|_| {}).recv().is_err());
+        assert!(stopped.prepare(Vec::new).recv().is_err());
     }
 
     #[test]
@@ -193,7 +190,7 @@ mod tests {
         let prepared: Vec<_> = pictures
             .iter()
             .cloned()
-            .map(|picture| preparer.prepare(move |rgba| *rgba = picture))
+            .map(|picture| preparer.prepare(move || picture))
             .collect();
         let mut model = segmentation::SegmentationModel::new().unwrap();
         for (picture, prepared) in pictures.iter().zip(prepared) {

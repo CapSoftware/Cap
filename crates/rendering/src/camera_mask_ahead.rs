@@ -161,7 +161,6 @@ fn frames_ahead<'a>(
 enum Mask {
     Pending(mpsc::Receiver<SegmentedPicture>),
     Ready(Arc<SegmentedPicture>),
-    Failed,
 }
 
 pub(crate) struct CameraMasks {
@@ -186,10 +185,10 @@ impl CameraMasks {
         if masks.iter().any(|(other, _)| other.matches(&identity)) {
             return;
         }
-        let mask = self.preparer.prepare(move |rgba| {
-            if let Some(picture) = CpuPicture::new(&frame) {
-                picture.shrink(rgba);
-            }
+        let mask = self.preparer.prepare(move || {
+            CpuPicture::new(&frame)
+                .map(|picture| picture.shrink())
+                .unwrap_or_default()
         });
         masks.push_back((identity, Arc::new(Mutex::new(Mask::Pending(mask)))));
         if masks.len() > FRAMES_AHEAD + 2 {
@@ -208,14 +207,13 @@ impl CameraMasks {
             masks.front()?.1.clone()
         };
         let mut mask = mask.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Mask::Pending(pending) = &*mask {
-            *mask = pending
-                .recv()
-                .map_or(Mask::Failed, |mask| Mask::Ready(Arc::new(mask)));
-        }
         match &*mask {
-            Mask::Ready(mask) => Some(mask.clone()),
-            _ => None,
+            Mask::Ready(ready) => Some(ready.clone()),
+            Mask::Pending(pending) => {
+                let ready = Arc::new(pending.recv().ok()?);
+                *mask = Mask::Ready(ready.clone());
+                Some(ready)
+            }
         }
     }
 }
@@ -302,10 +300,9 @@ impl<'a> CpuPicture<'a> {
 
     /// What the blur's GPU downsample gives the model: one bilinear sample at
     /// the centre of each model pixel.
-    fn shrink(&self, rgba: &mut Vec<u8>) {
+    fn shrink(&self) -> Vec<u8> {
         let columns = samples(self.width);
-        rgba.clear();
-        rgba.reserve(MODEL_SIZE * MODEL_SIZE * 4);
+        let mut rgba = Vec::with_capacity(MODEL_SIZE * MODEL_SIZE * 4);
         for (y0, y1, fy) in samples(self.height) {
             for &(x0, x1, fx) in &columns {
                 let corners = [
@@ -323,6 +320,7 @@ impl<'a> CpuPicture<'a> {
                 rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
             }
         }
+        rgba
     }
 }
 
@@ -388,9 +386,7 @@ mod tests {
     }
 
     fn shrunk(frame: &DecodedFrame) -> Vec<u8> {
-        let mut rgba = Vec::new();
-        CpuPicture::new(frame).unwrap().shrink(&mut rgba);
-        rgba
+        CpuPicture::new(frame).unwrap().shrink()
     }
 
     #[test]

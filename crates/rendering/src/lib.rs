@@ -2360,8 +2360,7 @@ async fn render_nv12_frames(
             )
             .with_quality(RenderQuality::Export);
 
-            if needs_camera
-                && uniforms.camera_background_effect_mode().is_some()
+            if uniforms.camera_background_effect_mode().is_some()
                 && let Some(ahead) = camera_ahead
             {
                 ahead.read_from(next_frame, &frame_windows, project, &render_segments, fps);
