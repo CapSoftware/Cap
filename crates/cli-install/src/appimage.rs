@@ -26,8 +26,29 @@ pub fn current_path() -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn executable_in_appdir(executable: &Path, directory: &Path) -> bool {
+    if !directory.is_absolute() || directory.parent().is_none() {
+        return false;
+    }
+    // Linux `/proc/self/exe` returns a canonical path, whereas `APPDIR` can
+    // traverse a symlink (such as `/home -> /var/home` or a symlinked TMPDIR).
+    if let Ok(canonical_dir) = fs::canonicalize(directory) {
+        if canonical_dir.parent().is_none() {
+            return false;
+        }
+        if let Ok(canonical_exe) = fs::canonicalize(executable) {
+            return canonical_exe != canonical_dir && canonical_exe.starts_with(&canonical_dir);
+        }
+        if executable != canonical_dir && executable.starts_with(&canonical_dir) {
+            return true;
+        }
+    }
+    executable != directory && executable.starts_with(directory)
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn appimage_path(image: &Path, directory: &Path, executable: &Path) -> Option<PathBuf> {
-    (image.is_absolute() && directory.is_absolute() && executable.starts_with(directory))
+    (image.is_absolute() && executable_in_appdir(executable, directory))
         .then(|| image.to_path_buf())
 }
 
@@ -140,6 +161,46 @@ mod tests {
             )
             .is_none()
         );
+        assert!(
+            appimage_path(
+                Path::new("/home/user/Cap.AppImage"),
+                Path::new("/"),
+                Path::new("/usr/bin/Cap"),
+            )
+            .is_none()
+        );
+        assert!(
+            appimage_path(
+                Path::new("/home/user/Cap.AppImage"),
+                Path::new("/tmp/.mount_cap"),
+                Path::new("/tmp/.mount_cap"),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn matches_appimage_when_appdir_traverses_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let real_mount = root.path().join("real/.mount_cap");
+        fs::create_dir_all(real_mount.join("usr/bin")).unwrap();
+        let real_exe = real_mount.join("usr/bin/Cap");
+        fs::write(&real_exe, b"").unwrap();
+
+        let symlink_base = root.path().join("link");
+        std::os::unix::fs::symlink(root.path().join("real"), &symlink_base).unwrap();
+        let symlinked_appdir = symlink_base.join(".mount_cap");
+        let canonical_exe = fs::canonicalize(&real_exe).unwrap();
+        let image = Path::new("/home/user/Cap.AppImage");
+
+        assert_eq!(
+            appimage_path(image, &symlinked_appdir, &canonical_exe),
+            Some(image.to_path_buf())
+        );
+
+        let root_link = root.path().join("root-link");
+        std::os::unix::fs::symlink(Path::new("/"), &root_link).unwrap();
+        assert!(appimage_path(image, &root_link, &canonical_exe).is_none());
     }
 
     #[test]
