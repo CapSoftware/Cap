@@ -262,8 +262,6 @@ struct OnnxSegmenter {
     smoothed_mask: Vec<f32>,
 }
 
-/// What a submitted Vision frame will be reported as once its mask lands.
-#[cfg(target_os = "macos")]
 struct PendingMask {
     submitted_at: Instant,
     dimensions: (u32, u32),
@@ -320,7 +318,18 @@ impl Segmenter {
         match self {
             #[cfg(target_os = "macos")]
             Self::Vision(segmenter) => segmenter.reset(),
-            Self::Onnx(onnx) => reset_mask_buffers([&mut onnx.mask_data, &mut onnx.smoothed_mask]),
+            Self::Onnx(onnx) => {
+                onnx.model.reset();
+                reset_mask_buffers([&mut onnx.mask_data, &mut onnx.smoothed_mask]);
+            }
+        }
+    }
+
+    fn as_onnx_mut(&mut self) -> Option<&mut OnnxSegmenter> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Vision(_) => None,
+            Self::Onnx(onnx) => Some(onnx),
         }
     }
 }
@@ -390,7 +399,6 @@ pub struct BlurProcessor {
     segmentation_input: Option<SegmentationInput>,
     #[cfg(target_os = "macos")]
     segmentation_source: Option<vision::SharedPixelBuffer>,
-    #[cfg(target_os = "macos")]
     pending_mask: Option<PendingMask>,
     readback_pixels: Vec<u8>,
     readback_state: ReadbackState,
@@ -547,7 +555,6 @@ impl BlurProcessor {
             segmentation_input: None,
             #[cfg(target_os = "macos")]
             segmentation_source: None,
-            #[cfg(target_os = "macos")]
             pending_mask: None,
             readback_pixels: Vec::new(),
             readback_state: ReadbackState::Idle,
@@ -604,10 +611,7 @@ impl BlurProcessor {
         }
         self.readback_state = ReadbackState::Idle;
         self.segmenter.reset();
-        #[cfg(target_os = "macos")]
-        {
-            self.pending_mask = None;
-        }
+        self.pending_mask = None;
         self.mask_bytes.fill(255);
         self.mask_initialized = false;
         self.mask_dirty = true;
@@ -697,12 +701,8 @@ impl BlurProcessor {
                 }
             }
             Segmenter::Onnx(_) => {
-                if should_infer {
-                    self.inference_requested = false;
-                    if self.run_segmentation(device, queue, input_texture, wait) {
-                        self.last_inference = Instant::now();
-                        self.mask_dirty = true;
-                    }
+                if self.run_onnx(device, queue, input_texture, should_infer, wait) {
+                    self.mask_dirty = true;
                 }
             }
         }
@@ -869,45 +869,85 @@ impl BlurProcessor {
         self.mask_dirty = true;
     }
 
-    fn run_segmentation(
+    fn run_onnx(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input_texture: &wgpu::Texture,
-        wait: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
+        should_infer: bool,
+        wait_fn: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
     ) -> bool {
+        let wait = self.frame_synchronous || !self.mask_initialized;
+        let mut updated = self.collect_onnx(wait);
+        let busy = matches!(&self.segmenter, Segmenter::Onnx(onnx) if onnx.model.is_busy());
+        if !should_infer || (!wait && busy) {
+            return updated;
+        }
+
         let failure_revision = self.mask_status.failure_revision;
-        let Some(frame) = self.readback_downsampled(
-            device,
-            queue,
-            input_texture,
-            self.frame_synchronous || !self.mask_initialized,
-            wait,
-        ) else {
+        let Some(frame) = self.readback_downsampled(device, queue, input_texture, wait, wait_fn)
+        else {
+            return updated;
+        };
+
+        let Some(onnx) = self.segmenter.as_onnx_mut() else {
+            return updated;
+        };
+        match onnx.model.submit(&self.readback_pixels) {
+            Ok(()) => {
+                self.inference_requested = false;
+                self.last_inference = Instant::now();
+                self.pending_mask = Some(PendingMask {
+                    submitted_at: frame.submitted_at,
+                    dimensions: frame.dimensions,
+                    failure_revision,
+                });
+            }
+            Err(error) => {
+                tracing::warn!("Segmentation inference failed: {error:#}");
+                self.mask_status
+                    .fail(BlurFailure::Inference(format!("{error:#}")));
+                return updated;
+            }
+        }
+        if wait {
+            updated |= self.collect_onnx(true);
+        }
+        updated
+    }
+
+    fn collect_onnx(&mut self, wait: bool) -> bool {
+        let Some(onnx) = self.segmenter.as_onnx_mut() else {
             return false;
         };
-
-        let result = match &mut self.segmenter {
-            #[cfg(target_os = "macos")]
-            Segmenter::Vision(_) => return false,
-            Segmenter::Onnx(onnx) => segment_with_onnx(
-                onnx,
-                &mut self.readback_pixels,
+        let Some(result) = onnx.model.collect(wait) else {
+            return false;
+        };
+        let pending = self.pending_mask.take();
+        let refined = match result {
+            Ok((new_mask, frame)) => refine_onnx_mask(
+                &mut onnx.refiner,
+                &mut onnx.mask_data,
+                &mut onnx.smoothed_mask,
+                new_mask,
+                frame,
                 self.mask_initialized,
                 &mut self.mask_bytes,
-            )
-            .map(|()| self.mask_dimensions = (SEGMENTATION_SIZE, SEGMENTATION_SIZE)),
+            ),
+            Err(error) => Err(BlurFailure::Inference(format!("{error:#}"))),
         };
-
-        match result {
+        match refined {
             Ok(()) => {
+                self.mask_dimensions = (SEGMENTATION_SIZE, SEGMENTATION_SIZE);
                 self.mask_initialized = true;
-                self.mask_status.complete(
-                    failure_revision,
-                    frame.submitted_at,
-                    frame.dimensions,
-                    Instant::now(),
-                );
+                if let Some(pending) = pending {
+                    self.mask_status.complete(
+                        pending.failure_revision,
+                        pending.submitted_at,
+                        pending.dimensions,
+                        Instant::now(),
+                    );
+                }
                 true
             }
             Err(failure) => {
@@ -1248,28 +1288,26 @@ fn create_mask_texture(device: &wgpu::Device, (width, height): (u32, u32)) -> wg
     })
 }
 
-fn segment_with_onnx(
-    onnx: &mut OnnxSegmenter,
+fn refine_onnx_mask(
+    refiner: &mut MaskRefiner,
+    mask_data: &mut Vec<f32>,
+    smoothed_mask: &mut Vec<f32>,
+    new_mask: &[f32],
     frame: &mut Vec<u8>,
     initialized: bool,
     mask_bytes: &mut Vec<u8>,
 ) -> Result<(), BlurFailure> {
     let pixel_count = (SEGMENTATION_SIZE * SEGMENTATION_SIZE) as usize;
-    let new_mask = onnx
-        .model
-        .run_inference(frame)
-        .map_err(|error| BlurFailure::Inference(format!("{error:#}")))?;
     validate_mask_samples(new_mask, pixel_count)?;
-    for (smoothed, &raw) in onnx.smoothed_mask.iter_mut().zip(new_mask) {
+    for (smoothed, &raw) in smoothed_mask.iter_mut().zip(new_mask) {
         *smoothed = refine_mask_value(raw);
     }
-    onnx.refiner
-        .refine(&mut onnx.smoothed_mask, &onnx.mask_data, frame, initialized);
-    std::mem::swap(&mut onnx.mask_data, &mut onnx.smoothed_mask);
-    validate_mask_samples(&onnx.mask_data, pixel_count)?;
+    refiner.refine(smoothed_mask, mask_data, frame, initialized);
+    std::mem::swap(mask_data, smoothed_mask);
+    validate_mask_samples(mask_data, pixel_count)?;
     mask_bytes.clear();
     mask_bytes.extend(
-        onnx.mask_data
+        mask_data
             .iter()
             .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8),
     );
