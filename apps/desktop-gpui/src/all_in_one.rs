@@ -1394,7 +1394,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
             #[cfg(target_os = "linux")]
             let file = std::io::BufWriter::new(file);
             let out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
-            cap_gpui_kernels::png::write_clipboard(out, &image)?;
+            cap_gpui_kernels::png::write_staged(out, &image)?;
             anyhow::Ok(())
         })
         .await??;

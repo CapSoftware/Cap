@@ -29,18 +29,6 @@ pub fn write<W: std::io::Write>(
     write_strips(out, data, width, height, color, Encoding::new(LEVEL))
 }
 
-pub fn write_clipboard<W: std::io::Write>(
-    out: W,
-    image: &image::DynamicImage,
-) -> image::ImageResult<()> {
-    if let Some(rgba) = image.as_rgba8()
-        && crate::screenshot::is_opaque(rgba)
-    {
-        return write_staged(out, &image::DynamicImage::ImageRgb8(image.to_rgb8()));
-    }
-    write_staged(out, image)
-}
-
 pub fn write_staged<W: std::io::Write>(
     mut out: W,
     image: &image::DynamicImage,
@@ -745,23 +733,22 @@ mod tests {
         let luma16 = image::ImageBuffer::from_fn(4, 3, |x, y| {
             image::Luma([0x1234_u16.wrapping_add((x + y * 4) as u16 * 0x0507)])
         });
-        for (image, clipboard_type, staged_type) in [
-            (image::DynamicImage::ImageRgb8(opaque.to_rgb8()), 2, 2),
-            (opaque, 2, 6),
-            (image::DynamicImage::ImageRgba8(translucent), 6, 6),
-            (image::DynamicImage::ImageLuma16(luma16), 0, 0),
+        for (image, expected_color_type) in [
+            (image::DynamicImage::ImageRgb8(opaque.to_rgb8()), 2),
+            (opaque, 6),
+            (image::DynamicImage::ImageRgba8(translucent), 6),
+            (image::DynamicImage::ImageLuma16(luma16), 0),
         ] {
             let mut clip = std::io::BufWriter::new(Vec::new());
-            write_clipboard(PngChunkWriter::new(&mut clip, png_chunks(&meta)), &image).unwrap();
+            write_staged(PngChunkWriter::new(&mut clip, png_chunks(&meta)), &image).unwrap();
             let read = read_png(clip.get_ref());
             assert_eq!(read.colour, meta.colour);
             assert!((read.dpi.unwrap() - 144.0).abs() < 0.01);
 
             let mut staged = std::io::BufWriter::new(Vec::new());
             write_staged(&mut staged, &image).unwrap();
-            assert_eq!(clip.get_ref()[25], clipboard_type);
-            assert_eq!(staged.get_ref()[25], staged_type);
             for png in [clip.get_ref(), staged.get_ref()] {
+                assert_eq!(png[25], expected_color_type);
                 assert_eq!(decode(png).to_rgba16(), image.to_rgba16());
             }
         }
