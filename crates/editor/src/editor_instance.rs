@@ -19,7 +19,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
@@ -28,36 +28,12 @@ use tracing::warn;
 pub(super) const PREVIEW_RENDER_MAX_ATTEMPTS: u32 = 3;
 pub(super) const PREVIEW_RENDER_RETRY_DELAY_MS: u64 = 120;
 const PREVIEW_CURSOR_CACHE_CAPACITY: usize = 2;
-const PREVIEW_SCRUB_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// How long the playhead has to rest before a segment with a kept source
 /// video is shown again from that file. Playback and scrubbing stay on
 /// `display.mp4`, so they decode exactly what they always did.
 const PREVIEW_STILL_SETTLE: Duration = Duration::from_millis(150);
 
 type PreviewRequest = Option<PreviewFrameInstruction>;
-
-// A scrub sends a new request faster than a seek can decode. Abandoning the
-// in-flight frame for every newer request starves the preview until the mouse
-// stops, so a newer request only wins while a frame was presented recently.
-fn preview_frame_overdue(last_presented: Option<Instant>) -> bool {
-    last_presented.is_none_or(|at| at.elapsed() >= PREVIEW_SCRUB_FRAME_INTERVAL)
-}
-
-fn preview_superseded(
-    preview_rx: &watch::Receiver<PreviewRequest>,
-    last_presented: Option<Instant>,
-) -> bool {
-    preview_rx.has_changed().unwrap_or(false) && !preview_frame_overdue(last_presented)
-}
-
-async fn preview_superseded_while_fresh(
-    mut probe: watch::Receiver<PreviewRequest>,
-    last_presented: Option<Instant>,
-) {
-    if probe.changed().await.is_err() || preview_frame_overdue(last_presented) {
-        std::future::pending::<()>().await;
-    }
-}
 
 async fn preview_changed(mut probe: watch::Receiver<PreviewRequest>) {
     if probe.changed().await.is_err() {
@@ -80,6 +56,21 @@ async fn still_interrupted(
     tokio::select! {
         _ = preview_changed(preview) => {}
         _ = playback_started(playing) => {}
+    }
+}
+
+// A scrub frame always finishes. Abandoning it for a newer request showed about
+// half as many frames during a drag, because the decoder still pays for the seek
+// it has started. A still gives way, since nothing is waiting on it.
+async fn in_flight_frame_interrupted(
+    still_now: bool,
+    preview: watch::Receiver<PreviewRequest>,
+    playing: watch::Receiver<bool>,
+) {
+    if still_now {
+        still_interrupted(preview, playing).await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -1428,7 +1419,6 @@ impl EditorInstance {
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut prefetch_cancel_token: Option<CancellationToken> = None;
-            let mut last_presented: Option<Instant> = None;
             let mut cursor_cache = PreviewCursorCache::default();
             let mut project_rx = self.project_config.1.clone();
             let mut project = Arc::new(project_rx.borrow_and_update().clone());
@@ -1585,18 +1575,11 @@ impl EditorInstance {
                     tokio::select! {
                         biased;
 
-                        _ = async {
-                            if still_now {
-                                still_interrupted(
-                                    preview_rx.clone(),
-                                    self.playback_active_rx.clone(),
-                                )
-                                .await;
-                            } else {
-                                preview_superseded_while_fresh(preview_rx.clone(), last_presented)
-                                    .await;
-                            }
-                        } => {
+                        _ = in_flight_frame_interrupted(
+                            still_now,
+                            preview_rx.clone(),
+                            self.playback_active_rx.clone(),
+                        ) => {
                             continue;
                         }
 
@@ -1620,9 +1603,7 @@ impl EditorInstance {
                                 ).await
                             }
                         } => {
-                            if preview_superseded(&preview_rx, last_presented)
-                                || (still_now && preview_rx.has_changed().unwrap_or(false))
-                            {
+                            if still_now && preview_rx.has_changed().unwrap_or(false) {
                                 continue;
                             }
                             if still_now && *self.playback_active_rx.borrow() {
@@ -1673,21 +1654,11 @@ impl EditorInstance {
                                     .unwrap_or_default();
                                 let outgoing_frames = tokio::select! {
                                     biased;
-                                    _ = async {
-                                        if still_now {
-                                            still_interrupted(
-                                                preview_rx.clone(),
-                                                self.playback_active_rx.clone(),
-                                            )
-                                            .await;
-                                        } else {
-                                            preview_superseded_while_fresh(
-                                                preview_rx.clone(),
-                                                last_presented,
-                                            )
-                                            .await;
-                                        }
-                                    } => {
+                                    _ = in_flight_frame_interrupted(
+                                        still_now,
+                                        preview_rx.clone(),
+                                        self.playback_active_rx.clone(),
+                                    ) => {
                                         continue;
                                     }
                                     frames = async {
@@ -1751,9 +1722,6 @@ impl EditorInstance {
                                         &project,
                                         Some(&outgoing_media.cursor_timelines),
                                     );
-                                    if preview_superseded(&preview_rx, last_presented) {
-                                        continue;
-                                    }
                                     let outgoing_uniforms = if let Some(cursor_timeline) =
                                         &outgoing_cursor_timeline
                                     {
@@ -1798,10 +1766,6 @@ impl EditorInstance {
                                 None
                             };
 
-                            if preview_superseded(&preview_rx, last_presented) {
-                                continue;
-                            }
-
                             let cursor_timeline = cursor_cache.get_from(
                                 recording_clip,
                                 &segment_medias.cursor,
@@ -1809,10 +1773,6 @@ impl EditorInstance {
                                 &project,
                                 Some(&segment_medias.cursor_timelines),
                             );
-                            if preview_superseded(&preview_rx, last_presented) {
-                                continue;
-                            }
-
                             let mut next_segment_frames = segment_frames_opt;
                             let mut rendered = false;
 
@@ -1888,7 +1848,6 @@ impl EditorInstance {
                                 };
                                 if render_confirmed {
                                     rendered = true;
-                                    last_presented = Some(Instant::now());
                                     break;
                                 }
 
@@ -2544,55 +2503,92 @@ mod tests {
         Some((frame, 60, XY::new(960, 540)))
     }
 
-    fn overdue_frame() -> Option<Instant> {
-        Instant::now().checked_sub(PREVIEW_SCRUB_FRAME_INTERVAL)
-    }
+    type InFlightFrame = std::pin::Pin<Box<dyn Future<Output = Option<PreviewRequest>>>>;
 
-    #[test]
-    fn preview_frames_go_overdue_after_the_scrub_interval() {
-        assert!(preview_frame_overdue(None));
-        assert!(!preview_frame_overdue(Some(Instant::now())));
-        assert!(preview_frame_overdue(overdue_frame()));
-    }
-
-    #[test]
-    fn newer_requests_cancel_only_while_a_frame_is_fresh() {
-        let (tx, rx) = watch::channel(scrub_request(0));
-        assert!(!preview_superseded(&rx, Some(Instant::now())));
-
-        tx.send_modify(|request| *request = scrub_request(10));
-        assert!(preview_superseded(&rx, Some(Instant::now())));
-        assert!(!preview_superseded(&rx, overdue_frame()));
-        assert!(!preview_superseded(&rx, None));
-    }
-
-    #[tokio::test]
-    async fn fresh_frames_yield_to_newer_requests_and_keep_them_queued() {
-        let (tx, mut rx) = watch::channel(scrub_request(0));
-        let superseded = preview_superseded_while_fresh(rx.clone(), Some(Instant::now()));
-        tx.send_modify(|request| *request = scrub_request(10));
-
-        tokio::time::timeout(Duration::from_secs(1), superseded)
-            .await
-            .expect("a newer request should cancel a frame while the last one is fresh");
-        assert!(rx.has_changed().unwrap());
-        assert_eq!(*rx.borrow_and_update(), scrub_request(10));
+    fn frame_in_flight(
+        still_now: bool,
+        queued: &mut watch::Receiver<PreviewRequest>,
+        playing: &watch::Receiver<bool>,
+    ) -> (tokio::sync::oneshot::Sender<()>, InFlightFrame) {
+        let (decoded, decode) = tokio::sync::oneshot::channel();
+        let request = *queued.borrow_and_update();
+        let interrupted = in_flight_frame_interrupted(still_now, queued.clone(), playing.clone());
+        let shown = Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = interrupted => None,
+                _ = decode => Some(request),
+            }
+        });
+        (decoded, shown)
     }
 
     #[tokio::test]
-    async fn overdue_frames_finish_before_newer_requests() {
-        let (tx, mut rx) = watch::channel(scrub_request(0));
-        let superseded = preview_superseded_while_fresh(rx.clone(), overdue_frame());
-        tx.send_modify(|request| *request = scrub_request(10));
+    async fn a_newer_request_never_abandons_the_scrub_frame_in_flight() {
+        let (requests, mut queued) = watch::channel(scrub_request(10));
+        let (_playing, playing) = watch::channel(false);
+        let (decoded, mut shown) = frame_in_flight(false, &mut queued, &playing);
 
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), superseded)
-                .await
-                .is_err(),
-            "an overdue frame should not be cancelled by a newer request"
-        );
-        assert!(rx.has_changed().unwrap());
-        assert_eq!(*rx.borrow_and_update(), scrub_request(10));
+        requests.send_replace(scrub_request(20));
+        assert!(futures::poll!(&mut shown).is_pending());
+
+        decoded.send(()).unwrap();
+        assert_eq!(shown.await, Some(scrub_request(10)));
+    }
+
+    #[tokio::test]
+    async fn the_newest_request_is_rendered_right_after_the_frame_in_flight() {
+        let (requests, mut queued) = watch::channel(scrub_request(10));
+        let (_playing, playing) = watch::channel(false);
+        let (decoded, shown) = frame_in_flight(false, &mut queued, &playing);
+
+        requests.send_replace(scrub_request(20));
+        decoded.send(()).unwrap();
+        assert_eq!(shown.await, Some(scrub_request(10)));
+
+        assert!(queued.has_changed().unwrap());
+        let (decoded, shown) = frame_in_flight(false, &mut queued, &playing);
+        decoded.send(()).unwrap();
+        assert_eq!(shown.await, Some(scrub_request(20)));
+    }
+
+    #[tokio::test]
+    async fn a_drag_renders_the_frame_in_flight_then_only_its_last_request() {
+        let (requests, mut queued) = watch::channel(scrub_request(10));
+        let (_playing, playing) = watch::channel(false);
+        let mut rendered = Vec::new();
+
+        let (decoded, mut shown) = frame_in_flight(false, &mut queued, &playing);
+        for frame in [20, 30, 40, 50] {
+            requests.send_replace(scrub_request(frame));
+            assert!(futures::poll!(&mut shown).is_pending());
+        }
+        decoded.send(()).unwrap();
+        rendered.push(shown.await);
+
+        while queued.has_changed().unwrap() {
+            let (decoded, shown) = frame_in_flight(false, &mut queued, &playing);
+            decoded.send(()).unwrap();
+            rendered.push(shown.await);
+        }
+
+        assert_eq!(rendered, [Some(scrub_request(10)), Some(scrub_request(50))]);
+        assert_eq!(*queued.borrow(), scrub_request(50));
+    }
+
+    #[tokio::test]
+    async fn a_still_gives_way_to_a_newer_request_or_to_playback() {
+        let (requests, mut queued) = watch::channel(scrub_request(10));
+        let (playing_tx, playing) = watch::channel(false);
+
+        let (_decoded, mut shown) = frame_in_flight(true, &mut queued, &playing);
+        requests.send_replace(scrub_request(20));
+        assert_eq!(futures::poll!(&mut shown), std::task::Poll::Ready(None));
+        assert_eq!(*queued.borrow_and_update(), scrub_request(20));
+
+        let (_decoded, mut shown) = frame_in_flight(true, &mut queued, &playing);
+        playing_tx.send_replace(true);
+        assert_eq!(futures::poll!(&mut shown), std::task::Poll::Ready(None));
     }
 
     #[tokio::test]
