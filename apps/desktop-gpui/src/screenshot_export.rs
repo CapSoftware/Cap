@@ -33,6 +33,7 @@ use crate::screenshot_editor::has_no_visible_background;
 /// (`AnnotationLayer.tsx`'s viewBox), so the compositor's scale factors are
 /// `export / base` -- exactly `canvas.width / frame.width` over there, where
 /// `frame` is `latestFrame()` after `waitForSyncedPreview`.
+#[cfg_attr(test, derive(Clone))]
 pub struct RawFrame {
     /// Tight RGBA, straight alpha -- the wgpu row padding already stripped.
     pub rgba: Vec<u8>,
@@ -208,14 +209,14 @@ fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> Exp
     }
 }
 
-pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
+pub fn composite(raw: RawFrame, config: &ProjectConfiguration) -> Composited {
     let width = raw.width.max(1);
     let height = raw.height.max(1);
     if config.annotations.is_empty() && raw.rgba.len() == width as usize * height as usize * 4 {
         let rgba = if has_no_visible_background(&config.background.source)
             || pixels::is_opaque(&raw.rgba)
         {
-            raw.rgba.clone()
+            raw.rgba
         } else {
             pixels::flatten_onto_white(&raw.rgba)
         };
@@ -1265,7 +1266,7 @@ mod tests {
             .annotations
             .push(annotation(AnnotationType::Mask, 3., 0., 2., 1.));
 
-        let out = composite(&raw, &config);
+        let out = composite(raw.clone(), &config);
 
         assert_eq!((out.width, out.height), (2, 1));
         assert_eq!(out.rgba, raw.rgba);
@@ -1294,7 +1295,7 @@ mod tests {
             expected[index * 4..index * 4 + 4].copy_from_slice(&[0, 0, 255, 255]);
         }
 
-        let out = composite(&raw, &config);
+        let out = composite(raw.clone(), &config);
 
         assert_eq!((out.width, out.height), (4, 2));
         assert_eq!(out.rgba, expected);
@@ -1307,7 +1308,7 @@ mod tests {
             expected[index * 4..index * 4 + 4].copy_from_slice(&[255, 0, 0, 255]);
         }
 
-        assert_eq!(composite(&raw, &config).rgba, expected);
+        assert_eq!(composite(raw, &config).rgba, expected);
     }
 
     /// `scaleAnnotations`: x/w by the x factor, y/h by the y factor,
@@ -1448,7 +1449,12 @@ mod tests {
                 if invisible {
                     invisible_background(&mut config);
                 }
-                let out = composite(&raw, &config);
+                let input = raw.clone();
+                let input_ptr = input.rgba.as_ptr();
+                let out = composite(input, &config);
+                if invisible || opaque {
+                    assert_eq!(out.rgba.as_ptr(), input_ptr);
+                }
                 let reference = if invisible {
                     Composited {
                         rgba: raw.rgba.clone(),
@@ -1485,7 +1491,7 @@ mod tests {
         };
         let config = ProjectConfiguration::default();
         assert_eq!(
-            composite(&raw, &config).rgba,
+            composite(raw.clone(), &config).rgba,
             reference_unannotated_composite(&raw, &config).rgba,
         );
     }
@@ -1528,8 +1534,9 @@ mod tests {
                 config.annotations.push(mask);
                 let mut samples_ns = Vec::new();
                 for iteration in 0..35 {
+                    let input = raw.clone();
                     let start = Instant::now();
-                    black_box(composite(black_box(&raw), black_box(&config)));
+                    black_box(composite(black_box(input), black_box(&config)));
                     let elapsed = start.elapsed().as_nanos();
                     if iteration >= 5 {
                         samples_ns.push(elapsed);
@@ -1580,8 +1587,9 @@ mod tests {
                     let reference = reference_unannotated_composite(black_box(&raw), &config);
                     let reference = reference_flatten(&reference);
                     let baseline_ms = start.elapsed().as_secs_f64() * 1000.0;
+                    let input = raw.clone();
                     let start = Instant::now();
-                    let result = composite(black_box(&raw), &config);
+                    let result = composite(black_box(input), &config);
                     let result = if pixels::is_opaque(&result.rgba) {
                         result
                     } else {
@@ -1669,7 +1677,7 @@ mod tests {
             (bottom - top) as u32,
         )
         .to_image();
-        let out = composite(&raw, &config);
+        let out = composite(raw, &config);
         assert_eq!((out.width, out.height), expected.dimensions());
         assert_eq!(out.rgba, expected.into_raw());
     }
@@ -1700,7 +1708,7 @@ mod tests {
         }
         let mut expected = raw.rgba.clone();
         draw_annotations_onto(&mut expected, raw.width, raw.height, &config.annotations);
-        let out = composite(&raw, &config);
+        let out = composite(raw, &config);
         assert_eq!((out.width, out.height), (100, 100));
         assert_eq!(out.rgba, expected);
     }
@@ -1742,7 +1750,7 @@ mod tests {
             let mut expected = vec![if visible { 255 } else { 0 }; 64 * 64 * 4];
             pixels::blit_over_offset(&mut expected, (64, 64), &canvas, (64, 64), (0, 0));
 
-            let out = composite(&raw, &config);
+            let out = composite(raw.clone(), &config);
             assert_eq!((out.width, out.height), (64, 64));
             assert_eq!(out.rgba, expected);
         }
@@ -1773,7 +1781,7 @@ mod tests {
                 rectangle.stroke_color = "#00ff00".into();
                 config.annotations.push(rectangle);
 
-                let out = composite(&raw, &config);
+                let out = composite(raw.clone(), &config);
                 let decoded = image::load_from_memory(&encode_for_save(&out).unwrap())
                     .unwrap()
                     .to_rgba8();
@@ -1795,7 +1803,7 @@ mod tests {
                 arrow.stroke_width = 2.;
                 arrow.stroke_color = "#00ff00".into();
                 config.annotations.push(arrow);
-                let out = composite(&raw, &config);
+                let out = composite(raw.clone(), &config);
                 assert_eq!((out.width, out.height), size);
                 let start = (pixel.1 * out.width as usize + pixel.0) * 4;
                 assert!(out.rgba[start] < 255);
@@ -1830,7 +1838,7 @@ mod tests {
                 rectangle.fill_color = "#00ff00".into();
                 config.annotations.push(rectangle);
 
-                let out = composite(&raw, &config);
+                let out = composite(raw.clone(), &config);
                 let png = encode_for_save(&out).unwrap();
                 let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
                 assert_eq!(decoded.dimensions(), size);
