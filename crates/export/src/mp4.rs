@@ -482,7 +482,7 @@ impl Mp4ExportSettings {
             .unwrap_or_else(|| output_path.clone());
         let meta = &base.studio_meta;
 
-        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<ExportFrame>(4);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(4);
 
         let mut video_info =
             VideoInfo::from_raw(RawVideoFormat::Nv12, output_size.0, output_size.1, fps);
@@ -523,7 +523,7 @@ impl Mp4ExportSettings {
             // produces, so the first frame decides: IOSurface frames open
             // VideoToolbox for zero-copy hardware input (falling back to
             // software frames if that fails), CPU frames keep today's path.
-            let first_frame = frame_rx.recv().ok();
+            let first_frame = frame_rx.blocking_recv();
             if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
                 return Err(Mp4PipelineError::Interrupted);
             }
@@ -658,7 +658,7 @@ impl Mp4ExportSettings {
 
             let frames = first_frame
                 .into_iter()
-                .chain(std::iter::from_fn(|| frame_rx.recv().ok()));
+                .chain(std::iter::from_fn(|| frame_rx.blocking_recv()));
             for input in frames {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
@@ -1896,11 +1896,112 @@ const FRAME_RECEIVE_INITIAL_TIMEOUT_SECS: u64 = 120;
 const FRAME_RECEIVE_STEADY_TIMEOUT_SECS: u64 = 90;
 const MAX_CONSECUTIVE_FRAME_TIMEOUTS: u32 = 3;
 
+async fn forward_rendered_frames(
+    mut video_rx: tokio::sync::mpsc::Receiver<(Nv12RenderedFrame, u32)>,
+    sender: tokio::sync::mpsc::Sender<ExportFrame>,
+    sampling: bool,
+    mut on_progress: impl FnMut(u32) -> bool + Send,
+    screenshot_project_path: Option<PathBuf>,
+) -> Result<Duration, cap_rendering::RenderingError> {
+    let mut first_frame_data: Option<FirstFrameNv12> = None;
+    let mut frame_count = 0u32;
+    let mut consecutive_timeouts = 0u32;
+    let mut encoder_blocked = Duration::ZERO;
+
+    loop {
+        let timeout_secs = if frame_count == 0 {
+            FRAME_RECEIVE_INITIAL_TIMEOUT_SECS
+        } else {
+            FRAME_RECEIVE_STEADY_TIMEOUT_SECS
+        };
+
+        let Some((frame, _frame_number)) = (match tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            video_rx.recv(),
+        )
+        .await
+        {
+            Ok(frame) => {
+                consecutive_timeouts = 0;
+                frame
+            }
+            Err(_) => {
+                consecutive_timeouts += 1;
+
+                if consecutive_timeouts >= MAX_CONSECUTIVE_FRAME_TIMEOUTS {
+                    return Err(cap_rendering::RenderingError::ImageLoadError(format!(
+                        "Export timed out {MAX_CONSECUTIVE_FRAME_TIMEOUTS} times consecutively after {timeout_secs}s each waiting for frame {frame_count}"
+                    )));
+                }
+
+                warn!(
+                    frame_count = frame_count,
+                    timeout_secs = timeout_secs,
+                    consecutive_timeouts = consecutive_timeouts,
+                    "Timed out waiting for rendered frame"
+                );
+                continue;
+            }
+        }) else {
+            break;
+        };
+
+        if !(on_progress)(frame_count) {
+            return Err(cap_rendering::RenderingError::ImageLoadError(
+                "Export cancelled".to_string(),
+            ));
+        }
+
+        let mut export_frame = nv12_from_rendered_frame(frame);
+        if sampling {
+            export_frame.frame_number = frame_count;
+        }
+
+        if screenshot_project_path.is_some()
+            && first_frame_data.is_none()
+            && let Some((data, y_stride)) = export_frame.materialize_nv12()
+        {
+            first_frame_data = Some(FirstFrameNv12 {
+                data,
+                width: export_frame.width,
+                height: export_frame.height,
+                y_stride,
+            });
+        }
+
+        let send_started = std::time::Instant::now();
+        let sent = sender.send(export_frame).await;
+        encoder_blocked += send_started.elapsed();
+        if sent.is_err() {
+            warn!("Encoder dropped, stopping render forwarding");
+            // Returning an error drops the producer in try_join! before its
+            // bounded queue can fill with no one left to drain it.
+            return Err(cap_rendering::RenderingError::ImageLoadError(
+                "Export cancelled".to_string(),
+            ));
+        }
+
+        frame_count += 1;
+    }
+
+    drop(sender);
+
+    if let Some(first) = first_frame_data
+        && let Some(pp) = screenshot_project_path
+    {
+        let _screenshot_task = tokio::task::spawn_blocking(move || {
+            save_screenshot_from_nv12(first.data, first.width, first.height, first.y_stride, &pp);
+        });
+    }
+
+    Ok(encoder_blocked)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn export_render_to_channel(
     constants: &RenderVideoConstants,
     project: &ProjectConfiguration,
-    sender: std::sync::mpsc::SyncSender<ExportFrame>,
+    sender: tokio::sync::mpsc::Sender<ExportFrame>,
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     render_segments: Vec<RenderSegment>,
@@ -1910,10 +2011,10 @@ async fn export_render_to_channel(
     frame_windows: Option<cap_rendering::FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
-    mut on_progress: impl FnMut(u32) -> bool + Send,
+    on_progress: impl FnMut(u32) -> bool + Send,
     screenshot_project_path: Option<PathBuf>,
 ) -> Result<(), cap_rendering::RenderingError> {
-    let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+    let (tx_image_data, video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
 
     let sampling = frame_windows.is_some();
 
@@ -1933,106 +2034,13 @@ async fn export_render_to_channel(
             startup_breakdown_ms,
         ));
 
-        let forward_future = async {
-            let mut first_frame_data: Option<FirstFrameNv12> = None;
-            let mut frame_count = 0u32;
-            let mut consecutive_timeouts = 0u32;
-            let mut encoder_blocked = Duration::ZERO;
-
-            loop {
-                let timeout_secs = if frame_count == 0 {
-                    FRAME_RECEIVE_INITIAL_TIMEOUT_SECS
-                } else {
-                    FRAME_RECEIVE_STEADY_TIMEOUT_SECS
-                };
-
-                let Some((frame, _frame_number)) = (match tokio::time::timeout(
-                    Duration::from_secs(timeout_secs),
-                    video_rx.recv(),
-                )
-                .await
-                {
-                    Ok(frame) => {
-                        consecutive_timeouts = 0;
-                        frame
-                    }
-                    Err(_) => {
-                        consecutive_timeouts += 1;
-
-                        if consecutive_timeouts >= MAX_CONSECUTIVE_FRAME_TIMEOUTS {
-                            return Err(cap_rendering::RenderingError::ImageLoadError(format!(
-                                "Export timed out {MAX_CONSECUTIVE_FRAME_TIMEOUTS} times consecutively after {timeout_secs}s each waiting for frame {frame_count}"
-                            )));
-                        }
-
-                        warn!(
-                            frame_count = frame_count,
-                            timeout_secs = timeout_secs,
-                            consecutive_timeouts = consecutive_timeouts,
-                            "Timed out waiting for rendered frame"
-                        );
-                        continue;
-                    }
-                }) else {
-                    break;
-                };
-
-                if !(on_progress)(frame_count) {
-                    return Err(cap_rendering::RenderingError::ImageLoadError(
-                        "Export cancelled".to_string(),
-                    ));
-                }
-
-                let mut export_frame = nv12_from_rendered_frame(frame);
-                if sampling {
-                    export_frame.frame_number = frame_count;
-                }
-
-                if screenshot_project_path.is_some()
-                    && first_frame_data.is_none()
-                    && let Some((data, y_stride)) = export_frame.materialize_nv12()
-                {
-                    first_frame_data = Some(FirstFrameNv12 {
-                        data,
-                        width: export_frame.width,
-                        height: export_frame.height,
-                        y_stride,
-                    });
-                }
-
-                let send_started = std::time::Instant::now();
-                let sent = sender.send(export_frame);
-                encoder_blocked += send_started.elapsed();
-                if sent.is_err() {
-                    warn!("Encoder dropped, stopping render forwarding");
-                    // Returning an error drops the producer in try_join! before its
-                    // bounded queue can fill with no one left to drain it.
-                    return Err(cap_rendering::RenderingError::ImageLoadError(
-                        "Export cancelled".to_string(),
-                    ));
-                }
-
-                frame_count += 1;
-            }
-
-            drop(sender);
-
-            if let Some(first) = first_frame_data
-                && let Some(pp) = screenshot_project_path
-            {
-                let _screenshot_task = tokio::task::spawn_blocking(move || {
-                    save_screenshot_from_nv12(
-                        first.data,
-                        first.width,
-                        first.height,
-                        first.y_stride,
-                        &pp,
-                    );
-                });
-            }
-
-            Ok::<_, cap_rendering::RenderingError>(encoder_blocked)
-        };
+        let forward_future = forward_rendered_frames(
+            video_rx,
+            sender,
+            sampling,
+            on_progress,
+            screenshot_project_path,
+        );
 
         cap_rendering::loop_stats::take();
         tokio::try_join!(render_future, forward_future)
@@ -2416,14 +2424,14 @@ mod tests {
         let abort = Arc::new(AtomicBool::new(false));
         let user = AtomicBool::new(false);
         let failure = Arc::new(Notify::new());
-        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<()>(1);
         let (receiver_started_tx, receiver_started_rx) = tokio::sync::oneshot::channel();
         let (producer_started_tx, producer_started_rx) = tokio::sync::oneshot::channel();
         let receiver_guard = temporary.clone();
         let receiver = tokio::task::spawn_blocking(move || {
             let _guard = receiver_guard;
             receiver_started_tx.send(()).unwrap();
-            assert!(frame_rx.recv().is_err());
+            assert!(frame_rx.blocking_recv().is_none());
             Err::<PathBuf, _>(Mp4PipelineError::Interrupted)
         });
         receiver_started_rx.await.unwrap();
@@ -2778,5 +2786,196 @@ mod tests {
             savings_pct > 62.0 && savings_pct < 63.0,
             "NV12 should save ~62.5% vs RGBA, got {savings_pct:.1}%"
         );
+    }
+
+    fn test_nv12_frame(frame_number: u32) -> Nv12RenderedFrame {
+        Nv12RenderedFrame {
+            data: SharedNv12Buffer::from_vec(vec![frame_number as u8; 6]),
+            width: 4,
+            height: 2,
+            y_stride: 4,
+            frame_number,
+            target_time_ns: u64::from(frame_number) * 16_666_667,
+            format: GpuOutputFormat::Nv12,
+            #[cfg(target_os = "macos")]
+            surface: None,
+            #[cfg(target_os = "linux")]
+            gpu: None,
+        }
+    }
+
+    #[test]
+    fn forward_rendered_frames_decouples_producer_from_stalled_encoder_on_current_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (tx_image_data, video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(4);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let consumer = std::thread::spawn(move || {
+            release_rx.recv().unwrap();
+            let mut received = Vec::new();
+            while let Some(frame) = frame_rx.blocking_recv() {
+                received.push(frame.frame_number);
+            }
+            received
+        });
+
+        let total_frames = 13u32;
+        let progress_frames = Arc::new(Mutex::new(Vec::new()));
+        let progress_sink = Arc::clone(&progress_frames);
+
+        runtime.block_on(async move {
+            let producer = async move {
+                for frame_number in 0..total_frames {
+                    tx_image_data
+                        .send((test_nv12_frame(frame_number), frame_number))
+                        .await
+                        .unwrap();
+                }
+                release_tx.send(()).unwrap();
+                drop(tx_image_data);
+                Ok::<(), cap_rendering::RenderingError>(())
+            };
+
+            let forward = forward_rendered_frames(
+                video_rx,
+                frame_tx,
+                false,
+                move |frame_number| {
+                    progress_sink.lock().unwrap().push(frame_number);
+                    true
+                },
+                None,
+            );
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::try_join!(producer, forward)
+            })
+            .await
+            .expect("producer stalled on blocked encoder channel")
+            .unwrap();
+        });
+
+        let received = consumer.join().unwrap();
+        assert_eq!(received, (0..total_frames).collect::<Vec<_>>());
+        assert_eq!(
+            *progress_frames.lock().unwrap(),
+            (0..total_frames).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn forward_rendered_frames_stops_producer_when_encoder_drops_early() {
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (tx_image_data, video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(4);
+        let producer_dropped = Arc::new(AtomicBool::new(false));
+        let drop_flag = DropFlag(Arc::clone(&producer_dropped));
+
+        let consumer = std::thread::spawn(move || {
+            let first = frame_rx.blocking_recv().expect("expected first frame");
+            drop(frame_rx);
+            first.frame_number
+        });
+
+        let result = runtime.block_on(async move {
+            let producer = async move {
+                let _guard = drop_flag;
+                for frame_number in 0u32.. {
+                    if tx_image_data
+                        .send((test_nv12_frame(frame_number), frame_number))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                std::future::pending::<Result<(), cap_rendering::RenderingError>>().await
+            };
+
+            let forward = forward_rendered_frames(video_rx, frame_tx, false, |_| true, None);
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::try_join!(producer, forward)
+            })
+            .await
+            .expect("forward_rendered_frames hung after encoder dropped")
+        });
+
+        assert_eq!(consumer.join().unwrap(), 0);
+        assert!(producer_dropped.load(Ordering::Relaxed));
+        assert!(matches!(
+            result,
+            Err(cap_rendering::RenderingError::ImageLoadError(message)) if message == "Export cancelled"
+        ));
+    }
+
+    #[test]
+    fn forward_rendered_frames_cancellation_closes_encoder_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (tx_image_data, video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(4);
+
+        let consumer = std::thread::spawn(move || {
+            let mut received = Vec::new();
+            while let Some(frame) = frame_rx.blocking_recv() {
+                received.push(frame.frame_number);
+            }
+            received
+        });
+
+        let result = runtime.block_on(async move {
+            let producer = async move {
+                for frame_number in 0u32..16 {
+                    if tx_image_data
+                        .send((test_nv12_frame(frame_number), frame_number))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok::<(), cap_rendering::RenderingError>(())
+            };
+
+            let forward = forward_rendered_frames(
+                video_rx,
+                frame_tx,
+                false,
+                |frame_number| frame_number < 2,
+                None,
+            );
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::try_join!(producer, forward)
+            })
+            .await
+            .expect("cancellation hung")
+        });
+
+        assert!(matches!(
+            result,
+            Err(cap_rendering::RenderingError::ImageLoadError(message)) if message == "Export cancelled"
+        ));
+        assert_eq!(consumer.join().unwrap(), vec![0, 1]);
     }
 }
