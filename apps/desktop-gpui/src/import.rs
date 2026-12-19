@@ -3434,7 +3434,7 @@ fn decode_image_with_image_crate(source_path: &Path) -> Result<(u32, u32, Vec<u8
 
     let (width, height) = (image.width(), image.height());
     check_image_dimensions(width, height)?;
-    Ok((width, height, image.to_rgba8().into_raw()))
+    Ok((width, height, image.into_rgba8().into_raw()))
 }
 
 fn decode_image_with_ffmpeg(source_path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
