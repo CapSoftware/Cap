@@ -24,6 +24,7 @@ use std::{
 use tokio::sync::Notify;
 use tracing::{info, trace, warn};
 
+mod stream_copy;
 pub mod turbo;
 
 enum Mp4PipelineError {
@@ -234,6 +235,19 @@ impl Mp4ExportSettings {
             .as_ref()
             .map(|control| control.user.clone());
         base.stage_mp4_output()?;
+        if !options.strict {
+            let output_size = ProjectUniforms::get_output_size(
+                &base.render_constants.options,
+                &base.project_config,
+                self.resolution_base,
+            );
+            if let Some(result) = self
+                .try_stream_copy(&mut base, output_size, on_progress.clone())
+                .await
+            {
+                return result;
+            }
+        }
         match turbo::export(self, &mut base, options, on_progress.clone()).await {
             Ok(path) => base.finish_mp4_output(path),
             Err(turbo::TurboError::Cancelled) => Err("Export cancelled".to_string()),
@@ -295,9 +309,47 @@ impl Mp4ExportSettings {
         .await
     }
 
+    async fn try_stream_copy<F>(
+        self,
+        base: &mut ExporterBase,
+        output_size: (u32, u32),
+        on_progress: Arc<Mutex<F>>,
+    ) -> Option<Result<PathBuf, String>>
+    where
+        F: FnMut(u32) -> bool + Send + 'static,
+    {
+        let plan = stream_copy::plan(self, base, output_size)?;
+        let had_streaming_audio = base.streaming_audio.is_some();
+        let streaming_cancellation = base
+            .audio_cancellation
+            .as_ref()
+            .map(|control| control.user.clone());
+        if let Err(error) = base.stage_mp4_output() {
+            return Some(Err(error));
+        }
+        match stream_copy::export(self, base, plan, on_progress).await {
+            Ok(path) => Some(base.finish_mp4_output(path)),
+            Err(stream_copy::StreamCopyError::Cancelled) => Some(Err("Export cancelled".into())),
+            Err(stream_copy::StreamCopyError::Failed(error)) => Some(Err(error)),
+            Err(stream_copy::StreamCopyError::Fallback(reason)) => {
+                warn!(
+                    %reason,
+                    "MP4 stream copy unavailable, falling back to render pipeline"
+                );
+                if had_streaming_audio
+                    && base.streaming_audio.is_none()
+                    && let Err(error) = base.reopen_streaming(streaming_cancellation).await
+                {
+                    return Some(Err(error));
+                }
+                None
+            }
+        }
+    }
+
     async fn export_inner(
         self,
-        base: ExporterBase,
+        mut base: ExporterBase,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
         info!("Exporting mp4 with settings: {:?}", &self);
@@ -311,6 +363,14 @@ impl Mp4ExportSettings {
             self.resolution_base,
         );
 
+        let on_progress = Arc::new(Mutex::new(on_progress));
+        if let Some(result) = self
+            .try_stream_copy(&mut base, output_size, on_progress.clone())
+            .await
+        {
+            return result;
+        }
+
         info!(
             width = output_size.0,
             height = output_size.1,
@@ -320,7 +380,7 @@ impl Mp4ExportSettings {
             base,
             output_size,
             fps,
-            on_progress,
+            move |frame| (on_progress.lock().unwrap_or_else(PoisonError::into_inner))(frame),
             ExportNv12Mode::default(),
         )
         .await
