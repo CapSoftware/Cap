@@ -536,11 +536,16 @@ fn cover_fill(
 #[cfg(any(target_os = "macos", test))]
 pub fn bgra_from_rgb(rgb: &image::RgbImage) -> image::RgbaImage {
     let (width, height) = rgb.dimensions();
-    let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
-    for pixel in rgb.pixels() {
-        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    let mut bgra = image::RgbaImage::new(width, height);
+    for (dst, &[r, g, b]) in bgra
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgb.as_raw().as_chunks::<3>().0)
+    {
+        *dst = [b, g, r, 255];
     }
-    image::RgbaImage::from_raw(width, height, bgra).unwrap_or_default()
+    bgra
 }
 
 #[cfg(target_os = "macos")]
@@ -864,6 +869,29 @@ mod tests {
             level_over_desktop(icons, normal, &[icons - 5, 21, -1]),
             icons + 1
         );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_backdrop_bgra() {
+        let input = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgb8();
+        let mut expected = image::DynamicImage::ImageRgb8(input.clone()).into_rgba8();
+        for pixel in expected.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(bgra_from_rgb(&input));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("backdrop_bgra {} us", samples[10]);
     }
 
     #[test]
