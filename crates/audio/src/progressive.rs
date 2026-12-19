@@ -423,6 +423,15 @@ pub fn decode_audio_windows(
     ranges: &[Range<usize>],
     previous: Option<&DecodedAudio>,
 ) -> Result<Option<Arc<DecodedAudio>>, String> {
+    decode_audio_windows_with_cancels(path, ranges, previous, &[])
+}
+
+fn decode_audio_windows_with_cancels(
+    path: impl AsRef<std::path::Path>,
+    ranges: &[Range<usize>],
+    previous: Option<&DecodedAudio>,
+    cancels: &[&AtomicBool],
+) -> Result<Option<Arc<DecodedAudio>>, String> {
     let ranges = merged_ranges(ranges)?;
     if ranges.is_empty() {
         return Ok(None);
@@ -471,7 +480,7 @@ pub fn decode_audio_windows(
     if !missing.is_empty() {
         let mut decoder = AudioFileDecoder::open(path.as_ref())?;
         for range in missing {
-            windows.push(Arc::new(decoder.decode_range(range)?));
+            windows.push(Arc::new(decoder.decode_range_with_cancels(range, cancels)?));
         }
         windows.sort_by_key(|window| window.source_start_sample());
     }
@@ -625,6 +634,8 @@ struct DeferredDecode {
     path: PathBuf,
     cached_decode: Mutex<Option<CachedDecode>>,
     cache_generation: AtomicU64,
+    range_decode_lock: Mutex<()>,
+    range_decode_cancel: AtomicBool,
     started: AtomicBool,
     start: Mutex<Option<DeferredDecodeStart>>,
     runtime: tokio::runtime::Handle,
@@ -699,6 +710,8 @@ impl ProgressiveAudio {
             path: path.clone(),
             cached_decode: Mutex::new(None),
             cache_generation: AtomicU64::new(0),
+            range_decode_lock: Mutex::new(()),
+            range_decode_cancel: AtomicBool::new(false),
             started: AtomicBool::new(false),
             start: Mutex::new(Some(DeferredDecodeStart {
                 path,
@@ -730,6 +743,12 @@ impl ProgressiveAudio {
         loader
     }
 
+    pub fn cancel_range_decodes(&self) {
+        if let Some(source) = &self.source {
+            source.range_decode_cancel.store(true, Ordering::Release);
+        }
+    }
+
     pub fn is_started(&self) -> bool {
         self.source
             .as_ref()
@@ -747,8 +766,30 @@ impl ProgressiveAudio {
         ranges: &[Range<usize>],
         previous: Option<&DecodedAudio>,
     ) -> Result<Option<Arc<DecodedAudio>>, String> {
+        self.decode_ranges_with_cancel(ranges, previous, None)
+    }
+
+    pub fn decode_ranges_with_cancel(
+        &self,
+        ranges: &[Range<usize>],
+        previous: Option<&DecodedAudio>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<Arc<DecodedAudio>>, String> {
         if let Some(source) = &self.source {
             let generation = source.cache_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let _decode_guard = source
+                .range_decode_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let source_cancel = &source.range_decode_cancel;
+            let cancels = if let Some(cancel) = cancel {
+                vec![cancel, source_cancel]
+            } else {
+                vec![source_cancel]
+            };
+            if cancels.iter().any(|cancel| cancel.load(Ordering::Relaxed)) {
+                return Err("Cancelled".into());
+            }
             let cached = source
                 .cached_decode
                 .lock()
@@ -785,8 +826,12 @@ impl ProgressiveAudio {
                     Err(error) => return Err(error),
                 }
             }
-            let result =
-                decode_audio_windows(&source.path, ranges, cached.as_deref().or(previous))?;
+            let result = decode_audio_windows_with_cancels(
+                &source.path,
+                ranges,
+                cached.as_deref().or(previous),
+                &cancels,
+            )?;
             cache_result(&result);
             return Ok(result);
         }
@@ -1401,6 +1446,18 @@ mod tests {
         assert_eq!(shrunk.sample(rate), full.sample(rate));
         assert!(shrunk.sample(rate - 1).is_none());
         assert!(shrunk.sample(rate + rate / 10).is_none());
+    }
+
+    #[tokio::test]
+    async fn ranged_decode_honours_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let loader = ProgressiveAudio::deferred(path, "cancelled range".into());
+        let cancel = AtomicBool::new(true);
+        let result = loader.decode_ranges_with_cancel(&[0..rate], None, Some(&cancel));
+        assert!(matches!(result, Err(error) if error == "Cancelled"));
     }
 
     #[tokio::test]
