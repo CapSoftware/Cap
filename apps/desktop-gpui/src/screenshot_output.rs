@@ -471,7 +471,7 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
         &config,
     )
     .await?;
-    let out = crate::screenshot_export::composite(&raw, &config);
+    let out = crate::screenshot_export::composite(raw, &config);
     RgbaImage::from_raw(out.width, out.height, out.rgba)
         .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
 }
