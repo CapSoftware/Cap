@@ -814,6 +814,10 @@ pub enum QuitSource {
     /// SIGTERM or logind's PrepareForShutdown: logout, shutdown or `kill`.
     #[cfg(target_os = "linux")]
     SessionEnd,
+    #[cfg(target_os = "macos")]
+    SigTerm,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    SigHup,
     UpdateInstaller,
     UpdateRelaunchFailed,
     Relaunch,
@@ -913,10 +917,23 @@ struct QuitCoordinator {
     /// failure stays in `error` while the recording carries on; only an error
     /// raised after the request means the stop itself failed.
     error_at_request: Option<String>,
-    /// A logout, shutdown or SIGTERM is waiting: nobody can answer a dialog,
-    /// so a stop that fails or runs out of time quits with its files kept.
-    #[cfg(target_os = "linux")]
+    /// A logout, shutdown or termination signal is waiting: nobody can answer
+    /// a dialog, so a stop that fails or runs out of time quits with its files
+    /// kept.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     session_end: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn source_is_session_end(source: QuitSource) -> bool {
+    match source {
+        #[cfg(target_os = "linux")]
+        QuitSource::SessionEnd => true,
+        #[cfg(target_os = "macos")]
+        QuitSource::SigTerm => true,
+        QuitSource::SigHup => true,
+        _ => false,
+    }
 }
 
 fn quit_stop_failed(error: Option<&str>, error_at_request: Option<&str>) -> bool {
@@ -1027,15 +1044,15 @@ fn quit_now(source: QuitSource, cx: &mut App) {
     else {
         // A quit already under way becomes a session end too, so it cannot
         // stop at a dialog nobody will answer.
-        #[cfg(target_os = "linux")]
-        if matches!(source, QuitSource::SessionEnd) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if source_is_session_end(source) {
             cx.global_mut::<QuitCoordinator>().session_end = true;
         }
         return;
     };
-    #[cfg(target_os = "linux")]
-    let session_end = matches!(source, QuitSource::SessionEnd);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let session_end = source_is_session_end(source);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         cx.global_mut::<QuitCoordinator>().session_end = session_end;
     }
@@ -1106,12 +1123,14 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
                 if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     if cx.global::<QuitCoordinator>().session_end {
                         tracing::error!(
                             %error,
                             "the session is ending; quitting although editor changes could not be saved"
                         );
+                        #[cfg(target_os = "macos")]
+                        platform::permit_native_quit();
                         cx.quit();
                         return;
                     }
@@ -1130,7 +1149,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         }
         QuitAction::Failed | QuitAction::TimedOut => {
             cx.global_mut::<QuitCoordinator>().observer = None;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if cx.global::<QuitCoordinator>().session_end {
                 tracing::warn!(
                     ?action,
@@ -1391,6 +1410,37 @@ mod tests {
         }
         #[cfg(target_os = "linux")]
         assert!(!source_confirms_meeting(QuitSource::SessionEnd));
+        #[cfg(target_os = "macos")]
+        assert!(!source_confirms_meeting(QuitSource::SigTerm));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert!(!source_confirms_meeting(QuitSource::SigHup));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn signal_and_session_end_quits_do_not_wait_for_dialogs() {
+        #[cfg(target_os = "linux")]
+        assert!(source_is_session_end(QuitSource::SessionEnd));
+        #[cfg(target_os = "macos")]
+        assert!(source_is_session_end(QuitSource::SigTerm));
+        assert!(source_is_session_end(QuitSource::SigHup));
+
+        for source in [
+            QuitSource::AppMenu,
+            QuitSource::Tray,
+            QuitSource::UpdateInstaller,
+            QuitSource::UpdateRelaunchFailed,
+            QuitSource::Relaunch,
+        ] {
+            assert!(!source_is_session_end(source), "{source:?}");
+        }
+        #[cfg(target_os = "macos")]
+        for source in [
+            QuitSource::NativeTermination,
+            QuitSource::NativeQuitHandlerUnavailable,
+        ] {
+            assert!(!source_is_session_end(source), "{source:?}");
+        }
     }
 
     #[test]
