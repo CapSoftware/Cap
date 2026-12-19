@@ -17,7 +17,7 @@ mod project;
 mod source_limit_tests;
 mod video;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -88,14 +88,21 @@ struct ProbeRequest {
 }
 
 async fn probe(request: ProbeRequest) -> Result<Value> {
+    ensure!(request.fps > 0, "probe fps must be positive");
     let project = project::LoadedProject::load(&request.project)?;
     let total_frames = project.total_frames(request.fps);
     let (width, height) = project.output_size(request.resolution)?;
-    let step = request.span_step.unwrap_or(request.fps * 2).max(1);
-    let spans = (0..total_frames)
-        .step_by(step as usize)
-        .map(|start| project.source_spans(request.fps, [start, (start + step).min(total_frames)]))
-        .collect::<Vec<_>>();
+    let step = request
+        .span_step
+        .unwrap_or(request.fps.saturating_mul(2))
+        .max(1);
+    let plan = project::plan(
+        project.config.timeline.as_ref(),
+        request.fps,
+        total_frames,
+        step,
+        audio::SAMPLE_RATE,
+    );
     let clips = project
         .config
         .clips
@@ -109,8 +116,8 @@ async fn probe(request: ProbeRequest) -> Result<Value> {
         "height": height,
         "total_samples": total_frames as i64 * audio::SAMPLE_RATE / request.fps as i64,
         "span_step": step,
-        "spans": spans,
-        "audio_cuts": project.audio_cuts(request.fps, audio::SAMPLE_RATE),
+        "spans": plan.spans,
+        "audio_cuts": plan.audio_cuts,
         "clips": clips,
     }))
 }
