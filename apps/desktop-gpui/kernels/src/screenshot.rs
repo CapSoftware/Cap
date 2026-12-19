@@ -211,6 +211,23 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
     }
 }
 
+static DEMULTIPLY_TABLE: [u8; 1 << 16] = demultiply_table();
+
+const fn demultiply_table() -> [u8; 1 << 16] {
+    let mut table = [0u8; 1 << 16];
+    let mut alpha = 1usize;
+    while alpha < 256 {
+        let mut value = 0usize;
+        while value < 256 {
+            let scaled = (value * 255 + alpha / 2) / alpha;
+            table[(alpha << 8) | value] = if scaled > 255 { 255 } else { scaled } as u8;
+            value += 1;
+        }
+        alpha += 1;
+    }
+    table
+}
+
 pub fn premultiply(rgba: &mut [u8]) {
     if is_opaque(rgba) {
         return;
@@ -231,14 +248,14 @@ pub fn demultiply(rgba: &mut [u8]) {
         return;
     }
     for pixel in rgba.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
+        let alpha = pixel[3];
         if alpha == 255 || alpha == 0 {
             continue;
         }
-        for channel in &mut pixel[..3] {
-            let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
-            *channel = value.min(255) as u8;
-        }
+        let row = usize::from(alpha) << 8;
+        pixel[0] = DEMULTIPLY_TABLE[row | usize::from(pixel[0])];
+        pixel[1] = DEMULTIPLY_TABLE[row | usize::from(pixel[1])];
+        pixel[2] = DEMULTIPLY_TABLE[row | usize::from(pixel[2])];
     }
 }
 
@@ -2057,6 +2074,30 @@ mod tests {
     fn flattening_an_opaque_canvas_is_the_identity() {
         let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255];
         assert_eq!(flatten_onto_white(&rgba), rgba);
+    }
+
+    #[test]
+    fn demultiply_matches_division_for_every_alpha_and_value() {
+        let mut rgba = Vec::with_capacity(255 * 256 * 4);
+        for alpha in 1..255u8 {
+            for value in 0..=255u8 {
+                rgba.extend_from_slice(&[
+                    value,
+                    value.wrapping_add(1),
+                    value.wrapping_mul(3),
+                    alpha,
+                ]);
+            }
+        }
+        let mut expected = rgba.clone();
+        for pixel in expected.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+        demultiply(&mut rgba);
+        assert_eq!(rgba, expected);
     }
 
     #[test]
