@@ -3,7 +3,7 @@
 //!
 //! - `fake_transcriber_*`: the real project audio extraction
 //!   ([`transcribe_project_with`]) feeds a fake engine that hears the
-//!   fixture's audio markers in the 16 kHz WAV and returns Parakeet-style
+//!   fixture's audio markers in the 16 kHz samples and returns Parakeet-style
 //!   timed tokens (one word per marker, some followed by a punctuation token
 //!   and empty tokens). Every word must sit at its source time on the
 //!   concatenated recordings, and the caption segments built by the Parakeet
@@ -213,23 +213,15 @@ fn marker_word(source: AudioSource, index: u32) -> String {
     format!("{}{index}", source.name())
 }
 
-/// Parakeet-style tokens for the markers heard in `audio_path`: one word per
+/// Parakeet-style tokens for the markers heard in `samples`: one word per
 /// marker; every third word is followed by a "," token and an empty token.
-fn fake_tokens(audio_path: &Path) -> Result<Vec<CaptionWord>, String> {
-    let audio = media::decode_audio(audio_path, Some(MARKER_RATE))
-        .map_err(|e| format!("fake transcriber could not read the WAV: {e}"))?;
-    let mono = audio.mono();
+fn fake_tokens(samples: &[f32]) -> Result<Vec<CaptionWord>, String> {
     let mut heard: Vec<(f64, String)> = [AudioSource::Mic, AudioSource::System]
         .into_iter()
         .flat_map(|source| {
-            audio_code::locate_markers(&mono, MARKER_RATE, source)
+            audio_code::locate_markers(samples, MARKER_RATE, source)
                 .into_iter()
-                .filter_map(move |m| {
-                    Some((
-                        audio.start_secs + m.time_secs,
-                        marker_word(source, m.index?),
-                    ))
-                })
+                .filter_map(move |m| Some((m.time_secs, marker_word(source, m.index?))))
         })
         .collect();
     heard.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -366,13 +358,13 @@ fn check_project(case: &mut Case, project: &Path, takes: &Takes) {
         project,
         None,
         &takes.iter().map(|take| take.0).collect::<Vec<_>>(),
-        |audio_path| {
-            tokens = fake_tokens(audio_path)?;
+        |samples| {
+            tokens = fake_tokens(samples)?;
             Ok(caption_segments_from_tokens(tokens.clone()))
         },
     );
     let segments = match result {
-        Ok(segments) => segments,
+        Ok((segments, _)) => segments,
         Err(e) => {
             case.problem("error", format!("transcription failed: {e}"));
             return;
@@ -568,7 +560,10 @@ fn instant_project_is_refused() {
         }
         other => case.problem(
             "error",
-            format!("Instant project: engine called {called}, result {other:?}"),
+            format!(
+                "Instant project: engine called {called}, result {:?}",
+                other.map(|(segments, _)| segments)
+            ),
         ),
     }
     finish(case);
@@ -714,41 +709,41 @@ fn trimmed_transcription_extracts_only_used_audio_and_restores_source_times() {
         }))
         .unwrap();
         let mut called = 0;
-        let segments = transcribe_project_with(&project, Some(&timeline), &durations, |path| {
-            let expected_duration: f64 = expected_ranges
-                .iter()
-                .map(|range| range.end - range.start)
-                .sum();
-            let audio = media::decode_audio(path, Some(MARKER_RATE)).unwrap();
-            let duration = audio.mono().len() as f64 / f64::from(MARKER_RATE);
-            assert!(
-                (duration - expected_duration).abs() < 0.002,
-                "extracted {duration}s, expected {expected_duration}s"
-            );
-            called += 1;
-            let mut offset = 0.0;
-            Ok(expected_ranges
-                .iter()
-                .map(|range| {
-                    let start = offset + 0.25;
-                    let end = offset + 0.5;
-                    offset += (range.end - range.start) as f32;
-                    CaptionSegment {
-                        id: "segment-0".into(),
-                        start,
-                        end,
-                        text: "word".into(),
-                        words: vec![CaptionWord {
-                            text: "word".into(),
+        let (segments, _) =
+            transcribe_project_with(&project, Some(&timeline), &durations, |samples| {
+                let expected_duration: f64 = expected_ranges
+                    .iter()
+                    .map(|range| range.end - range.start)
+                    .sum();
+                let duration = samples.len() as f64 / f64::from(MARKER_RATE);
+                assert!(
+                    (duration - expected_duration).abs() < 0.002,
+                    "extracted {duration}s, expected {expected_duration}s"
+                );
+                called += 1;
+                let mut offset = 0.0;
+                Ok(expected_ranges
+                    .iter()
+                    .map(|range| {
+                        let start = offset + 0.25;
+                        let end = offset + 0.5;
+                        offset += (range.end - range.start) as f32;
+                        CaptionSegment {
+                            id: "segment-0".into(),
                             start,
                             end,
-                        }],
-                        recording_clip: None,
-                    }
-                })
-                .collect())
-        })
-        .unwrap();
+                            text: "word".into(),
+                            words: vec![CaptionWord {
+                                text: "word".into(),
+                                start,
+                                end,
+                            }],
+                            recording_clip: None,
+                        }
+                    })
+                    .collect())
+            })
+            .unwrap();
         assert_eq!(called, 1);
         assert_eq!(segments.len(), expected_ranges.len());
         for (segment, range) in segments.iter().zip(expected_ranges) {
@@ -785,9 +780,9 @@ fn trimmed_sources_match_full_audio_with_positive_and_negative_offsets() {
         let decoded = cap_audio::AudioData::from_file(&path).unwrap();
         for offset_secs in [-0.4, 0.3] {
             let full = cap_editor::assemble_transcription_audio(
-                &[TranscriptionAudioTake {
+                &[cap_editor::TranscriptionAudioTake {
                     display_duration_secs: 5.0,
-                    sources: vec![TranscriptionAudioSource {
+                    sources: vec![cap_editor::TranscriptionAudioSource {
                         samples: decoded.samples().to_vec(),
                         channels: usize::from(decoded.channels()),
                         offset_secs,
@@ -797,14 +792,21 @@ fn trimmed_sources_match_full_audio_with_positive_and_negative_offsets() {
             )
             .unwrap();
             for range in [0.0..1.0, 1.25..2.5, 3.0..4.0] {
-                let source =
-                    decode_transcription_source(&path, offset_secs, range.clone()).unwrap();
-                let trimmed = cap_editor::assemble_transcription_audio(
-                    &[TranscriptionAudioTake {
-                        display_duration_secs: range.end - range.start,
-                        sources: vec![source],
-                    }],
-                    DECODE_SAMPLE_RATE,
+                let mut sources =
+                    vec![open_transcription_source(&path, offset_secs, range.clone()).unwrap()];
+                let mut trimmed = Vec::new();
+                cap_audio::mix_transcription_take(
+                    cap_audio::transcription_frame_count(
+                        range.end - range.start,
+                        DECODE_SAMPLE_RATE,
+                    )
+                    .unwrap(),
+                    &mut sources,
+                    4_801,
+                    |window| {
+                        trimmed.extend_from_slice(window);
+                        Ok(())
+                    },
                 )
                 .unwrap();
                 let start = (range.start * f64::from(DECODE_SAMPLE_RATE)).round() as usize;
@@ -823,7 +825,7 @@ fn trimmed_sources_match_full_audio_with_positive_and_negative_offsets() {
 }
 
 #[test]
-fn transcription_keeps_speech_after_empty_ranges_and_cleans_up_on_failure() {
+fn transcription_keeps_speech_after_empty_ranges_and_reports_engine_failure() {
     let spec = takes_fixture();
     let project = fixture::ensure_fixture(&spec, fixture::write_fixture).unwrap();
     let takes = multi_segment_takes(&project, &spec);
@@ -834,9 +836,7 @@ fn transcription_keeps_speech_after_empty_ranges_and_cleans_up_on_failure() {
     ], "zoomSegments": []}))
     .unwrap();
     let mut calls = 0;
-    let mut temporary = PathBuf::new();
-    let result = transcribe_project_with(&project, Some(&timeline), &durations, |path| {
-        temporary = path.to_path_buf();
+    let (result, _) = transcribe_project_with(&project, Some(&timeline), &durations, |_| {
         calls += 1;
         Ok(caption_segments_from_tokens([CaptionWord {
             text: "speech".into(),
@@ -847,15 +847,14 @@ fn transcription_keeps_speech_after_empty_ranges_and_cleans_up_on_failure() {
     .unwrap();
     assert_eq!(calls, 1);
     assert!((result[0].words[0].start - 3.1).abs() < 1e-5);
-    assert!(!temporary.parent().unwrap().exists());
-    let error = transcribe_project_with(&project, Some(&timeline), &durations, |path| {
-        temporary = path.to_path_buf();
+    let Err(error) = transcribe_project_with(&project, Some(&timeline), &durations, |_| {
         Err("test engine failure".into())
-    })
-    .unwrap_err();
+    }) else {
+        panic!("the engine failure must surface");
+    };
     assert_eq!(error, "test engine failure");
-    assert!(!temporary.parent().unwrap().exists());
     let empty = transcribe_project_with(&project, Some(&timeline), &durations, |_| Ok(Vec::new()))
+        .map(|(segments, _)| segments)
         .unwrap_err();
     assert_eq!(empty, "No speech detected in the audio");
     assert!(caption_segments_from_tokens(Vec::new()).is_empty());
@@ -864,6 +863,7 @@ fn transcription_keeps_speech_after_empty_ranges_and_cleans_up_on_failure() {
     let error = transcribe_project_with(&project, Some(&empty_timeline), &durations, |_| {
         panic!("an empty timeline must not run the model")
     })
+    .map(|(segments, _)| segments)
     .unwrap_err();
     assert!(error.contains("No audio sources"));
 }
@@ -996,4 +996,49 @@ fn source_timestamps_with_empty_ranges_produce_no_captions() {
     });
     assert!(restore_source_timestamps(segments, &[]).is_empty());
     assert!(restore_source_timestamps(Vec::new(), &[]).is_empty());
+}
+
+#[test]
+fn first_pass_audio_is_what_refinement_would_extract() {
+    let spec = takes_fixture();
+    let project = fixture::ensure_fixture(&spec, fixture::write_fixture).unwrap();
+    let takes = multi_segment_takes(&project, &spec);
+    let durations: Vec<_> = takes.iter().map(|take| take.0).collect();
+    let cut: TimelineConfiguration = serde_json::from_value(serde_json::json!({"segments": [
+        {"start":0.25,"end":1.0,"timescale":1.0},
+        {"start":1.5,"end":2.75,"timescale":1.0},
+        {"recordingSegment":1,"start":0.5,"end":1.75,"timescale":1.0}
+    ], "zoomSegments": []}))
+    .unwrap();
+    for timeline in [None, Some(&cut)] {
+        let (_, audio) = transcribe_project_with(&project, timeline, &durations, |_| {
+            Ok(caption_segments_from_tokens([CaptionWord {
+                text: "speech".into(),
+                start: 0.5,
+                end: 0.6,
+            }]))
+        })
+        .unwrap();
+        let request = RefinementRequest::new(
+            "best",
+            "en",
+            &cap_project::transcription_source_ranges(timeline, &durations),
+        );
+        let request: RefinementRequest =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        let ranges = refine::sanitized_ranges(&request, &durations).unwrap();
+        assert!(audio.matches(&project, &ranges, &durations));
+
+        let fresh =
+            extract_transcription_audio(&project, &ranges, &durations, &AtomicBool::new(false))
+                .unwrap();
+        assert!(!fresh.samples.is_empty());
+        assert_eq!(fresh.samples, audio.samples);
+        assert_eq!(fresh.offsets.len(), audio.offsets.len());
+        for (fresh, kept) in fresh.offsets.iter().zip(&audio.offsets) {
+            assert_eq!(fresh.concatenated_start, kept.concatenated_start);
+            assert_eq!(fresh.source_start, kept.source_start);
+            assert_eq!(fresh.length, kept.length);
+        }
+    }
 }
