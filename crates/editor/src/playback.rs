@@ -1234,47 +1234,67 @@ impl Playback {
             }
         });
 
-        // Resolve the background audio decodes before entering the sync
-        // playback thread. This only waits when playback starts before the
-        // decode kicked off at editor open has finished.
         diagnostic.stage("waiting_for_audio_decode");
         let audio_wait_start = Instant::now();
-        let audio_segments = if audio_enabled {
-            get_audio_segments(&self.segment_medias).await
-        } else {
-            Vec::new()
-        };
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
-        let input_sounds = if audio_enabled {
-            let project = sounds_project.clone();
-            let segment_medias = self.segment_medias.clone();
-            tokio::task::spawn_blocking(move || {
-                InputSounds::for_segments(&project, &segment_medias)
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-        if let Some(telemetry) = &self.telemetry {
-            telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
-                elapsed: audio_wait_start.elapsed(),
+        // A play pressed while the tracks are still decoding must not hold the
+        // editor's state lock or the caller's transport for the whole decode
+        // (CapSoftware/Cap#5909): that wait moves onto the playback thread,
+        // where a stop can cancel it.
+        let decode_pending = audio_enabled
+            && self.segment_medias.iter().any(|segment| {
+                [&segment.audio, &segment.system_audio]
+                    .into_iter()
+                    .any(|track| {
+                        let progress = track.progress();
+                        !progress.complete && progress.error.is_none()
+                    })
             });
-        }
-        let has_extra_audio = audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
-        // Restarts an idle-paused output stream while the video warms up, so
-        // the play request after warmup finds it already running.
-        if adopted.is_none() && has_playback_audio(&audio_segments, has_extra_audio) {
+        let resolve_audio = audio_enabled.then(|| {
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(resolve_playback_audio(
+                self.segment_medias.clone(),
+                sounds_project.clone(),
+            )))
+        });
+        let mut pending_audio = None;
+        let resolved_audio = match resolve_audio {
+            None => Some(ResolvedPlaybackAudio::default()),
+            Some(task) if decode_pending => {
+                pending_audio = Some(task);
+                None
+            }
+            Some(task) => Some(match task.await {
+                Ok(resolved) => resolved,
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => {
+                    warn!(%error, "Resolving playback audio was cancelled");
+                    ResolvedPlaybackAudio::default()
+                }
+            }),
+        };
+        if let Some(resolved) = &resolved_audio {
+            if let Some(telemetry) = &self.telemetry {
+                telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
+                    elapsed: audio_wait_start.elapsed(),
+                });
+            }
+            diagnostic.field(Field::number(
+                "audio_decode_wait_ms",
+                audio_wait_start.elapsed().as_millis() as u64,
+            ));
+            let has_extra_audio =
+                audio_enabled && (!self.music.is_empty() || resolved.input_sounds.is_some());
+            // Restarts an idle-paused output stream while the video warms up,
+            // so the play request after warmup finds it already running.
+            if adopted.is_none() && has_playback_audio(&resolved.segments, has_extra_audio) {
+                self.audio_output.prewarm();
+            }
+        } else if adopted.is_none() {
             self.audio_output.prewarm();
         }
 
-        diagnostic.field(Field::number(
-            "audio_decode_wait_ms",
-            audio_wait_start.elapsed().as_millis() as u64,
-        ));
         diagnostic.stage("preparing_playback");
         let playback_body = move || {
             let mut adopted_guard = AdoptedPlaybackGuard(adopted);
@@ -1327,108 +1347,189 @@ impl Playback {
             let mut boost_until: Option<Instant> = None;
             let mut starvation_skips = 0u64;
 
-            while !*stop_rx.borrow() {
-                if adopted
-                    .as_ref()
-                    .is_some_and(|adoption| adoption.invalidated())
-                {
-                    let _ = stop_tx.send(true);
-                    break;
-                }
-                if let Some(snapshot) = adopted.as_ref().and_then(|adoption| adoption.snapshot()) {
-                    let target = crate::preparing_handoff::presentation_frame(&snapshot, fps);
-                    if target > frame_number {
-                        frame_number = target;
-                        prefetch_buffer.retain(|frame| frame.frame_number >= target);
-                        let _ = frame_request_tx.send((seek_generation, target));
-                        let _ = playback_position_tx.send(target);
+            let mut ready_audio = resolved_audio;
+            let mut post_warmup_wait = Duration::ZERO;
+            let resolved_audio = loop {
+                // Adopted playback follows the preparing preview's live
+                // position, so it waits for its audio before warm-up and warms
+                // up at wherever that preview is by then.
+                let waits_before_warmup =
+                    adopted.is_some() && ready_audio.is_none() && pending_audio.is_some();
+                if !waits_before_warmup {
+                    while !*stop_rx.borrow() {
+                        if adopted
+                            .as_ref()
+                            .is_some_and(|adoption| adoption.invalidated())
+                        {
+                            let _ = stop_tx.send(true);
+                            break;
+                        }
+                        if let Some(snapshot) =
+                            adopted.as_ref().and_then(|adoption| adoption.snapshot())
+                        {
+                            let target =
+                                crate::preparing_handoff::presentation_frame(&snapshot, fps);
+                            if target > frame_number {
+                                frame_number = target;
+                                prefetch_buffer.retain(|frame| frame.frame_number >= target);
+                                let _ = frame_request_tx.send((seek_generation, target));
+                                let _ = playback_position_tx.send(target);
+                            }
+                        }
+                        refresh_prefetch_limit(
+                            &prefetch_frame_limit,
+                            largest_prefetched_frame_bytes,
+                            boost_until,
+                        );
+
+                        if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
+                            (seek_generation, frame_number) = *seek_rx.borrow_and_update();
+                            prefetch_buffer.clear();
+                            first_frame_time = None;
+                            warmup_start = Instant::now();
+                            let _ = frame_request_tx.send((seek_generation, frame_number));
+                            let _ = playback_position_tx.send(frame_number);
+                            event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
+                        }
+
+                        let should_start = if let Some(first_time) = first_frame_time {
+                            prefetch_buffer
+                                .iter()
+                                .any(|p| p.frame_number == frame_number)
+                                || prefetch_buffer.len()
+                                    >= warmup_target_frames
+                                        .min(prefetch_frame_limit.load(Ordering::Relaxed))
+                                || first_time.elapsed() > warmup_after_first_timeout
+                        } else {
+                            false
+                        };
+
+                        if should_start {
+                            break;
+                        }
+
+                        if first_frame_time.is_none()
+                            && warmup_start.elapsed() > warmup_no_frames_timeout
+                        {
+                            warn!(
+                                "Playback warmup timed out waiting for first frame after {:?}",
+                                warmup_start.elapsed()
+                            );
+                            // Without the stop signal the prefetch producer task keeps
+                            // decoding forever after an aborted warmup.
+                            stop_tx.send(true).ok();
+                            let _ = event_tx.send(PlaybackEvent::Stop);
+                            return;
+                        }
+
+                        match receive_prefetched_frame(
+                            &prefetch_rx,
+                            seek_generation,
+                            Duration::from_millis(50),
+                        ) {
+                            Ok(prefetched) => {
+                                if prefetched.frame_number >= frame_number {
+                                    observe_prefetched_frame(
+                                        &prefetched,
+                                        &mut largest_prefetched_frame_bytes,
+                                    );
+                                    prefetch_buffer.push_back(prefetched);
+                                    if first_frame_time.is_none() {
+                                        first_frame_time = Some(Instant::now());
+                                    }
+                                }
+                                while prefetch_buffer.len()
+                                    < warmup_target_frames
+                                        .min(prefetch_frame_limit.load(Ordering::Relaxed))
+                                {
+                                    match receive_prefetched_frame(
+                                        &prefetch_rx,
+                                        seek_generation,
+                                        Duration::ZERO,
+                                    ) {
+                                        Ok(p) => {
+                                            if p.frame_number >= frame_number {
+                                                observe_prefetched_frame(
+                                                    &p,
+                                                    &mut largest_prefetched_frame_bytes,
+                                                );
+                                                prefetch_buffer.push_back(p);
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                            }
+                            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if let Some(resolved) = ready_audio.take() {
+                        break resolved;
                     }
                 }
-                refresh_prefetch_limit(
-                    &prefetch_frame_limit,
-                    largest_prefetched_frame_bytes,
-                    boost_until,
-                );
-
-                if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
-                    (seek_generation, frame_number) = *seek_rx.borrow_and_update();
-                    prefetch_buffer.clear();
-                    first_frame_time = None;
-                    warmup_start = Instant::now();
-                    let _ = frame_request_tx.send((seek_generation, frame_number));
-                    let _ = playback_position_tx.send(frame_number);
-                    event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
-                }
-
-                let should_start = if let Some(first_time) = first_frame_time {
-                    prefetch_buffer
-                        .iter()
-                        .any(|p| p.frame_number == frame_number)
-                        || prefetch_buffer.len()
-                            >= warmup_target_frames
-                                .min(prefetch_frame_limit.load(Ordering::Relaxed))
-                        || first_time.elapsed() > warmup_after_first_timeout
-                } else {
-                    false
+                let Some(task) = pending_audio.as_mut() else {
+                    break ResolvedPlaybackAudio::default();
                 };
-
-                if should_start {
-                    break;
-                }
-
-                if first_frame_time.is_none() && warmup_start.elapsed() > warmup_no_frames_timeout {
-                    warn!(
-                        "Playback warmup timed out waiting for first frame after {:?}",
-                        warmup_start.elapsed()
-                    );
-                    // Without the stop signal the prefetch producer task keeps
-                    // decoding forever after an aborted warmup.
-                    stop_tx.send(true).ok();
+                if *stop_rx.borrow() {
+                    diagnostic.stage("stopped_before_audio_was_ready");
+                    diagnostic.finish(true);
                     let _ = event_tx.send(PlaybackEvent::Stop);
                     return;
                 }
-
-                match receive_prefetched_frame(
-                    &prefetch_rx,
-                    seek_generation,
-                    Duration::from_millis(50),
-                ) {
-                    Ok(prefetched) => {
-                        if prefetched.frame_number >= frame_number {
-                            observe_prefetched_frame(
-                                &prefetched,
-                                &mut largest_prefetched_frame_bytes,
-                            );
-                            prefetch_buffer.push_back(prefetched);
-                            if first_frame_time.is_none() {
-                                first_frame_time = Some(Instant::now());
-                            }
-                        }
-                        while prefetch_buffer.len()
-                            < warmup_target_frames.min(prefetch_frame_limit.load(Ordering::Relaxed))
-                        {
-                            match receive_prefetched_frame(
-                                &prefetch_rx,
-                                seek_generation,
-                                Duration::ZERO,
-                            ) {
-                                Ok(p) => {
-                                    if p.frame_number >= frame_number {
-                                        observe_prefetched_frame(
-                                            &p,
-                                            &mut largest_prefetched_frame_bytes,
-                                        );
-                                        prefetch_buffer.push_back(p);
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                    Err(std_mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                diagnostic.stage("waiting_for_audio_decode");
+                let wait_started = Instant::now();
+                if let Some(telemetry) = &self.telemetry {
+                    telemetry.emit(PlaybackTelemetryEvent::WaitingForRecordedAudio {
+                        elapsed: audio_wait_start.elapsed(),
+                    });
                 }
-            }
+                match wait_for_recorded_audio(&runtime, &stop_rx, &seek_rx, adopted.is_none(), task)
+                {
+                    AudioWait::Stopped => {
+                        diagnostic.stage("stopped_waiting_for_audio");
+                        diagnostic.finish(true);
+                        let _ = event_tx.send(PlaybackEvent::Stop);
+                        return;
+                    }
+                    AudioWait::Seeked => continue,
+                    AudioWait::Ready(Err(error)) => {
+                        warn!(%error, "Resolving playback audio failed");
+                        diagnostic.stage("audio_decode_failed");
+                        diagnostic.finish(false);
+                        stop_tx.send(true).ok();
+                        let _ = event_tx.send(PlaybackEvent::Stop);
+                        return;
+                    }
+                    AudioWait::Ready(Ok(resolved)) => {
+                        pending_audio = None;
+                        if let Some(telemetry) = &self.telemetry {
+                            telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
+                                elapsed: audio_wait_start.elapsed(),
+                            });
+                        }
+                        diagnostic.field(Field::number(
+                            "audio_decode_wait_ms",
+                            audio_wait_start.elapsed().as_millis() as u64,
+                        ));
+                        if waits_before_warmup {
+                            ready_audio = Some(resolved);
+                            warmup_start = Instant::now();
+                            first_frame_time = None;
+                            diagnostic.stage("preparing_playback");
+                            continue;
+                        }
+                        post_warmup_wait = wait_started.elapsed();
+                        break resolved;
+                    }
+                }
+            };
+            let ResolvedPlaybackAudio {
+                segments: audio_segments,
+                input_sounds,
+            } = resolved_audio;
+            let has_extra_audio =
+                audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
 
             prefetch_buffer
                 .make_contiguous()
@@ -1690,7 +1791,7 @@ impl Playback {
 
             if let Some(telemetry) = &self.telemetry {
                 telemetry.emit(PlaybackTelemetryEvent::WarmupComplete {
-                    elapsed: warmup_start.elapsed(),
+                    elapsed: warmup_start.elapsed().saturating_sub(post_warmup_wait),
                     buffered_frames: prefetch_buffer.len(),
                     target_frames: warmup_target_frames,
                     start_frame_number: playback_start_frame,
@@ -1707,7 +1808,10 @@ impl Playback {
             // video clock starts when that sample reaches the device.
             diagnostic.field(Field::number(
                 "warmup_ms",
-                warmup_start.elapsed().as_millis() as u64,
+                warmup_start
+                    .elapsed()
+                    .saturating_sub(post_warmup_wait)
+                    .as_millis() as u64,
             ));
             diagnostic.stage("initializing_audio_output");
             let audio_spawn_start = Instant::now();
@@ -2559,6 +2663,55 @@ impl Playback {
             .expect("failed to spawn playback thread");
 
         Ok(handle)
+    }
+}
+
+enum AudioWait {
+    Stopped,
+    Seeked,
+    Ready(Result<ResolvedPlaybackAudio, tokio::task::JoinError>),
+}
+
+fn wait_for_recorded_audio(
+    runtime: &tokio::runtime::Handle,
+    stop: &watch::Receiver<bool>,
+    seek: &watch::Receiver<(u64, u32)>,
+    follows_seeks: bool,
+    task: &mut tokio_util::task::AbortOnDropHandle<ResolvedPlaybackAudio>,
+) -> AudioWait {
+    if *stop.borrow() {
+        return AudioWait::Stopped;
+    }
+    let mut stopped = stop.clone();
+    let mut seeked = seek.clone();
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => AudioWait::Stopped,
+            Ok(()) = seeked.changed(), if follows_seeks => AudioWait::Seeked,
+            resolved = task => AudioWait::Ready(resolved),
+        }
+    })
+}
+
+#[derive(Default)]
+struct ResolvedPlaybackAudio {
+    segments: Vec<crate::audio::AudioSegment>,
+    input_sounds: Option<Arc<InputSounds>>,
+}
+
+async fn resolve_playback_audio(
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    project: Arc<ProjectConfiguration>,
+) -> ResolvedPlaybackAudio {
+    let sound_medias = Arc::clone(&segment_medias);
+    let (segments, input_sounds) = tokio::join!(
+        get_audio_segments(&segment_medias),
+        tokio::task::spawn_blocking(move || InputSounds::for_segments(&project, &sound_medias)),
+    );
+    ResolvedPlaybackAudio {
+        segments,
+        input_sounds: input_sounds.ok().flatten(),
     }
 }
 
