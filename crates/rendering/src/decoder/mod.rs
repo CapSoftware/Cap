@@ -1145,6 +1145,13 @@ struct PreviewVerifier {
     decoder: tokio::sync::OnceCell<Result<AsyncVideoDecoderHandle, String>>,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ReaderHints {
+    sequential: AtomicBool,
+    release_when_idle: AtomicBool,
+}
+
 #[derive(Clone)]
 pub struct AsyncVideoDecoderHandle {
     preview_verifier: Option<Arc<PreviewVerifier>>,
@@ -1158,7 +1165,7 @@ pub struct AsyncVideoDecoderHandle {
     #[cfg(target_os = "macos")]
     fallback: Option<Arc<MacOsDecoderFallback>>,
     #[cfg(target_os = "macos")]
-    sequential_access: Option<Arc<AtomicBool>>,
+    reader_hints: Option<Arc<ReaderHints>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -1636,7 +1643,7 @@ impl AsyncVideoDecoderHandle {
             #[cfg(target_os = "macos")]
             fallback: None,
             #[cfg(target_os = "macos")]
-            sequential_access: None,
+            reader_hints: None,
         }
     }
 
@@ -1679,8 +1686,15 @@ impl AsyncVideoDecoderHandle {
     /// if a request ever moves backwards.
     pub fn prefer_sequential_access(&self) {
         #[cfg(target_os = "macos")]
-        if let Some(sequential_access) = &self.sequential_access {
-            sequential_access.store(true, Ordering::Relaxed);
+        if let Some(hints) = &self.reader_hints {
+            hints.sequential.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn release_when_idle(&self) {
+        if let Some(hints) = &self.reader_hints {
+            hints.release_when_idle.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -1945,7 +1959,7 @@ impl ManagedVideoDecoder {
             #[cfg(target_os = "macos")]
             fallback: None,
             #[cfg(target_os = "macos")]
-            sequential_access: None,
+            reader_hints: None,
         });
         Ok(status)
     }
@@ -2193,7 +2207,7 @@ async fn spawn_ffmpeg_decoder(
                 #[cfg(target_os = "macos")]
                 fallback: None,
                 #[cfg(target_os = "macos")]
-                sequential_access: None,
+                reader_hints: None,
             })
         }
         Ok(Ok(Err(e))) => Err(format!(
@@ -2231,7 +2245,7 @@ pub async fn spawn_decoder(
         let avasset_result = {
             let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
             let (tx, rx) = mpsc::channel();
-            let sequential_access = Arc::new(AtomicBool::new(false));
+            let reader_hints = Arc::new(ReaderHints::default());
 
             avassetreader::AVAssetReaderDecoder::spawn(
                 name,
@@ -2239,7 +2253,7 @@ pub async fn spawn_decoder(
                 fps,
                 rx,
                 ready_tx,
-                sequential_access.clone(),
+                reader_hints.clone(),
             );
 
             match tokio::time::timeout(timeout_duration, ready_rx).await {
@@ -2272,7 +2286,7 @@ pub async fn spawn_decoder(
                             fps,
                         ))),
                         #[cfg(target_os = "macos")]
-                        sequential_access: Some(sequential_access),
+                        reader_hints: Some(reader_hints),
                     })
                 }
                 Ok(Ok(Err(e))) => Err(format!("AVAssetReader initialization failed: {e}")),
@@ -2323,7 +2337,7 @@ pub async fn spawn_decoder(
                             #[cfg(target_os = "macos")]
                             fallback: None,
                             #[cfg(target_os = "macos")]
-                            sequential_access: None,
+                            reader_hints: None,
                         })
                     }
                     Ok(Ok(Err(e))) => Err(format!(
@@ -2372,7 +2386,7 @@ pub async fn spawn_decoder(
                         #[cfg(target_os = "macos")]
                         fallback: None,
                         #[cfg(target_os = "macos")]
-                        sequential_access: None,
+                        reader_hints: None,
                     })
                 }
                 Ok(Ok(Err(e))) => Err(format!(
@@ -2416,7 +2430,7 @@ pub async fn spawn_decoder(
                             #[cfg(target_os = "macos")]
                             fallback: None,
                             #[cfg(target_os = "macos")]
-                            sequential_access: None,
+                            reader_hints: None,
                         })
                     }
                     Ok(Ok(Err(e))) => Err(format!(
@@ -2475,7 +2489,7 @@ pub async fn spawn_decoder(
                             #[cfg(target_os = "macos")]
                             fallback: None,
                             #[cfg(target_os = "macos")]
-                            sequential_access: None,
+                            reader_hints: None,
                         })
                     }
                     Ok(Ok(Err(e))) => Err(format!(
@@ -2523,7 +2537,7 @@ pub async fn spawn_decoder(
                     #[cfg(target_os = "macos")]
                     fallback: None,
                     #[cfg(target_os = "macos")]
-                    sequential_access: None,
+                    reader_hints: None,
                 })
             }
             Ok(Ok(Err(e))) => Err(format!("'{name}' decoder initialization failed: {e}")),
@@ -3415,7 +3429,7 @@ mod managed_worker_tests {
                 directory.path().to_path_buf(),
                 30,
             ))),
-            sequential_access: None,
+            reader_hints: None,
         };
         let cloned = decoder.clone();
         for _ in 1..MacOsDecoderFallback::MAX_TIMED_OUT_ROUNDS {
@@ -3501,7 +3515,7 @@ mod managed_worker_tests {
                 #[cfg(target_os = "macos")]
                 fallback: None,
                 #[cfg(target_os = "macos")]
-                sequential_access: None,
+                reader_hints: None,
             },
             join,
         )
