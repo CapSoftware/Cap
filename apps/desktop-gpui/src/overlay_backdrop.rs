@@ -133,14 +133,24 @@ async fn capture_wayland_bgra(
             images
                 .into_iter()
                 .filter(|(id, _)| displays.contains(id))
-                .map(|(id, image)| {
-                    let mut image = image::DynamicImage::ImageRgb8(image).into_rgba8();
-                    cap_gpui_kernels::frame::swap_red_blue(&mut image);
-                    (id, image)
-                })
+                .map(|(id, image)| (id, wayland_bgra(image)))
                 .collect()
         })
         .await
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn wayland_bgra(image: image::RgbImage) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(image.width(), image.height());
+    for (dst, &[r, g, b]) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(image.as_raw().as_chunks::<3>().0)
+    {
+        *dst = [b, g, r, 255];
+    }
+    out
 }
 
 #[cfg(debug_assertions)]
@@ -665,6 +675,35 @@ mod tests {
         assert!(below_cursor(-2_147_483_623, cursor));
         assert!(!below_cursor(cursor, cursor));
         assert!(!below_cursor(cursor + 1, cursor));
+    }
+
+    #[test]
+    fn backdrop_preserves_row_order_and_uses_opaque_bgra() {
+        let rgb = image::RgbImage::from_raw(1, 2, vec![1, 2, 3, 10, 20, 30]).unwrap();
+        let result = wayland_bgra(rgb);
+        assert_eq!(result.dimensions(), (1, 2));
+        assert_eq!(result.as_raw(), &[3, 2, 1, 255, 30, 20, 10, 255]);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_wayland_backdrop() {
+        let rgb = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgb8();
+        let mut expected = image::DynamicImage::ImageRgb8(rgb.clone()).into_rgba8();
+        cap_gpui_kernels::frame::swap_red_blue(&mut expected);
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let input = rgb.clone();
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(wayland_bgra(input));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("wayland_backdrop {} us", samples[10]);
     }
 
     #[test]
