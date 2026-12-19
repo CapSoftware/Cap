@@ -1,7 +1,64 @@
 #[inline(always)]
-fn over_white_trunc(value: u8, alpha: u32, white_term: u32) -> u8 {
-    let numerator = u32::from(value) * alpha + white_term;
-    ((numerator * 0x8081) >> 23) as u8
+fn over_white_trunc(value: u8, alpha: u16, white_term: u16) -> u8 {
+    let numerator = u16::from(value) * alpha + white_term;
+    // Exact integer / 255 for all numerators in 0..=65025 without widening or division.
+    ((numerator + 1 + (numerator >> 8)) >> 8) as u8
+}
+
+#[inline(always)]
+fn flatten_branchless(src: &[u8], dst: &mut [u8]) {
+    for (pixel, out) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<3>().0)
+    {
+        let a = u16::from(pixel[3]);
+        let white = 255 * (255 - a);
+        out[0] = over_white_trunc(pixel[0], a, white);
+        out[1] = over_white_trunc(pixel[1], a, white);
+        out[2] = over_white_trunc(pixel[2], a, white);
+    }
+}
+
+fn flatten_rgba_over_white(src: &[u8], dst: &mut [u8]) {
+    const ALPHA_MASK: u128 = 0xFF00_0000_FF00_0000_FF00_0000_FF00_0000;
+    let (src_blocks, rem_src) = src.as_chunks::<64>();
+    let (dst_blocks, rem_dst) = dst.as_chunks_mut::<48>();
+    for (sb, db) in src_blocks.iter().zip(dst_blocks) {
+        let mut and_mask = u128::MAX;
+        let mut or_mask = 0u128;
+        for chunk in sb.as_chunks::<16>().0 {
+            let a = u128::from_le_bytes(*chunk) & ALPHA_MASK;
+            and_mask &= a;
+            or_mask |= a;
+        }
+        if and_mask == ALPHA_MASK {
+            for (in_chunk, out_chunk) in sb
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(db.as_chunks_mut::<12>().0)
+            {
+                let p = in_chunk.as_chunks::<4>().0;
+                out_chunk[0..3].copy_from_slice(&p[0][0..3]);
+                out_chunk[3..6].copy_from_slice(&p[1][0..3]);
+                out_chunk[6..9].copy_from_slice(&p[2][0..3]);
+                out_chunk[9..12].copy_from_slice(&p[3][0..3]);
+            }
+        } else if or_mask == 0 {
+            db.fill(255);
+        } else {
+            flatten_branchless(sb, db);
+        }
+    }
+    flatten_branchless(rem_src, rem_dst);
+}
+
+#[inline(always)]
+fn round_q14_to_u8(acc: i32) -> u8 {
+    // Negative accumulators round to <= 0 and clamp to 0.
+    ((acc.max(0) + 8192) >> 14).min(255) as u8
 }
 
 /// Small screen text reads better enlarged: Tesseract's models are trained
@@ -11,29 +68,7 @@ pub fn tesseract_input(image: &image::RgbaImage) -> (image::RgbImage, f32) {
     let scale = upscale_for(width, height);
     let src = image.as_raw();
     let mut dst = vec![0u8; width as usize * height as usize * 3];
-    for (pixel, out) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dst.as_chunks_mut::<3>().0)
-    {
-        let alpha = pixel[3];
-        if alpha == 255 {
-            out[0] = pixel[0];
-            out[1] = pixel[1];
-            out[2] = pixel[2];
-        } else if alpha == 0 {
-            out[0] = 255;
-            out[1] = 255;
-            out[2] = 255;
-        } else {
-            let a = u32::from(alpha);
-            let white = 255 * (255 - a);
-            out[0] = over_white_trunc(pixel[0], a, white);
-            out[1] = over_white_trunc(pixel[1], a, white);
-            out[2] = over_white_trunc(pixel[2], a, white);
-        }
-    }
+    flatten_rgba_over_white(src, &mut dst);
     let rgb = image::RgbImage::from_raw(width, height, dst).expect("dimensions match buffer");
     let rgb = if scale == 2. { double_rgb(&rgb) } else { rgb };
     (rgb, scale)
@@ -106,11 +141,6 @@ fn double_rgb(rgb: &image::RgbImage) -> image::RgbImage {
     let mut row_i = vec![0i32; stride + 9];
     let mut row_f = vec![0f32; stride + 9];
     let raw = rgb.as_raw();
-    let left_border = x_taps.iter().take_while(|t| t.interior.is_none()).count();
-    let right_border_start = x_taps
-        .iter()
-        .rposition(|t| t.interior.is_some())
-        .map_or(left_border, |i| i + 1);
 
     for (dst, y_tap) in out.chunks_exact_mut(out_row_bytes).zip(&y_taps) {
         let pixels = dst.as_chunks_mut::<3>().0;
@@ -118,20 +148,23 @@ fn double_rgb(rgb: &image::RgbImage) -> image::RgbImage {
             && wu >= 4
         {
             let y = y_tap.start;
-            let r0 = &raw[y * stride..(y + 1) * stride];
-            let r1 = &raw[(y + 1) * stride..(y + 2) * stride];
-            let r2 = &raw[(y + 2) * stride..(y + 3) * stride];
-            let r3 = &raw[(y + 3) * stride..(y + 4) * stride];
-            for i in 0..stride {
-                row_i[i] = i32::from(r0[i]) * w0
-                    + i32::from(r1[i]) * w1
-                    + i32::from(r2[i]) * w2
-                    + i32::from(r3[i]) * w3;
+            let r0 = &raw[y * stride..][..stride];
+            let r1 = &raw[(y + 1) * stride..][..stride];
+            let r2 = &raw[(y + 2) * stride..][..stride];
+            let r3 = &raw[(y + 3) * stride..][..stride];
+            for (dst_val, (((&v0, &v1), &v2), &v3)) in row_i[..stride]
+                .iter_mut()
+                .zip(r0.iter().zip(r1).zip(r2).zip(r3))
+            {
+                *dst_val = i32::from(v0) * w0
+                    + i32::from(v1) * w1
+                    + i32::from(v2) * w2
+                    + i32::from(v3) * w3;
             }
-            for dx in (0..left_border).chain(right_border_start..x_taps.len()) {
+            for dx in (0..3).chain(2 * wu - 3..2 * wu) {
                 let tap = x_taps[dx];
                 let [a, b, c, d] = tap.weights;
-                let s = &row_i[3 * tap.start..3 * tap.start + 12];
+                let s = &row_i[3 * tap.start..][..12];
                 for i in 0..3 {
                     let v = (s[i] as f32 * (1. / 128.)) * a
                         + (s[i + 3] as f32 * (1. / 128.)) * b
@@ -140,18 +173,20 @@ fn double_rgb(rgb: &image::RgbImage) -> image::RgbImage {
                     pixels[dx][i] = v.round() as u8;
                 }
             }
-            for dx in left_border..right_border_start {
-                let tap = x_taps[dx];
-                let [a, b, c, d] = tap.interior.expect("interior tap range");
-                let s = &row_i[3 * tap.start..3 * tap.start + 12];
+            let interior_out = &mut pixels[3..2 * wu - 3];
+            for (pair, w) in interior_out
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(row_i[..stride].as_chunks::<3>().0.windows(4))
+            {
                 for i in 0..3 {
-                    let acc = s[i] * a + s[i + 3] * b + s[i + 6] * c + s[i + 9] * d;
-                    let rounded = if acc >= 0 {
-                        (acc + 8192) >> 14
-                    } else {
-                        -((-acc + 8192) >> 14)
-                    };
-                    pixels[dx][i] = rounded.clamp(0, 255) as u8;
+                    let p0 = w[0][i];
+                    let p1 = w[1][i];
+                    let p2 = w[2][i];
+                    let p3 = w[3][i];
+                    pair[0][i] = round_q14_to_u8(-9 * p0 + 111 * p1 + 29 * p2 - 3 * p3);
+                    pair[1][i] = round_q14_to_u8(-3 * p0 + 29 * p1 + 111 * p2 - 9 * p3);
                 }
             }
             continue;
@@ -214,14 +249,53 @@ mod tests {
 
     #[test]
     fn over_white_trunc_matches_exact_division_for_every_pair() {
-        for alpha in 0..=255u32 {
+        for alpha in 0..=255u16 {
             let white = 255 * (255 - alpha);
-            for value in 0..=255u32 {
+            for value in 0..=255u16 {
                 assert_eq!(
                     over_white_trunc(value as u8, alpha, white),
                     ((value * alpha + white) / 255) as u8
                 );
             }
         }
+    }
+
+    #[test]
+    fn flatten_rgba_over_white_matches_exact_formula_across_blocks_and_tail() {
+        let mut src = Vec::new();
+        for i in 0..16u8 {
+            src.extend_from_slice(&[i * 15, i * 11, i * 7, 255]);
+        }
+        for i in 0..16u8 {
+            src.extend_from_slice(&[i * 13, i * 9, i * 5, 0]);
+        }
+        for i in 0..16u8 {
+            let a = match i % 4 {
+                0 => 255,
+                1 => 0,
+                _ => i * 16,
+            };
+            src.extend_from_slice(&[i * 17, 255 - i * 12, i * 6, a]);
+        }
+        for i in 0..7u8 {
+            src.extend_from_slice(&[i * 31, i * 29, i * 19, i * 37]);
+        }
+        let mut actual = vec![0u8; (src.len() / 4) * 3];
+        flatten_rgba_over_white(&src, &mut actual);
+        let expected: Vec<u8> = src
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| {
+                let a = u16::from(p[3]);
+                let white = 255 * (255 - a);
+                [
+                    ((u16::from(p[0]) * a + white) / 255) as u8,
+                    ((u16::from(p[1]) * a + white) / 255) as u8,
+                    ((u16::from(p[2]) * a + white) / 255) as u8,
+                ]
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 }
