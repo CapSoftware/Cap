@@ -1,15 +1,6 @@
-// Background blur: separable gaussian, run twice (horizontal then vertical).
-//
-// The kernel always spans the full blur radius with evenly spaced taps; when
-// the radius exceeds the tap budget the spacing widens instead of leaving
-// gaps, and linear filtering interpolates between texels. Spacing stays well
-// under sigma, so the widened kernel cannot alias into the comb/grid pattern
-// the old single-pass sparse kernel produced.
-
 struct Uniforms {
-    output_size: vec2<f32>,
-    blur_strength: f32,
-    direction: f32, // 0 = horizontal, 1 = vertical
+    sigma: f32,
+    scale: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -31,25 +22,35 @@ fn vs_main(@builtin(vertex_index) in_vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fs_main(@location(0) tex_coords: vec2<f32>) -> @location(0) vec4<f32> {
-    if (u.blur_strength <= 0.001) {
-        return textureSampleLevel(t_background, s_background, tex_coords, 0.0);
-    }
+fn sample_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(t_background, s_background, uv, 0.0);
+}
 
-    // Sigma scales with output height so preview and export look identical;
-    // full strength blurs with a sigma of 2.5% of the frame height.
-    let sigma = u.blur_strength * u.output_size.y * 0.025;
+@fragment
+fn fs_reduce(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    // Keep one clamped texel outside the image so wide blurs repeat the original edge color.
+    let size = vec2<f32>(textureDimensions(t_background));
+    let uv = (position.xy - 1.0) / ceil(size / f32(u.scale));
+    let offset = vec2<f32>(f32(u.scale) * 0.25) / size;
+    let diagonal = offset * vec2<f32>(1.0, -1.0);
+    return (sample_at(uv + offset) + sample_at(uv - offset)
+          + sample_at(uv + diagonal) + sample_at(uv - diagonal)) * 0.25;
+}
+
+@fragment
+fn fs_upsample(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(t_background));
+    return sample_at((uv * (size - 2.0) + 1.0) / size);
+}
+
+fn blur(tex_coords: vec2<f32>, axis: vec2<f32>) -> vec4<f32> {
+    let sigma = u.sigma;
     let radius = sigma * 3.0;
     let taps = min(24.0, ceil(radius));
     let spacing = radius / taps;
+    let step = axis * (vec2<f32>(spacing) / vec2<f32>(textureDimensions(t_background)));
 
-    var step = vec2<f32>(spacing / u.output_size.x, 0.0);
-    if (u.direction > 0.5) {
-        step = vec2<f32>(0.0, spacing / u.output_size.y);
-    }
-
-    var color = textureSampleLevel(t_background, s_background, tex_coords, 0.0);
+    var color = sample_at(tex_coords);
     var total_weight = 1.0;
     let inv_sigma2 = 1.0 / (2.0 * sigma * sigma);
     let n = i32(taps);
@@ -58,10 +59,20 @@ fn fs_main(@location(0) tex_coords: vec2<f32>) -> @location(0) vec4<f32> {
         let dist = f32(i) * spacing;
         let weight = exp(-dist * dist * inv_sigma2);
         let offset = step * f32(i);
-        color += textureSampleLevel(t_background, s_background, tex_coords + offset, 0.0) * weight;
-        color += textureSampleLevel(t_background, s_background, tex_coords - offset, 0.0) * weight;
+        color += sample_at(tex_coords + offset) * weight;
+        color += sample_at(tex_coords - offset) * weight;
         total_weight += 2.0 * weight;
     }
 
     return color / total_weight;
+}
+
+@fragment
+fn fs_horizontal(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    return blur(uv, vec2<f32>(1.0, 0.0));
+}
+
+@fragment
+fn fs_vertical(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    return blur(uv, vec2<f32>(0.0, 1.0));
 }

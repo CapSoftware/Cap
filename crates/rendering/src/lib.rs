@@ -11195,7 +11195,6 @@ impl RendererLayers {
         uniforms: &ProjectUniforms,
     ) {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        let load = wgpu::LoadOp::Load;
 
         let blur_key = (self.background_blur.blur_amount > 0.0)
             .then(|| self.background.static_generation())
@@ -11222,21 +11221,7 @@ impl RendererLayers {
             self.background
                 .render(passes.pass(session.current_texture_view(), clear));
 
-            // Separable gaussian: horizontal into the spare texture, vertical
-            // back into the current one, so the result ends up where it
-            // started and no swap is needed.
-            if self.background_blur.blur_amount > 0.0 {
-                self.background_blur.render_h(
-                    passes.pass(session.other_texture_view(), load),
-                    device,
-                    session.current_texture_view(),
-                );
-                self.background_blur.render_v(
-                    passes.pass(session.current_texture_view(), load),
-                    device,
-                    session.other_texture_view(),
-                );
-            }
+            self.background_blur.render(device, passes, session);
 
             if let Some(key) = blur_key {
                 self.background_blur.store_result(
