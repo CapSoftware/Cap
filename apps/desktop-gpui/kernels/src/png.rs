@@ -33,35 +33,20 @@ pub fn write_clipboard<W: std::io::Write>(
     out: W,
     image: &image::DynamicImage,
 ) -> image::ImageResult<()> {
-    write_staged(out, image, CompressionType::Fast, FilterType::Sub)
-}
-
-pub fn write_uncompressed<W: std::io::Write>(
-    out: W,
-    image: &image::DynamicImage,
-) -> image::ImageResult<()> {
-    write_staged(
-        out,
-        image,
-        CompressionType::Uncompressed,
-        FilterType::NoFilter,
-    )
-}
-
-fn write_staged<W: std::io::Write>(
-    mut out: W,
-    image: &image::DynamicImage,
-    compression: CompressionType,
-    filter: FilterType,
-) -> image::ImageResult<()> {
-    let encoder = PngEncoder::new_with_quality(&mut out, compression, filter);
     if let Some(rgba) = image.as_rgba8()
         && crate::screenshot::is_opaque(rgba)
     {
-        image.to_rgb8().write_with_encoder(encoder)?;
-    } else {
-        image.write_with_encoder(encoder)?;
+        return write_staged(out, &image::DynamicImage::ImageRgb8(image.to_rgb8()));
     }
+    write_staged(out, image)
+}
+
+pub fn write_staged<W: std::io::Write>(
+    mut out: W,
+    image: &image::DynamicImage,
+) -> image::ImageResult<()> {
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub);
+    image.write_with_encoder(encoder)?;
     out.flush().map_err(Into::into)
 }
 
@@ -760,11 +745,11 @@ mod tests {
         let luma16 = image::ImageBuffer::from_fn(4, 3, |x, y| {
             image::Luma([0x1234_u16.wrapping_add((x + y * 4) as u16 * 0x0507)])
         });
-        for (image, expected_color_type) in [
-            (image::DynamicImage::ImageRgb8(opaque.to_rgb8()), 2),
-            (opaque, 2),
-            (image::DynamicImage::ImageRgba8(translucent), 6),
-            (image::DynamicImage::ImageLuma16(luma16), 0),
+        for (image, clipboard_type, staged_type) in [
+            (image::DynamicImage::ImageRgb8(opaque.to_rgb8()), 2, 2),
+            (opaque, 2, 6),
+            (image::DynamicImage::ImageRgba8(translucent), 6, 6),
+            (image::DynamicImage::ImageLuma16(luma16), 0, 0),
         ] {
             let mut clip = std::io::BufWriter::new(Vec::new());
             write_clipboard(PngChunkWriter::new(&mut clip, png_chunks(&meta)), &image).unwrap();
@@ -773,9 +758,10 @@ mod tests {
             assert!((read.dpi.unwrap() - 144.0).abs() < 0.01);
 
             let mut staged = std::io::BufWriter::new(Vec::new());
-            write_uncompressed(&mut staged, &image).unwrap();
+            write_staged(&mut staged, &image).unwrap();
+            assert_eq!(clip.get_ref()[25], clipboard_type);
+            assert_eq!(staged.get_ref()[25], staged_type);
             for png in [clip.get_ref(), staged.get_ref()] {
-                assert_eq!(png[25], expected_color_type);
                 assert_eq!(decode(png).to_rgba16(), image.to_rgba16());
             }
         }
