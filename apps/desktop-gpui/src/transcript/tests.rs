@@ -510,6 +510,39 @@ fn the_envelope_honours_track_offsets_and_split_slices() {
 }
 
 #[test]
+fn the_envelope_counts_only_complete_frames_across_tracks_and_hops() {
+    let mic = [0.0, 0.5, 1.0];
+    let stereo = [1.0, 0.0, -1.0, 1.0, 0.5, 0.5, 1.0];
+    for split in 0..=stereo.len() {
+        let (head, tail) = stereo.split_at(split);
+        let tracks = [
+            EnvelopeTrack {
+                slices: vec![&mic[..1], &mic[1..]],
+                channels: 1,
+                offset_seconds: 1.0 / 48_000.0,
+            },
+            EnvelopeTrack {
+                slices: vec![head, &[], tail],
+                channels: 2,
+                offset_seconds: -239.0 / 48_000.0,
+            },
+        ];
+        let energy = clip_envelope(&tracks, 3.0 * HOP_SECONDS);
+        assert_eq!(energy, [1.0, 0.25, 0.0], "split at sample {split}");
+    }
+}
+
+#[test]
+fn the_envelope_skips_across_slices_before_mixing_multichannel_frames() {
+    let track = EnvelopeTrack {
+        slices: vec![&[1.0, 1.0], &[1.0, 0.25], &[0.5, 0.75, 1.0, 1.0]],
+        channels: 3,
+        offset_seconds: 1.0 / 48_000.0,
+    };
+    assert_eq!(clip_envelope(&[track], HOP_SECONDS), [0.25]);
+}
+
+#[test]
 fn shortening_pauses_leaves_the_target_silence() {
     let words = [
         ("before", 1.0, 1.4),
