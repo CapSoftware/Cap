@@ -515,6 +515,15 @@ fn copy_produces_markdown_plain_and_html() {
 }
 
 #[test]
+fn copying_whole_nested_items_rebases_indent_without_changing_the_source() {
+    let mut editor = editor("- parent\n  - **café**\n  - [x] done\n- next");
+    let original = editor.document().clone();
+    select(&mut editor, (3, 0), (1, 0));
+    assert_eq!(editor.selected_markdown(), "- **café**\n- [x] done\n");
+    assert_eq!(editor.document(), &original);
+}
+
+#[test]
 fn cut_is_copy_then_delete() {
     let mut editor = editor("one two");
     select(&mut editor, (0, 3), (0, 7));
