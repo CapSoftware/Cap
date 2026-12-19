@@ -2287,8 +2287,12 @@ fn segment_audio_timing_repair(
     }
 }
 
-fn audio_loader(path: PathBuf, label: String) -> AudioLoader {
-    AudioLoader::deferred(path, label)
+fn audio_loader(path: PathBuf, label: String, eager: bool) -> AudioLoader {
+    if eager {
+        AudioLoader::spawn(path, label)
+    } else {
+        AudioLoader::deferred(path, label)
+    }
 }
 
 fn audio_loader_with_completed(
@@ -2296,6 +2300,7 @@ fn audio_loader_with_completed(
     label: String,
     completed: Option<Arc<cap_audio::DecodedAudio>>,
     ranges: Option<&[(usize, usize)]>,
+    eager: bool,
 ) -> AudioLoader {
     if let (Some(audio), Some(ranges)) = (completed, ranges) {
         let ranges = ranges
@@ -2310,7 +2315,7 @@ fn audio_loader_with_completed(
             }
         }
     }
-    audio_loader(path, label)
+    audio_loader(path, label, eager)
 }
 
 pub async fn create_segments(
@@ -2349,6 +2354,7 @@ async fn create_segments_with_audio(
         .collect::<Vec<_>>();
     let recording_ranges =
         project.map(|project| crate::segments::recording_track_ranges(project, &repairs));
+    let eager_audio = project.is_none();
 
     match &meta {
         cap_project::StudioRecordingMeta::SingleSegment { segment: s } => {
@@ -2369,6 +2375,7 @@ async fn create_segments_with_audio(
                             .as_ref()
                             .and_then(|ranges| ranges.first())
                             .map(|ranges| ranges.mic.as_slice()),
+                        eager_audio,
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2449,6 +2456,7 @@ async fn create_segments_with_audio(
                                     .as_ref()
                                     .and_then(|segment| segment.mic.clone()),
                                 segment_ranges.as_ref().map(|ranges| ranges.mic.as_slice()),
+                                eager_audio,
                             )
                         })
                         .unwrap_or_else(AudioLoader::none);
@@ -2466,6 +2474,7 @@ async fn create_segments_with_audio(
                                 segment_ranges
                                     .as_ref()
                                     .map(|ranges| ranges.system_audio.as_slice()),
+                                eager_audio,
                             )
                         })
                         .unwrap_or_else(AudioLoader::none);
@@ -2650,9 +2659,15 @@ mod tests {
 
     #[tokio::test]
     async fn audio_loader_defers_decode_until_requested() {
-        let loader = audio_loader("not-created/audio.m4a".into(), "ordinary".into());
+        let loader = audio_loader("not-created/audio.m4a".into(), "ordinary".into(), false);
         assert!(!loader.is_started());
         assert!(loader.get().await.is_err());
+        assert!(loader.is_started());
+    }
+
+    #[tokio::test]
+    async fn export_audio_loader_starts_decoding_immediately() {
+        let loader = audio_loader("not-created/audio.m4a".into(), "export".into(), true);
         assert!(loader.is_started());
     }
 
