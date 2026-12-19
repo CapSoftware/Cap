@@ -419,7 +419,7 @@ unsafe fn smooth_row_with_motion_avx2(
         let prev = unsafe { _mm256_loadu_ps(previous.as_ptr().add(x)) };
         let next = unsafe { _mm256_loadu_ps(mask.as_ptr().add(x)) };
         let blended = _mm256_add_ps(prev, _mm256_mul_ps(_mm256_sub_ps(next, prev), alpha));
-        let clamped = _mm256_min_ps(_mm256_max_ps(blended, zero), one);
+        let clamped = _mm256_min_ps(one, _mm256_max_ps(zero, blended));
         unsafe { _mm256_storeu_ps(mask.as_mut_ptr().add(x), clamped) };
         x += 8;
     }
@@ -1301,6 +1301,41 @@ mod tests {
         );
         assert_eq!(expected_history, actual_history);
         assert_eq!(bits(&expected_mask), bits(&actual_mask));
+    }
+
+    #[test]
+    fn smooth_row_with_motion_preserves_nan() {
+        let above = [0u8; 16];
+        let current = [5u8; 16];
+        let below = [0u8; 16];
+        let mut history = [0u8; 16];
+        let mut previous = [0.4_f32; 16];
+        let mut mask = [0.8_f32; 16];
+        mask[2] = f32::NAN;
+        previous[5] = f32::NAN;
+        mask[11] = f32::NAN;
+
+        let expected: Vec<f32> = (0..16)
+            .map(|i| smooth_mask_value(previous[i], mask[i], f32::from(current[i]) / 255.0))
+            .collect();
+
+        smooth_row_with_motion(
+            &above,
+            &current,
+            &below,
+            &mut history,
+            &mut mask,
+            &previous,
+            &ALPHA_LUT,
+        );
+
+        for (i, (&got, &want)) in mask.iter().zip(&expected).enumerate() {
+            if want.is_nan() {
+                assert!(got.is_nan(), "lane {i} should preserve NaN, got {got}");
+            } else {
+                assert_eq!(got.to_bits(), want.to_bits(), "lane {i}");
+            }
+        }
     }
 
     #[test]
