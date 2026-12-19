@@ -38,6 +38,7 @@ use tokio::sync::mpsc;
 
 pub mod audio_visualizer;
 pub mod camera3d;
+mod camera_mask_ahead;
 pub mod camera_picture;
 pub mod composite_frame;
 mod coord;
@@ -2016,7 +2017,8 @@ pub fn prebuild_spare_layers(
     return_pooled_layers(device.clone(), SPARE_LAYERS.to_string(), layers);
 }
 
-fn return_pooled_layers(device: wgpu::Device, key: String, layers: RendererLayers) {
+fn return_pooled_layers(device: wgpu::Device, key: String, mut layers: RendererLayers) {
+    layers.camera_masks = None;
     if let Ok(mut pool) = LAYERS_POOL.lock() {
         pool.push((device, key, layers));
     }
@@ -2160,6 +2162,9 @@ pub async fn render_video_to_channel_nv12(
     let frame_renderer_and_layers_setup_ms = renderer_setup_start.elapsed().as_millis() as u64;
 
     let needs_camera = project.requires_camera();
+
+    let mut camera_ahead = camera_mask_ahead::CameraAhead::start(project, &render_segments);
+    layers.camera_masks = camera_ahead.as_ref().map(|ahead| ahead.masks());
 
     let mut last_successful_frame: Option<Nv12RenderedFrame> = None;
     let mut consecutive_failures = 0u32;
@@ -2311,6 +2316,13 @@ pub async fn render_video_to_channel_nv12(
                 precomputed_cursor,
             )
             .with_quality(RenderQuality::Export);
+
+            if needs_camera
+                && uniforms.camera_background_effect_mode().is_some()
+                && let Some(ahead) = &mut camera_ahead
+            {
+                ahead.read_from(next_frame, &frame_windows, project, &render_segments, fps);
+            }
 
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
             let prefetch_future = if let Some(next_frame_number) = next_frame
@@ -10072,6 +10084,7 @@ pub struct RendererLayers {
     audio_visualizer: Option<ShapeLayer>,
     camera3d: Camera3DLayer,
     camera_blur_processor: Option<cap_camera_effects::BlurProcessor>,
+    camera_masks: Option<Arc<camera_mask_ahead::CameraMasks>>,
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
     realtime_camera_effects: bool,
@@ -10388,6 +10401,7 @@ impl RendererLayers {
                 audio_visualizer: None,
                 camera3d: join_layer(camera3d),
                 camera_blur_processor: None,
+                camera_masks: None,
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
                 realtime_camera_effects: false,
@@ -10578,6 +10592,15 @@ impl RendererLayers {
             .or_else(|| self.camera_only.source_time_for_blur())
         {
             processor.set_frame_time(time);
+        }
+        if let Some(masks) = &self.camera_masks
+            && let Some(mask) = self
+                .camera
+                .source_picture_for_blur()
+                .or_else(|| self.camera_only.source_picture_for_blur())
+                .and_then(|picture| masks.get(picture))
+        {
+            processor.set_prepared_mask(mask);
         }
         // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
         let pending = std::mem::replace(
