@@ -1472,7 +1472,9 @@ impl TemporaryExportOutput {
 
     #[cfg(not(windows))]
     fn persist_replace(self, output: &std::path::Path) -> Result<(), String> {
-        self.path.persist(output).map_err(|error| error.to_string())?;
+        self.path
+            .persist(output)
+            .map_err(|error| error.to_string())?;
         #[cfg(target_os = "macos")]
         clear_export_hidden_flag(&self.file);
         Ok(())
