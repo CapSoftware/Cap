@@ -1887,6 +1887,8 @@ fn crop_camera(
     crop_camera_with_runs(source, presentation, mask, None).map(|(frame, _applied)| frame)
 }
 
+/// The flag is true when every output alpha equals `mask_alpha` of the mask,
+/// so the overlay runs built from the mask describe the frame.
 fn crop_camera_with_runs(
     source: &ffmpeg::frame::Video,
     presentation: LinuxCameraPresentation,
@@ -1930,7 +1932,7 @@ fn crop_camera_with_runs(
             presentation.mirrored,
         );
         output.set_pts(source.pts());
-        return Ok((output, false));
+        return Ok((output, true));
     }
     if opaque && rows_fit && !mask.is_empty() {
         let owned_runs;
@@ -4055,6 +4057,40 @@ mod tests {
 
     #[test]
     #[ignore = "timing benchmark; run with --release --ignored --nocapture"]
+    fn unmasked_camera_overlay_timing_benchmark() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let camera = pattern_frame(Pixel::YUV420P, 1280, 720, 5);
+        for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+            let info = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, width, height, 60);
+            let presentation = LinuxCameraPresentation::default_for(width, height);
+            let mut compositor = Compositor::new(info, presentation);
+            for generation in 0..120u64 {
+                compositor
+                    .ensure_camera_overlay(&camera, generation)
+                    .expect("warm-up overlay");
+            }
+            let mut times: Vec<f64> = (120..720u64)
+                .map(|generation| {
+                    let started = Instant::now();
+                    compositor
+                        .ensure_camera_overlay(&camera, generation)
+                        .expect("overlay");
+                    started.elapsed().as_secs_f64() * 1_000_000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{width}x{height} overlay {}px: p50 {:.1} us  p95 {:.1} us  run builds {}",
+                presentation.rect.width,
+                times[times.len() / 2],
+                times[times.len() * 95 / 100],
+                compositor.run_cache.builds,
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "timing benchmark; run with --release --ignored --nocapture"]
     fn compose_timing_benchmark() {
         ffmpeg::init().expect("FFmpeg initializes");
         let timestamp = Timestamp::Instant(Instant::now());
@@ -4750,7 +4786,7 @@ mod tests {
     }
 
     #[test]
-    fn opaque_round_mask_runs_are_reused_across_generations() {
+    fn opaque_mask_runs_are_reused_across_generations() {
         ffmpeg::init().expect("FFmpeg initializes");
         let size = 32_u32;
         let info = VideoInfo::from_raw_ffmpeg(Pixel::BGRA, size + 4, size + 4, 30);
@@ -4760,6 +4796,14 @@ mod tests {
             (
                 LinuxCameraShape::RoundedRectangle { radius_pixels: 8 },
                 false,
+            ),
+            (
+                LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+                false,
+            ),
+            (
+                LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+                true,
             ),
         ] {
             let presentation = LinuxCameraPresentation {
@@ -4800,14 +4844,15 @@ mod tests {
                     .any(|span| span.kind == OverlaySpanKind::Opaque),
                 "{shape:?}"
             );
-            assert!(
+            let mask = compositor.camera_mask.clone().expect("mask");
+            assert_eq!(
                 cached_runs
                     .spans
                     .iter()
                     .any(|span| span.kind == OverlaySpanKind::Edge),
+                !mask.is_empty(),
                 "{shape:?}"
             );
-            let mask = compositor.camera_mask.clone().expect("mask");
             let scaled = compositor
                 .convert_camera(&camera, size, size)
                 .expect("scale camera");
