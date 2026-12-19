@@ -235,7 +235,15 @@ pub fn camera_upload_pixels<'a>(
         return None;
     }
     let bgra = bgra.get(..stride.checked_mul(height)?)?;
-    if !mirrored && stride == row_bytes {
+    if mirrored {
+        if swap_channels {
+            mirror_rows_into::<true>(bgra, row_bytes, stride, staging);
+        } else {
+            mirror_rows_into::<false>(bgra, row_bytes, stride, staging);
+        }
+        return Some(staging);
+    }
+    if stride == row_bytes {
         if swap_channels {
             swap_red_blue_into(bgra, staging);
             return Some(staging);
@@ -249,21 +257,7 @@ pub fn camera_upload_pixels<'a>(
         .zip(staging.chunks_exact_mut(row_bytes))
     {
         let row = &row[..row_bytes];
-        if mirrored {
-            for (src, dst) in row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .rev()
-                .zip(dest.as_chunks_mut::<4>().0)
-            {
-                *dst = if swap_channels {
-                    [src[2], src[1], src[0], src[3]]
-                } else {
-                    *src
-                };
-            }
-        } else if swap_channels {
+        if swap_channels {
             reorder_32bit_row::<2, 1, 0, 3>(row, dest);
         } else {
             dest.copy_from_slice(row);
@@ -293,21 +287,36 @@ pub fn copy_rows(
         }
         return Some(pixels);
     }
-    let mut pixels = Vec::with_capacity(output_len);
-    let spare = &mut pixels.spare_capacity_mut()[..output_len];
-    for (input, output) in data.chunks(stride).zip(spare.chunks_exact_mut(row_bytes)) {
-        let (target, padding) = output.as_chunks_mut::<4>();
-        for (pixel, source) in target
-            .iter_mut()
-            .zip(input[..row_bytes].as_chunks::<4>().0.iter().rev())
-        {
-            *pixel = source.map(MaybeUninit::new);
-        }
-        padding.fill(MaybeUninit::new(0));
-    }
-    // SAFETY: every row writes all row_bytes of its chunk, so all output_len bytes are initialized.
-    unsafe { pixels.set_len(output_len) };
+    let mut pixels = Vec::new();
+    mirror_rows_into::<false>(&data[..rows * stride], row_bytes, stride, &mut pixels);
     Some(pixels)
+}
+
+fn mirror_rows_into<const SWAP: bool>(
+    data: &[u8],
+    row_bytes: usize,
+    stride: usize,
+    pixels: &mut Vec<u8>,
+) {
+    let rows = data.chunks_exact(stride);
+    let output_len = rows.len() * row_bytes;
+    pixels.clear();
+    pixels.reserve(output_len);
+    let spare = &mut pixels.spare_capacity_mut()[..output_len];
+    for (input, output) in rows.zip(spare.chunks_exact_mut(row_bytes)) {
+        mirror_32bit_row::<SWAP>(&input[..row_bytes], output);
+    }
+    // SAFETY: mirror_32bit_row initializes every pixel and zeroes any trailing bytes.
+    unsafe { pixels.set_len(output_len) };
+}
+
+fn mirror_32bit_row<const SWAP: bool>(input: &[u8], output: &mut [MaybeUninit<u8>]) {
+    let (target, padding) = output.as_chunks_mut::<4>();
+    for (pixel, source) in target.iter_mut().zip(input.as_chunks::<4>().0.iter().rev()) {
+        let [b, g, r, a] = *source;
+        *pixel = if SWAP { [r, g, b, a] } else { *source }.map(MaybeUninit::new);
+    }
+    padding.fill(MaybeUninit::new(0));
 }
 
 pub fn downsample_nearest(
@@ -724,8 +733,7 @@ mod tests {
             let data: Vec<u8> = (0..stride * height).map(|i| (i * 19) as u8).collect();
             for mirrored in [false, true] {
                 for swap in [false, true] {
-                    let mut expected =
-                        copy_rows(&data, width * 4, stride, height, mirrored).unwrap();
+                    let mut expected = zeroed_copy_rows(&data, width * 4, stride, height, mirrored);
                     if swap {
                         swap_red_blue(&mut expected);
                     }
