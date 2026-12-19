@@ -977,20 +977,33 @@ fn pixelate_region(
     (x0, y0, width, height): (u32, u32, u32, u32),
     block: u32,
 ) -> Option<image::RgbaImage> {
-    let columns: Vec<usize> = pixelated_samples(width, block)
-        .map(|x| (x0 as usize + x) * 4)
-        .collect();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for x in pixelated_samples(width, block) {
+        let offset = (x0 as usize + x) * 4;
+        if let Some((last, count)) = runs.last_mut()
+            && *last == offset
+        {
+            *count += 1;
+        } else {
+            runs.push((offset, 1));
+        }
+    }
     let row_bytes = width as usize * 4;
     let mut pixels = Vec::with_capacity(row_bytes * height as usize);
     let mut previous = None;
     for y in pixelated_samples(height, block) {
+        let start = pixels.len();
         if previous == Some(y) {
-            pixels.extend_from_within(pixels.len() - row_bytes..);
+            pixels.extend_from_within(start - row_bytes..);
             continue;
         }
         let row = &rgba[(y0 as usize + y) * stride..];
-        for &offset in &columns {
-            pixels.extend_from_slice(&row[offset..offset + 4]);
+        pixels.resize(start + row_bytes, 0);
+        let mut dest = pixels[start..].as_chunks_mut::<4>().0;
+        for &(offset, count) in &runs {
+            let (span, rest) = dest.split_at_mut(count);
+            span.fill(row[offset..offset + 4].try_into().unwrap());
+            dest = rest;
         }
         previous = Some(y);
     }
@@ -1845,6 +1858,27 @@ mod tests {
         for value in values {
             assert_eq!(quantize_channel(value), expected(value), "{value:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_pixelate_bands() {
+        let rgba = gradient(1920, 1080);
+        let region = (11, 13, 1891, 1059);
+        let expected = reference_pixelate(&rgba, 1920, region, 16);
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(
+                mask_filter(&rgba, 1920, 1080, region, true, 16.)
+                    .unwrap()
+                    .into_raw(),
+            );
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("pixelate_bands {} us", samples[10]);
     }
 
     #[test]
