@@ -257,6 +257,22 @@ label = "Zoom automático en los clics"
 description = "Nivel de zoom de los segmentos de zoom nuevos y generados automáticamente."
 label = "Nivel de zoom predeterminado"
 
+[settings.general.recording.auto_zoom_hold]
+description = "Espera tras un clic antes de alejar el zoom."
+label = "Mantener el zoom tras el clic"
+seconds_1 = "1 segundo"
+seconds_1_5 = "1,5 segundos"
+seconds_2_5 = "2,5 segundos"
+seconds_4 = "4 segundos"
+
+[settings.general.recording.auto_zoom_merge]
+description = "Los zooms con una pausa más corta entre ellos se unen en uno. Los que se solapan siempre se unen."
+label = "Unir clics cercanos"
+never = "Nunca"
+seconds_1 = "1 segundo"
+seconds_2_5 = "2,5 segundos"
+seconds_5 = "5 segundos"
+
 [settings.general.recording.capture_keyboard]
 description = "Registra las pulsaciones de teclas para poder añadir superposiciones de teclado en el editor."
 label = "Capturar pulsaciones de teclas"
