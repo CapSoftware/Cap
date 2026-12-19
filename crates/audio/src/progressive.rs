@@ -1443,7 +1443,9 @@ mod tests {
         let rate = AudioData::SAMPLE_RATE as usize;
         let loader = ProgressiveAudio::deferred(path, "cancelled range".into());
         let cancel = AtomicBool::new(true);
-        let result = loader.decode_ranges_with_cancel(&[0..rate], None, Some(&cancel));
+        let range = 0..rate;
+        let result =
+            loader.decode_ranges_with_cancel(std::slice::from_ref(&range), None, Some(&cancel));
         assert!(matches!(result, Err(error) if error == "Cancelled"));
     }
 
