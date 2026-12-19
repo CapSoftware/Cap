@@ -22,6 +22,9 @@ fn single_url(text: &str) -> Option<&str> {
 
 fn slice_block(block: &Block, range: Range<usize>) -> Block {
     let mut copy = block.clone();
+    if range == (0..block.len()) {
+        return copy;
+    }
     copy.split_off_at(range.end);
     let (text, spans) = copy.split_off_at(range.start);
     copy.text = text;
