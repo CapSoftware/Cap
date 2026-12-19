@@ -172,9 +172,18 @@ const repoLayers = (failMemberships: boolean) => {
 			VideosRepo,
 			VideosRepo.make({
 				getById: (id: Video.VideoId) => Effect.succeed(loaded(id)),
-				getByIds: (videoIds: ReadonlyArray<Video.VideoId>) =>
+				getByIdsForThumbnails: (videoIds: ReadonlyArray<Video.VideoId>) =>
 					Effect.succeed(
-						[...new Set(videoIds)].flatMap((id) => Option.toArray(loaded(id))),
+						[...new Set(videoIds)].flatMap((id) =>
+							Option.toArray(loaded(id)).map(
+								([video, password]) =>
+									[
+										video,
+										password,
+										{ isScreenshot: false, hasActiveUpload: false },
+									] as const,
+							),
+						),
 					),
 				hasViewerGrant: (id: Video.VideoId, email: string) =>
 					Effect.succeed(fixtures[id]?.grants?.includes(email) ?? false),
