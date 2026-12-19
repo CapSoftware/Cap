@@ -54,21 +54,23 @@ fn milliseconds(seconds: f64) -> u64 {
 /// One line per line of caption text, with control characters dropped and
 /// runs of whitespace collapsed, so a cue can never end early on a blank line.
 fn cue_text(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .map(|line| {
-            line.chars()
-                .map(|char| if char.is_whitespace() { ' ' } else { char })
-                .filter(|char| !char.is_control())
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(text.len());
+    let mut gap = None;
+    for ch in text.chars() {
+        if matches!(ch, '\n' | '\r') {
+            gap = Some('\n');
+        } else if ch.is_whitespace() {
+            gap.get_or_insert(' ');
+        } else if !ch.is_control() {
+            if let Some(separator) = gap.take()
+                && !out.is_empty()
+            {
+                out.push(separator);
+            }
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Disjoint, sorted time ranges.
@@ -289,6 +291,39 @@ mod tests {
         );
         assert_eq!(format(&[], CaptionFormat::Srt), "");
         assert_eq!(format(&[], CaptionFormat::Vtt), "WEBVTT\n");
+    }
+
+    #[test]
+    fn controls_do_not_create_words_or_erase_pending_line_breaks() {
+        assert_eq!(
+            cue_text("\n\0  first\u{7}word\t\r \r\n\u{85} \0 two\u{2003}words \r"),
+            "firstword\ntwo words"
+        );
+        assert_eq!(cue_text(" \0\n\r\t"), "");
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_caption_whitespace() {
+        let lines = vec!["  This is a caption.\r\n\n And this\tis the second line.  "; 3600];
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(
+                lines
+                    .iter()
+                    .map(|line| cue_text(std::hint::black_box(line)))
+                    .collect::<Vec<_>>(),
+            );
+            *sample = start.elapsed().as_micros();
+            assert_eq!(result.len(), lines.len());
+            assert!(
+                result
+                    .iter()
+                    .all(|line| line == "This is a caption.\nAnd this is the second line.")
+            );
+        }
+        samples.sort_unstable();
+        eprintln!("caption_whitespace {} us", samples[10]);
     }
 
     #[test]
