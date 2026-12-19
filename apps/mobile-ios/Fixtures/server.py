@@ -270,7 +270,7 @@ class H(BaseHTTPRequestHandler):
             for lst in store.values():
                 if lst: lst[:] = [c for c in lst if c["id"] != m3.group(1) and c.get("parentCommentId") != m3.group(1)]
             return self.send(200, {"success": True})
-        if path == "/api/mobile/bootstrap": return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": "org_cap", "rootFolders": folders, "spaces": spaces})
+        if path == "/api/mobile/bootstrap": return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": user["activeOrganizationId"], "rootFolders": folders, "spaces": spaces})
         if path == "/api/desktop/plan": return self.send(200, {"upgraded": True, "stripeSubscriptionStatus": "active"})
         if path == "/api/mobile/caps":
             items = [{k: val for k, val in c.items() if not k.startswith("_")} for c in (caps if "folderId" not in q else caps[:3])]
@@ -286,12 +286,17 @@ class H(BaseHTTPRequestHandler):
             PUSH_TOKENS.pop(str(self.body().get("token", "")).lower(), None)
             return self.send(200, {"success": True})
         if path == "/fixture/push-tokens": return self.send(200, PUSH_TOKENS)
+        if path == "/api/mobile/user/active-organization" and self.command == "PATCH":
+            organization = str(self.body().get("organizationId", ""))
+            if organization not in {o["id"] for o in orgs}: return self.send(400, {})
+            user["activeOrganizationId"] = organization
+            return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": organization, "rootFolders": folders, "spaces": spaces})
         if path == "/api/mobile/user/notification-preferences":
             if self.command == "PATCH":
                 time.sleep(random.uniform(0, 0.3))  # lets concurrent saves finish out of order
                 NOTIFICATIONS.update({k: v for k, v in self.body().items() if k in NOTIFICATIONS and isinstance(v, bool)})
             return self.send(200, NOTIFICATIONS)
-        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "customDomain": "videos.cap.so", "domainVerified": True})
+        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "allowPublicLinkOverride": True, "customDomain": "videos.cap.so", "domainVerified": True})
         for done in [k for k, v in EDITS.items() if v["until"] <= datetime.now(timezone.utc).timestamp()]:
             edited = next((x for x in caps if x["id"] == done), None)
             if edited and edited.get("upload") and edited["upload"].get("processingMessage") == "Applying your edit": edited["upload"] = None
@@ -305,6 +310,7 @@ class H(BaseHTTPRequestHandler):
                 if cid == "cap_locked": return self.send(200, {"status": "granted" if unlocked else "password_required"})
                 if cid == "cap_restricted": return self.send(200, {"status": "restricted"})
                 return self.send(200, {"status": "granted"})
+            if sub == "/sharing/audience": return self.send(200, {"hasOrganizationRestriction": True, "canOpenToAnyone": True})
             if sub == "/unlock":
                 b = self.body()
                 return self.send(200, {"accessToken": UNLOCK_TOKEN, "expiresAt": "2099-01-01T00:00:00.000Z"}) if cid == "cap_locked" and b.get("password") == "letmein" else self.send(403, {})

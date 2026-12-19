@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:name=".DebugCapApplication"
+        android:networkSecurityConfig="@xml/network_security_config"
+        tools:replace="android:name">
+        <activity
+            android:name=".GalleryActivity"
+            android:exported="true" />
+        <activity
+            android:name=".DesignSystemTestActivity"
+            android:exported="true" />
+    </application>
+
+</manifest>
