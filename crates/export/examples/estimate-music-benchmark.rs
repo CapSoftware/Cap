@@ -28,6 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         segment.system_audio.get().await?;
     }
     let project = editor.project_config.1.borrow().clone();
+    let _music = editor.load_music_tracks_for(project.clone()).await;
     let started = Instant::now();
     let estimate = estimate_export(
         editor.clone(),
