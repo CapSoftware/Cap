@@ -387,7 +387,6 @@
 				"crates/rendering/src/shaders/**",
 				"crates/media/**",
 				"crates/frame-converter/**",
-				"crates/gpu-converters/**",
 				"crates/verify/**",
 				"scripts/verify/**",
 				".github/workflows/engine-verify*.yml",
