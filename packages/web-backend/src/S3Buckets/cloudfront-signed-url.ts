@@ -88,3 +88,58 @@ export const createCloudFrontSignedUrl = ({
 		algorithm,
 	});
 };
+
+export const createCloudFrontSignedPrefixSigner = ({
+	bucketUrl,
+	keyPrefix,
+	keyPairId,
+	privateKey,
+	expiresAt,
+	algorithm,
+}: {
+	bucketUrl: string;
+	keyPrefix: string;
+	keyPairId: string;
+	privateKey: string;
+	expiresAt: number;
+	algorithm?: "SHA256";
+}) => {
+	if (!keyPrefix || !keyPrefix.endsWith("/")) {
+		throw new Error("CloudFront signed key prefix must end with '/'");
+	}
+	const encodedPrefixUrl = getCloudFrontObjectUrl(bucketUrl, keyPrefix);
+	const policy = {
+		Statement: [
+			{
+				Resource: `${encodedPrefixUrl}*`,
+				Condition: {
+					DateLessThan: {
+						"AWS:EpochTime": expiresAt,
+					},
+				},
+			},
+		],
+	};
+	const signedPrefixUrl = CloudFrontPresigner.getSignedUrl({
+		keyPairId,
+		privateKey,
+		policy: JSON.stringify(policy),
+		algorithm,
+	});
+	const queryIndex = signedPrefixUrl.indexOf("?");
+	if (queryIndex === -1) {
+		throw new Error("CloudFront signed URL did not include query parameters");
+	}
+	const query = signedPrefixUrl.slice(queryIndex);
+
+	return (key: string) => {
+		if (!key.startsWith(keyPrefix)) {
+			throw new Error("Key is outside the signed CloudFront prefix");
+		}
+		const remainder = key.slice(keyPrefix.length);
+		if (!remainder || remainder.includes("/")) {
+			throw new Error("Key must be a direct child of the signed prefix");
+		}
+		return `${encodedPrefixUrl}${encodeKeySegment(remainder)}${query}`;
+	};
+};

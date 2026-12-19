@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
 		outputKey?: string;
 	},
 	sign: vi.fn(),
+	prefixSignerEnabled: false,
+	signPrefix: vi.fn(),
 	read: vi.fn(),
 	dispose: async () => {},
 }));
@@ -50,6 +52,16 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 				mocks.sign(key, signingArgs);
 				return `https://media.example.com/${key}`;
 			}),
+		get getSignedPrefixSigner() {
+			return mocks.prefixSignerEnabled
+				? (prefix: string, signingArgs?: unknown) =>
+						Effect.sync(() => {
+							mocks.signPrefix(prefix, signingArgs);
+							return (key: string) =>
+								`https://cdn.example.com/${key}?Policy=p&Signature=s&Key-Pair-Id=K`;
+						})
+				: undefined;
+		},
 		listObjects: ({ prefix }: { prefix: string }) =>
 			prefix.endsWith("/segments/manifest.json")
 				? Effect.suspend(() => {
@@ -476,4 +488,40 @@ describe("Instant playlist readiness API", () => {
 			}
 		},
 	);
+
+	it("uses one prefix signature for completed segment playlists and falls back when incomplete or early", async () => {
+		mocks.prefixSignerEnabled = true;
+		mocks.signPrefix.mockClear();
+		mocks.sign.mockClear();
+		try {
+			const completeRes = await request("segments-video", "");
+			expect(completeRes.status).toBe(200);
+			const completeBody = await completeRes.text();
+			expect(mocks.signPrefix).toHaveBeenCalledTimes(1);
+			expect(mocks.signPrefix.mock.calls[0]?.[0]).toBe(
+				"owner/recording/segments/video/",
+			);
+			expect(mocks.sign).not.toHaveBeenCalled();
+			expect(completeBody).toContain(
+				"https://cdn.example.com/owner/recording/segments/video/init.mp4?Policy=p",
+			);
+
+			mocks.signPrefix.mockClear();
+			mocks.sign.mockClear();
+			mocks.manifest.is_complete = false;
+			const incompleteRes = await request("segments-video", "");
+			expect(incompleteRes.status).toBe(200);
+			expect(mocks.signPrefix).not.toHaveBeenCalled();
+			expect(mocks.sign).toHaveBeenCalled();
+
+			mocks.signPrefix.mockClear();
+			mocks.sign.mockClear();
+			const earlyRes = await request("segments-video", "&earlyPlayback=1");
+			expect(earlyRes.status).toBe(200);
+			expect(mocks.signPrefix).not.toHaveBeenCalled();
+			expect(mocks.sign).toHaveBeenCalled();
+		} finally {
+			mocks.prefixSignerEnabled = false;
+		}
+	});
 });

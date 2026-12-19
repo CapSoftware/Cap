@@ -1,6 +1,11 @@
 import * as S3 from "@aws-sdk/client-s3";
 import { decrypt } from "@cap/database/crypto";
-import type { Organisation, S3Bucket, User } from "@cap/web-domain";
+import {
+	type Organisation,
+	type S3Bucket,
+	S3Error,
+	type User,
+} from "@cap/web-domain";
 import type { RequestPresigningArguments } from "@smithy/types";
 import { Config, Effect, Layer, Option } from "effect";
 
@@ -9,9 +14,14 @@ import { Database } from "../Database.ts";
 import {
 	cloudFrontExpiresAt,
 	cloudFrontSigningAlgorithm,
+	createCloudFrontSignedPrefixSigner,
 	createCloudFrontSignedUrl,
 } from "./cloudfront-signed-url.ts";
-import { createS3BucketAccess } from "./S3BucketAccess.ts";
+import {
+	createS3BucketAccess,
+	type S3BucketAccess,
+	type SignedObjectPrefixSigner,
+} from "./S3BucketAccess.ts";
 import { S3BucketClientProvider } from "./S3BucketClientProvider.ts";
 import { S3BucketsRepo } from "./S3BucketsRepo.ts";
 import {
@@ -131,9 +141,29 @@ export class S3Buckets extends Effect.Service<S3Buckets>()("S3Buckets", {
 							}),
 						);
 
-					return Effect.succeed<typeof s3>({
+					const getSignedPrefixSigner: SignedObjectPrefixSigner = (
+						keyPrefix,
+						signingArgs,
+					) =>
+						Effect.try({
+							try: () =>
+								createCloudFrontSignedPrefixSigner({
+									bucketUrl: cloudfrontEnvs.bucketUrl,
+									keyPrefix,
+									keyPairId: cloudfrontEnvs.keypairId,
+									privateKey: cloudfrontEnvs.privateKey,
+									expiresAt: cloudFrontExpiresAt(signingArgs, Date.now()),
+									algorithm: cloudFrontSigningAlgorithm(
+										cloudfrontEnvs.signingSha256,
+									),
+								}),
+							catch: (cause) => new S3Error({ cause }),
+						});
+
+					return Effect.succeed<S3BucketAccess>({
 						...s3,
 						getSignedObjectUrl: getCloudFrontSignedUrl,
+						getSignedPrefixSigner,
 					});
 				}),
 			),

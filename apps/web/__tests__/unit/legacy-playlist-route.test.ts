@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
 	objects: {} as Record<string, string>,
 	source: { type: "MediaConvert" } as { type: string },
 	sign: vi.fn(),
+	prefixSignerEnabled: false,
+	signPrefix: vi.fn(),
 	viewerId: null as string | null,
 	overShareLimit: vi.fn(async () => false),
 	customBucket: false,
@@ -32,6 +34,16 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 				mocks.sign(key);
 				return `https://media.example.com/${key}?Signature=s`;
 			}),
+		get getSignedPrefixSigner() {
+			return mocks.prefixSignerEnabled
+				? (prefix: string) =>
+						Effect.sync(() => {
+							mocks.signPrefix(prefix);
+							return (key: string) =>
+								`https://cdn.example.com/${key}?Policy=p&Signature=s&Key-Pair-Id=K`;
+						})
+				: undefined;
+		},
 	};
 	return {
 		...actual,
@@ -228,6 +240,61 @@ describe("HLS playlists on default storage", () => {
 	it("keeps serving the video when the quota check fails", async () => {
 		mocks.overShareLimit.mockRejectedValue(new Error("db down"));
 		expect((await request("mp4")).status).toBe(302);
+	});
+
+	it("uses one prefix signature for completed flat playlists and falls back otherwise", async () => {
+		mocks.prefixSignerEnabled = true;
+		try {
+			mocks.source = { type: "MediaConvert" };
+			mocks.objects = {
+				"owner/recording/output/video_recording_000.m3u8":
+					"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n720p/stream.m3u8\n",
+				"owner/recording/output/720p/stream.m3u8":
+					"#EXTM3U\n#EXTINF:4,\nseg_0.ts\n#EXTINF:4,\nseg_1.ts\n#EXT-X-ENDLIST\n",
+			};
+			mocks.sign.mockClear();
+			mocks.signPrefix.mockClear();
+			const okRes = await request("video");
+			expect(okRes.status).toBe(200);
+			expect(mocks.signPrefix).toHaveBeenCalledExactlyOnceWith(
+				"owner/recording/output/720p/",
+			);
+			expect(mocks.sign).not.toHaveBeenCalled();
+
+			for (const body of [
+				"#EXTM3U\n#EXTINF:4,\nseg_0.ts\n",
+				"#EXTM3U\n#EXTINF:4,\nsub/seg_0.ts\n#EXT-X-ENDLIST\n",
+				"#EXTM3U\n#EXTINF:4,\nseg 0.ts\n#EXT-X-ENDLIST\n",
+				'#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\nseg_0.m4s\n#EXT-X-ENDLIST\n',
+			]) {
+				mocks.source = { type: "local" };
+				mocks.objects = {
+					"owner/recording/combined-source/stream.m3u8": body,
+				};
+				mocks.sign.mockClear();
+				mocks.signPrefix.mockClear();
+				expect((await request("video")).status).toBe(200);
+				expect(mocks.signPrefix).not.toHaveBeenCalled();
+				expect(mocks.sign).toHaveBeenCalled();
+			}
+
+			mocks.source = { type: "MediaConvert" };
+			mocks.objects = {
+				"owner/recording/output/video_recording_000.m3u8":
+					"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\ninner.m3u8\n",
+				"owner/recording/output/inner.m3u8":
+					"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nnested.m3u8\n#EXT-X-ENDLIST\n",
+			};
+			mocks.sign.mockClear();
+			mocks.signPrefix.mockClear();
+			expect((await request("video")).status).toBe(200);
+			expect(mocks.signPrefix).not.toHaveBeenCalled();
+			expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
+				"owner/recording/output/nested.m3u8",
+			);
+		} finally {
+			mocks.prefixSignerEnabled = false;
+		}
 	});
 });
 

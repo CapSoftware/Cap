@@ -699,4 +699,13 @@ export const createS3BucketAccess = Effect.gen(function* () {
 	};
 });
 
-export type S3BucketAccess = Effect.Effect.Success<typeof createS3BucketAccess>;
+export type SignedObjectPrefixSigner = (
+	keyPrefix: string,
+	signingArgs?: RequestPresigningArguments,
+) => Effect.Effect<(key: string) => string, S3Error>;
+
+export type S3BucketAccess = Effect.Effect.Success<
+	typeof createS3BucketAccess
+> & {
+	getSignedPrefixSigner?: SignedObjectPrefixSigner;
+};
