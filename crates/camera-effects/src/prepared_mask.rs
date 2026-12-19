@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
 };
 
@@ -26,10 +26,24 @@ struct Job {
 /// Runs the segmentation model on several pictures at once. The model keeps
 /// nothing between pictures, so the order they finish in does not matter.
 pub struct MaskPreparer {
-    jobs: Option<mpsc::Sender<Job>>,
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    jobs: mpsc::Sender<Job>,
     workers: Vec<thread::JoinHandle<()>>,
-    // Keep last: must drop after the workers' sessions.
-    _blur_session: BlurSessionHandle,
+    blur_session: BlurSessionHandle,
+}
+
+impl Running {
+    fn stop(self) {
+        drop(self.jobs);
+        for worker in self.workers {
+            let _ = worker.join();
+        }
+        // Only once the workers' sessions are gone.
+        drop(self.blur_session);
+    }
 }
 
 impl MaskPreparer {
@@ -51,9 +65,11 @@ impl MaskPreparer {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            jobs: Some(jobs),
-            workers,
-            _blur_session: blur_session,
+            running: Mutex::new(Some(Running {
+                jobs,
+                workers,
+                blur_session,
+            })),
         })
     }
 
@@ -64,21 +80,38 @@ impl MaskPreparer {
         fill: impl FnOnce(&mut Vec<u8>) + Send + 'static,
     ) -> mpsc::Receiver<SegmentedPicture> {
         let (done, mask) = mpsc::channel();
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job {
+        if let Some(running) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+            let _ = running.jobs.send(Job {
                 fill: Box::new(fill),
                 done,
             });
         }
         mask
     }
+
+    /// Blocks until the workers have finished.
+    pub fn stop(&self) {
+        if let Some(running) = self.take_running() {
+            running.stop();
+        }
+    }
+
+    fn take_running(&self) -> Option<Running> {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
 }
 
 impl Drop for MaskPreparer {
     fn drop(&mut self) {
-        self.jobs = None;
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
+        // Reached without `stop` when an export is dropped, which can happen
+        // on an async thread.
+        if let Some(running) = self.take_running() {
+            let _ = thread::Builder::new()
+                .name("cap-mask-stop".into())
+                .spawn(move || running.stop());
         }
     }
 }
@@ -111,6 +144,40 @@ fn run(queue: &Mutex<mpsc::Receiver<Job>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_waits_for_the_workers_and_dropping_does_not() {
+        let preparer = || {
+            let (jobs, queue) = mpsc::channel::<Job>();
+            let (release, held) = mpsc::channel::<()>();
+            let (finished, done) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                while queue.recv().is_ok() {}
+                let _ = held.recv();
+                let _ = finished.send(());
+            });
+            let preparer = MaskPreparer {
+                running: Mutex::new(Some(Running {
+                    jobs,
+                    workers: vec![worker],
+                    blur_session: BlurSessionHandle,
+                })),
+            };
+            (preparer, release, done)
+        };
+
+        let (dropped, release, done) = preparer();
+        drop(dropped);
+        assert!(done.try_recv().is_err());
+        release.send(()).unwrap();
+        done.recv().unwrap();
+
+        let (stopped, release, done) = preparer();
+        release.send(()).unwrap();
+        stopped.stop();
+        done.try_recv().unwrap();
+        assert!(stopped.prepare(|_| {}).recv().is_err());
+    }
 
     #[test]
     #[ignore = "requires ONNX Runtime"]

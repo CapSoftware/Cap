@@ -26,30 +26,23 @@ struct CameraRequest {
 pub(crate) struct CameraAhead {
     masks: Arc<CameraMasks>,
     requests: tokio::sync::mpsc::UnboundedSender<CameraRequest>,
+    reader: tokio::task::JoinHandle<()>,
     last_requested: Option<u32>,
 }
 
 impl CameraAhead {
-    /// `None` when the project shows no camera effect, or when its camera is
-    /// read by a decoder that cannot go back to a frame it has passed. Linux
-    /// only: each worker would open its own DirectML session on Windows, and
-    /// macOS segments with Vision.
+    /// Linux only: each worker would open its own DirectML session on Windows,
+    /// and macOS segments with Vision.
     pub(crate) fn start(
         project: &ProjectConfiguration,
         segments: &[RenderSegment],
     ) -> Option<Self> {
-        let supported = cfg!(target_os = "linux")
-            && project.camera.background_blur.is_active()
-            && segments
-                .iter()
-                .filter_map(|segment| segment.decoders.camera.as_ref())
-                .all(|camera| {
-                    matches!(
-                        camera.decoder_type(),
-                        DecoderType::FFmpegHardware | DecoderType::FFmpegSoftware
-                    )
-                });
-        if !supported {
+        let cameras = segments
+            .iter()
+            .filter(|segment| segment.render_display)
+            .filter_map(|segment| segment.decoders.camera.as_ref())
+            .map(|camera| camera.decoder_type());
+        if !cfg!(target_os = "linux") || !worth_reading_ahead(project, cameras) {
             return None;
         }
         let masks = Arc::new(
@@ -59,8 +52,10 @@ impl CameraAhead {
                 )
                 .ok()?,
         );
+        let (requests, reader) = spawn(masks.clone());
         Some(Self {
-            requests: spawn(masks.clone()),
+            requests,
+            reader,
             masks,
             last_requested: None,
         })
@@ -68,6 +63,12 @@ impl CameraAhead {
 
     pub(crate) fn masks(&self) -> Arc<CameraMasks> {
         self.masks.clone()
+    }
+
+    pub(crate) async fn stop(self) {
+        self.reader.abort();
+        let masks = self.masks;
+        let _ = tokio::task::spawn_blocking(move || masks.preparer.stop()).await;
     }
 
     pub(crate) fn read_from(
@@ -120,6 +121,19 @@ impl CameraAhead {
             });
         }
     }
+}
+
+/// Hardware decoders can leave the picture on the GPU, where the workers cannot
+/// read it.
+fn worth_reading_ahead(
+    project: &ProjectConfiguration,
+    cameras: impl Iterator<Item = DecoderType>,
+) -> bool {
+    let mut cameras = cameras.peekable();
+    project.requires_camera()
+        && project.camera.background_blur.is_active()
+        && cameras.peek().is_some()
+        && cameras.all(|decoder| decoder == DecoderType::FFmpegSoftware)
 }
 
 /// Stops at a cut, and before the decoder would drop `next_frame`: the renderer
@@ -206,9 +220,14 @@ impl CameraMasks {
     }
 }
 
-fn spawn(masks: Arc<CameraMasks>) -> tokio::sync::mpsc::UnboundedSender<CameraRequest> {
+fn spawn(
+    masks: Arc<CameraMasks>,
+) -> (
+    tokio::sync::mpsc::UnboundedSender<CameraRequest>,
+    tokio::task::JoinHandle<()>,
+) {
     let (requests, mut queue) = tokio::sync::mpsc::unbounded_channel::<CameraRequest>();
-    tokio::spawn(async move {
+    let reader = tokio::spawn(async move {
         while let Some(request) = queue.recv().await {
             let fetch = FrameFetch::Offline(OfflineFetch::Export {
                 initial: false,
@@ -222,7 +241,7 @@ fn spawn(masks: Arc<CameraMasks>) -> tokio::sync::mpsc::UnboundedSender<CameraRe
             }
         }
     });
-    requests
+    (requests, reader)
 }
 
 struct CpuPicture<'a> {
@@ -430,6 +449,27 @@ mod tests {
         assert!(CpuPicture::new(&cut).is_none());
         let rgba = DecodedFrame::new(vec![0; WIDTH * HEIGHT * 4], WIDTH as u32, HEIGHT as u32);
         assert!(CpuPicture::new(&rgba).is_none());
+    }
+
+    #[test]
+    fn only_a_visible_blurred_camera_decoded_in_software_is_read_ahead() {
+        use DecoderType::{FFmpegHardware, FFmpegSoftware};
+        let mut project = ProjectConfiguration::default();
+        project.camera.background_blur.mode = cap_project::BackgroundBlurMode::Heavy;
+        let worth = |project: &_, cameras: &[DecoderType]| {
+            worth_reading_ahead(project, cameras.iter().copied())
+        };
+
+        assert!(worth(&project, &[FFmpegSoftware, FFmpegSoftware]));
+        assert!(!worth(&project, &[]));
+        assert!(!worth(&project, &[FFmpegSoftware, FFmpegHardware]));
+
+        let mut hidden = project.clone();
+        hidden.camera.hide = true;
+        assert!(!worth(&hidden, &[FFmpegSoftware]));
+
+        project.camera.background_blur.mode = cap_project::BackgroundBlurMode::Off;
+        assert!(!worth(&project, &[FFmpegSoftware]));
     }
 
     #[test]

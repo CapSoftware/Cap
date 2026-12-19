@@ -2024,6 +2024,8 @@ fn return_pooled_layers(device: wgpu::Device, key: String, mut layers: RendererL
     }
 }
 
+/// `camera_masks_ahead` uses extra threads for camera blur, so leave it off when
+/// several renders run at once.
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel_nv12(
     constants: &RenderVideoConstants,
@@ -2038,6 +2040,48 @@ pub async fn render_video_to_channel_nv12(
     frame_windows: Option<FrameWindows>,
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
+    camera_masks_ahead: bool,
+) -> Result<(), RenderingError> {
+    let mut camera_ahead = camera_masks_ahead
+        .then(|| camera_mask_ahead::CameraAhead::start(project, &render_segments))
+        .flatten();
+    let result = render_nv12_frames(
+        constants,
+        project,
+        sender,
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        frame_windows,
+        stop_after_frames_sent,
+        startup_breakdown_ms,
+        &mut camera_ahead,
+    )
+    .await;
+    if let Some(ahead) = camera_ahead {
+        ahead.stop().await;
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_nv12_frames(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sender: mpsc::Sender<(Nv12RenderedFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    frame_windows: Option<FrameWindows>,
+    stop_after_frames_sent: Option<u32>,
+    startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
+    camera_ahead: &mut Option<camera_mask_ahead::CameraAhead>,
 ) -> Result<(), RenderingError> {
     let project = &Arc::new(project.clone());
     let ffmpeg_init_start = Instant::now();
@@ -2163,7 +2207,6 @@ pub async fn render_video_to_channel_nv12(
 
     let needs_camera = project.requires_camera();
 
-    let mut camera_ahead = camera_mask_ahead::CameraAhead::start(project, &render_segments);
     layers.camera_masks = camera_ahead.as_ref().map(|ahead| ahead.masks());
 
     let mut last_successful_frame: Option<Nv12RenderedFrame> = None;
@@ -2319,7 +2362,7 @@ pub async fn render_video_to_channel_nv12(
 
             if needs_camera
                 && uniforms.camera_background_effect_mode().is_some()
-                && let Some(ahead) = &mut camera_ahead
+                && let Some(ahead) = camera_ahead
             {
                 ahead.read_from(next_frame, &frame_windows, project, &render_segments, fps);
             }
@@ -8670,6 +8713,7 @@ mod export_order_tests {
             None,
             None,
             None,
+            false,
         );
         let collect = async {
             let mut order = Vec::new();
