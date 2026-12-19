@@ -1739,23 +1739,40 @@ fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
         .find(|pid| signal(*pid, sig).is_ok())
 }
 
+#[cfg(not(target_os = "macos"))]
+fn has_worker(owner: u32, target: Worker) -> bool {
+    target == Worker::Writer && !muxer_children(owner).is_empty()
+}
+
+#[cfg(target_os = "macos")]
+fn worker_kind(pid: u32) -> Option<Worker> {
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let command = String::from_utf8_lossy(&output.stdout);
+    match command.split_whitespace().next_back() {
+        Some(cap_enc_ffmpeg::h264_packet::worker::ARG) => Some(Worker::Encoder),
+        Some(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG) => Some(Worker::Writer),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn signal_worker(owner: u32, target: Worker, sig: &str) -> Option<u32> {
-    muxer_children(owner).into_iter().find(|pid| {
-        let Ok(output) = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "command="])
-            .output()
-        else {
-            return false;
-        };
-        let command = String::from_utf8_lossy(&output.stdout);
-        let kind = match command.split_whitespace().next_back() {
-            Some(cap_enc_ffmpeg::h264_packet::worker::ARG) => Worker::Encoder,
-            Some(cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG) => Worker::Writer,
-            _ => return false,
-        };
-        output.status.success() && kind == target && signal(*pid, sig).is_ok()
-    })
+    muxer_children(owner)
+        .into_iter()
+        .find(|pid| worker_kind(*pid) == Some(target) && signal(*pid, sig).is_ok())
+}
+
+#[cfg(target_os = "macos")]
+fn has_worker(owner: u32, target: Worker) -> bool {
+    muxer_children(owner)
+        .into_iter()
+        .any(|pid| worker_kind(pid) == Some(target))
 }
 
 fn worker_failure(
@@ -1773,14 +1790,29 @@ fn worker_failure(
     let me = std::process::id();
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed_hook = observed.clone();
+    let fired = std::sync::Arc::new(std::sync::Mutex::new(vec![false; faults.len()]));
+    let fired_hook = fired.clone();
     let live = Live {
         stop: None,
         on_frame: Some(Box::new(move |index| {
-            for &(at, target) in faults {
-                if index != at {
+            let mut done = fired_hook.lock().unwrap();
+            for (slot, &(at, target)) in faults.iter().enumerate() {
+                if done[slot] {
+                    continue;
+                }
+                let ready = if at == 0 && target == Worker::Encoder {
+                    // Killing the encoder mid-VTCompressionSessionCreate wedges
+                    // VideoToolbox in uninterruptible exit on virtual Macs; wait
+                    // until startup has spawned the writer, right at the first packet.
+                    has_worker(me, Worker::Writer)
+                } else {
+                    index == at
+                };
+                if !ready {
                     continue;
                 }
                 if let Some(pid) = signal_worker(me, target, sig) {
+                    done[slot] = true;
                     observed_hook.lock().unwrap().push((index, target, pid));
                 }
             }
