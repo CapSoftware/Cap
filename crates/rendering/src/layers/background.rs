@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cap_project::{AnimatedGradientConfig, BackgroundSource};
-use image::GenericImageView;
+use image::{DynamicImage, GenericImageView};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -31,6 +32,161 @@ pub fn clean_background_path(path: &str) -> Option<String> {
         .then_some(clean_path)
 }
 
+const TRIANGLE_WEIGHT_SHIFT: u32 = 14;
+const TRIANGLE_WEIGHT_SCALE: u32 = 1 << TRIANGLE_WEIGHT_SHIFT;
+const TRIANGLE_BAND_ROWS: usize = 32;
+
+struct TriangleAxisTaps {
+    ranges: Vec<(u32, u32, u32)>,
+    weights: Vec<u16>,
+    max_len: usize,
+}
+
+fn resize_dimensions_fit(width: u32, height: u32, max_dimension: u32) -> (u32, u32) {
+    let wratio = f64::from(max_dimension) / f64::from(width);
+    let hratio = f64::from(max_dimension) / f64::from(height);
+    let ratio = wratio.min(hratio);
+    let nw = ((f64::from(width) * ratio).round() as u64).clamp(1, u64::from(u32::MAX)) as u32;
+    let nh = ((f64::from(height) * ratio).round() as u64).clamp(1, u64::from(u32::MAX)) as u32;
+    (nw, nh)
+}
+
+fn build_triangle_taps(src_len: u32, dst_len: u32) -> TriangleAxisTaps {
+    let ratio = src_len as f32 / dst_len as f32;
+    let sratio = ratio.max(1.0);
+    let mut ranges = Vec::with_capacity(dst_len as usize);
+    let mut weights = Vec::with_capacity(dst_len as usize * 4);
+    let mut raw = Vec::new();
+    let mut max_len = 0usize;
+
+    for out in 0..dst_len {
+        let center = (out as f32 + 0.5) * ratio;
+        let left = (center - sratio).floor().clamp(0.0, (src_len - 1) as f32) as u32;
+        let right = (center + sratio)
+            .ceil()
+            .clamp((left + 1) as f32, src_len as f32) as u32;
+        let center_shift = center - 0.5;
+
+        raw.clear();
+        let mut sum = 0.0f32;
+        for i in left..right {
+            let dist = ((i as f32 - center_shift) / sratio).abs();
+            let w = (1.0 - dist).max(0.0);
+            raw.push(w);
+            sum += w;
+        }
+
+        let offset = weights.len() as u32;
+        let len = raw.len();
+        max_len = max_len.max(len);
+
+        // Cumulative rounding guarantees non-negative weights summing to TRIANGLE_WEIGHT_SCALE.
+        let mut cum = 0.0f64;
+        let mut prev_q = 0u32;
+        let inv_sum = f64::from(TRIANGLE_WEIGHT_SCALE) / f64::from(sum);
+        for (idx, &w) in raw.iter().enumerate() {
+            cum += f64::from(w) * inv_sum;
+            let next_q = if idx + 1 == len {
+                TRIANGLE_WEIGHT_SCALE
+            } else {
+                (cum.round() as u32).clamp(prev_q, TRIANGLE_WEIGHT_SCALE)
+            };
+            weights.push((next_q - prev_q) as u16);
+            prev_q = next_q;
+        }
+        ranges.push((left, offset, len as u32));
+    }
+
+    TriangleAxisTaps {
+        ranges,
+        weights,
+        max_len,
+    }
+}
+
+fn horizontal_triangle_row<const CH: usize>(
+    src_row: &[u8],
+    dst_row: &mut [u16],
+    x_taps: &TriangleAxisTaps,
+) {
+    for (out, &(left, off, len)) in dst_row.chunks_exact_mut(CH).zip(&x_taps.ranges) {
+        let ws = &x_taps.weights[off as usize..(off + len) as usize];
+        let src_slice = &src_row[left as usize * CH..][..len as usize * CH];
+        let mut acc = [0u32; CH];
+        for (px, &w) in src_slice.chunks_exact(CH).zip(ws) {
+            let w = u32::from(w);
+            for (sum, &channel) in acc.iter_mut().zip(px) {
+                *sum += u32::from(channel) * w;
+            }
+        }
+        // Shift Q14 -> Q8 (max 255 * 256 = 65_280, fits u16) so vertical Q14 fits u32.
+        for (dst, sum) in out.iter_mut().zip(acc) {
+            *dst = ((sum + 32) >> 6) as u16;
+        }
+    }
+}
+
+fn resize_triangle_to_rgba8<const CH: usize>(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u8> {
+    let x_taps = build_triangle_taps(src_w, dst_w);
+    let y_taps = build_triangle_taps(src_h, dst_h);
+    let src_stride = src_w as usize * CH;
+    let h_stride = dst_w as usize * CH;
+    let dst_stride = dst_w as usize * 4;
+    let ring_len = y_taps.max_len.max(1);
+    let mut dst = vec![0u8; dst_stride * dst_h as usize];
+
+    dst.par_chunks_mut(TRIANGLE_BAND_ROWS * dst_stride)
+        .enumerate()
+        .for_each(|(band_idx, band)| {
+            let y_start = band_idx * TRIANGLE_BAND_ROWS;
+            let band_rows = band.len() / dst_stride;
+            let mut ring = vec![0u16; ring_len * h_stride];
+            let mut cached_y = vec![u32::MAX; ring_len];
+            let mut acc = vec![0u32; h_stride];
+
+            for local_y in 0..band_rows {
+                let (left, off, len) = y_taps.ranges[y_start + local_y];
+                let ws = &y_taps.weights[off as usize..(off + len) as usize];
+                acc.fill(0);
+                for (k, &w) in ws.iter().enumerate() {
+                    let sy = left + k as u32;
+                    let slot = sy as usize % ring_len;
+                    let row_buf = &mut ring[slot * h_stride..(slot + 1) * h_stride];
+                    if cached_y[slot] != sy {
+                        let srow = &src[sy as usize * src_stride..(sy as usize + 1) * src_stride];
+                        horizontal_triangle_row::<CH>(srow, row_buf, &x_taps);
+                        cached_y[slot] = sy;
+                    }
+                    let w = u32::from(w);
+                    for (sum, &val) in acc.iter_mut().zip(row_buf.iter()) {
+                        *sum += u32::from(val) * w;
+                    }
+                }
+                let out_row = &mut band[local_y * dst_stride..(local_y + 1) * dst_stride];
+                if CH == 3 {
+                    for (dpx, sum) in out_row.chunks_exact_mut(4).zip(acc.chunks_exact(3)) {
+                        dpx[0] = ((sum[0] + (1 << 21)) >> 22).min(255) as u8;
+                        dpx[1] = ((sum[1] + (1 << 21)) >> 22).min(255) as u8;
+                        dpx[2] = ((sum[2] + (1 << 21)) >> 22).min(255) as u8;
+                        dpx[3] = 255;
+                    }
+                } else {
+                    for (dst_byte, &sum) in out_row.iter_mut().zip(acc.iter()) {
+                        *dst_byte = ((sum + (1 << 21)) >> 22).min(255) as u8;
+                    }
+                }
+            }
+        });
+
+    dst
+}
+
 fn decode_background_rgba(
     path: &str,
     max_dimension: u32,
@@ -38,7 +194,7 @@ fn decode_background_rgba(
     let img = image::open(path)?;
     let (source_width, source_height) = img.dimensions();
 
-    let img = if source_width > max_dimension || source_height > max_dimension {
+    if source_width > max_dimension || source_height > max_dimension {
         tracing::info!(
             "Downscaling background image '{}' from {}x{} to fit within {}px",
             path,
@@ -46,17 +202,40 @@ fn decode_background_rgba(
             source_height,
             max_dimension
         );
-        img.resize(
-            max_dimension,
-            max_dimension,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        img
-    };
+        let (width, height) =
+            resize_dimensions_fit(source_width, source_height, max_dimension.max(1));
+        let rgba = match img {
+            DynamicImage::ImageRgba8(buf) if source_width > 0 && source_height > 0 => {
+                resize_triangle_to_rgba8::<4>(
+                    buf.as_raw(),
+                    source_width,
+                    source_height,
+                    width,
+                    height,
+                )
+            }
+            DynamicImage::ImageRgb8(buf) if source_width > 0 && source_height > 0 => {
+                resize_triangle_to_rgba8::<3>(
+                    buf.as_raw(),
+                    source_width,
+                    source_height,
+                    width,
+                    height,
+                )
+            }
+            other => other
+                .resize(
+                    max_dimension,
+                    max_dimension,
+                    image::imageops::FilterType::Triangle,
+                )
+                .into_rgba8()
+                .into_raw(),
+        };
+        return Ok((rgba, width, height));
+    }
 
-    let (width, height) = img.dimensions();
-    Ok((img.to_rgba8().into_raw(), width, height))
+    Ok((img.into_rgba8().into_raw(), source_width, source_height))
 }
 
 struct CachedBackgroundTexture {
@@ -961,5 +1140,80 @@ mod tests {
             }
             _ => panic!("Expected Gradient variant"),
         }
+    }
+
+    #[test]
+    fn triangle_taps_sum_exactly_for_extreme_ratios() {
+        for (src, dst) in [(100_000, 7), (4000, 1), (3951, 2560), (2221, 1439), (3, 1)] {
+            let taps = build_triangle_taps(src, dst);
+            assert_eq!(taps.ranges.len(), dst as usize);
+            for &(left, off, len) in &taps.ranges {
+                assert!(left + len <= src);
+                let ws = &taps.weights[off as usize..(off + len) as usize];
+                let sum: u32 = ws.iter().map(|&w| u32::from(w)).sum();
+                assert_eq!(sum, TRIANGLE_WEIGHT_SCALE);
+            }
+        }
+    }
+
+    #[test]
+    fn decode_background_rgba_matches_image_triangle_resize() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            ("landscape_rgb.png", 380u32, 210u32, 160u32, false),
+            ("landscape_rgba.png", 380, 210, 160, true),
+            ("portrait_rgba.png", 120, 420, 160, true),
+            ("strip_rgb.png", 400, 1, 128, false),
+            ("extreme_rgba.png", 320, 200, 16, true),
+        ];
+        for (name, w, h, max_dim, has_alpha) in cases {
+            let path = dir.path().join(name);
+            let img = if has_alpha {
+                let mut raw = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 4) as usize;
+                        raw[i] = ((x * 13 + y * 5) & 255) as u8;
+                        raw[i + 1] = ((x * 7 + y * 11) & 255) as u8;
+                        raw[i + 2] = ((x * 3 + y * 17) & 255) as u8;
+                        raw[i + 3] = ((x * 5 + y * 9) & 255) as u8;
+                    }
+                }
+                DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, raw).unwrap())
+            } else {
+                let mut raw = vec![0u8; (w * h * 3) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 3) as usize;
+                        raw[i] = ((x * 13 + y * 5) & 255) as u8;
+                        raw[i + 1] = ((x * 7 + y * 11) & 255) as u8;
+                        raw[i + 2] = ((x * 3 + y * 17) & 255) as u8;
+                    }
+                }
+                DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, raw).unwrap())
+            };
+            img.save(&path).unwrap();
+            let expected = img
+                .resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+                .to_rgba8();
+            let (actual, aw, ah) = decode_background_rgba(path.to_str().unwrap(), max_dim).unwrap();
+            assert_eq!((aw, ah), expected.dimensions(), "{name}");
+            let max_diff = actual
+                .iter()
+                .zip(expected.as_raw())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(max_diff <= 1, "{name}: max_diff={max_diff}");
+        }
+
+        let same_path = dir.path().join("no_resize.png");
+        let same = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 24, |x, y| {
+            image::Rgba([(x * 8) as u8, (y * 10) as u8, 127, 200])
+        }));
+        same.save(&same_path).unwrap();
+        let (actual, aw, ah) = decode_background_rgba(same_path.to_str().unwrap(), 64).unwrap();
+        assert_eq!((aw, ah), (32, 24));
+        assert_eq!(actual, same.into_rgba8().into_raw());
     }
 }
