@@ -335,6 +335,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                     })
                     .await
             } else {
+                let d3d_device = screen_capture.d3d_device.clone();
                 OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
                     .with_timestamps(start_time)
@@ -351,6 +352,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         segment_tx: None,
                         offload_segment_bookkeeping: true,
                         finish_wait: Some(encoder_preferences.finish_wait()),
+                        d3d_device: Some(d3d_device),
                     })
                     .await
             }
@@ -388,6 +390,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         start_gate: Option<RecordingStartGate>,
         segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     ) -> anyhow::Result<OutputPipeline> {
+        let d3d_device = screen_capture.d3d_device.clone();
         OutputPipeline::builder(segments_dir)
             .with_video::<screen_capture::VideoSource>(screen_capture)
             .with_timestamps(start_time)
@@ -404,6 +407,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 segment_tx,
                 offload_segment_bookkeeping: false,
                 finish_wait: None,
+                d3d_device: Some(d3d_device),
             })
             .await
     }
@@ -672,72 +676,28 @@ fn resolve_area_display_notch(
     })
 }
 
-#[cfg(test)]
-mod display_notch_tests {
-    use super::*;
-    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
-
-    const NOTCH: scap_targets::NotchGeometry = scap_targets::NotchGeometry {
-        x: 0.4,
-        width: 0.2,
-        height: 0.1,
-    };
-
-    fn display_size() -> LogicalSize {
-        LogicalSize::new(1_000.0, 800.0)
-    }
-
-    #[test]
-    fn area_containing_the_full_notch_rebases_it() {
-        let bounds = LogicalBounds::new(
-            LogicalPosition::new(300.0, 0.0),
-            LogicalSize::new(400.0, 200.0),
-        );
-
-        assert_eq!(
-            resolve_area_display_notch(NOTCH, display_size(), bounds),
-            Some(cap_project::DisplayNotch {
-                x: 0.25,
-                width: 0.5,
-                height: 0.4,
-            })
-        );
-    }
-
-    #[test]
-    fn partially_intersected_notches_are_omitted() {
-        let horizontal = LogicalBounds::new(
-            LogicalPosition::new(500.0, 0.0),
-            LogicalSize::new(200.0, 200.0),
-        );
-        let vertical = LogicalBounds::new(
-            LogicalPosition::new(300.0, 40.0),
-            LogicalSize::new(400.0, 200.0),
-        );
-
-        assert_eq!(
-            resolve_area_display_notch(NOTCH, display_size(), horizontal),
-            None
-        );
-        assert_eq!(
-            resolve_area_display_notch(NOTCH, display_size(), vertical),
-            None
-        );
-    }
-}
-
 #[cfg(windows)]
 pub fn create_d3d_device()
 -> windows::core::Result<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
     use windows::Win32::Graphics::{
         Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
-        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, ID3D11Device},
+        Direct3D11::{
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ID3D11Device, ID3D11Multithread,
+        },
     };
+    use windows::core::Interface;
+
+    fn enable_multithread(device: &ID3D11Device) {
+        if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
+            unsafe {
+                let _ = multithread.SetMultithreadProtected(true);
+            }
+        }
+    }
 
     let mut device = None;
-    let flags = {
-        use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-
+    let base_flags = {
         let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         if cfg!(feature = "d3ddebug") {
             use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_DEBUG;
@@ -746,27 +706,34 @@ pub fn create_d3d_device()
         }
         flags
     };
+    let video_flags = base_flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
 
     if let Ok(selected) = cap_d3d_adapter::select_capture_adapter(None) {
-        if let Err(error) = create_d3d_device_on_adapter(&selected.adapter, flags, &mut device) {
-            tracing::warn!(
-                adapter = %selected.description,
-                error = ?error,
-                "capture_pipeline: pinned-adapter D3D11CreateDevice failed, falling back"
-            );
-        } else {
-            return Ok(device.unwrap());
+        if create_d3d_device_on_adapter(&selected.adapter, video_flags, &mut device).is_ok()
+            || create_d3d_device_on_adapter(&selected.adapter, base_flags, &mut device).is_ok()
+        {
+            let device = device.unwrap();
+            enable_multithread(&device);
+            return Ok(device);
         }
+        tracing::warn!(
+            adapter = %selected.description,
+            "capture_pipeline: pinned-adapter D3D11CreateDevice failed, falling back"
+        );
     }
 
-    let mut result = create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, flags, &mut device);
+    let mut result =
+        create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, video_flags, &mut device);
+    if result.is_err() {
+        result = create_d3d_device_with_type(D3D_DRIVER_TYPE_HARDWARE, base_flags, &mut device);
+    }
     if let Err(error) = &result {
         use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
 
         if error.code() == DXGI_ERROR_UNSUPPORTED {
             use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
-            result = create_d3d_device_with_type(D3D_DRIVER_TYPE_WARP, flags, &mut device);
+            result = create_d3d_device_with_type(D3D_DRIVER_TYPE_WARP, base_flags, &mut device);
         }
     }
     result?;
@@ -821,5 +788,61 @@ pub fn create_d3d_device()
         }
     }
 
-    Ok(device.unwrap())
+    let device = device.unwrap();
+    enable_multithread(&device);
+    Ok(device)
+}
+
+#[cfg(test)]
+mod display_notch_tests {
+    use super::*;
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    const NOTCH: scap_targets::NotchGeometry = scap_targets::NotchGeometry {
+        x: 0.4,
+        width: 0.2,
+        height: 0.1,
+    };
+
+    fn display_size() -> LogicalSize {
+        LogicalSize::new(1_000.0, 800.0)
+    }
+
+    #[test]
+    fn area_containing_the_full_notch_rebases_it() {
+        let bounds = LogicalBounds::new(
+            LogicalPosition::new(300.0, 0.0),
+            LogicalSize::new(400.0, 200.0),
+        );
+
+        assert_eq!(
+            resolve_area_display_notch(NOTCH, display_size(), bounds),
+            Some(cap_project::DisplayNotch {
+                x: 0.25,
+                width: 0.5,
+                height: 0.4,
+            })
+        );
+    }
+
+    #[test]
+    fn partially_intersected_notches_are_omitted() {
+        let horizontal = LogicalBounds::new(
+            LogicalPosition::new(500.0, 0.0),
+            LogicalSize::new(200.0, 200.0),
+        );
+        let vertical = LogicalBounds::new(
+            LogicalPosition::new(300.0, 40.0),
+            LogicalSize::new(400.0, 200.0),
+        );
+
+        assert_eq!(
+            resolve_area_display_notch(NOTCH, display_size(), horizontal),
+            None
+        );
+        assert_eq!(
+            resolve_area_display_notch(NOTCH, display_size(), vertical),
+            None
+        );
+    }
 }

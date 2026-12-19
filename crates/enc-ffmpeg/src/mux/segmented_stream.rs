@@ -803,6 +803,47 @@ impl SegmentedVideoEncoder {
         )
     }
 
+    /// Like [`Self::init_with_timed_fragments`], trying a zero-copy D3D11 NV12
+    /// hardware encoder on the provided `ID3D11Device` before falling back to
+    /// the normal software-frame encoder path.
+    ///
+    /// # Safety
+    /// `acquire_device` must return an already-`AddRef`'d `ID3D11Device*` with
+    /// `ID3D11Multithread` protection enabled. FFmpeg takes ownership of that
+    /// single COM reference only if `acquire_device` is called.
+    #[cfg(target_os = "windows")]
+    pub unsafe fn init_with_timed_fragments_d3d11_hw(
+        base_path: PathBuf,
+        video_config: VideoInfo,
+        config: SegmentedVideoEncoderConfig,
+        timed_fragments: bool,
+        acquire_device: impl FnOnce() -> *mut std::ffi::c_void,
+        ring_owner: Box<dyn Send + Sync>,
+    ) -> Result<Self, InitError> {
+        Self::init_with_options_core(
+            base_path,
+            video_config,
+            config,
+            timed_fragments,
+            false,
+            None,
+            |builder, output| match unsafe {
+                builder
+                    .clone()
+                    .build_d3d11_hw_input(output, acquire_device, ring_owner)
+            } {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    tracing::info!(
+                        %error,
+                        "D3D11 zero-copy input unavailable, using software frame path"
+                    );
+                    None
+                }
+            },
+        )
+    }
+
     /// Like [`Self::init_with_timed_fragments`], but muxing, segment
     /// publication and manifest writes (including the initial manifest) run on
     /// a dedicated writer thread with a memory budget sized from the stream
@@ -825,6 +866,29 @@ impl SegmentedVideoEncoder {
         timed_fragments: bool,
         write_behind: bool,
         encoder_priority: Option<&'static [&'static str]>,
+    ) -> Result<Self, InitError> {
+        Self::init_with_options_core(
+            base_path,
+            video_config,
+            config,
+            timed_fragments,
+            write_behind,
+            encoder_priority,
+            |_builder, _output| None,
+        )
+    }
+
+    fn init_with_options_core(
+        base_path: PathBuf,
+        video_config: VideoInfo,
+        config: SegmentedVideoEncoderConfig,
+        timed_fragments: bool,
+        write_behind: bool,
+        encoder_priority: Option<&'static [&'static str]>,
+        try_hw_encoder: impl FnOnce(
+            &H264EncoderBuilder,
+            &mut format::context::Output,
+        ) -> Option<H264Encoder>,
     ) -> Result<Self, InitError> {
         std::fs::create_dir_all(&base_path)?;
 
@@ -894,7 +958,9 @@ impl SegmentedVideoEncoder {
             None
         };
         #[cfg(not(target_os = "macos"))]
-        let hw_attempt: Option<H264Encoder> = None;
+        let hw_attempt: Option<H264Encoder> = try_hw_encoder(&builder, &mut output);
+        #[cfg(target_os = "macos")]
+        let _ = try_hw_encoder;
 
         let encoder = match hw_attempt {
             Some(encoder) => encoder,
@@ -1047,6 +1113,37 @@ impl SegmentedVideoEncoder {
         call
     }
 
+    /// Encoded output dimensions (even-aligned).
+    pub fn output_dimensions(&self) -> (u32, u32) {
+        self.encoder.output_dimensions()
+    }
+
+    /// Whether frames should be queued as D3D11 NV12 textures via
+    /// [`Self::queue_hw_d3d11_texture`] instead of software frames.
+    #[cfg(target_os = "windows")]
+    pub fn is_d3d11_hw_input(&self) -> bool {
+        self.encoder.is_d3d11_hw_input()
+    }
+
+    /// Queues a D3D11 NV12 `ID3D11Texture2D` without copying to system memory.
+    /// `guard` stays alive until FFmpeg finishes encoding the surface.
+    ///
+    /// # Safety
+    /// `texture` must be a valid `DXGI_FORMAT_NV12` `ID3D11Texture2D` created
+    /// on `device` matching [`Self::output_dimensions`].
+    #[cfg(target_os = "windows")]
+    pub unsafe fn queue_hw_d3d11_texture(
+        &mut self,
+        device: *mut std::ffi::c_void,
+        texture: *mut std::ffi::c_void,
+        guard: Box<dyn Send>,
+        timestamp: Duration,
+    ) -> Result<(), QueueFrameError> {
+        let frame = unsafe { self.encoder.wrap_d3d11_texture(device, texture, guard) }
+            .map_err(InitError::Encoder)?;
+        self.queue_frame(frame, timestamp)
+    }
+
     /// Whether frames should be queued as CVPixelBuffers via
     /// [`Self::queue_hw_pixel_buffer`] instead of software frames.
     #[cfg(target_os = "macos")]
@@ -1128,6 +1225,14 @@ impl SegmentedVideoEncoder {
             recent_failures = self.codec_failures.recent_failures(),
             "Hardware video encoder stopped working mid-recording; switching to the software encoder"
         );
+        if self.switch_to_software(&failed_encoder, error) {
+            return true;
+        }
+        self.unrecovered_codec_failure = Some((failed_encoder, error));
+        false
+    }
+
+    fn switch_to_software(&mut self, failed_encoder: &str, error: ffmpeg::Error) -> bool {
         match self.encoder.replace_with_software() {
             Ok(()) => {
                 let replacement = self.encoder.codec_name();
@@ -1138,7 +1243,7 @@ impl SegmentedVideoEncoder {
                 );
                 self.codec_failures = CodecFailureHistory::default();
                 self.pending_fallback = Some(EncoderFallback {
-                    failed_encoder,
+                    failed_encoder: failed_encoder.to_owned(),
                     error,
                     replacement,
                 });
@@ -1151,10 +1256,27 @@ impl SegmentedVideoEncoder {
                     %replace_error,
                     "Software video encoder could not replace the failed hardware encoder"
                 );
-                self.unrecovered_codec_failure = Some((failed_encoder, error));
                 false
             }
         }
+    }
+
+    /// Switches a zero-copy D3D11 hardware encoder to software (`libx264`)
+    /// immediately (for example after a D3D11 device-removed event).
+    #[cfg(target_os = "windows")]
+    pub fn fallback_from_d3d11_to_software(&mut self) -> bool {
+        if !self.runtime_fallback
+            || !self.encoder.is_d3d11_hw_input()
+            || !self.encoder.can_replace_with_software()
+        {
+            return false;
+        }
+        let failed_encoder = self.encoder.codec_name();
+        tracing::warn!(
+            encoder = %failed_encoder,
+            "D3D11 zero-copy video encoder unavailable mid-recording; switching to software encoder"
+        );
+        self.switch_to_software(&failed_encoder, ffmpeg::Error::External)
     }
 
     pub fn take_encoder_fallback(&mut self) -> Option<EncoderFallback> {
