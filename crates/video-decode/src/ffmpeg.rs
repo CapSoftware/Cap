@@ -364,6 +364,43 @@ impl DecoderInput {
         }
     }
 
+    fn seek_file_exact(
+        &mut self,
+        stream_index: usize,
+        requested_time: f32,
+    ) -> Option<Result<(), ffmpeg::Error>> {
+        let Self::File(input) = self else {
+            return None;
+        };
+        if !requested_time.is_finite() {
+            return None;
+        }
+        let stream = input.stream(stream_index)?;
+        let tb = stream.time_base();
+        if tb.numerator() <= 0 || tb.denominator() <= 0 {
+            return None;
+        }
+        const SEEK_MARGIN_SECS: f64 = 0.002;
+        let target_secs = (f64::from(requested_time) - SEEK_MARGIN_SECS).max(0.0);
+        let target_pts =
+            (target_secs * f64::from(tb.denominator()) / f64::from(tb.numerator())).floor() as i64;
+        let ret = unsafe {
+            ffmpeg::ffi::avformat_seek_file(
+                input.as_mut_ptr(),
+                stream_index as i32,
+                i64::MIN,
+                target_pts,
+                target_pts,
+                0,
+            )
+        };
+        if ret < 0 {
+            Some(Err(ffmpeg::Error::from(ret)))
+        } else {
+            Some(Ok(()))
+        }
+    }
+
     fn packets(&mut self) -> DecoderPackets<'_> {
         match self {
             Self::File(input) => DecoderPackets::File(input.packets()),
@@ -635,6 +672,14 @@ impl FFmpegDecoder {
         // avformat rounds the target to the stream's tick, so a request just
         // before a keyframe landed on that keyframe, past the request. The
         // reader decodes forward to the request from wherever the seek lands.
+        self.pending.clear();
+        self.decoder.flush();
+        if let Some(Ok(())) = self
+            .input
+            .seek_file_exact(self.stream_index, requested_time)
+        {
+            return Ok(());
+        }
         const SEEK_MARGIN_US: i64 = 2_000;
         self.seek_us((f64::from(requested_time) * 1_000_000.0) as i64 - SEEK_MARGIN_US)
     }
@@ -982,6 +1027,53 @@ mod tests {
             .frames()
             .map(|frame| frame_data(frame.unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn file_reset_seeks_at_or_before_requested_time_in_stream_timebase() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let combined = directory.path().join("combined.mp4");
+        let mut output = File::create(&combined).unwrap();
+        std::io::copy(
+            &mut File::open(source.join("init.mp4")).unwrap(),
+            &mut output,
+        )
+        .unwrap();
+        let mut paths = std::fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
+            .collect::<Vec<_>>();
+        paths.sort();
+        for path in paths {
+            std::io::copy(&mut File::open(path).unwrap(), &mut output).unwrap();
+        }
+        drop(output);
+
+        let mut decoder = FFmpegDecoder::new(&combined, None).unwrap();
+        let time_base = decoder.decoder().time_base();
+        let full = frames(&mut decoder);
+        assert_eq!(full.len(), 120);
+
+        for requested_time in [-0.5f32, 0.0, 0.999, 1.0, 1.999, 2.0, 3.5] {
+            decoder.reset(requested_time).unwrap();
+            let decoded = frames(&mut decoder);
+            assert!(!decoded.is_empty(), "time={requested_time}");
+            let first_pts = decoded[0].0.unwrap();
+            let first_secs = first_pts as f64 * f64::from(time_base.numerator())
+                / f64::from(time_base.denominator());
+            assert!(
+                first_secs <= f64::from(requested_time.max(0.0)) + 1e-6,
+                "seek landed past requested_time={requested_time}: first_secs={first_secs}"
+            );
+            let start_idx = full
+                .iter()
+                .position(|(pts, _)| *pts == Some(first_pts))
+                .expect("seeked frame must exist in full sequential decode");
+            assert_eq!(decoded, full[start_idx..]);
+        }
     }
 
     #[test]
