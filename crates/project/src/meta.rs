@@ -234,10 +234,24 @@ impl RecordingMeta {
         })
     }
 
+    fn needs_cursor_shape_lookup(&self) -> bool {
+        let Some(StudioRecordingMeta::MultipleSegments { inner }) = self.studio_meta() else {
+            return false;
+        };
+        match &inner.cursors {
+            Cursors::Correct(cursors) => cursors.values().any(|cursor| cursor.shape.is_none()),
+            Cursors::Old(_) => false,
+        }
+    }
+
     /// The metadata as it is written. A cursor shape a newer version wrote
     /// reads as none here; saved back as none it would be lost to that
     /// version, so it stays in the file as it was.
     fn saved_json(&self, meta_path: &Path) -> Result<String, serde_json::Error> {
+        if !self.needs_cursor_shape_lookup() {
+            return serde_json::to_string_pretty(self);
+        }
+
         let kept = std::fs::read(meta_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -2217,6 +2231,22 @@ mod cursor_shape_version_tests {
     }
 
     #[test]
+    fn known_cursor_shapes_override_unknown_shapes_on_disk_without_a_lookup() {
+        let (dir, meta) = project(Some(CURSOR_SHAPE_VERSION));
+        let path = dir.path().join("recording-meta.json");
+        let mut on_disk = serde_json::to_value(&meta).unwrap();
+        on_disk["cursors"]["0"]["shape"] = serde_json::json!("MacOS|SomeLaterCursor");
+        std::fs::write(&path, on_disk.to_string()).unwrap();
+
+        assert!(!meta.needs_cursor_shape_lookup());
+        meta.save_for_project().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            serde_json::to_string_pretty(&meta).unwrap()
+        );
+    }
+
+    #[test]
     fn a_cursor_shape_from_a_newer_version_does_not_hide_the_recording() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content/segments/segment-0")).unwrap();
@@ -2247,6 +2277,7 @@ mod cursor_shape_version_tests {
         assert_eq!(shape("0").as_deref(), Some("MacOS|TahoeArrow"));
         assert_eq!(shape("1"), None);
         assert_eq!(shape("2"), None);
+        assert!(meta.needs_cursor_shape_lookup());
 
         meta.save_for_project().unwrap();
         let saved: serde_json::Value =
