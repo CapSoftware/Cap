@@ -41,6 +41,8 @@ fn total_memory_bytes() -> Option<u64> {
     Some(system.total_memory()).filter(|memory| *memory > 0)
 }
 
+const STREAM_TIME_BASE: i32 = 90_000;
+
 pub struct ProResEncoderBuilder {
     input_config: VideoInfo,
     output_size: Option<(u32, u32)>,
@@ -173,7 +175,11 @@ impl ProResEncoderBuilder {
 
         let mut output_stream = output.add_stream(codec)?;
         let stream_index = output_stream.index();
-        output_stream.set_time_base(input_config.time_base);
+        // The track's timescale, as H.264 export uses: a whole number of ticks
+        // per frame at common frame rates, where the input's microsecond time
+        // base gives 33333/33334-tick frames at 30 fps and exceeds the 100000
+        // QuickTime expects.
+        output_stream.set_time_base((1, STREAM_TIME_BASE));
         output_stream.set_rate(input_config.frame_rate);
         output_stream.set_parameters(&encoder);
 
@@ -358,6 +364,52 @@ mod frame_thread_tests {
         let mut packets = input.packets();
         assert_eq!(packets.next().unwrap().1.pts(), Some(0));
         assert!(packets.next().is_none());
+    }
+
+    #[test]
+    fn prores_frames_at_whole_fps_get_equal_durations_in_a_quicktime_timescale() {
+        ffmpeg::init().unwrap();
+        for fps in [24, 25, 30, 60] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("even.mov");
+            let mut output = format::output(&path).unwrap();
+            let info = VideoInfo::from_raw(RawVideoFormat::Rgba, 16, 16, fps);
+            let mut encoder = ProResEncoder::builder(info).build(&mut output).unwrap();
+            output.write_header().unwrap();
+            for index in 0..7u32 {
+                let mut frame = frame::Video::new(format::Pixel::RGBA, 16, 16);
+                frame.data_mut(0).fill(128);
+                let timestamp = Duration::from_secs_f64(f64::from(index) / f64::from(fps));
+                encoder
+                    .queue_frame(&mut frame, timestamp, &mut output)
+                    .unwrap();
+            }
+            encoder.flush(&mut output).unwrap();
+            output.write_trailer().unwrap();
+
+            let mut input = format::input(&path).unwrap();
+            let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+            let time_base = stream.time_base();
+            let index = stream.index();
+            // QuickTime warns above 100000 ticks a second (FFmpeg's movenc check).
+            assert!(
+                time_base.denominator() <= 100_000,
+                "{fps} fps: track timescale {}",
+                time_base.denominator()
+            );
+            let pts: Vec<i64> = input
+                .packets()
+                .filter(|(stream, _)| stream.index() == index)
+                .filter_map(|(_, packet)| packet.pts())
+                .collect();
+            assert_eq!(pts.len(), 7, "{fps} fps");
+            let steps: Vec<i64> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(
+                steps.iter().all(|step| *step == steps[0]),
+                "{fps} fps: uneven frame durations {steps:?} in 1/{}",
+                time_base.denominator()
+            );
+        }
     }
 
     #[test]
