@@ -175,20 +175,31 @@ unsafe fn unpad_rgba_to_bgra_ssse3(
     tight
 }
 
+fn swap_red_blue_pixel(pixel: [u8; 4]) -> [u8; 4] {
+    let value = u32::from_le_bytes(pixel);
+    let green_alpha = value & 0xff00_ff00;
+    let red_blue = value & 0x00ff_00ff;
+    (green_alpha | red_blue.rotate_left(16)).to_le_bytes()
+}
+
 pub fn swap_red_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
-        let value = u32::from_le_bytes(*pixel);
-        let green_alpha = value & 0xff00_ff00;
-        let red_blue = value & 0x00ff_00ff;
-        *pixel = (green_alpha | red_blue.rotate_left(16)).to_le_bytes();
+        *pixel = swap_red_blue_pixel(*pixel);
     }
+}
+
+fn swap_red_blue_row(source: &[u8], target: &mut [u8]) {
+    let (pixels, tail) = source.as_chunks::<4>();
+    let (output, output_tail) = target.as_chunks_mut::<4>();
+    for (src, dst) in pixels.iter().zip(output) {
+        *dst = swap_red_blue_pixel(*src);
+    }
+    output_tail.copy_from_slice(tail);
 }
 
 pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
     target.resize(source.len(), 0);
-    let pixels_end = source.len() / 4 * 4;
-    reorder_32bit_row::<2, 1, 0, 3>(&source[..pixels_end], &mut target[..pixels_end]);
-    target[pixels_end..].copy_from_slice(&source[pixels_end..]);
+    swap_red_blue_row(source, target);
 }
 
 pub fn crop_bgra_to_rgb(
@@ -260,7 +271,7 @@ pub fn camera_upload_pixels<'a>(
     {
         let row = &row[..row_bytes];
         if swap_channels {
-            reorder_32bit_row::<2, 1, 0, 3>(row, dest);
+            swap_red_blue_row(row, dest);
         } else {
             dest.copy_from_slice(row);
         }
@@ -381,7 +392,7 @@ pub fn convert_32bit_rows(
         let row = &raw_data[row_start..row_start + row_bytes];
         let output = &mut rgba_data[y * row_bytes..(y + 1) * row_bytes];
         match order {
-            ChannelOrder::Bgra => reorder_32bit_row::<2, 1, 0, 3>(row, output),
+            ChannelOrder::Bgra => swap_red_blue_row(row, output),
             ChannelOrder::Rgba => output.copy_from_slice(row),
             ChannelOrder::Argb => reorder_32bit_row::<1, 2, 3, 0>(row, output),
             ChannelOrder::Abgr => reorder_32bit_row::<3, 2, 1, 0>(row, output),
@@ -843,10 +854,21 @@ mod tests {
     }
 
     #[test]
-    fn swaps_into_a_reused_buffer() {
-        let mut target = vec![0; 99];
-        swap_red_blue_into(&[1, 2, 3, 4], &mut target);
-        assert_eq!(target, vec![3, 2, 1, 4]);
+    fn swaps_into_a_reused_buffer_and_copies_partial_pixels_unchanged() {
+        let source: Vec<u8> = (0..=255).collect();
+        let unaligned = &source[1..];
+        let mut target = vec![0; source.len()];
+        let storage = target.as_ptr();
+        for len in 0..=unaligned.len() {
+            let input = &unaligned[..len];
+            let mut expected = input.to_vec();
+            for pixel in expected.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            swap_red_blue_into(input, &mut target);
+            assert_eq!(target, expected);
+            assert_eq!(target.as_ptr(), storage);
+        }
     }
 
     #[test]
