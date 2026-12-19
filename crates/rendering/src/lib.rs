@@ -11045,6 +11045,14 @@ impl RendererLayers {
         uniforms: &ProjectUniforms,
         render_display: bool,
     ) -> Result<(), RenderingError> {
+        let background_hidden = render_display
+            && !uniforms.timeline_tail
+            && uniforms.scene.should_render_screen()
+            && self.display.has_valid_frame()
+            && !self.camera3d.is_active()
+            && uniforms
+                .display
+                .covers_target(session.current_texture().size());
         self.render_parts(
             device,
             queue,
@@ -11053,6 +11061,7 @@ impl RendererLayers {
             uniforms,
             render_display,
             LayerParts {
+                background: !background_hidden,
                 content: !uniforms.timeline_tail,
                 ..LayerParts::ALL
             },
