@@ -1754,6 +1754,14 @@ impl DesktopMonitorRect {
         )
     }
 
+    fn local_pointer(&self, point: (f32, f32)) -> Option<(f32, f32)> {
+        let (sx, sy) = self.scale_xy();
+        self.contains_physical(point).then_some((
+            (point.0 - self.physical.x) / sx,
+            (point.1 - self.physical.y) / sy,
+        ))
+    }
+
     fn contains_physical(&self, point: (f32, f32)) -> bool {
         point.0 >= self.physical.x
             && point.0 < self.physical.right()
@@ -1776,6 +1784,7 @@ pub struct SharedDesktopArea {
     pub bounds: AreaRect,
     pub screens: Vec<DisplayId>,
     pub controls_display: DisplayId,
+    drag_pointer: Option<(f32, f32)>,
     pub dragging: bool,
     pub recording: bool,
     pub snapped_ratio: Option<(u32, u32)>,
@@ -3217,8 +3226,24 @@ impl OverlayWindow {
         if self.select.read(cx).recording_mode == Mode::Screenshot {
             return;
         }
-        let display = self.display_id.clone();
-        let crop = self.crop;
+        let select = self.select.read(cx);
+        let (display, crop) = if let Some(shared) = &select.desktop_area {
+            let Some((display, crop)) = select
+                .desktop_monitors
+                .iter()
+                .filter(|monitor| shared.screens.contains(&monitor.display_id))
+                .filter_map(|monitor| {
+                    let slice = desktop_physical_to_local_slice(shared.bounds, monitor)?;
+                    Some((&monitor.display_id, slice.rect))
+                })
+                .max_by(|(_, a), (_, b)| a.width.min(a.height).total_cmp(&b.width.min(b.height)))
+            else {
+                return;
+            };
+            (display.clone(), Some(crop))
+        } else {
+            (self.display_id.clone(), self.crop)
+        };
         let epoch = app_windows::camera_picker_epoch(cx);
         cx.defer(move |cx| {
             if app_windows::camera_picker_epoch(cx) == epoch {
@@ -5285,6 +5310,9 @@ impl OverlayWindow {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let hint_started = self.selection_hint_started.take();
+        if std::mem::take(&mut self.area_camera_pending) {
+            self.sync_area_camera(cx);
+        }
         let desktop_area = self.select.read(cx).desktop_area.clone();
         if let Some(shared) = desktop_area {
             return self.render_desktop_area_variant(shared, window, cx);
@@ -5327,9 +5355,6 @@ impl OverlayWindow {
             });
         if interactive && !self.area_windows_requested {
             self.load_area_windows(cx);
-        }
-        if std::mem::take(&mut self.area_camera_pending) {
-            self.sync_area_camera(cx);
         }
 
         let mut root = div()
@@ -5658,6 +5683,7 @@ impl OverlayWindow {
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        this.track_pointer(event.position, event.modifiers, window, cx);
                         this.area_hover_at(event.position, window, cx);
                     }))
                     .child(self.area_drag_events(cx))
@@ -5733,6 +5759,9 @@ impl OverlayWindow {
 
         if recording {
             return root;
+        }
+        if self.screenshot_aids(cx) {
+            root = root.children(self.render_capture_aids(window, cx));
         }
         if is_controls_display {
             root = root.child(self.render_area_toolbar(Some(shared.bounds), valid, cx));
@@ -7387,6 +7416,7 @@ impl OverlayWindow {
         dragging: bool,
         cx: &mut Context<Self>,
     ) {
+        self.area_camera_pending = true;
         let monitors = self.select.read(cx).desktop_monitors.clone();
         match classify_desktop_selection(raw_rect, &monitors) {
             DesktopSelectionKind::MultiMonitor { bounds, screens } => {
@@ -7401,6 +7431,7 @@ impl OverlayWindow {
                             bounds,
                             screens,
                             controls_display,
+                            drag_pointer: pointer.filter(|_| dragging),
                             dragging,
                             recording: false,
                             snapped_ratio: None,
@@ -7809,7 +7840,6 @@ impl OverlayWindow {
                         dragging,
                         cx,
                     );
-                    self.area_camera_pending = true;
                     cx.notify();
                     return;
                 }
@@ -8156,7 +8186,30 @@ impl OverlayWindow {
         if !self.capture_settings.magnifier_enabled() {
             return None;
         }
-        let pointer = self.pointer?;
+        let select = self.select.read(cx);
+        if let Some(point) = select
+            .desktop_area
+            .as_ref()
+            .and_then(|area| area.drag_pointer)
+        {
+            let (display, pointer) = select
+                .desktop_monitors
+                .iter()
+                .find_map(|monitor| Some((&monitor.display_id, monitor.local_pointer(point)?)))?;
+            if display != &self.display_id {
+                let (_, handle) = cx
+                    .global::<app_windows::AppWindows>()
+                    .overlays
+                    .iter()
+                    .find(|(id, _)| id == display)?;
+                return handle.read(cx).ok()?.color_at(pointer, cx);
+            }
+            return self.color_at(pointer, cx);
+        }
+        self.color_at(self.pointer?, cx)
+    }
+
+    fn color_at(&self, pointer: (f32, f32), cx: &App) -> Option<String> {
         let image = self
             .frozen_frame(cx)
             .or_else(|| self.backdrop.image())
@@ -8317,7 +8370,19 @@ impl OverlayWindow {
     }
 
     fn render_capture_aids(&self, window: &Window, cx: &App) -> Vec<gpui::AnyElement> {
-        let Some(pointer) = self.pointer.filter(|_| self.is_active_display(window, cx)) else {
+        let pointer = match self
+            .select
+            .read(cx)
+            .desktop_area
+            .as_ref()
+            .and_then(|area| area.drag_pointer)
+        {
+            Some(point) => self
+                .monitor_rect()
+                .and_then(|monitor| monitor.local_pointer(point)),
+            None => self.pointer.filter(|_| self.is_active_display(window, cx)),
+        };
+        let Some(pointer) = pointer else {
             return Vec::new();
         };
         let settings = self.capture_settings;
@@ -9853,6 +9918,10 @@ mod snap_to_ratio_tests {
         assert!((anchor_phys.1 - 60.).abs() < 0.01);
         assert!((release_phys.0 - 640.).abs() < 0.01);
         assert!((release_phys.1 - 800.).abs() < 0.01);
+        assert_eq!(left_150.local_pointer(release_phys), None);
+        let (x, y) = right_100.local_pointer(release_phys).unwrap();
+        assert!((x - 640.).abs() < 0.01);
+        assert!((y - 620.).abs() < 0.01);
 
         let raw_rect = desktop_draw_rect(anchor_phys, release_phys, None, union);
         let classified = classify_desktop_selection(raw_rect, &monitors);
