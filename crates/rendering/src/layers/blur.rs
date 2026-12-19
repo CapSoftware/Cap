@@ -11,16 +11,13 @@ pub struct BlurLayer {
     uniforms_buffer_v: wgpu::Buffer,
     pipeline: BlurPipeline,
     cached_uniforms: Option<BlurUniforms>,
-    result: Option<(BlurResultKey, wgpu::Texture)>,
+    result: Option<(BackgroundCacheKey, wgpu::Texture)>,
     bind_groups: SourceBindGroups,
 }
 
-/// Everything the blurred background depends on. While it matches, the
-/// previous frame's blurred background is still exact and two full-frame
-/// gaussian passes collapse into one texture copy. On a software rasterizer
-/// those passes are most of the frame's cost.
+/// Identifies the background after any blur and before per-frame color grading.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BlurResultKey {
+pub struct BackgroundCacheKey {
     pub background_generation: u64,
     pub blur_amount_bits: u64,
     pub output_size: (u32, u32),
@@ -59,7 +56,7 @@ impl BlurLayer {
         }
     }
 
-    pub fn cached_result(&self, key: BlurResultKey) -> Option<&wgpu::Texture> {
+    pub fn cached_result(&self, key: BackgroundCacheKey) -> Option<&wgpu::Texture> {
         self.result
             .as_ref()
             .filter(|(cached, _)| *cached == key)
@@ -79,7 +76,7 @@ impl BlurLayer {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        key: BlurResultKey,
+        key: BackgroundCacheKey,
         source: &wgpu::Texture,
     ) {
         let size = source.size();
@@ -90,7 +87,7 @@ impl BlurLayer {
             .filter(|texture| texture.size() == size && texture.format() == source.format());
         let texture = reusable.unwrap_or_else(|| {
             device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Blurred Background Cache"),
+                label: Some("Static Background Cache"),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
