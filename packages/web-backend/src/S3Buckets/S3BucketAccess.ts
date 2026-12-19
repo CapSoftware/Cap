@@ -12,6 +12,11 @@ import { type Cause, Effect, Option, Stream } from "effect";
 
 import { attachmentContentDisposition } from "../Storage/content-disposition.ts";
 import { S3BucketClientProvider } from "./S3BucketClientProvider.ts";
+import {
+	tryFastPresignGetObject,
+	tryFastPresignPutObject,
+	tryFastPresignUploadPart,
+} from "./s3-presign.ts";
 
 const DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS = 3600;
 const DEFAULT_PRESIGNED_PUT_EXPIRES_SECONDS = 3600;
@@ -147,18 +152,64 @@ export const createS3BucketAccess = Effect.gen(function* () {
 		endpoint: string;
 		client: S3.S3Client;
 	} | null = null;
+	let configuredPublicEndpoint: {
+		client: S3.S3Client;
+		url: string | null;
+		isLoopback: boolean;
+	} | null = null;
+	const resolveRequestAccessibleClient = (
+		client: S3.S3Client,
+		configuredUrl: string | null,
+		isLoopback: boolean,
+		requestUrl: string,
+	) => {
+		if (!configuredUrl || !isLoopback) return client;
+		const endpoint = getRequestAccessibleS3Endpoint(configuredUrl, requestUrl);
+		if (!endpoint) return client;
+		if (requestAccessiblePublicClient?.endpoint === endpoint) {
+			return requestAccessiblePublicClient.client;
+		}
+		const requestClient = new S3.S3Client({
+			credentials: client.config.credentials,
+			endpoint,
+			forcePathStyle: client.config.forcePathStyle,
+			region: client.config.region,
+		});
+		requestAccessiblePublicClient?.client.destroy();
+		requestAccessiblePublicClient = {
+			client: requestClient,
+			endpoint,
+		};
+		return requestClient;
+	};
 	const getPublicSigningClient = provider.getPublic.pipe(
 		Effect.flatMap((client) =>
 			Effect.serviceOption(HttpServerRequest.HttpServerRequest).pipe(
 				Effect.flatMap(
 					Option.match({
 						onNone: () => Effect.succeed(client),
-						onSome: (request) =>
-							Effect.tryPromise({
+						onSome: (request) => {
+							if (configuredPublicEndpoint?.client === client) {
+								return Effect.succeed(
+									resolveRequestAccessibleClient(
+										client,
+										configuredPublicEndpoint.url,
+										configuredPublicEndpoint.isLoopback,
+										request.originalUrl,
+									),
+								);
+							}
+							const endpointProvider = client.config.endpoint;
+							if (!endpointProvider) {
+								configuredPublicEndpoint = {
+									client,
+									url: null,
+									isLoopback: false,
+								};
+								return Effect.succeed(client);
+							}
+							return Effect.tryPromise({
 								try: async () => {
-									const endpointProvider = client.config.endpoint;
-									if (!endpointProvider) return client;
-
 									const configuredEndpoint = await endpointProvider();
 									const configuredEndpointUrl = new URL(
 										`${configuredEndpoint.protocol}//${configuredEndpoint.hostname}`,
@@ -169,31 +220,21 @@ export const createS3BucketAccess = Effect.gen(function* () {
 										);
 									}
 									configuredEndpointUrl.pathname = configuredEndpoint.path;
-									const endpoint = getRequestAccessibleS3Endpoint(
-										configuredEndpointUrl.toString(),
+									const url = configuredEndpointUrl.toString();
+									const isLoopback = localHostnames.has(
+										configuredEndpointUrl.hostname,
+									);
+									configuredPublicEndpoint = { client, url, isLoopback };
+									return resolveRequestAccessibleClient(
+										client,
+										url,
+										isLoopback,
 										request.originalUrl,
 									);
-									if (!endpoint) return client;
-
-									if (requestAccessiblePublicClient?.endpoint === endpoint) {
-										return requestAccessiblePublicClient.client;
-									}
-
-									const requestClient = new S3.S3Client({
-										credentials: client.config.credentials,
-										endpoint,
-										forcePathStyle: client.config.forcePathStyle,
-										region: client.config.region,
-									});
-									requestAccessiblePublicClient?.client.destroy();
-									requestAccessiblePublicClient = {
-										client: requestClient,
-										endpoint,
-									};
-									return requestClient;
 								},
 								catch: (cause) => new S3Error({ cause }),
-							}),
+							});
+						},
 					}),
 				),
 			),
@@ -211,6 +252,63 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			),
 		);
 
+	const presignGetObject = async (
+		client: S3.S3Client,
+		key: string,
+		signingArgs?: RequestPresigningArguments,
+		responseContentDisposition?: string,
+	) => {
+		const fast = await tryFastPresignGetObject(
+			client,
+			provider.bucket,
+			key,
+			DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
+			signingArgs,
+			responseContentDisposition,
+		);
+		if (fast !== null) return fast;
+		return S3Presigner.getSignedUrl(
+			client,
+			new S3.GetObjectCommand({
+				Bucket: provider.bucket,
+				Key: key,
+				...(responseContentDisposition !== undefined
+					? { ResponseContentDisposition: responseContentDisposition }
+					: {}),
+			}),
+			signingArgs ?? {
+				expiresIn: DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
+			},
+		);
+	};
+	const presignPutObject = async (
+		client: S3.S3Client,
+		key: string,
+		args?: Omit<S3.PutObjectRequest, "Key" | "Bucket">,
+		signingArgs?: RequestPresigningArguments,
+	) => {
+		const fast = await tryFastPresignPutObject(
+			client,
+			provider.bucket,
+			key,
+			DEFAULT_PRESIGNED_PUT_EXPIRES_SECONDS,
+			args,
+			signingArgs,
+		);
+		if (fast !== null) return fast;
+		return S3Presigner.getSignedUrl(
+			client,
+			new S3.PutObjectCommand({
+				Bucket: provider.bucket,
+				Key: key,
+				...args,
+			}),
+			signingArgs ?? {
+				expiresIn: DEFAULT_PRESIGNED_PUT_EXPIRES_SECONDS,
+			},
+		);
+	};
+
 	return {
 		bucketName: provider.bucket,
 		isPathStyle: provider.isPathStyle,
@@ -219,13 +317,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			signingArgs?: RequestPresigningArguments,
 		) =>
 			withPublicSigningClient((client) =>
-				S3Presigner.getSignedUrl(
-					client,
-					new S3.GetObjectCommand({ Bucket: provider.bucket, Key: key }),
-					signingArgs ?? {
-						expiresIn: DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
-					},
-				),
+				presignGetObject(client, key, signingArgs),
 			).pipe(Effect.withSpan("getSignedObjectUrl")),
 		getSignedDownloadUrl: (
 			key: string,
@@ -233,16 +325,11 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			signingArgs?: RequestPresigningArguments,
 		) =>
 			withPublicSigningClient((client) =>
-				S3Presigner.getSignedUrl(
+				presignGetObject(
 					client,
-					new S3.GetObjectCommand({
-						Bucket: provider.bucket,
-						Key: key,
-						ResponseContentDisposition: attachmentContentDisposition(fileName),
-					}),
-					signingArgs ?? {
-						expiresIn: DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
-					},
+					key,
+					signingArgs,
+					attachmentContentDisposition(fileName),
 				),
 			).pipe(Effect.withSpan("getSignedDownloadUrl")),
 		getInternalSignedObjectUrl: (
@@ -251,15 +338,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 		) =>
 			wrapS3Promise(
 				provider.getInternal.pipe(
-					Effect.map((client) =>
-						S3Presigner.getSignedUrl(
-							client,
-							new S3.GetObjectCommand({ Bucket: provider.bucket, Key: key }),
-							signingArgs ?? {
-								expiresIn: DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
-							},
-						),
-					),
+					Effect.map((client) => presignGetObject(client, key, signingArgs)),
 				),
 			).pipe(Effect.withSpan("getInternalSignedObjectUrl")),
 		getObject: (key: string) =>
@@ -452,17 +531,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			signingArgs?: RequestPresigningArguments,
 		) =>
 			withPublicSigningClient((client) =>
-				S3Presigner.getSignedUrl(
-					client,
-					new S3.PutObjectCommand({
-						Bucket: provider.bucket,
-						Key: key,
-						...args,
-					}),
-					signingArgs ?? {
-						expiresIn: DEFAULT_PRESIGNED_PUT_EXPIRES_SECONDS,
-					},
-				),
+				presignPutObject(client, key, args, signingArgs),
 			),
 		getInternalPresignedPutUrl: (
 			key: string,
@@ -472,17 +541,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			wrapS3Promise(
 				provider.getInternal.pipe(
 					Effect.map((client) =>
-						S3Presigner.getSignedUrl(
-							client,
-							new S3.PutObjectCommand({
-								Bucket: provider.bucket,
-								Key: key,
-								...args,
-							}),
-							signingArgs ?? {
-								expiresIn: DEFAULT_PRESIGNED_PUT_EXPIRES_SECONDS,
-							},
-						),
+						presignPutObject(client, key, args, signingArgs),
 					),
 				),
 			),
@@ -558,8 +617,18 @@ export const createS3BucketAccess = Effect.gen(function* () {
 					"Key" | "Bucket" | "PartNumber" | "UploadId"
 				>,
 			) =>
-				withPublicSigningClient((client) =>
-					S3Presigner.getSignedUrl(
+				withPublicSigningClient(async (client) => {
+					const fast = await tryFastPresignUploadPart(
+						client,
+						provider.bucket,
+						key,
+						uploadId,
+						partNumber,
+						3600,
+						args,
+					);
+					if (fast !== null) return fast;
+					return S3Presigner.getSignedUrl(
 						client,
 						new S3.UploadPartCommand({
 							...args,
@@ -569,8 +638,8 @@ export const createS3BucketAccess = Effect.gen(function* () {
 							PartNumber: partNumber,
 						}),
 						{ expiresIn: 3600 },
-					),
-				),
+					);
+				}),
 			complete: (
 				key: string,
 				uploadId: string,
