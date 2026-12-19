@@ -302,7 +302,10 @@ fn shadow_pixels(
         if py.abs().max((py - offset).abs()) <= half.1 - radius {
             let start = y * width * 4;
             if let Some(source) = straight_row {
-                out.copy_within(source..source + width * 4, start);
+                let left = inner.0.min(width) * 4;
+                let right = inner.1 * 4;
+                out.copy_within(source..source + left, start);
+                out.copy_within(source + right..source + width * 4, start + right);
                 continue;
             }
             straight_row = Some(start);
