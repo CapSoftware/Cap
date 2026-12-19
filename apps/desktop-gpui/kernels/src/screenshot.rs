@@ -1030,32 +1030,35 @@ mod tests {
             assert_eq!(pixel, whole.get_pixel(bx, by));
         }
     }
+
     #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_noisy_redaction() {
         let rgba = gradient(1920, 1080);
-        let redact = || {
-            redact_filter(
-                &rgba,
-                1920,
-                1080,
-                (0, 0, 1920, 1080),
-                Redaction::NoisyPixelate,
-                16.,
-                7,
-            )
-            .unwrap()
-        };
-        let expected = redact();
-        let mut samples = [0; 21];
-        for sample in &mut samples {
-            let start = std::time::Instant::now();
-            let result = std::hint::black_box(redact());
-            *sample = start.elapsed().as_micros();
-            assert!(result == expected);
+        for level in [6., 10., 16., 17.4, 24., 34., 46.] {
+            let redact = || {
+                redact_filter(
+                    &rgba,
+                    1920,
+                    1080,
+                    (0, 0, 1920, 1080),
+                    Redaction::NoisyPixelate,
+                    level,
+                    7,
+                )
+                .unwrap()
+            };
+            let expected = redact();
+            let mut samples = [0; 21];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                let result = std::hint::black_box(redact());
+                *sample = start.elapsed().as_micros();
+                assert!(result == expected);
+            }
+            samples.sort_unstable();
+            eprintln!("redact{level} {} us", samples[10]);
         }
-        samples.sort_unstable();
-        eprintln!("noisy_redaction {} us", samples[10]);
     }
 
     #[test]
