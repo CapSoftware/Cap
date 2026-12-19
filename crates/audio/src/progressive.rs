@@ -1388,6 +1388,7 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         let restarted = loader
+            .clone()
             .decode_ranges(std::slice::from_ref(&range), None)
             .unwrap()
             .unwrap();
@@ -1424,6 +1425,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let shrunk_range = rate..rate + rate / 10;
         let shrunk = loader
+            .clone()
             .decode_ranges(std::slice::from_ref(&shrunk_range), None)
             .unwrap()
             .unwrap();
