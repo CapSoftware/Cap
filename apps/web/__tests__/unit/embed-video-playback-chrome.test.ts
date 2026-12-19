@@ -28,6 +28,7 @@ import {
 } from "@/lib/share-branding";
 
 const dynamicImports = vi.hoisted(() => [] as Promise<unknown>[]);
+const capPlayerProps = vi.hoisted(() => [] as Record<string, unknown>[]);
 const dynamicControl = vi.hoisted(() => ({
 	gate: null as Promise<void> | null,
 	metadataReady: false,
@@ -144,15 +145,13 @@ function attachVideoRef(
 
 vi.mock("@/app/s/[videoId]/_components/CapVideoPlayer", async () => {
 	const { createElement, useEffect, useState } = await import("react");
-	const DeferredVideoPlayer = ({
-		videoRef,
-		defaultPlaybackSpeed,
-		captionsSrc,
-	}: {
+	const DeferredVideoPlayer = (props: {
 		videoRef: Ref<HTMLVideoElement>;
 		defaultPlaybackSpeed?: number;
 		captionsSrc?: string;
 	}) => {
+		capPlayerProps.push(props as Record<string, unknown>);
+		const { videoRef, defaultPlaybackSpeed, captionsSrc } = props;
 		const [isMounted, setIsMounted] = useState(false);
 		useEffect(() => setIsMounted(true), []);
 		return isMounted
@@ -406,6 +405,40 @@ describe("EmbedVideo playback chrome", () => {
 		await act(async () => {
 			root.unmount();
 		});
+	});
+});
+
+describe("EmbedVideo playback source wiring", () => {
+	beforeAll(() => {
+		actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+	});
+	afterAll(() => {
+		delete actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+	});
+
+	it("passes server-resolved playback sources to the MP4 player", async () => {
+		const container = document.createElement("div");
+		document.body.append(container);
+		const root = createRoot(container);
+		const initialPlaybackUrl = Promise.resolve(
+			"https://cdn.example.com/video.mp4",
+		);
+
+		await act(async () => {
+			root.render(
+				createElement(EmbedVideo, {
+					...createProps({ type: "desktopMP4" }),
+					initialPlaybackUrl,
+					serverPlaybackUrl: "https://cdn.example.com/video.mp4",
+				}),
+			);
+		});
+
+		expect(capPlayerProps.at(-1)).toMatchObject({
+			initialPlaybackUrl,
+			serverPlaybackUrl: "https://cdn.example.com/video.mp4",
+		});
+		await act(async () => root.unmount());
 	});
 });
 

@@ -1,7 +1,6 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import {
-	comments,
 	organizations,
 	sharedVideos,
 	spaces,
@@ -18,23 +17,29 @@ import {
 	ImageUploads,
 	provideOptionalAuth,
 	resolveEffectiveVideoRules,
-	Videos,
 	VideosPolicy,
 } from "@cap/web-backend";
 import {
 	getCustomThumbnailKey,
 	getCustomThumbnailVersion,
 } from "@cap/web-backend/src/Storage/custom-thumbnail";
-import { type Organisation, Policy, Video } from "@cap/web-domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
-import { Effect, Option } from "effect";
+import { getPublishedRecordingThumbnailKey } from "@cap/web-backend/src/Storage/recording-output";
+import { type Organisation, Video } from "@cap/web-domain";
+import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { Effect, Exit, Option } from "effect";
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { after } from "next/server";
+import { cache } from "react";
+import { preconnect, preload } from "react-dom";
 import { type EmbedOptions, parseEmbedOptions } from "@/lib/embed-options";
 import { isVideoOverFreePlanDuration } from "@/lib/free-plan-measure";
-import { firstViewDecision } from "@/lib/free-plan-measure-probe";
+import {
+	firstViewDecision,
+	measureFreePlanObjectIfNeeded,
+} from "@/lib/free-plan-measure-probe";
 import {
 	getPendingLoomProcessing,
 	startDeferredLoomProcessing,
@@ -44,7 +49,11 @@ import { getPlayerBrand } from "@/lib/player-brand";
 import * as EffectRuntime from "@/lib/server";
 import { getSharePageBranding } from "@/lib/share-branding";
 import { resolveShareCallToAction } from "@/lib/share-call-to-action";
-import { getCustomThumbnailUrl } from "@/lib/share-playback";
+import {
+	canStartPlaybackInHtml,
+	getCustomThumbnailUrl,
+	getSharePlaybackSource,
+} from "@/lib/share-playback";
 import { buildShareVideoMetadata } from "@/lib/share-video-metadata";
 import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
 import { transcribeVideo } from "@/lib/transcribe";
@@ -53,32 +62,85 @@ import { isAiGenerationEnabled } from "@/utils/flags";
 import { EmbedVideo } from "./_components/EmbedVideo";
 import { PasswordOverlay } from "./_components/PasswordOverlay";
 
+const videoColumns = getTableColumns(videos);
+
+const selectEmbedVideoRow = (videoId: Video.VideoId) =>
+	db()
+		.select({
+			...videoColumns,
+			sharedOrganization: {
+				organizationId: sharedVideos.organizationId,
+			},
+			orgSettings: organizations.settings,
+			organizationName: organizations.name,
+			organizationIconUrl: organizations.iconUrl,
+			shareableLinkIconUrl: organizations.shareableLinkIconUrl,
+			organizationMetadata: organizations.metadata,
+			hasActiveUpload:
+				sql`${videoUploads.videoId} IS NOT NULL AND ${videos.isScreenshot} = false`.mapWith(
+					Boolean,
+				),
+		})
+		.from(videos)
+		.leftJoin(sharedVideos, eq(videos.id, sharedVideos.videoId))
+		.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
+		.leftJoin(organizations, eq(videos.orgId, organizations.id))
+		.where(and(eq(videos.id, videoId), isNull(organizations.tombstoneAt)));
+
+const getEmbedVideoAccessExit = cache((videoId: Video.VideoId) =>
+	Effect.gen(function* () {
+		const videosPolicy = yield* VideosPolicy;
+		const [row] = yield* Effect.promise(() => selectEmbedVideoRow(videoId));
+		if (!row) return Option.none();
+
+		const { password, archivedAt: _archivedAt, ...video } = row;
+		yield* videosPolicy.canViewLoaded(
+			{
+				id: row.id,
+				ownerId: row.ownerId,
+				orgId: row.orgId,
+				public: row.public,
+			},
+			Option.fromNullable(password),
+		);
+		return Option.some(withoutCreatorClient(video));
+	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit),
+);
+
+const resumeExit = <A, E>(exit: Exit.Exit<A, E>): Effect.Effect<A, E> =>
+	Exit.isSuccess(exit)
+		? Effect.succeed(exit.value)
+		: Effect.failCause(exit.cause);
+
+const loadEmbedVideo = (videoId: Video.VideoId) =>
+	Effect.promise(() => getEmbedVideoAccessExit(videoId)).pipe(
+		Effect.flatMap((exit) => resumeExit(exit)),
+	);
+
 export async function generateMetadata(
 	props: PageProps<"/embed/[videoId]">,
 ): Promise<Metadata> {
 	const params = await props.params;
 	const videoId = params.videoId as Video.VideoId;
 
-	return Effect.flatMap(Videos, (v) => v.getByIdForViewing(videoId)).pipe(
-		Effect.map(
-			Option.match({
-				onNone: () => notFound(),
-				onSome: ([video]) => ({
-					...buildShareVideoMetadata({
-						videoId,
-						name: video.name,
-						sourceType: video.source.type,
-						width: Option.getOrNull(video.width),
-						height: Option.getOrNull(video.height),
-						webUrl: buildEnv.NEXT_PUBLIC_WEB_URL,
-						thumbnailVersion: getCustomThumbnailVersion(
-							Option.getOrNull(video.metadata),
-						),
-					}),
-					robots: "index, follow",
+	return Effect.gen(function* () {
+		const video = yield* loadEmbedVideo(videoId);
+		return Option.match(video, {
+			onNone: () => notFound(),
+			onSome: (video) => ({
+				...buildShareVideoMetadata({
+					videoId,
+					name: video.name,
+					sourceType: video.source.type,
+					width: video.width ?? null,
+					height: video.height ?? null,
+					webUrl: buildEnv.NEXT_PUBLIC_WEB_URL,
+					thumbnailVersion: getCustomThumbnailVersion(video.metadata),
 				}),
+				robots: "index, follow",
 			}),
-		),
+		});
+	}).pipe(
 		Effect.catchTags({
 			PolicyDenied: () =>
 				Effect.succeed({
@@ -93,7 +155,6 @@ export async function generateMetadata(
 					robots: "noindex, nofollow",
 				}),
 		}),
-		provideOptionalAuth,
 		EffectRuntime.runPromise,
 	);
 }
@@ -114,72 +175,17 @@ const renderNoSuchElement = () => Effect.sync(() => notFound());
 export default async function EmbedVideoPage(
 	props: PageProps<"/embed/[videoId]">,
 ) {
-	const params = await props.params;
-	const searchParams = await props.searchParams;
+	const [params, searchParams] = await Promise.all([
+		props.params,
+		props.searchParams,
+	]);
 	const videoId = params.videoId as Video.VideoId;
 	const minimal = searchParams.slack === "true";
 	// `?t=` mirrors the share page, so an embed snippet copied "at 1:23" opens
 	// there too. Repeated params arrive as an array; the parser takes the first.
 	const embedOptions = parseEmbedOptions(searchParams);
 
-	return Effect.gen(function* () {
-		const videosPolicy = yield* VideosPolicy;
-
-		const [video] = yield* Effect.promise(() =>
-			db()
-				.select({
-					id: videos.id,
-					name: videos.name,
-					ownerId: videos.ownerId,
-					orgId: videos.orgId,
-					settings: videos.settings,
-					createdAt: videos.createdAt,
-					effectiveCreatedAt: videos.effectiveCreatedAt,
-					updatedAt: videos.updatedAt,
-					bucket: videos.bucket,
-					storageIntegrationId: videos.storageIntegrationId,
-					metadata: videos.metadata,
-					public: videos.public,
-					videoStartTime: videos.videoStartTime,
-					audioStartTime: videos.audioStartTime,
-					awsRegion: videos.awsRegion,
-					awsBucket: videos.awsBucket,
-					xStreamInfo: videos.xStreamInfo,
-					jobId: videos.jobId,
-					jobStatus: videos.jobStatus,
-					isScreenshot: videos.isScreenshot,
-					skipProcessing: videos.skipProcessing,
-					transcriptionStatus: videos.transcriptionStatus,
-					source: videos.source,
-					folderId: videos.folderId,
-					width: videos.width,
-					height: videos.height,
-					duration: videos.duration,
-					fps: videos.fps,
-					firstViewEmailSentAt: videos.firstViewEmailSentAt,
-					hasPassword: sql`${videos.password} IS NOT NULL`.mapWith(Boolean),
-					sharedOrganization: {
-						organizationId: sharedVideos.organizationId,
-					},
-					orgSettings: organizations.settings,
-					organizationName: organizations.name,
-					organizationIconUrl: organizations.iconUrl,
-					shareableLinkIconUrl: organizations.shareableLinkIconUrl,
-					organizationMetadata: organizations.metadata,
-					hasActiveUpload:
-						sql`${videoUploads.videoId} IS NOT NULL AND ${videos.isScreenshot} = false`.mapWith(
-							Boolean,
-						),
-				})
-				.from(videos)
-				.leftJoin(sharedVideos, eq(videos.id, sharedVideos.videoId))
-				.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
-				.leftJoin(organizations, eq(videos.orgId, organizations.id))
-				.where(and(eq(videos.id, videoId), isNull(organizations.tombstoneAt))),
-		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
-
-		return Option.fromNullable(video ? withoutCreatorClient(video) : null);
-	}).pipe(
+	return loadEmbedVideo(videoId).pipe(
 		Effect.flatten,
 		Effect.map((video) => ({ needsPassword: false, video }) as const),
 		Effect.catchTag("VerifyVideoPasswordError", () =>
@@ -208,8 +214,61 @@ export default async function EmbedVideoPage(
 			PolicyDenied: renderEmbedPolicyDenied,
 			NoSuchElementException: renderNoSuchElement,
 		}),
-		provideOptionalAuth,
 		EffectRuntime.runPromise,
+	);
+}
+
+const SERVER_PLAYBACK_WAIT_MS = 50;
+
+function resolveWithinAfter<T>(
+	promise: Promise<T>,
+	criticalPath: Promise<unknown>,
+	ms: number,
+): Promise<T | null> {
+	const settled = promise.then(
+		(value) => value,
+		() => null,
+	);
+	return criticalPath.then(
+		() =>
+			new Promise<T | null>((resolve) => {
+				const timer = setTimeout(() => resolve(null), ms);
+				settled.then((value) => {
+					clearTimeout(timer);
+					resolve(value);
+				});
+			}),
+	);
+}
+
+function playbackUrlOrigin(url: string | null) {
+	if (!url) return null;
+	try {
+		return new URL(url).origin;
+	} catch {
+		return null;
+	}
+}
+
+function embedPosterKey(video: {
+	id: string;
+	ownerId: string;
+	metadata: unknown;
+	source: {
+		type: string;
+		outputKey?: string;
+		audioLevelSourceKey?: string;
+		audioLevelOutputKey?: string;
+		thumbnailKey?: string;
+		previewKey?: string;
+	};
+}) {
+	return (
+		getCustomThumbnailKey(video) ??
+		getPublishedRecordingThumbnailKey(video) ??
+		(video.source.type === "webMP4"
+			? `${video.ownerId}/${video.id}/screenshot/screen-capture.jpg`
+			: undefined)
 	);
 }
 
@@ -232,6 +291,15 @@ async function EmbedContent({
 	options: EmbedOptions;
 	minimal: boolean;
 }) {
+	if (video.isScreenshot === true) {
+		return (
+			<div className="flex justify-center items-center min-h-screen text-white bg-black">
+				<p>Screenshots cannot be embedded</p>
+			</div>
+		);
+	}
+
+	const headersPromise = headers();
 	const [user, sharedSpaces, [videoOwner]] = await Promise.all([
 		getCurrentUser(),
 		db()
@@ -262,28 +330,47 @@ async function EmbedContent({
 		organizationSettings: video.orgSettings,
 		spaces: sharedSpaces,
 	});
-
-	let aiGenerationEnabled = false;
-	let ownerIsProUser = false;
-
-	if (videoOwner) {
-		aiGenerationEnabled = await isAiGenerationEnabled(videoOwner);
-		ownerIsProUser = userIsPro(videoOwner);
-	}
-
-	if (
-		video.isScreenshot !== true &&
+	const ownerIsProUser = videoOwner ? userIsPro(videoOwner) : false;
+	const shouldTranscribe =
 		!rules.settings.disableTranscript &&
 		video.transcriptionStatus !== "COMPLETE" &&
 		video.transcriptionStatus !== "PROCESSING" &&
 		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
-		video.transcriptionStatus !== "ERROR"
-	) {
-		transcribeVideo(video.id, video.ownerId, aiGenerationEnabled);
+		video.transcriptionStatus !== "ERROR";
+	const aiGenerationEnabledPromise =
+		shouldTranscribe && videoOwner
+			? isAiGenerationEnabled(videoOwner)
+			: Promise.resolve(false);
+
+	if (shouldTranscribe) {
+		after(() =>
+			aiGenerationEnabledPromise
+				.then((aiGenerationEnabled) =>
+					transcribeVideo(video.id, video.ownerId, aiGenerationEnabled),
+				)
+				.catch((error) => {
+					console.error(
+						`[EmbedVideoPage] Error transcribing video ${video.id}:`,
+						error,
+					);
+				}),
+		);
 	}
 
 	const currentMetadata = (video.metadata as VideoMetadata) || {};
+	let initialAiData = null;
+	if (
+		currentMetadata.summary ||
+		currentMetadata.chapters ||
+		currentMetadata.aiTitle
+	) {
+		initialAiData = {
+			title: currentMetadata.aiTitle || null,
+			summary: currentMetadata.summary || null,
+			chapters: currentMetadata.chapters || null,
+		};
+	}
 	const deferredLoomRawFileKey = video.hasActiveUpload
 		? null
 		: getPendingLoomProcessing(currentMetadata, video.ownerId, video.id);
@@ -303,78 +390,52 @@ async function EmbedContent({
 			}),
 		);
 	}
-	let initialAiData = null;
-
-	if (
-		currentMetadata.summary ||
-		currentMetadata.chapters ||
-		currentMetadata.aiTitle
-	) {
-		initialAiData = {
-			title: currentMetadata.aiTitle || null,
-			summary: currentMetadata.summary || null,
-			chapters: currentMetadata.chapters || null,
-		};
-	}
-
-	if (video.isScreenshot === true) {
-		return (
-			<div className="flex justify-center items-center min-h-screen text-white bg-black">
-				<p>Screenshots cannot be embedded</p>
-			</div>
-		);
-	}
 
 	// Same quota gate as the share page, so embeds are not a loophole around
 	// it. Fail-open: a broken count must never take the embed down.
-	const overShareLimit =
-		!ownerIsProUser &&
-		(await isVideoOverShareableLinkLimit({
-			id: video.id,
-			ownerId: video.ownerId,
-			createdAt: video.createdAt,
-			isScreenshot: video.isScreenshot,
-		}).catch((error) => {
-			console.error(
-				`[EmbedVideoPage] Shareable link quota check failed for ${video.id}:`,
-				error,
-			);
-			return false;
-		}));
+	const overShareLimitPromise = ownerIsProUser
+		? Promise.resolve(false)
+		: isVideoOverShareableLinkLimit({
+				id: video.id,
+				ownerId: video.ownerId,
+				createdAt: video.createdAt,
+				isScreenshot: video.isScreenshot,
+			}).catch((error) => {
+				console.error(
+					`[EmbedVideoPage] Shareable link quota check failed for ${video.id}:`,
+					error,
+				);
+				return false;
+			});
+	const overDurationLimitPromise = ownerIsProUser
+		? Promise.resolve(false)
+		: isVideoOverFreePlanDuration({
+				id: video.id,
+				ownerId: video.ownerId,
+				orgId: video.orgId,
+				metadata: video.metadata,
+			}).catch((error) => {
+				console.error(
+					`[EmbedVideoPage] Free plan duration check failed for ${video.id}:`,
+					error,
+				);
+				return false;
+			});
+	const firstViewPromise =
+		ownerIsProUser || user?.id === video.ownerId
+			? Promise.resolve("play" as const)
+			: embedFirstViewDecision(video);
+	const canStartInHtmlPromise = headersPromise.then((value) =>
+		canStartPlaybackInHtml(value.get("user-agent")),
+	);
 
-	const overDurationLimit =
-		!overShareLimit &&
-		!ownerIsProUser &&
-		(await isVideoOverFreePlanDuration({
-			id: video.id,
-			ownerId: video.ownerId,
-			orgId: video.orgId,
-			metadata: video.metadata,
-		}).catch((error) => {
-			console.error(
-				`[EmbedVideoPage] Free plan duration check failed for ${video.id}:`,
-				error,
-			);
-			return false;
-		}));
-
-	const firstView =
-		overShareLimit ||
-		overDurationLimit ||
-		ownerIsProUser ||
-		user?.id === video.ownerId
-			? "play"
-			: await embedFirstViewDecision(video);
-
-	if (firstView === "pending") {
-		return (
-			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
-				<meta httpEquiv="refresh" content="3" />
-				<Logo className="w-auto h-7" white />
-				<p className="text-sm text-white/60">Preparing video…</p>
-			</div>
-		);
-	}
+	const [overShareLimit, overDurationLimit, firstView, canStartInHtml] =
+		await Promise.all([
+			overShareLimitPromise,
+			overDurationLimitPromise,
+			firstViewPromise,
+			canStartInHtmlPromise,
+		]);
 
 	if (overShareLimit || overDurationLimit || firstView === "held") {
 		return (
@@ -400,83 +461,126 @@ async function EmbedContent({
 		);
 	}
 
-	const customThumbnailKey = getCustomThumbnailKey(video);
-	const [commentsQuery, ownerImageUrl, branding, posterUrl] = await Promise.all(
-		[
-			db()
-				.select({
-					id: comments.id,
-					content: comments.content,
-					timestamp: comments.timestamp,
-					type: comments.type,
-					authorId: comments.authorId,
-					videoId: comments.videoId,
-					createdAt: comments.createdAt,
-					updatedAt: comments.updatedAt,
-					parentCommentId: comments.parentCommentId,
-					mediaKey: comments.mediaKey,
-					mediaDuration: comments.mediaDuration,
-					mediaMeta: comments.mediaMeta,
-					authorName: users.name,
+	// Checked after the known limits: the first-view probe runs concurrently,
+	// so a video already over a limit must show why, not a refreshing wait.
+	if (firstView === "pending") {
+		return (
+			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
+				<meta httpEquiv="refresh" content="3" />
+				<Logo className="w-auto h-7" white />
+				<p className="text-sm text-white/60">Preparing video…</p>
+			</div>
+		);
+	}
+
+	const playbackVideo = { ...video, owner: { id: video.ownerId } };
+	const initialPlaybackSourcePromise =
+		!video.hasActiveUpload &&
+		(video.source.type === "desktopMP4" || video.source.type === "webMP4")
+			? getSharePlaybackSource(playbackVideo).then((source) => {
+					if (source && !ownerIsProUser)
+						measureFreePlanObjectIfNeeded(
+							{
+								id: video.id,
+								createdAt: video.createdAt,
+								metadata: video.metadata,
+							},
+							source.key,
+						);
+					return source;
 				})
-				.from(comments)
-				.leftJoin(users, eq(comments.authorId, users.id))
-				.where(eq(comments.videoId, video.id)),
-			Effect.gen(function* () {
-				const imageUploads = yield* ImageUploads;
-				return yield* Option.fromNullable(videoOwner?.image).pipe(
-					Option.map(imageUploads.resolveImageUrl),
-					Effect.transposeOption,
-					Effect.map(Option.getOrNull),
-				);
-			}).pipe(EffectRuntime.runPromise),
-			Effect.gen(function* () {
-				const brandingInput = {
-					owner: { isPro: ownerIsProUser },
-					orgSettings: video.orgSettings,
-					organizationName: video.organizationName,
-				};
-				const icon = video.orgSettings?.shareableLinkUseOrganizationIcon
-					? video.organizationIconUrl
-					: video.shareableLinkIconUrl;
-
-				if (!ownerIsProUser || !icon || minimal || !options.showBranding) {
-					return getSharePageBranding(brandingInput);
-				}
-
-				const imageUploads = yield* ImageUploads;
-				const imageUrl = yield* imageUploads.resolveImageUrl(icon);
-
-				return getSharePageBranding({
-					...brandingInput,
-					organizationIconUrl: imageUrl,
-					shareableLinkIconUrl: imageUrl,
-				});
-			}).pipe(EffectRuntime.runPromise),
-			customThumbnailKey
-				? getCustomThumbnailUrl(
-						{ ...video, owner: { id: video.ownerId } },
-						customThumbnailKey,
-					)
-				: Promise.resolve(null),
-		],
+			: undefined;
+	const initialPlaybackUrlPromise = initialPlaybackSourcePromise?.then(
+		(source) => source?.url ?? null,
 	);
+	const posterKey = embedPosterKey(video);
+	const posterUrlPromise = posterKey
+		? getCustomThumbnailUrl(playbackVideo, posterKey)
+		: Promise.resolve(null);
+	const ownerImageUrlPromise = Effect.gen(function* () {
+		const imageUploads = yield* ImageUploads;
+		return yield* Option.fromNullable(videoOwner?.image).pipe(
+			Option.map(imageUploads.resolveImageUrl),
+			Effect.transposeOption,
+			Effect.map(Option.getOrNull),
+		);
+	}).pipe(EffectRuntime.runPromise);
+	const brandingPromise = Effect.gen(function* () {
+		const brandingInput = {
+			owner: { isPro: ownerIsProUser },
+			orgSettings: video.orgSettings,
+			organizationName: video.organizationName,
+		};
+		const icon = video.orgSettings?.shareableLinkUseOrganizationIcon
+			? video.organizationIconUrl
+			: video.shareableLinkIconUrl;
+
+		if (!ownerIsProUser || !icon || minimal || !options.showBranding) {
+			return getSharePageBranding(brandingInput);
+		}
+
+		const imageUploads = yield* ImageUploads;
+		const imageUrl = yield* imageUploads.resolveImageUrl(icon);
+
+		return getSharePageBranding({
+			...brandingInput,
+			organizationIconUrl: imageUrl,
+			shareableLinkIconUrl: imageUrl,
+		});
+	}).pipe(EffectRuntime.runPromise);
+	const criticalAssetsPromise = Promise.all([
+		ownerImageUrlPromise,
+		brandingPromise,
+		posterUrlPromise,
+	]);
+	const earlyPlaybackSourcePromise = initialPlaybackSourcePromise
+		? resolveWithinAfter(
+				initialPlaybackSourcePromise,
+				criticalAssetsPromise,
+				SERVER_PLAYBACK_WAIT_MS,
+			)
+		: Promise.resolve(null);
+
+	const [[ownerImageUrl, branding, posterUrl], playbackSource] =
+		await Promise.all([criticalAssetsPromise, earlyPlaybackSourcePromise]);
+
+	if (posterUrl) {
+		preload(posterUrl, { as: "image", fetchPriority: "high" });
+	}
+	const mediaOrigin = playbackUrlOrigin(playbackSource?.url ?? null);
+	if (mediaOrigin) preconnect(mediaOrigin);
 
 	const playerBrand = getPlayerBrand({
 		ownerIsPro: ownerIsProUser,
 		organizationMetadata,
 	});
+	const serverPlaybackUrl =
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		canStartInHtml &&
+		playbackSource?.defaultStorage
+			? playbackSource.url
+			: null;
 
-	const { orgSettings: _orgSettings, ...embedData } = video;
+	const {
+		orgSettings: _orgSettings,
+		organizationName: _organizationName,
+		organizationIconUrl: _organizationIconUrl,
+		shareableLinkIconUrl: _shareableLinkIconUrl,
+		sharedOrganization: _sharedOrganization,
+		...embedData
+	} = video;
 
 	return (
 		<EmbedVideo
 			data={embedData}
 			branding={ownerIsProUser && !options.showBranding ? null : branding}
 			posterUrl={posterUrl}
+			initialPlaybackUrl={initialPlaybackUrlPromise}
+			serverPlaybackUrl={serverPlaybackUrl}
 			playerBrand={playerBrand}
 			user={user}
-			comments={commentsQuery}
 			chapters={
 				rules.settings.disableChapters ? [] : initialAiData?.chapters || []
 			}
