@@ -768,7 +768,8 @@ impl ProgressiveAudio {
             };
             if let Some(cached_audio) = cached.as_ref() {
                 if let AudioStorage::Windows(windows) = &cached_audio.storage
-                    && windows_tile_ranges_exactly(windows, ranges)
+                    && let Ok(merged) = merged_ranges(ranges)
+                    && windows_tile_ranges_exactly(windows, &merged)
                 {
                     let result = Some(Arc::clone(cached_audio));
                     cache_result(&result);
@@ -1424,6 +1425,14 @@ mod tests {
 
         assert!(Arc::ptr_eq(&restarted, &first));
         assert_eq!(restarted.sample(rate), first.sample(rate));
+
+        let split_ranges = [rate..rate + rate / 20, rate + rate / 20..rate + rate / 10];
+        let split = loader
+            .clone()
+            .decode_ranges(&split_ranges, None)
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&split, &first));
         assert_eq!(
             restarted
                 .sample_slices()
