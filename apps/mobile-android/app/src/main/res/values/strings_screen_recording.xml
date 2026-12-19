@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_recording_countdown">Recording starts soon</string>
+    <string name="screen_recording_countdown_detail">Cap starts recording when the timer ends.</string>
+    <string name="screen_recording_saved">Your recording is saved</string>
+    <string name="screen_recording_saved_link">Link copied. Tap to open Cap.</string>
+    <string name="screen_recording_saved_uploading">Tap to open Cap, where it\'s uploading.</string>
+    <string name="screen_recording_limit">Stopped at 5 minutes, the free plan limit. Your recording is saved in Cap. Cap Pro has no limit.</string>
+    <string name="screen_recording_unfinished">Couldn\'t finish saving, %1$d s kept</string>
+    <string name="screen_recording_write_failed">Recording stopped because the video couldn\'t be saved.</string>
+    <string name="screen_recording_sign_in">Open Cap and sign in, then start recording again.</string>
+    <string name="screen_recording_start_failed">Cap couldn\'t start recording your screen.</string>
+</resources>
