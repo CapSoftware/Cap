@@ -52,21 +52,17 @@ import {
 	areTimelineStatesEquivalent,
 	createTimelineHistory,
 	createTimelineState,
+	createTimelineTimeMapper,
 	deleteSelectedTimelineSegment,
 	deleteTimelineRanges,
 	findNextPlayableTime,
 	findNextPlayableTimeInRanges,
 	findPlayableRangeIndex,
 	getEditSpecOutputDuration,
-	getTimelineDisplayDuration,
-	getTimelineDisplaySegments,
-	getTimelineDisplaySplitPoints,
+	getTimelineDisplay,
 	getTimelineEditSpec,
-	getTimelineKeepRanges,
 	getTimelineSegments,
 	mapSourceTimeToOutputTime,
-	mapTimelineDisplayTimeToSourceTime,
-	mapTimelineSourceTimeToDisplayTime,
 	pushTimelineHistory,
 	redoTimelineHistory,
 	removeTimelineDisplaySplitPoint,
@@ -257,11 +253,11 @@ function getTimelineSourceTimeFromClientX(
 	rect: DOMRect,
 	state: VideoTimelineState,
 ) {
-	const displayDuration = getTimelineDisplayDuration(state);
+	const { displayDuration, toSourceTime } = createTimelineTimeMapper(state);
 	if (displayDuration <= 0 || rect.width <= 0) return 0;
 	const x = Math.min(Math.max(clientX - rect.left, 0), rect.width);
 	const displayTime = (x / rect.width) * displayDuration;
-	return mapTimelineDisplayTimeToSourceTime(state, displayTime);
+	return toSourceTime(displayTime);
 }
 
 function HeaderIconButton({
@@ -669,24 +665,21 @@ export function EditVideoClient({
 		() => !areTimelineStatesEquivalent(initialState, committedState),
 		[committedState, initialState],
 	);
-	const keepRanges = useMemo(() => getTimelineKeepRanges(state), [state]);
+	const { keepRanges } = editSpec;
 	const segments = useMemo(() => getTimelineSegments(state), [state]);
 	const visibleSegments = useMemo(
 		() => segments.filter((segment) => !segment.deleted),
 		[segments],
 	);
-	const timelineDisplayDuration = useMemo(
-		() => getTimelineDisplayDuration(state),
-		[state],
-	);
-	const timelineDisplaySegments = useMemo(
-		() => getTimelineDisplaySegments(state),
-		[state],
-	);
-	const timelineDisplaySplitPoints = useMemo(
-		() => getTimelineDisplaySplitPoints(state),
-		[state],
-	);
+	const {
+		displayDuration: timelineDisplayDuration,
+		toDisplayTime,
+		toSourceTime,
+	} = useMemo(() => createTimelineTimeMapper(state), [state]);
+	const {
+		segments: timelineDisplaySegments,
+		splitPoints: timelineDisplaySplitPoints,
+	} = useMemo(() => getTimelineDisplay(state), [state]);
 	const playbackSrc = `/api/playlist?userId=${video.ownerId}&videoId=${video.id}&videoType=mp4`;
 	const timelineThumbnailUrl = useTimelineCoverThumbnail(video.id);
 	const visibleThumbnailRange = useVisibleTimelineThumbnailRange({
@@ -702,13 +695,13 @@ export function EditVideoClient({
 					thumbnailCount,
 					timelineDisplayDuration,
 				);
-				const time = mapTimelineDisplayTimeToSourceTime(state, displayTime);
+				const time = toSourceTime(displayTime);
 				return {
 					key: getTimelineThumbnailKey(time),
 					time,
 				};
 			}),
-		[thumbnailCount, state, timelineDisplayDuration],
+		[thumbnailCount, toSourceTime, timelineDisplayDuration],
 	);
 	const timelineFrames = useLazyTimelineThumbnails({
 		videoSrc: playbackSrc,
@@ -737,14 +730,8 @@ export function EditVideoClient({
 	const canUndo = history.index > 0;
 	const canRedo = history.index < history.entries.length - 1;
 	const visibleSegmentCount = timelineDisplaySegments.length;
-	const trimStartDisplayTime = mapTimelineSourceTimeToDisplayTime(
-		state,
-		state.trimStart,
-	);
-	const trimEndDisplayTime = mapTimelineSourceTimeToDisplayTime(
-		state,
-		state.trimEnd,
-	);
+	const trimStartDisplayTime = toDisplayTime(state.trimStart);
+	const trimEndDisplayTime = toDisplayTime(state.trimEnd);
 	const trimStartPct = getTimePercent(
 		trimStartDisplayTime,
 		timelineDisplayDuration,
@@ -760,10 +747,7 @@ export function EditVideoClient({
 		Math.max(playhead, committedState.trimStart),
 		committedState.trimEnd,
 	);
-	const displayPlayhead = mapTimelineSourceTimeToDisplayTime(
-		state,
-		clampedPlayhead,
-	);
+	const displayPlayhead = toDisplayTime(clampedPlayhead);
 	const isTrimming = activeHandle !== null || draftState !== null;
 	const outputDuration = useMemo(
 		() => getEditSpecOutputDuration(editSpec),

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import type { VideoEditRange } from "@cap/database/types";
 import type { Video } from "@cap/web-domain";
 import { act, createElement, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -34,6 +36,7 @@ vi.mock("@virtual-grid/react", () => ({
 }));
 
 import { TranscriptSidebar } from "@/app/s/[videoId]/edit/TranscriptSidebar";
+import { createEditTranscript } from "@/lib/edit-transcript";
 
 const videoId = "video-id" as Video.VideoId;
 const transcript = {
@@ -154,6 +157,71 @@ afterEach(async () => {
 	container.remove();
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
+});
+
+it("updates filler counts across transcript loads, cuts and undo while skipping overlaps", async () => {
+	mocks.getEditTranscript.mockResolvedValueOnce({
+		status: "ready",
+		transcript: createEditTranscript(
+			{
+				words: [
+					{ text: "「Um!」", start: 100, end: 300 },
+					{ text: "音", start: 1000, end: 1800 },
+					{ text: "あ", start: 1100, end: 1200 },
+					{ text: "Uh…", start: 1400, end: 1600 },
+					{ text: "嗯", start: 2000, end: 2200 },
+					{ text: "«Hmm!»", start: 3000, end: 3200 },
+					{ text: "AH.", start: 3200, end: 3400 },
+				],
+			},
+			5000,
+		),
+	});
+	const onDeleteRanges = vi.fn();
+	async function render(keepRanges: VideoEditRange[], expectedCount: number) {
+		await act(async () => {
+			root.render(
+				createElement(TranscriptSidebar, {
+					videoId: "another-video" as Video.VideoId,
+					videoRef: { current: video },
+					keepRanges,
+					onDeleteRanges,
+				}),
+			);
+		});
+		const button = Array.from(container.querySelectorAll("button")).find(
+			(element) => element.textContent?.startsWith("Remove fillers"),
+		);
+		if (!button) throw new Error("Remove fillers button missing");
+		expect(button.querySelector("span")?.textContent).toBe(
+			String(expectedCount),
+		);
+		return button;
+	}
+
+	const button = await render([{ start: 0.5, end: 5 }], 3);
+	const crossedOutWords = () =>
+		Array.from(
+			container.querySelectorAll("[data-word-index].line-through"),
+			(word) => word.textContent,
+		);
+	expect(crossedOutWords()).toEqual(["「Um!」"]);
+	await act(async () => button.focus());
+	expect(crossedOutWords()).toEqual(["「Um!」", "Uh…", "«Hmm!»", "AH."]);
+	await act(async () => button.click());
+	expect(onDeleteRanges).toHaveBeenCalledWith([{ start: 2.92, end: 3.48 }]);
+	expect(toast.getHistory().at(-1)).toMatchObject({
+		title: expect.stringContaining("Removed 2 fillers and skipped 1"),
+	});
+
+	await render(
+		[
+			{ start: 0.5, end: 2.92 },
+			{ start: 3.48, end: 5 },
+		],
+		1,
+	);
+	await render([{ start: 0, end: 5 }], 4);
 });
 
 describe("transcript search navigation", () => {

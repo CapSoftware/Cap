@@ -127,6 +127,14 @@ export function isFillerWord(text: string) {
 	return isExactFillerToken(normalizeToken(text));
 }
 
+export function getFillerWordFlags(words: readonly EditTranscriptWord[]) {
+	const flags = new Uint8Array(words.length);
+	words.forEach((word, index) => {
+		flags[index] = Number(isFillerWord(word.text));
+	});
+	return flags;
+}
+
 export function createEditTranscript(
 	result: AssemblyAIEditResult,
 	durationMs: number,
@@ -596,6 +604,7 @@ export function planTranscriptCut(
 export function planFillerCuts(
 	words: readonly EditTranscriptWord[],
 	durationMs: number,
+	fillerFlags?: Uint8Array,
 ): FillerCutPlan {
 	const ranges: TranscriptCutPlan[] = [];
 	let skippedCount = 0;
@@ -605,7 +614,7 @@ export function planFillerCuts(
 		const word = words[index];
 		if (!word) continue;
 
-		if (isFillerWord(word.text)) {
+		if (fillerFlags?.[index] ?? isFillerWord(word.text)) {
 			const nextWord = words[index + 1];
 			const overlappingSpeech =
 				previousMaxEnd > word.startMs ||

@@ -32,8 +32,8 @@ import {
 	type EditTranscriptGroup,
 	type EditTranscriptWord,
 	getDeletedTranscriptWordIds,
+	getFillerWordFlags,
 	groupEditTranscriptWords,
-	isFillerWord,
 	normalizeTranscriptSelection,
 	planFillerCuts,
 	planTranscriptCut,
@@ -112,6 +112,7 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 	selectionStartIndex,
 	selectionEndIndex,
 	deletedWordIds,
+	fillerFlags,
 	searchMatchSet,
 	previewFillers,
 	wordElementsRef,
@@ -125,6 +126,7 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 	selectionStartIndex: number;
 	selectionEndIndex: number;
 	deletedWordIds: ReadonlySet<string>;
+	fillerFlags: Uint8Array;
 	searchMatchSet: ReadonlySet<number>;
 	previewFillers: boolean;
 	wordElementsRef: RefObject<Map<number, HTMLButtonElement>>;
@@ -166,7 +168,7 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 						const isSelectionEnd = isSelected && index === selectionEndIndex;
 						const isActive = activeWordIndex === index;
 						const isDeleted = deletedWordIds.has(word.id);
-						const isFiller = isFillerWord(word.text);
+						const isFiller = fillerFlags[index] === 1;
 						const isSearchMatch = searchMatchSet.has(index);
 						const willRemoveAsFiller = previewFillers && isFiller && !isDeleted;
 
@@ -303,12 +305,16 @@ export function TranscriptSidebar({
 				: new Set<string>(),
 		[keepRanges, transcript],
 	);
-	const availableFillerCount = useMemo(
+	const fillerFlags = useMemo(
+		() => getFillerWordFlags(transcript?.words ?? []),
+		[transcript],
+	);
+	const availableFillers = useMemo(
 		() =>
 			transcript?.words.filter(
-				(word) => isFillerWord(word.text) && !deletedWordIds.has(word.id),
-			).length ?? 0,
-		[deletedWordIds, transcript],
+				(word, index) => fillerFlags[index] && !deletedWordIds.has(word.id),
+			) ?? [],
+		[deletedWordIds, fillerFlags, transcript],
 	);
 	const searchMatches = useMemo(() => {
 		const query = deferredSearchQuery.trim().toLocaleLowerCase();
@@ -406,7 +412,11 @@ export function TranscriptSidebar({
 
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
-		const plan = planFillerCuts(transcript.words, transcript.durationMs);
+		const plan = planFillerCuts(
+			transcript.words,
+			transcript.durationMs,
+			fillerFlags,
+		);
 		const activeRanges = plan.ranges.filter((range) =>
 			isTimeKept((range.startMs + range.endMs) / 2, keepRanges),
 		);
@@ -418,8 +428,7 @@ export function TranscriptSidebar({
 		onDeleteRanges(toVideoRanges(activeRanges));
 		let activeRangeIndex = 0;
 		let removedCount = 0;
-		for (const word of transcript.words) {
-			if (!isFillerWord(word.text) || deletedWordIds.has(word.id)) continue;
+		for (const word of availableFillers) {
 			const midpointMs = (word.startMs + word.endMs) / 2;
 			while (
 				activeRangeIndex < activeRanges.length &&
@@ -436,7 +445,7 @@ export function TranscriptSidebar({
 				removedCount++;
 			}
 		}
-		const skippedCount = availableFillerCount - removedCount;
+		const skippedCount = availableFillers.length - removedCount;
 		clearSelection();
 		if (skippedCount > 0) {
 			toast.info(
@@ -448,9 +457,9 @@ export function TranscriptSidebar({
 			);
 		}
 	}, [
-		availableFillerCount,
+		availableFillers,
 		clearSelection,
-		deletedWordIds,
+		fillerFlags,
 		keepRanges,
 		onDeleteRanges,
 		transcript,
@@ -641,7 +650,7 @@ export function TranscriptSidebar({
 							{transcript.words.length} words
 						</p>
 					</div>
-					{availableFillerCount > 0 && (
+					{availableFillers.length > 0 && (
 						<button
 							type="button"
 							onClick={deleteFillers}
@@ -653,7 +662,7 @@ export function TranscriptSidebar({
 						>
 							Remove fillers
 							<span className="rounded-full bg-gray-3 px-1.5 py-px text-[10px] font-semibold tabular-nums text-gray-11 transition group-hover:bg-red-300/15 group-hover:text-red-400">
-								{availableFillerCount}
+								{availableFillers.length}
 							</span>
 						</button>
 					)}
@@ -763,6 +772,7 @@ export function TranscriptSidebar({
 										selectionStartIndex={groupSelectionStartIndex}
 										selectionEndIndex={groupSelectionEndIndex}
 										deletedWordIds={deletedWordIds}
+										fillerFlags={fillerFlags}
 										searchMatchSet={searchMatchSet}
 										previewFillers={previewFillers}
 										wordElementsRef={wordElementsRef}
