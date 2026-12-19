@@ -62,6 +62,37 @@ fn diarizer(table: Vec<Vec<f32>>) -> MeetingDiarizer {
     MeetingDiarizer::new(Config::default(), Box::new(Scripted { table }), None)
 }
 
+/// Same vectors as `Scripted` for the benchmark's `spoken` fixtures, but
+/// without sorting every window, so the benchmark measures the diarizer rather
+/// than its fixture embedder.
+struct Direct {
+    table: Vec<Vec<f32>>,
+}
+
+impl Embed for Direct {
+    fn dim(&self) -> usize {
+        DIM
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted"
+    }
+
+    fn embed(&mut self, windows: &[&[f32]]) -> Result<Vec<Vec<f32>>, Error> {
+        Ok(windows
+            .iter()
+            .map(|w| {
+                let k = (w[0] * 100.0).round() as usize;
+                self.table[k].clone()
+            })
+            .collect())
+    }
+}
+
+fn direct_diarizer(table: Vec<Vec<f32>>) -> MeetingDiarizer {
+    MeetingDiarizer::new(Config::default(), Box::new(Direct { table }), None)
+}
+
 /// New voices are shown as soon as they are long enough to be a speaker.
 fn eager() -> Config {
     Config {
@@ -1764,4 +1795,517 @@ fn heard_with_the_call_handles_nested_system_spans() {
     assert_eq!(d.merged_call_spans(), vec![(0, 100)]);
     assert!(d.heard_with_the_call(|_, p| p.speaker == mic_speaker));
     assert!(!d.heard_with_the_call(|_, p| p.speaker == outside_speaker));
+}
+
+fn reference_call_spans(d: &MeetingDiarizer) -> Vec<(u64, u64)> {
+    let slack = d.config.echo_slack_ms;
+    let mut call: Vec<(u64, u64)> = d
+        .pieces
+        .iter()
+        .filter(|p| p.track == Track::System && !p.echo && p.speaker.is_some())
+        .map(|p| (p.start_ms.saturating_sub(slack), p.end_ms + slack))
+        .collect();
+    call.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(call.len());
+    for (a, b) in call {
+        if let Some(last) = merged.last_mut()
+            && a <= last.1
+        {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
+}
+
+fn reference_overlap(call: &[(u64, u64)], start_ms: u64, end_ms: u64) -> u64 {
+    let first = call.partition_point(|&(_, e)| e <= start_ms);
+    let mut covered = 0;
+    let mut until = start_ms;
+    for &(a, b) in &call[first..] {
+        if a >= end_ms {
+            break;
+        }
+        let from = a.max(until);
+        let to = b.min(end_ms);
+        if to > from {
+            covered += to - from;
+            until = to;
+        }
+    }
+    covered
+}
+
+fn reference_voice(
+    d: &MeetingDiarizer,
+    id: SpeakerId,
+    call: &[(u64, u64)],
+) -> (u64, u64, u64, u64, u32) {
+    let mut voice = LiveVoice::default();
+    for p in &d.pieces {
+        if p.track != Track::Mic || p.echo || p.cluster != Some(id) {
+            continue;
+        }
+        let ms = p.ms();
+        voice.mic_ms += ms;
+        voice.mic_call_ms += reference_overlap(call, p.start_ms, p.end_ms);
+        if let Some(words) = p.words {
+            voice.add_words(words, ms, true);
+        }
+    }
+    (
+        voice.mic_ms,
+        voice.mic_call_ms,
+        voice.words_zero_ms,
+        voice.words_nonzero_ms,
+        voice.words_nonzero,
+    )
+}
+
+fn assert_live_bookkeeping_matches_scan(d: &MeetingDiarizer) {
+    assert_eq!(d.live_indexed, d.pieces.len());
+    let call = reference_call_spans(d);
+    assert_eq!(d.merged_call_spans(), call);
+    assert_eq!(
+        d.max_piece_end_ms,
+        d.pieces.iter().map(|p| p.end_ms).max().unwrap_or(0)
+    );
+    let mut ids = std::collections::BTreeSet::new();
+    for p in &d.pieces {
+        if let Some(id) = p.cluster {
+            ids.insert(id);
+        }
+        if let Some(id) = p.speaker {
+            ids.insert(id);
+        }
+    }
+    for c in &d.clusters {
+        ids.insert(c.id);
+    }
+    for raw in 0..d.live_voices.len() {
+        ids.insert(SpeakerId(raw as u32));
+    }
+    for id in ids {
+        let expected = reference_voice(d, id, &call);
+        let got = d.voice(id);
+        assert_eq!(
+            (
+                got.mic_ms,
+                got.mic_call_ms,
+                got.words_zero_ms,
+                got.words_nonzero_ms,
+                got.words_nonzero
+            ),
+            expected
+        );
+        let heard = expected.0 > 0 && expected.1 as f64 >= expected.0 as f64 * ECHO_COVERAGE;
+        assert_eq!(d.heard_with_the_call_cluster(id), heard);
+    }
+}
+
+fn randomized_bookkeeping_meeting() -> MeetingDiarizer {
+    let mut table = speakers(12);
+    table.push(near(7, 1, 0.28));
+    let config = Config {
+        confirm_ms: 500,
+        mic_new_min_ms: 500,
+        ..Config::default()
+    };
+    let mut d = MeetingDiarizer::new(config, Box::new(Scripted { table }), None);
+    let mut state = 0x9e3779b97f4a7c15u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state >> 33
+    };
+    let mut keys: Vec<(Track, u64, u64)> = Vec::new();
+    for slot in 0..18u64 {
+        let at = slot * 1_200;
+        let call_k = 1 + (slot % 3) as usize;
+        let call = spoken(call_k, at, 900, 11 + slot, 0, 1.0);
+        let key = slot * 2;
+        d.push(Segment {
+            track: Track::System,
+            key,
+            start_ms: at,
+            samples: &call,
+        })
+        .unwrap();
+        keys.push((Track::System, key, at));
+        assert_live_bookkeeping_matches_scan(&d);
+        let mic_k = match slot % 6 {
+            2 => 12,
+            0 => 7,
+            _ => 8,
+        };
+        let start = at + 100;
+        let mic = spoken(mic_k, start, 900, 21 + slot, 0, 1.0);
+        let mic_key = key + 1;
+        d.push(Segment {
+            track: Track::Mic,
+            key: mic_key,
+            start_ms: start,
+            samples: &mic,
+        })
+        .unwrap();
+        keys.push((Track::Mic, mic_key, start));
+        assert_live_bookkeeping_matches_scan(&d);
+        if slot % 3 == 0 {
+            d.transcribed(Track::Mic, mic_key, &[start + 200, start + 500]);
+            assert_live_bookkeeping_matches_scan(&d);
+        } else if slot % 5 == 0 {
+            d.transcribed(Track::Mic, mic_key, &[]);
+            assert_live_bookkeeping_matches_scan(&d);
+        }
+    }
+    let mut clock = 18 * 1_200;
+    for step in 0..40u64 {
+        let track = if next() % 2 == 0 {
+            Track::System
+        } else {
+            Track::Mic
+        };
+        let old = next() % 4 == 0;
+        let start = if old {
+            (next() % 10) * 1_200 + if track == Track::Mic { 100 } else { 0 }
+        } else {
+            clock
+        };
+        clock = clock.max(start + 1_300);
+        let dur = if next() % 7 == 0 { 300 } else { 900 };
+        let k = match track {
+            Track::System => 1 + (next() % 3) as usize,
+            Track::Mic => {
+                if next() % 3 == 0 {
+                    7
+                } else {
+                    8
+                }
+            }
+        };
+        let samples = spoken(k, start, dur, 40 + step, 0, 1.0);
+        let key = 10_000 + step;
+        d.push(Segment {
+            track,
+            key,
+            start_ms: start,
+            samples: &samples,
+        })
+        .unwrap();
+        keys.push((track, key, start));
+        assert_live_bookkeeping_matches_scan(&d);
+        if step % 2 == 0 && !keys.is_empty() {
+            let (track, key, at) = keys[(next() as usize) % keys.len()];
+            let words: Vec<u64> = if next() % 5 == 0 {
+                Vec::new()
+            } else {
+                vec![at + 100, at + 300, at + 700]
+            };
+            d.transcribed(track, key, &words);
+            assert_live_bookkeeping_matches_scan(&d);
+        }
+    }
+    d
+}
+
+#[test]
+fn live_bookkeeping_matches_full_scan_across_mutations() {
+    let mut d = randomized_bookkeeping_meeting();
+    assert!(d.leak_cache.iter().any(|c| c.is_some()));
+    let mut scratch = LeakScratch::default();
+    let fresh: Vec<Option<u32>> = d
+        .pieces
+        .iter()
+        .map(|p| match p.track {
+            Track::Mic => d
+                .leak_with_scratch(p.start_ms, p.end_ms, &mut scratch)
+                .map(f32::to_bits),
+            Track::System => None,
+        })
+        .collect();
+    let cached: Vec<Option<u32>> = d
+        .pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match p.track {
+            Track::Mic => d
+                .leak_at_finish(i, p.start_ms, p.end_ms, &mut scratch)
+                .map(f32::to_bits),
+            Track::System => None,
+        })
+        .collect();
+    assert_eq!(cached, fresh);
+    let pass = d.finish();
+    assert!(!pass.merged.is_empty());
+    let mut reference = randomized_bookkeeping_meeting();
+    reference.leak_cache.fill(None);
+    let expected = reference.finish();
+    assert_eq!(pass, expected);
+}
+
+#[test]
+fn late_levels_invalidate_cached_leak_scores() {
+    let mut d = diarizer(speakers(8));
+    for slot in 0..8u64 {
+        let at = slot * 1_200;
+        let call = spoken(1, at, 900, 11 + slot, 0, 1.0);
+        d.push(Segment {
+            track: Track::System,
+            key: slot * 2,
+            start_ms: at,
+            samples: &call,
+        })
+        .unwrap();
+        let mic = spoken(7, at + 100, 900, 21 + slot, 0, 1.0);
+        d.push(Segment {
+            track: Track::Mic,
+            key: slot * 2 + 1,
+            start_ms: at + 100,
+            samples: &mic,
+        })
+        .unwrap();
+    }
+    assert!(d.leak_cache.iter().any(|c| c.is_some()));
+    let repair = spoken(2, 1_200, 900, 77, 0, 1.0);
+    d.push(Segment {
+        track: Track::System,
+        key: 99_999,
+        start_ms: 1_200,
+        samples: &repair,
+    })
+    .unwrap();
+    let mut invalidated = false;
+    let mut scratch = LeakScratch::default();
+    for (i, p) in d.pieces.iter().enumerate() {
+        if p.track != Track::Mic {
+            continue;
+        }
+        if let Some(cache) = d.leak_cache.get(i).copied().flatten()
+            && !d.cache_valid(cache, p.start_ms, p.end_ms)
+        {
+            invalidated = true;
+        }
+        let fresh = d.leak_with_scratch(p.start_ms, p.end_ms, &mut scratch);
+        let cached = d.leak_at_finish(i, p.start_ms, p.end_ms, &mut scratch);
+        assert_eq!(cached.map(f32::to_bits), fresh.map(f32::to_bits));
+    }
+    assert!(invalidated);
+    assert_live_bookkeeping_matches_scan(&d);
+}
+
+#[test]
+fn nested_late_system_run_clears_cached_leak_scores() {
+    let mut d = diarizer(speakers(8));
+    let call = spoken(1, 0, 3_000, 12, 0, 1.0);
+    d.push(Segment {
+        track: Track::System,
+        key: 0,
+        start_ms: 0,
+        samples: &call,
+    })
+    .unwrap();
+    let mic = spoken(7, 1_500, 900, 12, 0, 1.0);
+    d.push(Segment {
+        track: Track::Mic,
+        key: 1_500,
+        start_ms: 1_500,
+        samples: &mic,
+    })
+    .unwrap();
+    let idx = d
+        .pieces
+        .iter()
+        .position(|p| p.track == Track::Mic && p.start_ms == 1_500)
+        .unwrap();
+    let cache = d.leak_cache[idx].expect("mic piece has a cached leak score");
+    assert!(matches!(cache.cached, CachedLeak::Score { .. }));
+    assert!(
+        d.leak_with_scratch(1_500, 2_400, &mut LeakScratch::default())
+            .is_some()
+    );
+    let late = spoken(2, 500, 500, 13, 0, 1.0);
+    d.push(Segment {
+        track: Track::System,
+        key: 500,
+        start_ms: 500,
+        samples: &late,
+    })
+    .unwrap();
+    let system_ends: Vec<u64> = d.levels[track_index(Track::System)]
+        .iter()
+        .map(|r| r.first + r.q.len() as u64)
+        .collect();
+    assert!(system_ends.windows(2).any(|w| w[0] > w[1]));
+    assert!(d.leak_cache[idx].is_none());
+    let mut scratch = LeakScratch::default();
+    let fresh = d.leak_with_scratch(1_500, 2_400, &mut scratch);
+    let cached = d.leak_at_finish(idx, 1_500, 2_400, &mut scratch);
+    assert_eq!(cached.map(f32::to_bits), fresh.map(f32::to_bits));
+}
+
+/// Times the live bookkeeping and the final pass over a long meeting. Not a
+/// behaviour test: `cargo test --release -p cap-diarize -- --ignored
+/// --nocapture bench_diarizer`.
+#[test]
+#[ignore]
+fn bench_diarizer_push_and_finish() {
+    for pieces in [5_000usize, 10_000] {
+        for scenario in ["one voice", "shared mic", "wordless"] {
+            let mut best = bench_meeting(pieces, scenario, true);
+            for _ in 0..1 {
+                let b = bench_meeting(pieces, scenario, true);
+                best.push = best.push.min(b.push);
+                best.scores = best.scores.min(b.scores);
+                best.finish = best.finish.min(b.finish);
+            }
+            println!(
+                "{:>6} pieces  {:<10}  push {:>9.3?}  leak scan {:>8.3?}  finish {:>9.3?}  mic {:>4} sys {:>4}  user {:?}  voices {:?}",
+                best.pieces,
+                scenario,
+                best.push,
+                best.scores,
+                best.finish,
+                best.mic_pieces,
+                best.pieces - best.mic_pieces,
+                best.user,
+                best.verdicts,
+            );
+        }
+    }
+}
+
+struct BenchResult {
+    pieces: usize,
+    mic_pieces: usize,
+    push: Duration,
+    scores: Duration,
+    finish: Duration,
+    user: Option<SpeakerId>,
+    verdicts: Vec<(SpeakerId, Track, Option<bool>, u64)>,
+}
+
+#[test]
+#[ignore]
+fn bench_diarizer_live_bookkeeping() {
+    let calls = 2_000u32;
+    for pieces in [5_000usize, 10_000] {
+        for scenario in ["one voice", "shared mic", "wordless"] {
+            let mut d = bench_build(pieces, scenario, true);
+            let started = Instant::now();
+            for _ in 0..calls {
+                d.review_leaks();
+            }
+            let review = started.elapsed().as_secs_f64() * 1e6 / f64::from(calls);
+            let started = Instant::now();
+            for _ in 0..calls {
+                d.follow_loudest_user();
+            }
+            let follow = started.elapsed().as_secs_f64() * 1e6 / f64::from(calls);
+            println!(
+                "{:>6} pieces  {:<10}  review_leaks {:>10.2?}  follow_loudest_user {:>10.2?}",
+                d.pieces.len(),
+                scenario,
+                Duration::from_secs_f64(review / 1e6),
+                Duration::from_secs_f64(follow / 1e6),
+            );
+        }
+    }
+}
+
+fn bench_build(target: usize, scenario: &str, direct: bool) -> MeetingDiarizer {
+    let mut d = if direct {
+        direct_diarizer(speakers(12))
+    } else {
+        diarizer(speakers(12))
+    };
+    let call = [
+        spoken(2, 0, 3_000, 11, 0, 1.0),
+        spoken(3, 0, 3_000, 12, 0, 1.0),
+        spoken(4, 0, 3_000, 13, 0, 1.0),
+    ];
+    let user = spoken(9, 0, 3_000, 21, 0, 1.0);
+    let guest = spoken(5, 0, 3_000, 22, 0, 1.0);
+    let noise = spoken(6, 0, 3_000, 23, 0, 1.0);
+    let slot_ms = 3_400u64;
+    let mut slot = 0u64;
+    while d.pieces.len() < target {
+        let at = slot * slot_ms;
+        let samples = &call[(slot % 3) as usize];
+        d.push(Segment {
+            track: Track::System,
+            key: at,
+            start_ms: at,
+            samples,
+        })
+        .unwrap();
+        let (samples, words) = match scenario {
+            "one voice" => (&user, false),
+            "shared mic" => (if slot % 5 < 2 { &user } else { &guest }, false),
+            _ => (
+                if slot.is_multiple_of(4) {
+                    &noise
+                } else {
+                    &user
+                },
+                !slot.is_multiple_of(4),
+            ),
+        };
+        let start = at + 100;
+        d.push(Segment {
+            track: Track::Mic,
+            key: start,
+            start_ms: start,
+            samples,
+        })
+        .unwrap();
+        if words {
+            d.transcribed(
+                Track::Mic,
+                start,
+                &[start + 200, start + 600, start + 1_000],
+            );
+        } else if scenario == "wordless" {
+            d.transcribed(Track::Mic, start, &[]);
+        }
+        slot += 1;
+    }
+    d
+}
+
+fn bench_meeting(target: usize, scenario: &str, direct: bool) -> BenchResult {
+    let push = Instant::now();
+    let mut d = bench_build(target, scenario, direct);
+    let push = push.elapsed();
+    let mic_pieces = d.pieces.iter().filter(|p| p.track == Track::Mic).count();
+    let scores = Instant::now();
+    let scored: Vec<Option<f32>> = d
+        .pieces
+        .iter()
+        .map(|p| match p.track {
+            Track::Mic => d.leak(p.start_ms, p.end_ms),
+            Track::System => None,
+        })
+        .collect();
+    let scores = scores.elapsed();
+    std::hint::black_box(&scored);
+    let verdicts = d
+        .clusters
+        .iter()
+        .map(|c| (c.id, c.track, c.leak, c.speech_ms))
+        .collect();
+    let finish = Instant::now();
+    let pass = d.finish();
+    let finish = finish.elapsed();
+    std::hint::black_box(&pass);
+    BenchResult {
+        pieces: d.pieces.len(),
+        mic_pieces,
+        push,
+        scores,
+        finish,
+        user: d.user(),
+        verdicts,
+    }
 }
