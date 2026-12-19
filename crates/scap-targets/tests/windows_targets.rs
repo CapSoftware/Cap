@@ -68,14 +68,20 @@ impl Drop for FixtureProcess {
 
 #[test]
 fn window_fixture_process() {
-    if std::env::var_os("CAP_WINDOW_DISCOVERY_FIXTURE").is_none() {
+    let Ok(mode) = std::env::var("CAP_WINDOW_DISCOVERY_FIXTURE") else {
         return;
-    }
+    };
 
     unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) }
         .expect("match CLI per-monitor DPI awareness");
 
     let normal = TestWindow::new(WS_OVERLAPPEDWINDOW | WS_VISIBLE, WINDOW_EX_STYLE(0), None);
+    if mode == "hung" {
+        println!("HUNG_WINDOW {}", normal.id());
+        std::io::stdout().flush().unwrap();
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
     let popup = TestWindow::new(WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0), Some(normal.0));
     for (window, resource) in [(&normal, IDI_APPLICATION), (&popup, IDI_WARNING)] {
         let icon = unsafe { LoadIconW(None, resource) }.expect("load fixture icon");
@@ -224,4 +230,40 @@ fn discovers_foreign_top_level_windows_and_preserves_target_filters() {
         .write_all(b"stop\n")
         .unwrap();
     assert!(fixture.0.wait().unwrap().success());
+}
+
+#[test]
+fn app_icon_returns_promptly_for_an_unresponsive_window() {
+    let mut fixture = FixtureProcess(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_fixture_process", "--nocapture"])
+            .env("CAP_WINDOW_DISCOVERY_FIXTURE", "hung")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start unresponsive window fixture"),
+    );
+    let output = fixture.0.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Some((_, id)) = line.split_once("HUNG_WINDOW ") {
+                let window = Window::from_id_direct(&id.trim().parse().unwrap())
+                    .expect("resolve unresponsive window");
+                let mut cache = WindowListCache::default();
+                ready_tx.send(()).unwrap();
+                let icon = cache.app_icon(&window);
+                let _ = done_tx.send(icon);
+                return;
+            }
+        }
+    });
+    ready_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("fixture must become ready");
+    let icon = done_rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("icon lookup must time out even when the window never pumps messages");
+    assert!(icon.is_none());
 }
