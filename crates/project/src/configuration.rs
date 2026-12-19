@@ -3698,6 +3698,12 @@ pub struct AnnotationStyle {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "lenient_option"
     )]
+    pub magnifier: Option<Magnifier>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
     pub kind: Option<AnnotationKind>,
     #[serde(
         default,
@@ -3747,6 +3753,13 @@ pub struct AnnotationStyle {
         deserialize_with = "lenient_option"
     )]
     pub shadow: Option<bool>,
+}
+
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Magnifier {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
 }
 
 fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
