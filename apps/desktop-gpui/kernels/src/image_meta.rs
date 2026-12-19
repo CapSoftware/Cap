@@ -170,7 +170,9 @@ fn replace_png_chunks(
         chunks.extend_from_slice(&png[at..range.start]);
         at = range.end;
     }
-    png.splice(PNG_HEAD..at, chunks);
+    let header = PNG_HEAD..at;
+    png.reserve_exact(chunks.len().saturating_sub(header.len()));
+    png.splice(header, chunks);
     png
 }
 
@@ -465,11 +467,14 @@ mod tests {
     fn changing_a_marker_keeps_the_other_headers_and_pixels() {
         let plain = png(33, 17);
         let before = with_text(with_text(plain.clone(), "edit", "old"), "source", "xyz");
-        let changed = with_text(before, "edit", "updated");
+        let exact = before.into_boxed_slice().into_vec();
+        let changed = with_text(exact, "edit", "updated");
+        assert_eq!(changed.capacity(), changed.len());
         assert_eq!(read_text(&changed, "edit").as_deref(), Some("updated"));
         assert_eq!(read_text(&changed, "source").as_deref(), Some("xyz"));
         assert_eq!(idat(&plain), idat(&changed));
     }
+
     #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_png_markers() {
