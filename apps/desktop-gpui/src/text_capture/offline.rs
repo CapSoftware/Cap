@@ -223,26 +223,30 @@ fn input_planes(
     deviation: [f32; 3],
 ) -> Vec<f32> {
     let mut planes = vec![0.; 3 * height * stride];
+    let (blue, rest) = planes.split_at_mut(height * stride);
+    let (green, red) = rest.split_at_mut(height * stride);
     let columns: Vec<_> = (0..width).map(|x| axis(x, area.w, width)).collect();
-    let row_bytes = image.width() as usize * 3;
-    let pixels = image.as_raw();
-    for (channel, (&offset, &scale)) in mean.iter().zip(&deviation).enumerate() {
-        for y in 0..height {
-            let (a, b, dy) = axis(y, area.h, height);
-            let top = &pixels[(a + area.y) * row_bytes + area.x * 3..];
-            let bottom = &pixels[(b + area.y) * row_bytes + area.x * 3..];
-            let start = (channel * height + y) * stride;
-            let row = &mut planes[start..start + width];
-            for (dst, &(l, r, dx)) in row.iter_mut().zip(&columns) {
-                let left = 3 * l + 2 - channel;
-                let right = 3 * r + 2 - channel;
-                let p = top[left] as f32;
-                let q = bottom[left] as f32;
-                let upper = p + (top[right] as f32 - p) * dx;
-                let lower = q + (bottom[right] as f32 - q) * dx;
+    let row_width = image.width() as usize;
+    let pixels = image.as_raw().as_chunks::<3>().0;
+    for y in 0..height {
+        let (a, b, dy) = axis(y, area.h, height);
+        let top = &pixels[(a + area.y) * row_width + area.x..];
+        let bottom = &pixels[(b + area.y) * row_width + area.x..];
+        for (x, &(l, r, dx)) in columns.iter().enumerate() {
+            let (tl, tr, bl, br) = (top[l], top[r], bottom[l], bottom[r]);
+            let value = |channel: usize| {
+                let c = 2 - channel;
+                let p = tl[c] as f32;
+                let q = bl[c] as f32;
+                let upper = p + (tr[c] as f32 - p) * dx;
+                let lower = q + (br[c] as f32 - q) * dx;
                 let sample = (upper + (lower - upper) * dy) / 255.;
-                *dst = (sample - offset) / scale;
-            }
+                (sample - mean[channel]) / deviation[channel]
+            };
+            let i = y * stride + x;
+            blue[i] = value(0);
+            green[i] = value(1);
+            red[i] = value(2);
         }
     }
     planes
