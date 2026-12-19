@@ -12,6 +12,9 @@ pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> 
     if data.len() < required {
         return None;
     }
+    if stride == row_bytes {
+        return Some(data[..output_len].to_vec());
+    }
     let mut tight = Vec::with_capacity(output_len);
     for row in data.chunks(stride).take(rows) {
         tight.extend_from_slice(&row[..row_bytes]);
@@ -235,6 +238,9 @@ pub fn copy_rows(
     let output_len = rows.checked_mul(row_bytes)?;
     if output_len == 0 {
         return Some(Vec::new());
+    }
+    if !mirrored && stride == row_bytes {
+        return Some(data[..output_len].to_vec());
     }
     if !mirrored {
         let mut pixels = Vec::with_capacity(output_len);
@@ -799,6 +805,29 @@ mod tests {
             convert_nv12_planes(&y_plane, 4, &uv_plane, 4, usize::MAX, 2, Nv12Range::Video)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn tightly_packed_frames_ignore_any_bytes_after_the_requested_rows() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(copy_rows(&data, 4, 4, 2, false).unwrap(), data[..8]);
+        assert_eq!(unpad_rows(&data, 4, 4, 2).unwrap(), data[..8]);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_packed_frames() {
+        let data: Vec<_> = (0..320 * 180 * 4).map(|i| i as u8).collect();
+        let mut samples = [0; 101];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(
+                copy_rows(std::hint::black_box(&data), 320 * 4, 320 * 4, 180, false).unwrap(),
+            );
+            *sample = start.elapsed().as_nanos();
+            assert_eq!(result, data);
+        }
+        samples.sort_unstable();
+        eprintln!("packed_frames {} ns", samples[50]);
     }
 
     #[test]
