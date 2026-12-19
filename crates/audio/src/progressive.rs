@@ -635,7 +635,6 @@ struct DeferredDecode {
     cached_decode: Mutex<Option<CachedDecode>>,
     cache_generation: AtomicU64,
     range_decode_lock: Mutex<()>,
-    range_decode_cancel: AtomicBool,
     started: AtomicBool,
     start: Mutex<Option<DeferredDecodeStart>>,
     runtime: tokio::runtime::Handle,
@@ -711,7 +710,6 @@ impl ProgressiveAudio {
             cached_decode: Mutex::new(None),
             cache_generation: AtomicU64::new(0),
             range_decode_lock: Mutex::new(()),
-            range_decode_cancel: AtomicBool::new(false),
             started: AtomicBool::new(false),
             start: Mutex::new(Some(DeferredDecodeStart {
                 path,
@@ -741,12 +739,6 @@ impl ProgressiveAudio {
             });
         }
         loader
-    }
-
-    pub fn cancel_range_decodes(&self) {
-        if let Some(source) = &self.source {
-            source.range_decode_cancel.store(true, Ordering::Release);
-        }
     }
 
     pub fn is_started(&self) -> bool {
@@ -781,12 +773,7 @@ impl ProgressiveAudio {
                 .range_decode_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let source_cancel = &source.range_decode_cancel;
-            let cancels = if let Some(cancel) = cancel {
-                vec![cancel, source_cancel]
-            } else {
-                vec![source_cancel]
-            };
+            let cancels = cancel.into_iter().collect::<Vec<_>>();
             if cancels.iter().any(|cancel| cancel.load(Ordering::Relaxed)) {
                 return Err("Cancelled".into());
             }
