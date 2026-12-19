@@ -260,6 +260,7 @@ impl super::Device {
         layout: &super::PipelineLayout,
         naga_stage: naga::ShaderStage,
         fragment_stage: Option<&crate::ProgrammableStage<super::ShaderModule>>,
+        bypass_cache: bool,
     ) -> Result<super::CompiledShader, crate::PipelineError> {
         use naga::back::hlsl;
 
@@ -335,6 +336,7 @@ impl super::Device {
                 stage_bit,
                 &full_stage,
                 dxc_container,
+                bypass_cache,
             )
         } else {
             shader_compilation::compile_fxc(
@@ -344,6 +346,7 @@ impl super::Device {
                 raw_ep,
                 stage_bit,
                 &full_stage,
+                bypass_cache,
             )
         };
 
@@ -1366,9 +1369,7 @@ impl crate::Device for super::Device {
         } else {
             None
         };
-        let staging = own_staging
-            .as_ref()
-            .or(desc.layout.cpu_heap_views.as_ref());
+        let staging = own_staging.as_ref().or(desc.layout.cpu_heap_views.as_ref());
         let mut cpu_views = staging.map(|cpu_heap| cpu_heap.inner.lock());
         if let Some(ref mut inner) = cpu_views {
             inner.stage.clear();
@@ -1673,16 +1674,23 @@ impl crate::Device for super::Device {
         let (topology_class, topology) = conv::map_topology(desc.primitive.topology);
         let mut shader_stages = wgt::ShaderStages::VERTEX;
 
-        let blob_vs = self.load_shader(
+        let mut blob_vs = self.load_shader(
             &desc.vertex_stage,
             desc.layout,
             naga::ShaderStage::Vertex,
             desc.fragment_stage.as_ref(),
+            false,
         )?;
-        let blob_fs = match desc.fragment_stage {
+        let mut blob_fs = match desc.fragment_stage {
             Some(ref stage) => {
                 shader_stages |= wgt::ShaderStages::FRAGMENT;
-                Some(self.load_shader(stage, desc.layout, naga::ShaderStage::Fragment, None)?)
+                Some(self.load_shader(
+                    stage,
+                    desc.layout,
+                    naga::ShaderStage::Fragment,
+                    None,
+                    false,
+                )?)
             }
             None => None,
         };
@@ -1755,7 +1763,7 @@ impl crate::Device for super::Device {
             },
         };
 
-        let raw_desc = Direct3D12::D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        let mut raw_desc = Direct3D12::D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             pRootSignature: unsafe {
                 borrow_optional_interface_temporarily(&desc.layout.shared.signature)
             },
@@ -1825,11 +1833,48 @@ impl crate::Device for super::Device {
             Flags: Direct3D12::D3D12_PIPELINE_STATE_FLAG_NONE,
         };
 
-        let raw: Direct3D12::ID3D12PipelineState = {
+        let mut pso_result: windows::core::Result<Direct3D12::ID3D12PipelineState> = {
             profiling::scope!("ID3D12Device::CreateGraphicsPipelineState");
             unsafe { self.raw.CreateGraphicsPipelineState(&raw_desc) }
+        };
+
+        if pso_result.is_err()
+            && (blob_vs.cache_key().is_some()
+                || blob_fs.as_ref().and_then(|s| s.cache_key()).is_some())
+        {
+            if let Some(key) = blob_vs.cache_key() {
+                shader_compilation::evict_cached_shader(key);
+                blob_vs = self.load_shader(
+                    &desc.vertex_stage,
+                    desc.layout,
+                    naga::ShaderStage::Vertex,
+                    desc.fragment_stage.as_ref(),
+                    true,
+                )?;
+                raw_desc.VS = blob_vs.create_native_shader();
+            }
+            if let (Some(stage), Some(fs_blob)) = (desc.fragment_stage.as_ref(), blob_fs.as_ref()) {
+                if let Some(key) = fs_blob.cache_key() {
+                    shader_compilation::evict_cached_shader(key);
+                    let fresh_fs = self.load_shader(
+                        stage,
+                        desc.layout,
+                        naga::ShaderStage::Fragment,
+                        None,
+                        true,
+                    )?;
+                    raw_desc.PS = fresh_fs.create_native_shader();
+                    blob_fs = Some(fresh_fs);
+                }
+            }
+            pso_result = {
+                profiling::scope!("ID3D12Device::CreateGraphicsPipelineState(retry)");
+                unsafe { self.raw.CreateGraphicsPipelineState(&raw_desc) }
+            };
         }
-        .map_err(|err| crate::PipelineError::Linkage(shader_stages, err.to_string()))?;
+
+        let raw: Direct3D12::ID3D12PipelineState = pso_result
+            .map_err(|err| crate::PipelineError::Linkage(shader_stages, err.to_string()))?;
 
         unsafe { blob_vs.destroy() };
         if let Some(blob_fs) = blob_fs {
@@ -1873,10 +1918,15 @@ impl crate::Device for super::Device {
             super::PipelineCache,
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
-        let blob_cs =
-            self.load_shader(&desc.stage, desc.layout, naga::ShaderStage::Compute, None)?;
+        let mut blob_cs = self.load_shader(
+            &desc.stage,
+            desc.layout,
+            naga::ShaderStage::Compute,
+            None,
+            false,
+        )?;
 
-        let pair = {
+        let mut pair = {
             profiling::scope!("ID3D12Device::CreateComputePipelineState");
             unsafe {
                 self.raw.CreateComputePipelineState(
@@ -1892,6 +1942,35 @@ impl crate::Device for super::Device {
                 )
             }
         };
+
+        if pair.is_err() {
+            if let Some(key) = blob_cs.cache_key() {
+                shader_compilation::evict_cached_shader(key);
+                blob_cs = self.load_shader(
+                    &desc.stage,
+                    desc.layout,
+                    naga::ShaderStage::Compute,
+                    None,
+                    true,
+                )?;
+                pair = {
+                    profiling::scope!("ID3D12Device::CreateComputePipelineState(retry)");
+                    unsafe {
+                        self.raw.CreateComputePipelineState(
+                            &Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                                pRootSignature: borrow_optional_interface_temporarily(
+                                    &desc.layout.shared.signature,
+                                ),
+                                CS: blob_cs.create_native_shader(),
+                                NodeMask: 0,
+                                CachedPSO: Direct3D12::D3D12_CACHED_PIPELINE_STATE::default(),
+                                Flags: Direct3D12::D3D12_PIPELINE_STATE_FLAG_NONE,
+                            },
+                        )
+                    }
+                };
+            }
+        }
 
         unsafe { blob_cs.destroy() };
 
