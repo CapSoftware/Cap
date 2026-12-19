@@ -743,7 +743,7 @@ fn project_legacy_keyboard_track(
         .filter(|segment| segment.id.starts_with("kb-edit-") || is_manual_keyboard_segment(segment))
         .cloned()
         .collect();
-    for (index, clip) in timeline.segments.iter().enumerate() {
+    for (index, (clip, clip_start)) in timeline.segments.iter().zip(offsets).enumerate() {
         if !clip.timescale.is_finite() || clip.timescale <= 0.0 {
             continue;
         }
@@ -760,7 +760,7 @@ fn project_legacy_keyboard_track(
                 continue;
             }
             let map = |time: f64, end: bool| {
-                to_output(offsets[index] + (time - source_start) / clip.timescale, end)
+                to_output(clip_start + (time - source_start) / clip.timescale, end)
             };
             let mut segment = previous.clone();
             segment.id = format!("kb-edit-legacy-{index}-{}", previous.id);
@@ -938,7 +938,7 @@ pub fn synchronize_legacy_keyboard(
     }
     let mut generated =
         project_keyboard_events(takes.as_deref().unwrap_or_default(), timeline, &settings);
-    let clip_offsets = crate::caption_timing::clip_timeline_offsets(timeline);
+    let clip_offsets: Vec<_> = crate::caption_timing::clip_timeline_offsets(timeline).collect();
     let holds = timeline.hold_windows();
     for segment in &mut generated {
         let Some(index) = segment
