@@ -754,12 +754,16 @@ impl EditorInstance {
         let mut audio_prewarm_startup_guard =
             AtomicCancelGuard(Some(Arc::clone(&audio_prewarm_cancel)));
         let (project_tx, mut project_rx) = watch::channel(project.clone());
+        let audio_prewarm = Arc::new(RecordingAudioPrewarm::new(Arc::clone(
+            &audio_prewarm_cancel,
+        )));
         let segments_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn({
             let recording_meta = recording_meta.clone();
             let studio_meta = (**meta).clone();
             let project = project.clone();
             let project_rx = project_rx.clone();
             let cancel = Arc::clone(&audio_prewarm_cancel);
+            let prewarm = Arc::clone(&audio_prewarm);
             async move {
                 let segments = create_segments_with_audio(
                     &recording_meta,
@@ -769,10 +773,16 @@ impl EditorInstance {
                     SegmentAudioDecode::Deferred,
                     completed_audio,
                     Some(&project),
+                    Some(prewarm.as_ref()),
                 )
                 .await?;
                 let segments = Arc::new(segments);
-                predecode_playback_audio(project_rx, Arc::clone(&segments), cancel);
+                supervise_playback_audio_prewarm(
+                    project_rx,
+                    Arc::clone(&segments),
+                    cancel,
+                    prewarm.take_decodes(),
+                );
                 Ok::<Arc<Vec<SegmentMedia>>, String>(segments)
             }
         }));
@@ -2336,17 +2346,52 @@ enum SegmentAudioDecode {
     Deferred,
 }
 
+struct RecordingAudioPrewarm {
+    cancel: Arc<AtomicBool>,
+    decodes: std::sync::Mutex<Vec<tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>>>>,
+}
+
+impl RecordingAudioPrewarm {
+    fn new(cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel,
+            decodes: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn start(&self, loader: &AudioLoader, ranges: &[(usize, usize)]) {
+        if ranges.is_empty() || loader.source_path().is_none() {
+            return;
+        }
+        let decode =
+            predecode_audio_track(loader.clone(), ranges.to_vec(), Arc::clone(&self.cancel));
+        self.decodes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(decode);
+    }
+
+    fn take_decodes(&self) -> Vec<tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>>> {
+        std::mem::take(
+            &mut *self
+                .decodes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
 type AudioPrewarmJob = (AudioLoader, Vec<(usize, usize)>);
 
 fn spawn_audio_prewarm(
     mut project_rx: watch::Receiver<ProjectConfiguration>,
-    jobs: Vec<AudioPrewarmJob>,
+    decodes: Vec<tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>>>,
     initial_ranges: Vec<crate::segments::RecordingAudioRanges>,
     repairs: Vec<SegmentAudioTimingRepair>,
     segment_medias: Arc<Vec<SegmentMedia>>,
     cancel: Arc<AtomicBool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    if jobs.is_empty() {
+    if decodes.is_empty() {
         return None;
     }
 
@@ -2360,11 +2405,6 @@ fn spawn_audio_prewarm(
             }
         }
     });
-    let decodes = jobs
-        .into_iter()
-        .map(|(loader, ranges)| predecode_audio_track(loader, ranges, Arc::clone(&cancel)))
-        .collect::<Vec<_>>();
-
     Some(tokio::spawn(async move {
         for decode in decodes {
             if let Err(error) = decode.await {
@@ -2376,18 +2416,19 @@ fn spawn_audio_prewarm(
     }))
 }
 
-fn predecode_playback_audio(
-    project_rx: watch::Receiver<ProjectConfiguration>,
-    segment_medias: Arc<Vec<SegmentMedia>>,
-    cancel: Arc<AtomicBool>,
+fn playback_audio_prewarm_plan(
+    segment_medias: &[SegmentMedia],
+    project: &ProjectConfiguration,
+) -> (
+    Vec<SegmentAudioTimingRepair>,
+    Vec<crate::segments::RecordingAudioRanges>,
+    Vec<AudioPrewarmJob>,
 ) {
-    let mut project_rx = project_rx;
-    let project = project_rx.borrow_and_update().clone();
     let repairs = segment_medias
         .iter()
         .map(|segment| segment.audio_timing_repair)
         .collect::<Vec<_>>();
-    let ranges = crate::segments::recording_track_ranges(&project, &repairs);
+    let ranges = crate::segments::recording_track_ranges(project, &repairs);
     let jobs = segment_medias
         .iter()
         .zip(&ranges)
@@ -2399,9 +2440,21 @@ fn predecode_playback_audio(
         })
         .filter(|(_, ranges)| !ranges.is_empty())
         .collect::<Vec<_>>();
+    (repairs, ranges, jobs)
+}
+
+fn supervise_playback_audio_prewarm(
+    project_rx: watch::Receiver<ProjectConfiguration>,
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    cancel: Arc<AtomicBool>,
+    decodes: Vec<tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>>>,
+) {
+    let mut project_rx = project_rx;
+    let project = project_rx.borrow_and_update().clone();
+    let (repairs, ranges, _) = playback_audio_prewarm_plan(&segment_medias, &project);
     drop(spawn_audio_prewarm(
         project_rx,
-        jobs,
+        decodes,
         ranges,
         repairs,
         segment_medias,
@@ -2409,20 +2462,38 @@ fn predecode_playback_audio(
     ));
 }
 
+fn predecode_playback_audio(
+    project_rx: watch::Receiver<ProjectConfiguration>,
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    cancel: Arc<AtomicBool>,
+) {
+    let project = project_rx.borrow().clone();
+    let (_, _, jobs) = playback_audio_prewarm_plan(&segment_medias, &project);
+    let prewarm = RecordingAudioPrewarm::new(Arc::clone(&cancel));
+    for (loader, ranges) in jobs {
+        prewarm.start(&loader, &ranges);
+    }
+    supervise_playback_audio_prewarm(project_rx, segment_medias, cancel, prewarm.take_decodes());
+}
+
 fn predecode_audio_track(
     loader: AudioLoader,
     ranges: Vec<(usize, usize)>,
     cancel: Arc<AtomicBool>,
-) -> tokio::task::JoinHandle<()> {
+) -> tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>> {
     tokio::task::spawn_blocking(move || {
         let ranges = ranges
             .into_iter()
             .map(|(start, end)| start..end)
             .collect::<Vec<_>>();
-        if let Err(error) = loader.decode_ranges_with_cancel(&ranges, None, Some(cancel.as_ref()))
-            && !cancel.load(Ordering::Relaxed)
-        {
-            tracing::debug!(%error, "Editor audio pre-decode failed");
+        match loader.decode_ranges_with_cancel(&ranges, None, Some(cancel.as_ref())) {
+            Ok(audio) => audio,
+            Err(error) => {
+                if !cancel.load(Ordering::Relaxed) {
+                    tracing::debug!(%error, "Editor audio pre-decode failed");
+                }
+                None
+            }
         }
     })
 }
@@ -2470,6 +2541,7 @@ pub async fn create_segments(
         SegmentAudioDecode::Eager,
         None,
         None,
+        None,
     )
     .await
 }
@@ -2487,6 +2559,7 @@ pub async fn create_segments_without_audio(
         SegmentAudioDecode::Eager,
         None,
         None,
+        None,
     )
     .await
 }
@@ -2499,6 +2572,7 @@ async fn create_segments_with_audio(
     audio_decode: SegmentAudioDecode,
     completed_audio: Option<Vec<crate::completed_audio::CompletedAudioSegment>>,
     project: Option<&ProjectConfiguration>,
+    audio_prewarm: Option<&RecordingAudioPrewarm>,
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
@@ -2536,6 +2610,11 @@ async fn create_segments_with_audio(
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
+            if let Some(prewarm) = audio_prewarm
+                && let Some(ranges) = recording_ranges.as_ref().and_then(|ranges| ranges.first())
+            {
+                prewarm.start(&audio, &ranges.mic);
+            }
 
             let cursor = Arc::new(
                 s.cursor
@@ -2635,6 +2714,12 @@ async fn create_segments_with_audio(
                             )
                         })
                         .unwrap_or_else(AudioLoader::none);
+                    if let Some(prewarm) = audio_prewarm
+                        && let Some(ranges) = segment_ranges.as_ref()
+                    {
+                        prewarm.start(&audio, &ranges.mic);
+                        prewarm.start(&system_audio, &ranges.system_audio);
+                    }
 
                     let cursor = Arc::new(s.cursor_events(recording_meta));
 
@@ -2885,13 +2970,18 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].mic.len(), 1);
         let (_project_tx, project_rx) = watch::channel(project.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prewarm = RecordingAudioPrewarm::new(Arc::clone(&cancel));
+        prewarm.start(&loader, &ranges[0].mic);
+        let decodes = prewarm.take_decodes();
+        assert_eq!(decodes.len(), 1);
         spawn_audio_prewarm(
             project_rx,
-            vec![(loader.clone(), ranges[0].mic.clone())],
+            decodes,
             ranges.clone(),
             repairs,
             Arc::new(Vec::new()),
-            Arc::new(AtomicBool::new(false)),
+            cancel,
         )
         .expect("the prewarm job should start")
         .await
@@ -2907,6 +2997,55 @@ mod tests {
         assert_eq!(
             decoded.sample_slices().map(<[f32]>::len).sum::<usize>(),
             ((end - start) * rate as f64) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn segment_setup_prewarms_audio_before_decoder_setup_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_path = dir.path().join("fixture.cap");
+        std::fs::create_dir_all(&project_path).unwrap();
+        let mut recording_meta = crate::completed_audio::tests::metadata();
+        recording_meta.project_path = project_path.clone();
+        let segments = crate::completed_audio::tests::segments_mut(&mut recording_meta);
+        segments.truncate(1);
+        segments[0].display.path = "display.mp4".into();
+        segments[0].camera = None;
+        segments[0].system_audio = None;
+        segments[0].mic.as_mut().unwrap().path = "mic.wav".into();
+
+        let rate = cap_audio::AudioData::SAMPLE_RATE as usize;
+        let audio_path = project_path.join("mic.wav");
+        write_mono_wav(&audio_path, rate);
+        std::fs::write(project_path.join("display.mp4"), []).unwrap();
+        let project = predecode_project(0.0, 1.0);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prewarm = RecordingAudioPrewarm::new(cancel);
+        let result = create_segments_with_audio(
+            &recording_meta,
+            recording_meta.studio_meta().unwrap(),
+            true,
+            true,
+            SegmentAudioDecode::Deferred,
+            None,
+            Some(&project),
+            Some(&prewarm),
+        )
+        .await;
+        assert!(result.is_err());
+
+        let decodes = prewarm.take_decodes();
+        assert_eq!(decodes.len(), 1);
+        let decoded = decodes
+            .into_iter()
+            .next()
+            .unwrap()
+            .await
+            .unwrap()
+            .expect("the audio prewarm should finish independently of decoder setup");
+        assert_eq!(
+            decoded.sample_slices().map(<[f32]>::len).sum::<usize>(),
+            rate
         );
     }
 
