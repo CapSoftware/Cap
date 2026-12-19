@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { fetchGuardedMedia, MediaAddressError } from "./media-address-guard";
 import { UPLOAD_TIMEOUT_MS } from "./media-common";
 
 const CHUNK_BYTES = 32 * 1024 * 1024;
@@ -41,7 +42,7 @@ export async function uploadDriveResumable(
 		let response: Response | undefined;
 		let failure: unknown;
 		try {
-			response = await fetch(url, {
+			response = await fetchGuardedMedia(url, {
 				method: "PUT",
 				headers,
 				body: querying ? undefined : body.slice(offset, end),
@@ -55,6 +56,7 @@ export async function uploadDriveResumable(
 			});
 		} catch (error) {
 			abortSignal?.throwIfAborted();
+			if (error instanceof MediaAddressError) throw error;
 			failure = error;
 		}
 		if (response?.status === 200 || response?.status === 201) {

@@ -6,6 +6,7 @@ import {
 } from "./container-cpu";
 import { getContainerMemoryMetrics } from "./container-memory";
 import type { HlsLadderResult } from "./hls-ladder-encode";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	INPUT_POLICY_VIOLATION,
 	isInputPolicyViolationMessage,
@@ -915,7 +916,8 @@ async function deliverWebhook(
 		const startedAt = Date.now();
 		job.webhookLastAttemptAt = startedAt;
 		try {
-			const resp = await fetch(job.webhookUrl, {
+			const resp = await fetchGuardedMedia(job.webhookUrl, {
+				redirect: "error",
 				method: "POST",
 				headers,
 				body,
