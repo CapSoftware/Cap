@@ -145,8 +145,8 @@ fn build_native_menu(entries: &[Entry]) -> anyhow::Result<NativeMenu> {
     }
     // One menu item per entry, so an entry's index is its item's position.
     for (position, entry) in entries.iter().enumerate() {
-        if matches!(entry, Entry::SectionHeader { .. }) {
-            embolden(&menu, position as u32);
+        if matches!(entry, Entry::SectionHeader { .. }) && !embolden(&menu, position as u32) {
+            tracing::warn!(position, "could not draw a tray section header bold");
         }
     }
     Ok(NativeMenu { menu, actions })
@@ -155,23 +155,30 @@ fn build_native_menu(entries: &[Entry]) -> anyhow::Result<NativeMenu> {
 /// A section header is a disabled row, which Windows draws in its grey text
 /// colour. Marked as a default item it is drawn bold too, so it reads as a
 /// heading; it stays disabled, so it never highlights or runs anything.
-fn embolden(menu: &Menu, position: u32) {
+///
+/// A menu has one default item, so for every header after the first
+/// `SetMenuItemInfoW` stores the state and draws the row bold but still
+/// returns FALSE. Whether the header is bold is read back instead.
+fn embolden(menu: &Menu, position: u32) -> bool {
     use tray_icon::menu::ContextMenu as _;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MENUITEMINFOW, MFS_DEFAULT, MFS_DISABLED, MIIM_STATE, SetMenuItemInfoW,
+        GetMenuItemInfoW, MENUITEMINFOW, MFS_DEFAULT, MFS_DISABLED, MIIM_STATE, SetMenuItemInfoW,
     };
 
-    // SAFETY: the handle is the live popup menu `menu` owns, the struct is
-    // zeroed apart from its size, mask and state, and only the state is set.
-    let set = unsafe {
+    let hmenu = menu.hpopupmenu() as _;
+    // SAFETY: the handle is the live popup menu `menu` owns, and each struct
+    // is zeroed apart from its size, mask and (for the set) state.
+    unsafe {
         let mut info: MENUITEMINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
         info.fMask = MIIM_STATE;
         info.fState = MFS_DISABLED | MFS_DEFAULT;
-        SetMenuItemInfoW(menu.hpopupmenu() as _, position, 1, &info)
-    };
-    if set == 0 {
-        tracing::warn!(position, "could not draw a tray section header bold");
+        SetMenuItemInfoW(hmenu, position, 1, &info);
+
+        let mut state: MENUITEMINFOW = std::mem::zeroed();
+        state.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+        state.fMask = MIIM_STATE;
+        GetMenuItemInfoW(hmenu, position, 1, &mut state) != 0 && state.fState & MFS_DEFAULT != 0
     }
 }
 
@@ -422,5 +429,48 @@ mod tests {
             "Research && Development"
         );
         assert_eq!(menu_text("Studio"), "Studio");
+    }
+
+    /// Every header is bold, not only the first, and none of them reports
+    /// a failure the warning would log.
+    #[test]
+    fn every_section_header_is_drawn_bold() {
+        use tray_icon::menu::ContextMenu as _;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_DEFAULT, MFS_DISABLED,
+            MIIM_STATE,
+        };
+
+        let header = |title: &str| Entry::SectionHeader {
+            title: title.to_string(),
+        };
+        let entries = [
+            Entry::item("Open main window", TrayItem::OpenCap),
+            Entry::Separator,
+            header("Screenshot"),
+            Entry::item("Area", TrayItem::ScreenshotArea),
+            header("Record"),
+            Entry::item("Area", TrayItem::RecordArea),
+            header("Pins"),
+            Entry::item("Pin last screenshot", TrayItem::PinLastScreenshot),
+        ];
+        let native = build_native_menu(&entries).expect("menu");
+        let menu = native.menu.hpopupmenu() as _;
+        // SAFETY: `menu` is the live popup menu `native` owns.
+        unsafe {
+            assert_eq!(GetMenuItemCount(menu), entries.len() as i32);
+            for position in 0..entries.len() as u32 {
+                let mut info: MENUITEMINFOW = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                info.fMask = MIIM_STATE;
+                assert_ne!(GetMenuItemInfoW(menu, position, 1, &mut info), 0);
+                let header = matches!(position, 2 | 4 | 6);
+                assert_eq!(info.fState & MFS_DEFAULT != 0, header, "bold at {position}");
+                if header {
+                    assert_ne!(info.fState & MFS_DISABLED, 0, "disabled at {position}");
+                }
+            }
+            assert!(embolden(&native.menu, 4), "a later header reads back bold");
+        }
     }
 }

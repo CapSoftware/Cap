@@ -3448,12 +3448,15 @@ fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
     let (x, y, w, h) = tile_rect(image.width(), image.height());
     // Sampled through a view: cropping first copied most of the capture
     // once more for every card.
-    image::imageops::resize(
-        &*image.view(x, y, w, h),
-        (CARD_W * 2.) as u32,
-        (CARD_H * 2.) as u32,
-        image::imageops::FilterType::Triangle,
-    )
+    let width = (CARD_W * 2.) as u32;
+    let height = (CARD_H * 2.) as u32;
+    let filter = image::imageops::FilterType::Triangle;
+    if let image::DynamicImage::ImageRgba8(rgba) = image
+        && rgba.color_space() == image::metadata::Cicp::SRGB
+    {
+        return image::imageops::resize(&*rgba.view(x, y, w, h), width, height, filter);
+    }
+    image::imageops::resize(&*image.view(x, y, w, h), width, height, filter)
 }
 
 /// The band's native material and its show and hide, which move the whole
@@ -4458,6 +4461,62 @@ mod tests {
                 ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn card_tiles_match_the_dynamic_view_for_small_and_grayscale_images() {
+        use image::GenericImageView as _;
+
+        for mut input in [
+            image::DynamicImage::new_rgb8(17, 23),
+            image::DynamicImage::new_rgba8(23, 17),
+            image::DynamicImage::ImageLuma16(image::ImageBuffer::from_fn(31, 19, |x, y| {
+                image::Luma([(x * 2000 + y * 13) as u16])
+            })),
+        ] {
+            input.set_transfer_function(image::metadata::CicpTransferCharacteristics::Linear);
+            let (x, y, w, h) = tile_rect(input.width(), input.height());
+            let expected = image::imageops::resize(
+                &*input.view(x, y, w, h),
+                (CARD_W * 2.) as u32,
+                (CARD_H * 2.) as u32,
+                image::imageops::FilterType::Triangle,
+            );
+            let tile = card_tile(&input);
+            assert_eq!(tile.color_space(), expected.color_space());
+            assert!(tile == expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual capture history benchmark"]
+    fn benchmark_history_card_tile() {
+        use image::GenericImageView as _;
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png");
+        let image = decode_capture(&path).unwrap();
+        for input in [
+            image::DynamicImage::ImageRgb8(image.to_rgb8()),
+            image::DynamicImage::ImageRgba8(image.into_rgba8()),
+        ] {
+            let (x, y, w, h) = tile_rect(input.width(), input.height());
+            let expected = image::imageops::resize(
+                &*input.view(x, y, w, h),
+                (CARD_W * 2.) as u32,
+                (CARD_H * 2.) as u32,
+                image::imageops::FilterType::Triangle,
+            );
+            let mut samples = Vec::new();
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let tile = card_tile(&input);
+                samples.push(start.elapsed().as_micros());
+                assert!(tile == expected);
+            }
+            samples.sort_unstable();
+            eprintln!("history {:?} {} us", input.color(), samples[10]);
         }
     }
 
