@@ -52,7 +52,7 @@ pub struct PortableCameraBlur {
     readback: Option<wgpu::Buffer>,
     dimensions: Option<(u32, u32)>,
     padded_bytes_per_row: u32,
-    rgba: Vec<u8>,
+    staging: Vec<u8>,
 }
 
 /// The source and output stay `Bgra8Unorm` where the adapter can sample,
@@ -126,47 +126,33 @@ impl PortableCameraBlur {
             readback: None,
             dimensions: None,
             padded_bytes_per_row: 0,
-            rgba: Vec::new(),
+            staging: Vec::new(),
         })
     }
 
     pub fn process(
         &mut self,
-        image: &gpui::RenderImage,
-        dimensions: (usize, usize),
-        mode: cap_camera_effects::BlurMode,
-    ) -> anyhow::Result<Arc<gpui::RenderImage>> {
-        self.process_with_status(image, dimensions, mode)
-            .map(|(image, _)| image)
-    }
-
-    pub fn process_with_status(
-        &mut self,
-        image: &gpui::RenderImage,
-        dimensions: (usize, usize),
+        frame: &ffmpeg::frame::Video,
+        mirrored: bool,
         mode: cap_camera_effects::BlurMode,
     ) -> anyhow::Result<(Arc<gpui::RenderImage>, cap_camera_effects::BlurOutputStatus)> {
-        let width = u32::try_from(dimensions.0).context("camera frame width")?;
-        let height = u32::try_from(dimensions.1).context("camera frame height")?;
+        anyhow::ensure!(
+            frame.format() == ffmpeg::format::Pixel::BGRA,
+            "camera blur requires BGRA"
+        );
+        let width = frame.width();
+        let height = frame.height();
         let row_bytes = width.checked_mul(4).context("camera frame row size")?;
-        let expected_bytes = usize::try_from(row_bytes)
-            .ok()
-            .and_then(|row| row.checked_mul(dimensions.1))
-            .context("camera frame size")?;
-        let bgra = image
-            .as_bytes(0)
-            .context("camera frame pixels unavailable")?;
-        if bgra.len() != expected_bytes {
-            anyhow::bail!("camera frame pixel data does not match its dimensions");
-        }
-
         self.ensure_resources(width, height)?;
-        let pixels = if self.format == wgpu::TextureFormat::Bgra8Unorm {
-            bgra
-        } else {
-            cap_gpui_kernels::frame::swap_red_blue_into(bgra, &mut self.rgba);
-            self.rgba.as_slice()
-        };
+        let pixels = cap_gpui_kernels::frame::camera_upload_pixels(
+            frame.data(0),
+            (width as usize, height as usize),
+            frame.stride(0),
+            mirrored,
+            self.format != wgpu::TextureFormat::Bgra8Unorm,
+            &mut self.staging,
+        )
+        .context("camera blur frame layout")?;
 
         let source = self.source.as_ref().context("camera blur source missing")?;
         self.queue.write_texture(
@@ -339,17 +325,31 @@ mod tests {
         );
     }
 
-    fn test_frame(width: u32, height: u32, seed: u32) -> gpui::RenderImage {
-        let image = image::RgbaImage::from_fn(width, height, |x, y| {
-            let inside = (x + seed * 7) % width < width / 3 && (y + seed * 3) % height < height / 2;
-            image::Rgba([
-                (x * 255 / width) as u8,
-                (y * 255 / height) as u8,
-                if inside { 230 } else { (seed * 40) as u8 },
-                255,
-            ])
-        });
-        gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(image)])
+    fn test_frame(width: u32, height: u32, seed: u32) -> ffmpeg::frame::Video {
+        let mut frame =
+            cap_media_info::try_video_frame(ffmpeg::format::Pixel::BGRA, width, height).unwrap();
+        let stride = frame.stride(0);
+        for (y, row) in frame.data_mut(0).chunks_exact_mut(stride).enumerate() {
+            let y = y as u32;
+            for (x, pixel) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .take(width as usize)
+                .enumerate()
+            {
+                let x = x as u32;
+                let inside =
+                    (x + seed * 7) % width < width / 3 && (y + seed * 3) % height < height / 2;
+                *pixel = [
+                    (x * 255 / width) as u8,
+                    (y * 255 / height) as u8,
+                    if inside { 230 } else { (seed * 40) as u8 },
+                    255,
+                ];
+            }
+        }
+        frame
     }
 
     fn deterministic_blur(allow_bgra: bool) -> Option<PortableCameraBlur> {
@@ -389,17 +389,10 @@ mod tests {
             return;
         }
 
-        let mut pixels = Vec::with_capacity(64 * 32 * 4);
-        for y in 0..32u8 {
-            for x in 0..64u8 {
-                pixels.extend_from_slice(&[x * 3, y * 5, x.saturating_add(y), 255]);
-            }
-        }
-        let image = image::RgbaImage::from_raw(64, 32, pixels).unwrap();
-        let input = gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(image)]);
+        let input = test_frame(64, 32, 0);
         let mut processor = PortableCameraBlur::new().expect("portable camera blur initialized");
         let (output, status) = processor
-            .process_with_status(&input, (64, 32), cap_camera_effects::BlurMode::Heavy)
+            .process(&input, false, cap_camera_effects::BlurMode::Heavy)
             .expect("portable camera blur processed a frame");
 
         assert_eq!(status.mode, cap_camera_effects::BlurMode::Heavy);
@@ -416,19 +409,18 @@ mod tests {
                 .all(|pixel| pixel[3] == 255)
         );
 
-        let staging = processor.rgba.as_ptr();
+        let staging = processor.staging.as_ptr();
         processor
-            .process(&input, (64, 32), cap_camera_effects::BlurMode::Light)
+            .process(&input, false, cap_camera_effects::BlurMode::Light)
             .expect("portable camera blur reuses GPU resources");
-        assert_eq!(processor.rgba.as_ptr(), staging);
+        assert_eq!(processor.staging.as_ptr(), staging);
         assert_eq!(processor.dimensions, Some((64, 32)));
 
-        let image = image::RgbaImage::from_pixel(640, 360, image::Rgba([32, 96, 160, 255]));
-        let preview = gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(image)]);
+        let preview = test_frame(640, 360, 1);
         let started = std::time::Instant::now();
         for _ in 0..12 {
-            let output = processor
-                .process(&preview, (640, 360), cap_camera_effects::BlurMode::Heavy)
+            let (output, _) = processor
+                .process(&preview, false, cap_camera_effects::BlurMode::Heavy)
                 .expect("portable camera blur processed a full-size preview frame");
             assert_eq!(output.as_bytes(0).unwrap().len(), 640 * 360 * 4);
         }
@@ -436,7 +428,7 @@ mod tests {
         eprintln!(
             "portable heavy-blur preview: {:.1} frames/s, staging={} bytes, readback={} bytes",
             12.0 / started.elapsed().as_secs_f64(),
-            processor.rgba.capacity(),
+            processor.staging.capacity(),
             processor.readback.as_ref().unwrap().size()
         );
         assert_eq!(processor.dimensions, Some((640, 360)));
@@ -465,10 +457,10 @@ mod tests {
             for seed in 0..4 {
                 let frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, seed);
                 let (expected, expected_status) = rgba
-                    .process_with_status(&frame, dimensions, mode)
+                    .process(&frame, false, mode)
                     .expect("rgba path blurred a frame");
                 let (actual, actual_status) = bgra
-                    .process_with_status(&frame, dimensions, mode)
+                    .process(&frame, false, mode)
                     .expect("bgra path blurred a frame");
                 assert_eq!(
                     actual_status.output_dimensions,
@@ -480,7 +472,7 @@ mod tests {
                 );
             }
         }
-        assert!(bgra.rgba.is_empty());
+        assert!(bgra.staging.is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -525,19 +517,18 @@ mod tests {
                     .await
                     .expect("camera frame arrived")
                     .expect("camera frame available");
-                let (preview, dimensions) = crate::feeds::camera_preview_image(
+                let preview = crate::feeds::camera_preview_source(
                     &frame.inner,
                     &mut scaler,
-                    true,
                     Some(MAX_DIMS),
                 )
                 .expect("camera preview converted");
-                assert!(dimensions.0 <= MAX_DIMS.0 as usize);
-                assert!(dimensions.1 <= MAX_DIMS.1 as usize);
-                let blurred = processor
-                    .process(&preview, dimensions, cap_camera_effects::BlurMode::Heavy)
+                assert!(preview.width() <= MAX_DIMS.0);
+                assert!(preview.height() <= MAX_DIMS.1);
+                let (blurred, _) = processor
+                    .process(preview, true, cap_camera_effects::BlurMode::Heavy)
                     .expect("real camera frame blurred");
-                assert_eq!(blurred.as_bytes(0).unwrap().len(), dimensions.0 * dimensions.1 * 4);
+                assert_eq!(blurred.as_bytes(0).unwrap().len(), (preview.width() * preview.height() * 4) as usize);
                 frames += 1;
             }
 
