@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	deleteObject: vi.fn(),
 	getInternalSignedObjectUrl: vi.fn(),
 	startAiGeneration: vi.fn(),
+	extractAudioViaMediaServer: vi.fn(),
 	updates: [] as Record<string, unknown>[],
 }));
 
@@ -147,7 +148,7 @@ vi.mock("@/lib/media-client", () => ({
 		audioChannels: 2,
 		sampleRate: 48_000,
 	}),
-	extractAudioViaMediaServer: async () => Buffer.from("audio"),
+	extractAudioViaMediaServer: mocks.extractAudioViaMediaServer,
 	checkHasAudioTrackViaMediaServer: async () => true,
 }));
 
@@ -187,6 +188,7 @@ describe("transcribeVideoWorkflow", () => {
 			pipeValue("https://storage.test/object"),
 		);
 		mocks.startAiGeneration.mockResolvedValue({ success: true, message: "ok" });
+		mocks.extractAudioViaMediaServer.mockResolvedValue(Buffer.from("audio"));
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => ({
@@ -298,6 +300,20 @@ describe("transcribeVideoWorkflow", () => {
 		});
 	});
 
+	it("extracts speech-sized audio from the media server", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		await transcribeVideoWorkflow({
+			videoId: "video-123",
+			userId: "user-456",
+			aiGenerationEnabled: false,
+		});
+
+		expect(mocks.extractAudioViaMediaServer).toHaveBeenCalledWith(
+			"https://storage.test/object",
+			{ profile: "speech" },
+		);
+	});
+
 	it("never overwrites the original-timeline transcript of an edited video", async () => {
 		state.editRows = [
 			{
@@ -344,6 +360,7 @@ describe("backfillEditTranscriptWorkflow", () => {
 		mocks.getInternalSignedObjectUrl.mockImplementation(() =>
 			pipeValue("https://storage.test/object"),
 		);
+		mocks.extractAudioViaMediaServer.mockResolvedValue(Buffer.from("audio"));
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => ({
