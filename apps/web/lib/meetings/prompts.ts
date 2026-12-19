@@ -7,7 +7,6 @@ import type { MeetingAskRequest, MeetingNotesRequest } from "./schemas";
 
 export const NOTES_SINGLE_PASS_TRANSCRIPT_CHARS = 400_000;
 export const NOTES_CHUNK_CHARS = 60_000;
-export const NOTES_MAX_OUTPUT_TOKENS = 16_000;
 export const ASK_TRANSCRIPT_CHARS = 400_000;
 export const ASK_EXCERPT_CHARS = 4_000;
 // The desktop app's line where it left out the middle of a very long meeting.

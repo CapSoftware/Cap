@@ -42,10 +42,6 @@ export function webhookRetryDelaySeconds(attempt: number): number | null {
 	return WEBHOOK_RETRY_DELAYS_SECONDS[attempt - 1] ?? null;
 }
 
-export function isWebhookEventType(value: string): value is WebhookEventType {
-	return WEBHOOK_EVENT_TYPES.some((type) => type === value);
-}
-
 // video.ready waits for every output so it carries every playback URL. An
 // output still encoding this long after the video became ready is treated as
 // stuck, and the event goes out with the URLs that exist.

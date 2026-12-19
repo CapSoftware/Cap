@@ -404,13 +404,6 @@ export const AgentTranscriptParams = Schema.Struct({
 	format: Schema.optional(Schema.Literal("text", "json", "vtt")),
 });
 
-export const AgentTranscriptJsonResponse = Schema.Struct({
-	id: VideoId,
-	revision: Schema.String,
-	cues: Schema.Array(AgentTranscriptCue),
-	requestId: Schema.String,
-});
-
 export const AgentTranscriptUpdateInput = Schema.Struct({
 	expectedRevision: Schema.String,
 	cues: Schema.Array(AgentTranscriptCue),

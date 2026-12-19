@@ -1,5 +1,4 @@
 export const CAPTION_LINE_CHARACTERS = 42;
-export const CAPTION_MAX_LINES = 2;
 export const CAPTION_MAX_CUE_MS = 7_000;
 export const CAPTION_PAUSE_MS = 1_000;
 export const CAPTION_MIN_CUE_MS = 1_000;

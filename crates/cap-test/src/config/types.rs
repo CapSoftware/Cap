@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestConfig {
@@ -360,16 +359,5 @@ impl FailureClassification {
             FailureClassification::PerformanceBelowThreshold => "PERFORMANCE BELOW THRESHOLD",
             FailureClassification::ValidationError => "VALIDATION ERROR",
         }
-    }
-}
-
-#[allow(dead_code)]
-impl TestConfig {
-    pub fn recording_duration(&self) -> Duration {
-        Duration::from_secs(self.recording.duration_secs)
-    }
-
-    pub fn warmup_duration(&self) -> Duration {
-        Duration::from_secs(self.recording.warmup_secs)
     }
 }

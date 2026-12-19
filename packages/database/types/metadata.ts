@@ -178,17 +178,3 @@ export type VideoEditSpec = {
 	sourceDuration: number;
 	keepRanges: VideoEditRange[];
 };
-
-/**
- * Space metadata structure
- */
-export interface SpaceMetadata {
-	[key: string]: never;
-}
-
-/**
- * User metadata structure
- */
-export interface UserMetadata {
-	[key: string]: never;
-}

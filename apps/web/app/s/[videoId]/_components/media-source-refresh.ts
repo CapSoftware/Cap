@@ -323,8 +323,6 @@ export function createSourceRefreshBudget(maxRefreshes = MAX_SOURCE_REFRESHES) {
 	};
 }
 
-export type SourceRefreshBudget = ReturnType<typeof createSourceRefreshBudget>;
-
 // Loading a new source resets the element to the start, paused, at the
 // default rate. This puts it back where the viewer was once the new source
 // has metadata. A paused viewer stays paused even when the element has

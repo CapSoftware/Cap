@@ -116,24 +116,6 @@ export async function isVideoOverFreePlanDuration(video: {
 	return !(await videoPredatesOwnerPause(video.id));
 }
 
-export async function isVideoLockedByFreePlanDuration(
-	videoId: Video.VideoId,
-): Promise<boolean> {
-	if (!buildEnv.NEXT_PUBLIC_IS_CAP) return false;
-	const [video] = await db()
-		.select({
-			id: videos.id,
-			ownerId: videos.ownerId,
-			orgId: videos.orgId,
-			metadata: videos.metadata,
-		})
-		.from(videos)
-		.where(eq(videos.id, videoId))
-		.limit(1);
-	if (!video) return false;
-	return isVideoOverFreePlanDuration(video);
-}
-
 export async function recordFreePlanMeasure(
 	videoId: Video.VideoId,
 	key: string,
