@@ -5,11 +5,9 @@ import clsx from "clsx";
 import { Effect, Option } from "effect";
 import { useEffectQuery, useRpcClient } from "@/lib/EffectRuntime";
 import {
-	DAY,
 	getStalledProcessingMessage,
-	HOUR,
+	getUploadProgressRefetchInterval,
 	MINUTE,
-	SECOND,
 	type UploadProgress,
 } from "./upload-progress";
 
@@ -40,12 +38,7 @@ export function useUploadProgress(
 		enabled,
 		refetchInterval: (query) => {
 			if (!enabled || !query.state.data) return false;
-
-			const timeSinceUpdate = Date.now() - query.state.data.updatedAt.getTime();
-			if (timeSinceUpdate > DAY) return 30 * SECOND;
-			if (timeSinceUpdate > HOUR) return 15 * SECOND;
-			else if (timeSinceUpdate > 5 * MINUTE) return 5 * SECOND;
-			else return SECOND;
+			return getUploadProgressRefetchInterval(query.state.data, Date.now());
 		},
 	});
 
