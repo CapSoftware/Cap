@@ -1403,6 +1403,7 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 			subpath: recording.subpath,
 		});
 		await cleanupUploadedRecording(recording.spool.sessionId, recording.spool);
+		recording.memoryBackup = initialLocalRecordingState();
 		status = {
 			phase: "completed",
 			videoId: recording.videoId,
