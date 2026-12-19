@@ -167,17 +167,18 @@ impl StartConfig {
         if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
             return Ok(maximum);
         }
-        let chosen = match &self.instant_resolution_choice {
-            Some(choice) => choice.resolution(&auth)?,
-            None if settings.instant_mode_auto_resolution => {
-                // Prefer measured recording throughput over the startup probe.
-                crate::upload::bandwidth::recent_suggestion(account)
-                    .map(|prompt| prompt.resolution)
-                    .or(self.upload_resolution_cap)
-            }
-            None => None,
-        };
-        Ok(crate::upload_health::quality::apply_cap(maximum, chosen))
+        let choice = self
+            .instant_resolution_choice
+            .as_ref()
+            .map(|choice| choice.resolution(&auth))
+            .transpose()?;
+        Ok(crate::upload_health::quality::select_resolution(
+            maximum,
+            choice,
+            settings.instant_mode_auto_resolution,
+            || crate::upload::bandwidth::recent_suggestion(account).map(|p| p.resolution),
+            self.upload_resolution_cap,
+        ))
     }
 }
 

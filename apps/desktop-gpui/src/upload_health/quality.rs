@@ -11,6 +11,22 @@ pub fn resolution_cap(upload_mbps: Option<f64>) -> Option<u32> {
     }
 }
 
+/// Some(None) means the user explicitly declined a lower resolution.
+pub fn select_resolution(
+    maximum: u32,
+    choice: Option<Option<u32>>,
+    auto: bool,
+    recent: impl FnOnce() -> Option<u32>,
+    probe: Option<u32>,
+) -> u32 {
+    let cap = match choice {
+        Some(manual) => manual,
+        None if auto => recent().or(probe),
+        None => None,
+    };
+    apply_cap(maximum, cap)
+}
+
 pub fn apply_cap(configured: u32, measured: Option<u32>) -> u32 {
     measured.map_or(configured, |cap| configured.min(cap))
 }
@@ -18,6 +34,37 @@ pub fn apply_cap(configured: u32, measured: Option<u32>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_choice_or_disabled_auto_skips_bandwidth_lookup() {
+        let unused = || panic!("unexpected bandwidth lookup");
+        for (choice, auto, expected) in [
+            (Some(None), true, 1920),
+            (Some(Some(1280)), true, 1280),
+            (Some(Some(3840)), false, 1920),
+            (None, false, 1920),
+        ] {
+            assert_eq!(
+                select_resolution(1920, choice, auto, unused, Some(854)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn auto_prefers_recording_throughput_then_probe_within_plan() {
+        for (recent, probe, expected) in [
+            (Some(1280), Some(854), 1280),
+            (None, Some(854), 854),
+            (None, Some(3840), 1920),
+            (None, None, 1920),
+        ] {
+            assert_eq!(
+                select_resolution(1920, None, true, || recent, probe),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn invalid_or_unknown_measurements_preserve_existing_behavior() {
