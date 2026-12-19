@@ -2019,7 +2019,7 @@ impl PendingReadback {
         let mut data_vec = if self.export_deadlines {
             recycled.take().unwrap_or_default()
         } else {
-            Vec::new()
+            crate::readback_buffers::acquire(active_bytes.saturating_add(24))
         };
         reserve_readback(&mut data_vec, active_bytes, self.frame_number)?;
         let buffer_slice = self.buffer.slice(..active_bytes as u64);
