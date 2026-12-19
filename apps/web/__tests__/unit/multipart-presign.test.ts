@@ -23,6 +23,20 @@ vi.mock("@cap/env", () => ({
 	serverEnv: () => ({ NEXTAUTH_SECRET: "test-reupload-secret" }),
 	buildEnv: { NEXT_PUBLIC_IS_CAP: true },
 }));
+vi.mock("@cap/database", async (importOriginal) => {
+	const freePlan = {
+		from: () => freePlan,
+		innerJoin: () => freePlan,
+		where: () => freePlan,
+		limit: async () => [
+			{ stripeSubscriptionStatus: null, thirdPartyStripeSubscriptionId: null },
+		],
+	};
+	return {
+		...(await importOriginal<typeof import("@cap/database")>()),
+		db: () => ({ select: () => freePlan }),
+	};
+});
 vi.mock("@/lib/desktop-reupload", () => ({
 	prepareDesktopReupload: mocks.prepareReplacement,
 	invalidateReuploadedVideo: mocks.invalidate,
@@ -237,20 +251,6 @@ describe("desktop reupload completion", () => {
 		};
 		mintToken();
 		const client = {
-			select: () => ({
-				from: () => ({
-					innerJoin: () => ({
-						where: () => ({
-							limit: async () => [
-								{
-									stripeSubscriptionStatus: null,
-									thirdPartyStripeSubscriptionId: null,
-								},
-							],
-						}),
-					}),
-				}),
-			}),
 			transaction: async (run: (tx: unknown) => Promise<void>) => {
 				const pending: Record<string, unknown>[] = [];
 				let removeUpload = false;
