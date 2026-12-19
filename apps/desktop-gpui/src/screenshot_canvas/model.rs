@@ -415,7 +415,11 @@ pub fn render(
     let composed = image.dimensions();
     image = match edit.quarter_turns % 4 {
         1 => imageops::rotate90(&image),
-        2 => imageops::rotate180(&image),
+        2 => {
+            let pixels = image.width() as usize * image.height() as usize;
+            image.as_chunks_mut::<4>().0[..pixels].reverse();
+            image
+        }
         3 => imageops::rotate270(&image),
         _ => image,
     };
@@ -1113,6 +1117,47 @@ mod tests {
         }
         assert_eq!(CanvasFill::Auto.resolve(&image).0, [240, 240, 240, 255]);
         assert_eq!(CanvasFill::Transparent.resolve(&image).0[3], 0);
+    }
+
+    #[test]
+    fn half_turn_preserves_whole_pixels_and_the_middle_of_odd_images() {
+        let edit = CanvasEdit {
+            quarter_turns: 2,
+            ..CanvasEdit::default()
+        };
+        for (width, height) in [(1, 1), (1, 7), (6, 1), (5, 3), (4, 6)] {
+            let original = RgbaImage::from_fn(width, height, |x, y| {
+                Rgba([x as u8, y as u8, 71, (x + y) as u8])
+            });
+            let expected = imageops::rotate180(&original);
+            let out = render(original, &[], &edit, 0).unwrap();
+            assert_eq!(out.image, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual screenshot canvas benchmark"]
+    fn benchmark_canvas_half_turn() {
+        let original = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgba8();
+        let edit = CanvasEdit {
+            quarter_turns: 2,
+            ..CanvasEdit::default()
+        };
+        let expected = imageops::rotate180(&original);
+        let mut times = [0; 21];
+        for time in &mut times {
+            let input = original.clone();
+            let start = std::time::Instant::now();
+            let out = render(input, &[], &edit, 0).unwrap();
+            *time = start.elapsed().as_micros();
+            assert_eq!(out.image, expected);
+        }
+        times.sort_unstable();
+        eprintln!("canvas half turn: {} us", times[10]);
     }
 
     #[test]
