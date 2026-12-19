@@ -339,6 +339,10 @@ fn filter_up(previous: &[u8], current: &[u8], out: &mut [u8]) -> u64 {
         .zip(current.chunks(256))
         .zip(previous.chunks(256))
     {
+        if cur_chunk == prev_chunk {
+            out_chunk.fill(0);
+            continue;
+        }
         let mut chunk_cost = 0u16;
         for ((dst, &cur), &prev) in out_chunk.iter_mut().zip(cur_chunk).zip(prev_chunk) {
             let diff = cur.wrapping_sub(prev);
@@ -453,6 +457,10 @@ fn filter_paeth(
         .zip(previous[bpp..].chunks(256))
         .zip(previous[..len - bpp].chunks(256))
     {
+        if cur_chunk == prev_chunk && left_chunk == up_left_chunk {
+            out_chunk.fill(0);
+            continue;
+        }
         let mut chunk_cost = 0u16;
         for ((((dst, &cur), &a), &b), &c) in out_chunk
             .iter_mut()
@@ -506,6 +514,32 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_png_up() {
+        let data = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgba8();
+        let stride = data.width() as usize * 4;
+        let mut out = vec![0; (stride + 1) * data.height() as usize];
+        filter_rows(&data, stride, 4, 0, &mut out);
+        let expected = out.clone();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box({
+                filter_rows(&data, stride, 4, 0, &mut out);
+                &out
+            });
+            *sample = start.elapsed().as_micros();
+            assert!(result == &expected);
+        }
+        samples.sort_unstable();
+        eprintln!("png_up {} us", samples[10]);
+    }
 
     #[test]
     fn signed_filter_cost_matches_wide_reference_across_chunk_boundaries() {
