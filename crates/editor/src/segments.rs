@@ -246,16 +246,16 @@ pub fn recording_track_ranges(
             mic_used = true;
             let voice_tone = segment_voice_tone(segment).is_some();
             if project.audio.improve || voice_tone {
-                let before = VOICE_PREROLL_SAMPLES.max(if voice_tone {
-                    VOICE_TONE_LOOKBEHIND_SAMPLES
-                } else {
-                    0
-                });
-                let after = VOICE_PREROLL_SAMPLES.max(if voice_tone {
-                    VOICE_TONE_LOOKAHEAD_SAMPLES
-                } else {
-                    0
-                });
+                let mut before = 0;
+                let mut after = 0;
+                if project.audio.improve {
+                    before += VOICE_PREROLL_SAMPLES;
+                    after += VOICE_PREROLL_SAMPLES;
+                }
+                if voice_tone {
+                    before += VOICE_TONE_LOOKBEHIND_SAMPLES;
+                    after += VOICE_TONE_LOOKAHEAD_SAMPLES;
+                }
                 range = (
                     range.0.saturating_sub(before),
                     range.1.saturating_add(after),
@@ -558,6 +558,31 @@ mod recording_track_range_tests {
         assert_eq!(
             ranges[0].system_audio,
             [(120 * rate - rate / 4, 120 * rate + rate / 4)]
+        );
+    }
+
+    #[test]
+    fn studio_sound_and_voice_eq_margins_accumulate() {
+        let mut project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 120.0,
+            "end": 120.5
+        }));
+        project.audio.improve = true;
+        project.timeline.as_mut().unwrap().segments[0].voice_eq = Some(
+            cap_project::VoiceEq::from_preset(cap_project::VoiceEqPreset::Warm),
+        );
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let before = VOICE_PREROLL_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES;
+        let after = VOICE_PREROLL_SAMPLES + VOICE_TONE_LOOKAHEAD_SAMPLES;
+        assert_eq!(
+            ranges[0].mic,
+            [
+                (0, VOICE_PROFILE_SAMPLES),
+                (120 * rate - before, 120 * rate + rate / 2 + after)
+            ]
         );
     }
 
