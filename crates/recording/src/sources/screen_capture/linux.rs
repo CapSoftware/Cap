@@ -1347,6 +1347,7 @@ fn capture_pipewire_node(
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
 ) -> anyhow::Result<()> {
+    let stream_size = pipewire_stream_size(video_info, &input);
     let stop_requested = Arc::new(AtomicBool::new(false));
     let fatal_error = Arc::new(parking_lot::Mutex::new(None));
     let sent = Arc::new(AtomicU64::new(0));
@@ -1375,7 +1376,7 @@ fn capture_pipewire_node(
     };
     let imported_params = importer
         .as_mut()
-        .map(|importer| pipewire_imported_format_params(input.fps, importer))
+        .map(|importer| pipewire_imported_format_params(input.fps, stream_size, importer))
         .unwrap_or_default();
 
     let state = PipewireCaptureState {
@@ -1476,9 +1477,9 @@ fn capture_pipewire_node(
     // Shared memory, then LINEAR DMA-BUFs, both read on the CPU; then the
     // tiled modifiers a GPU can import, for compositors that cannot render
     // LINEAR. PipeWire takes the first offer the producer can meet.
-    let mut param_bytes = vec![pipewire_format_param(input.fps)?];
+    let mut param_bytes = vec![pipewire_format_param(input.fps, stream_size)?];
     if !input.memfd_only {
-        param_bytes.push(pipewire_dmabuf_format_param(input.fps)?);
+        param_bytes.push(pipewire_dmabuf_format_param(input.fps, stream_size)?);
         param_bytes.extend(imported_params);
     }
     let mut params = param_bytes
@@ -2487,7 +2488,29 @@ fn pipewire_pixel_format(
     Some((pixel, 4))
 }
 
-fn pipewire_format_param(fps: u32) -> anyhow::Result<Vec<u8>> {
+/// The size the format offers default to. KWin streams at the consumer's
+/// default size, scaling the screen to it, so a whole-display recording asks
+/// for the size it records at. Windows and areas keep 1920x1080.
+fn pipewire_stream_size(video_info: VideoInfo, input: &PipewireNodeInput) -> spa::utils::Rectangle {
+    if input.crop_bounds.is_none()
+        && !input.keep_shape
+        && !input.video_crop_meta
+        && video_info.width > 0
+        && video_info.height > 0
+    {
+        spa::utils::Rectangle {
+            width: video_info.width,
+            height: video_info.height,
+        }
+    } else {
+        spa::utils::Rectangle {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+fn pipewire_format_param(fps: u32, size: spa::utils::Rectangle) -> anyhow::Result<Vec<u8>> {
     let fps = fps.max(1);
     let obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
@@ -2520,10 +2543,7 @@ fn pipewire_format_param(fps: u32) -> anyhow::Result<Vec<u8>> {
             Choice,
             Range,
             Rectangle,
-            spa::utils::Rectangle {
-                width: 1920,
-                height: 1080
-            },
+            size,
             spa::utils::Rectangle {
                 width: 1,
                 height: 1
@@ -2558,10 +2578,11 @@ fn pipewire_format_param(fps: u32) -> anyhow::Result<Vec<u8>> {
 
 /// The offer for compositors that share only DMA-BUFs with a mandatory
 /// modifier (niri 26.04): LINEAR, so the frames can be read on the CPU.
-fn pipewire_dmabuf_format_param(fps: u32) -> anyhow::Result<Vec<u8>> {
+fn pipewire_dmabuf_format_param(fps: u32, size: spa::utils::Rectangle) -> anyhow::Result<Vec<u8>> {
     use spa::param::video::VideoFormat;
     pipewire_dmabuf_format_param_for(
         fps,
+        size,
         &[
             VideoFormat::BGRx,
             VideoFormat::BGRA,
@@ -2577,6 +2598,7 @@ fn pipewire_dmabuf_format_param(fps: u32) -> anyhow::Result<Vec<u8>> {
 /// asks.
 fn pipewire_dmabuf_format_param_for(
     fps: u32,
+    size: spa::utils::Rectangle,
     formats: &[spa::param::video::VideoFormat],
     modifiers: &[i64],
 ) -> anyhow::Result<Vec<u8>> {
@@ -2632,10 +2654,7 @@ fn pipewire_dmabuf_format_param_for(
             Choice,
             Range,
             Rectangle,
-            spa::utils::Rectangle {
-                width: 1920,
-                height: 1080
-            },
+            size,
             spa::utils::Rectangle {
                 width: 1,
                 height: 1
@@ -2666,6 +2685,7 @@ fn pipewire_dmabuf_format_param_for(
 /// shares.
 fn pipewire_imported_format_params(
     fps: u32,
+    size: spa::utils::Rectangle,
     importer: &mut linux_dmabuf_import::DmaBufImporter,
 ) -> Vec<Vec<u8>> {
     use spa::param::video::VideoFormat;
@@ -2680,7 +2700,7 @@ fn pipewire_imported_format_params(
                 .map(|modifier| modifier as i64)
                 .collect::<Vec<_>>();
             (!modifiers.is_empty())
-                .then(|| pipewire_dmabuf_format_param_for(fps, &[format], &modifiers).ok())
+                .then(|| pipewire_dmabuf_format_param_for(fps, size, &[format], &modifiers).ok())
                 .flatten()
         })
         .collect()
@@ -6413,10 +6433,11 @@ mod system_audio_tests {
 #[cfg(test)]
 mod pipewire_frame_tests {
     use super::{
-        FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo, capture_pipewire_node,
-        frame_from_pipewire_data, pipewire_dmabuf_format_param, pipewire_format_param,
-        prefers_wayland_environment, prepare_pipewire_frame, spa, wayland_area_matches_display,
-        wayland_video_info,
+        CropBounds, FrameScaler, LinuxCaptureSource, PhysicalPosition, PhysicalSize,
+        PipewireNodeInput, VideoInfo, capture_pipewire_node, frame_from_pipewire_data,
+        native_size_video_info, pipewire_dmabuf_format_param, pipewire_format_param,
+        pipewire_stream_size, prefers_wayland_environment, prepare_pipewire_frame, spa,
+        wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
@@ -6751,7 +6772,11 @@ mod pipewire_frame_tests {
 
     #[test]
     fn dmabuf_offer_follows_shared_memory_with_a_mandatory_linear_modifier() {
-        let shm = pipewire_format_param(30).unwrap();
+        let size = spa::utils::Rectangle {
+            width: 1920,
+            height: 1080,
+        };
+        let shm = pipewire_format_param(30, size).unwrap();
         let shm = spa::pod::Pod::from_bytes(&shm)
             .unwrap()
             .as_object()
@@ -6759,7 +6784,7 @@ mod pipewire_frame_tests {
         let modifier = spa::utils::Id(spa::param::format::FormatProperties::VideoModifier.0);
         assert!(shm.find_prop(modifier).is_none());
 
-        let bytes = pipewire_dmabuf_format_param(30).unwrap();
+        let bytes = pipewire_dmabuf_format_param(30, size).unwrap();
         let object = spa::pod::Pod::from_bytes(&bytes)
             .unwrap()
             .as_object()
@@ -6774,6 +6799,61 @@ mod pipewire_frame_tests {
             panic!("modifier is not an enum choice");
         };
         assert_eq!(alternatives, vec![0]);
+    }
+
+    #[test]
+    fn a_display_stream_offers_its_recorded_size_and_windows_and_areas_keep_1080p() {
+        let input = |crop: bool, window: bool| PipewireNodeInput {
+            memfd_only: false,
+            fd: tempfile::tempfile().unwrap().into(),
+            node_id: 0,
+            fps: 30,
+            crop_bounds: crop.then(|| {
+                CropBounds::new(
+                    PhysicalPosition::new(0.0, 0.0),
+                    PhysicalSize::new(640.0, 480.0),
+                )
+            }),
+            video_crop_meta: window,
+            keep_shape: window,
+            cursor: None,
+        };
+        let size = |video_info, input: &PipewireNodeInput| {
+            let size = pipewire_stream_size(video_info, input);
+            (size.width, size.height)
+        };
+        let display = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 2560, 1440, 30);
+        assert_eq!(size(display, &input(false, false)), (2560, 1440));
+        assert_eq!(size(display, &input(true, false)), (1920, 1080));
+        assert_eq!(size(display, &input(false, true)), (1920, 1080));
+        assert_eq!(
+            size(native_size_video_info(), &input(false, false)),
+            (1920, 1080)
+        );
+
+        let video_size = spa::utils::Id(spa::param::format::FormatProperties::VideoSize.0);
+        let offered = spa::utils::Rectangle {
+            width: 2560,
+            height: 1440,
+        };
+        for bytes in [
+            pipewire_format_param(30, offered).unwrap(),
+            pipewire_dmabuf_format_param(30, offered).unwrap(),
+        ] {
+            let object = spa::pod::Pod::from_bytes(&bytes)
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let prop = object.find_prop(video_size).expect("a size property");
+            let (_, value) = spa::pod::deserialize::PodDeserializer::deserialize_from::<
+                spa::utils::Choice<spa::utils::Rectangle>,
+            >(prop.value().as_bytes())
+            .unwrap();
+            let spa::utils::ChoiceEnum::Range { default, .. } = value.1 else {
+                panic!("size is not a range choice");
+            };
+            assert_eq!((default.width, default.height), (2560, 1440));
+        }
     }
 
     #[test]
