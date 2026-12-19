@@ -37,6 +37,14 @@ const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_OUTPUT_FPS = 30;
 const MAX_TRANSCODE_RANGES_PER_BATCH = 4;
 const EDIT_CRF = 18;
+const LIBX264_EDIT_ARGS = [
+	"-c:v",
+	"libx264",
+	"-preset",
+	"veryfast",
+	"-crf",
+	String(EDIT_CRF),
+];
 
 function roundTime(value: number) {
 	return Math.round(value * 1000) / 1000;
@@ -146,12 +154,7 @@ export function buildTranscodeSegmentArgs(
 		filterComplex,
 		"-map",
 		"[v]",
-		"-c:v",
-		"libx264",
-		"-preset",
-		"fast",
-		"-crf",
-		"18",
+		...LIBX264_EDIT_ARGS,
 		"-pix_fmt",
 		"yuv420p",
 		...(hasAudio ? ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"] : ["-an"]),
@@ -201,9 +204,7 @@ export function buildTranscodeEditArgs(
 		[...filters, concat].join(";"),
 		"-map",
 		"[v]",
-		...(nvenc
-			? buildNvencEncodeArgs(nvenc, EDIT_CRF)
-			: ["-c:v", "libx264", "-preset", "fast", "-crf", String(EDIT_CRF)]),
+		...(nvenc ? buildNvencEncodeArgs(nvenc, EDIT_CRF) : LIBX264_EDIT_ARGS),
 		"-pix_fmt",
 		"yuv420p",
 		"-enc_time_base:v",
