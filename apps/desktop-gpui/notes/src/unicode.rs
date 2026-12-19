@@ -63,9 +63,26 @@ fn is_wordlike(segment: &str) -> bool {
     segment.chars().any(char::is_alphanumeric)
 }
 
+fn word_segments(text: &str, offset: usize) -> impl Iterator<Item = (usize, &str)> {
+    // UAX #29 always breaks between ASCII space and an ASCII letter or digit.
+    // The space is not ignored by WB4 and interrupts both punctuation context
+    // and regional indicator runs. Keep the entire suffix for lookahead.
+    // Requiring the letter/digit strictly before the cursor also retains a
+    // wordlike segment for prev_word and the preceding segment for selection.
+    let from = offset.saturating_sub(128);
+    let base = text.as_bytes()[from..offset]
+        .windows(2)
+        .rposition(|pair| pair[0] == b' ' && pair[1].is_ascii_alphanumeric())
+        .map_or(0, |i| from + i + 1);
+
+    text[base..]
+        .split_word_bound_indices()
+        .map(move |(start, segment)| (base + start, segment))
+}
+
 pub fn next_word(text: &str, offset: usize) -> usize {
     let offset = clamp_to_grapheme(text, offset);
-    for (start, segment) in text.split_word_bound_indices() {
+    for (start, segment) in word_segments(text, offset) {
         let end = start + segment.len();
         if end > offset && is_wordlike(segment) {
             return end;
@@ -77,7 +94,7 @@ pub fn next_word(text: &str, offset: usize) -> usize {
 pub fn prev_word(text: &str, offset: usize) -> usize {
     let offset = clamp_to_grapheme(text, offset);
     let mut result = 0;
-    for (start, segment) in text.split_word_bound_indices() {
+    for (start, segment) in word_segments(text, offset) {
         if start >= offset {
             break;
         }
@@ -91,7 +108,7 @@ pub fn prev_word(text: &str, offset: usize) -> usize {
 pub fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     let offset = clamp_to_grapheme(text, offset);
     let mut previous: Option<Range<usize>> = None;
-    for (start, segment) in text.split_word_bound_indices() {
+    for (start, segment) in word_segments(text, offset) {
         let range = start..start + segment.len();
         if offset < range.end {
             if offset == range.start
