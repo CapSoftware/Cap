@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_diarize::{Label, SpeakerId};
 use serde::{Deserialize, Serialize};
@@ -275,8 +276,15 @@ pub struct LoadReport {
 }
 
 pub const TURN_GAP_MS: u64 = 2_000;
+const DIRTY_RING_LEN: usize = 16;
 
-#[derive(Clone, Debug, Default)]
+static NEXT_TRANSCRIPT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_transcript_id() -> u64 {
+    NEXT_TRANSCRIPT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Debug)]
 pub struct Transcript {
     utterances: Vec<Utterance>,
     id_index: HashMap<String, usize>,
@@ -287,6 +295,48 @@ pub struct Transcript {
     /// The person's choices on voices without a told-apart id: left out of
     /// the notes (true) or put back in (false). No entry: no choice.
     left_out: Vec<(Voice, bool)>,
+    instance_id: u64,
+    mutation_seq: u64,
+    meta_seq: u64,
+    recent_dirty: [(u64, usize); DIRTY_RING_LEN],
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Self {
+            utterances: Vec::new(),
+            id_index: HashMap::new(),
+            mic_label: None,
+            system_label: None,
+            names: None,
+            gaps: Vec::new(),
+            left_out: Vec::new(),
+            instance_id: next_transcript_id(),
+            mutation_seq: 0,
+            meta_seq: 0,
+            recent_dirty: [(0, 0); DIRTY_RING_LEN],
+        }
+    }
+}
+
+impl Clone for Transcript {
+    fn clone(&self) -> Self {
+        Self {
+            utterances: self.utterances.clone(),
+            id_index: self.id_index.clone(),
+            mic_label: self.mic_label.clone(),
+            system_label: self.system_label.clone(),
+            names: self.names.clone(),
+            gaps: self.gaps.clone(),
+            left_out: self.left_out.clone(),
+            // Fresh generation so a cloned-and-diverged transcript cannot match
+            // a cache built against the original.
+            instance_id: next_transcript_id(),
+            mutation_seq: 0,
+            meta_seq: 0,
+            recent_dirty: [(0, 0); DIRTY_RING_LEN],
+        }
+    }
 }
 
 impl PartialEq for Transcript {
@@ -407,12 +457,51 @@ impl Transcript {
             .and_then(|&index| self.utterances.get(index))
     }
 
-    fn rebuild_id_index(&mut self) {
-        self.id_index.clear();
-        self.id_index.reserve(self.utterances.len());
-        for (index, u) in self.utterances.iter().enumerate() {
-            self.id_index.insert(u.id.clone(), index);
+    fn record_dirty(&mut self, from: usize) {
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.mutation_seq == 0 {
+            self.mutation_seq = 1;
+            self.meta_seq = self.meta_seq.wrapping_add(1);
         }
+        self.recent_dirty[(self.mutation_seq as usize) % DIRTY_RING_LEN] =
+            (self.mutation_seq, from);
+    }
+
+    fn bump_meta(&mut self) {
+        self.meta_seq = self.meta_seq.wrapping_add(1);
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.mutation_seq == 0 {
+            self.mutation_seq = 1;
+        }
+    }
+
+    pub fn version(&self) -> (u64, u64, u64) {
+        (self.instance_id, self.mutation_seq, self.meta_seq)
+    }
+
+    pub fn dirty_since(
+        &self,
+        (instance_id, seen_seq, seen_meta): (u64, u64, u64),
+    ) -> Option<usize> {
+        if instance_id != self.instance_id || seen_meta != self.meta_seq {
+            return None;
+        }
+        if seen_seq == self.mutation_seq {
+            return Some(self.utterances.len());
+        }
+        let delta = self.mutation_seq.checked_sub(seen_seq)?;
+        if delta as usize > DIRTY_RING_LEN {
+            return None;
+        }
+        let mut min_from = usize::MAX;
+        for seq in (seen_seq + 1)..=self.mutation_seq {
+            let (slot_seq, from) = self.recent_dirty[(seq as usize) % DIRTY_RING_LEN];
+            if slot_seq != seq {
+                return None;
+            }
+            min_from = min_from.min(from);
+        }
+        Some(min_from)
     }
 
     fn update_id_index_from(&mut self, from: usize) {
@@ -452,15 +541,31 @@ impl Transcript {
                 return false;
             }
             if order_key(existing) == order_key(&utterance) {
+                let speaker_changed = existing.speaker != utterance.speaker
+                    || existing.speaker_id != utterance.speaker_id;
                 self.utterances[pos] = utterance;
+                if speaker_changed {
+                    self.bump_meta();
+                } else {
+                    self.record_dirty(pos);
+                }
                 return true;
             }
+            let speaker_order_changed = existing.speaker.is_some()
+                || utterance.speaker.is_some()
+                || existing.speaker_id != utterance.speaker_id;
             self.utterances.remove(pos);
             let at = self
                 .utterances
                 .partition_point(|u| order_key(u) < order_key(&utterance));
             self.utterances.insert(at, utterance);
-            self.update_id_index_from(pos.min(at));
+            let first = pos.min(at);
+            self.update_id_index_from(first);
+            if speaker_order_changed {
+                self.bump_meta();
+            } else {
+                self.record_dirty(first);
+            }
             return true;
         }
         let at = if self
@@ -477,20 +582,46 @@ impl Transcript {
         if at == self.utterances.len() {
             self.utterances.push(utterance);
             self.id_index.insert(id, at);
+            self.record_dirty(at);
         } else {
+            let has_named = utterance.speaker.is_some();
             self.utterances.insert(at, utterance);
             self.id_index.insert(id, at);
             self.update_id_index_from(at + 1);
+            if has_named {
+                self.bump_meta();
+            } else {
+                self.record_dirty(at);
+            }
         }
         true
     }
 
     pub fn retract_partials(&mut self, source: Source) -> usize {
-        let before = self.utterances.len();
-        self.utterances.retain(|u| u.is_final || u.source != source);
-        let removed = before - self.utterances.len();
-        if removed > 0 {
-            self.rebuild_id_index();
+        let mut first_removed = None;
+        let mut removed_speaker = false;
+        let mut index = 0usize;
+        let id_index = &mut self.id_index;
+        self.utterances.retain(|u| {
+            let i = index;
+            index += 1;
+            let drop = !u.is_final && u.source == source;
+            if drop {
+                first_removed.get_or_insert(i);
+                removed_speaker |= u.speaker.is_some() || u.speaker_id.is_some();
+                id_index.remove(u.id.as_str());
+            }
+            !drop
+        });
+        let Some(first) = first_removed else {
+            return 0;
+        };
+        let removed = index - self.utterances.len();
+        self.update_id_index_from(first);
+        if removed_speaker {
+            self.bump_meta();
+        } else {
+            self.record_dirty(first);
         }
         removed
     }
@@ -499,17 +630,35 @@ impl Transcript {
         if ids.is_empty() {
             return 0;
         }
-        let before = self.utterances.len();
-        if ids.len() > 8 {
-            let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
-            self.utterances.retain(|u| !set.contains(u.id.as_str()));
+        let mut first_removed = None;
+        let mut removed_speaker = false;
+        let mut index = 0usize;
+        let id_index = &mut self.id_index;
+        let set: Option<HashSet<&str>> =
+            (ids.len() > 8).then(|| ids.iter().map(AsRef::as_ref).collect());
+        self.utterances.retain(|u| {
+            let i = index;
+            index += 1;
+            let drop = match &set {
+                Some(set) => set.contains(u.id.as_str()),
+                None => ids.iter().any(|id| id.as_ref() == u.id),
+            };
+            if drop {
+                first_removed.get_or_insert(i);
+                removed_speaker |= u.speaker.is_some() || u.speaker_id.is_some();
+                id_index.remove(u.id.as_str());
+            }
+            !drop
+        });
+        let Some(first) = first_removed else {
+            return 0;
+        };
+        let removed = index - self.utterances.len();
+        self.update_id_index_from(first);
+        if removed_speaker {
+            self.bump_meta();
         } else {
-            self.utterances
-                .retain(|u| !ids.iter().any(|id| id.as_ref() == u.id));
-        }
-        let removed = before - self.utterances.len();
-        if removed > 0 {
-            self.rebuild_id_index();
+            self.record_dirty(first);
         }
         removed
     }
@@ -533,6 +682,9 @@ impl Transcript {
                 changed += 1;
             }
         }
+        if changed > 0 {
+            self.bump_meta();
+        }
         changed
     }
 
@@ -540,9 +692,13 @@ impl Transcript {
         let label = label
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty());
-        match source {
-            Source::Mic => self.mic_label = label,
-            Source::System => self.system_label = label,
+        let slot = match source {
+            Source::Mic => &mut self.mic_label,
+            Source::System => &mut self.system_label,
+        };
+        if *slot != label {
+            *slot = label;
+            self.bump_meta();
         }
     }
 
@@ -560,10 +716,24 @@ impl Transcript {
     /// Records the person's choice on a voice without a told-apart id: left
     /// out (`Some(true)`), put back in (`Some(false)`), or none.
     pub fn choose_voice(&mut self, voice: Voice, choice: Option<bool>) {
-        match (self.left_out.iter_mut().find(|(v, _)| *v == voice), choice) {
-            (Some(entry), Some(out)) => entry.1 = out,
-            (None, Some(out)) => self.left_out.push((voice, out)),
-            (_, None) => self.left_out.retain(|(v, _)| *v != voice),
+        let changed = match (self.left_out.iter_mut().find(|(v, _)| *v == voice), choice) {
+            (Some(entry), Some(out)) => {
+                let diff = entry.1 != out;
+                entry.1 = out;
+                diff
+            }
+            (None, Some(out)) => {
+                self.left_out.push((voice, out));
+                true
+            }
+            (_, None) => {
+                let before = self.left_out.len();
+                self.left_out.retain(|(v, _)| *v != voice);
+                self.left_out.len() != before
+            }
+        };
+        if changed {
+            self.bump_meta();
         }
     }
 
@@ -636,6 +806,7 @@ impl Transcript {
 
     pub fn set_names(&mut self, names: SpeakerNames) {
         self.names = Some(names);
+        self.bump_meta();
     }
 
     /// Moves utterances to the voices the end-of-meeting pass chose.
@@ -649,6 +820,9 @@ impl Transcript {
                 u.speaker_id = Some(*speaker);
                 changed += 1;
             }
+        }
+        if changed > 0 {
+            self.bump_meta();
         }
         changed
     }
@@ -896,10 +1070,24 @@ impl Transcript {
     }
 
     pub fn turns(&self) -> Vec<Turn> {
-        let mut turns: Vec<Turn> = Vec::new();
-        let mut included = vec![false; self.utterances.len()];
-        for (index, u) in self.utterances.iter().enumerate() {
-            if included[index] || u.text.trim().is_empty() {
+        self.turns_with_spans_from(0)
+            .into_iter()
+            .map(|(turn, _, _)| turn)
+            .collect()
+    }
+
+    /// Builds turns starting at `start_index`, returning `(turn, first_utt, end_utt_exclusive)`.
+    /// Callers must ensure no utterance before `start_index` overlaps (for `filled_pauses`)
+    /// or merges across `TURN_GAP_MS` into `start_index..`.
+    pub fn turns_with_spans_from(&self, start_index: usize) -> Vec<(Turn, usize, usize)> {
+        if start_index >= self.utterances.len() {
+            return Vec::new();
+        }
+        let mut turns: Vec<(Turn, usize, usize)> = Vec::new();
+        let mut included = vec![false; self.utterances.len() - start_index];
+        for (offset, u) in self.utterances[start_index..].iter().enumerate() {
+            let index = start_index + offset;
+            if included[offset] || u.text.trim().is_empty() {
                 continue;
             }
             let filled = filled_pauses(&self.utterances, index);
@@ -909,11 +1097,12 @@ impl Transcript {
                     (text.trim(), inserts.as_slice())
                 });
             for &i in inserts {
-                included[i] = true;
+                included[i - start_index] = true;
             }
+            let end_excl = inserts.iter().copied().max().unwrap_or(index) + 1;
             let ids = std::iter::once(u.id.clone())
                 .chain(inserts.iter().map(|&i| self.utterances[i].id.clone()));
-            if let Some(last) = turns.last_mut()
+            if let Some((last, _, last_end_excl)) = turns.last_mut()
                 && last.source == u.source
                 && last.speaker == u.speaker
                 && last.speaker_id == u.speaker_id
@@ -923,17 +1112,22 @@ impl Transcript {
                 last.text.push_str(text);
                 last.end_ms = last.end_ms.max(u.end_ms);
                 last.utterance_ids.extend(ids);
+                *last_end_excl = (*last_end_excl).max(end_excl);
                 continue;
             }
-            turns.push(Turn {
-                source: u.source,
-                speaker: u.speaker.clone(),
-                speaker_id: u.speaker_id,
-                start_ms: u.start_ms,
-                end_ms: u.end_ms,
-                text: text.to_string(),
-                utterance_ids: ids.collect(),
-            });
+            turns.push((
+                Turn {
+                    source: u.source,
+                    speaker: u.speaker.clone(),
+                    speaker_id: u.speaker_id,
+                    start_ms: u.start_ms,
+                    end_ms: u.end_ms,
+                    text: text.to_string(),
+                    utterance_ids: ids.collect(),
+                },
+                index,
+                end_excl,
+            ));
         }
         turns
     }
