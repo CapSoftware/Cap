@@ -31,6 +31,8 @@ impl ExporterBase {
             ));
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel::<(RenderedFrame, u32)>(4);
+        let cursor_timelines =
+            crate::cursor_timelines_for_segments(&self.segments, &self.project_config.cursor);
         let render = cap_rendering::render_video_to_channel(
             &self.render_constants,
             &self.project_config,
@@ -58,6 +60,7 @@ impl ExporterBase {
                 .collect(),
             )),
             true,
+            Some(cursor_timelines),
         );
         let receive = async {
             let mut still = None;
