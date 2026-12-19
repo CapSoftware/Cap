@@ -266,7 +266,7 @@ seconds_2_5 = "2.5 秒"
 seconds_4 = "4 秒"
 
 [settings.general.recording.auto_zoom_merge]
-description = "间隔短于此值的点击合并为一次缩放。"
+description = "间隔短于此值的缩放会合并为一次。重叠的缩放总会合并。"
 label = "合并相近的点击"
 never = "从不"
 seconds_1 = "1 秒"

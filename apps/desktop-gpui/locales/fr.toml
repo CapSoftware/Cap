@@ -266,7 +266,7 @@ seconds_2_5 = "2,5 secondes"
 seconds_4 = "4 secondes"
 
 [settings.general.recording.auto_zoom_merge]
-description = "Les clics plus rapprochés que ce délai restent dans le même zoom."
+description = "Les zooms séparés par un écart plus court fusionnent. Les zooms qui se chevauchent fusionnent toujours."
 label = "Regrouper les clics proches"
 never = "Jamais"
 seconds_1 = "1 seconde"

@@ -266,7 +266,7 @@ seconds_2_5 = "2.5秒"
 seconds_4 = "4秒"
 
 [settings.general.recording.auto_zoom_merge]
-description = "この間隔より近いクリックは同じズームにまとめます。"
+description = "間隔がこれより短いズームは1つにまとめます。重なるズームは常にまとめます。"
 label = "近いクリックをまとめる"
 never = "しない"
 seconds_1 = "1秒"

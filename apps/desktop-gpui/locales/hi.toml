@@ -266,7 +266,7 @@ seconds_2_5 = "2.5 सेकंड"
 seconds_4 = "4 सेकंड"
 
 [settings.general.recording.auto_zoom_merge]
-description = "इससे पास-पास के क्लिक एक ही ज़ूम में रहते हैं।"
+description = "इससे कम अंतर वाले ज़ूम एक में मिल जाते हैं। एक-दूसरे पर चढ़े ज़ूम हमेशा मिलते हैं।"
 label = "पास के क्लिक मिलाएँ"
 never = "कभी नहीं"
 seconds_1 = "1 सेकंड"

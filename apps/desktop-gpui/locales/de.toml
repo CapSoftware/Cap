@@ -266,7 +266,7 @@ seconds_2_5 = "2,5 Sekunden"
 seconds_4 = "4 Sekunden"
 
 [settings.general.recording.auto_zoom_merge]
-description = "Klicks, die näher beieinander liegen, bleiben in einem Zoom."
+description = "Zooms mit einer kürzeren Lücke dazwischen werden zusammengeführt. Überlappende Zooms immer."
 label = "Nahe Klicks zusammenfassen"
 never = "Nie"
 seconds_1 = "1 Sekunde"

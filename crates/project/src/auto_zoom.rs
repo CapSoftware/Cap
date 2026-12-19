@@ -17,8 +17,6 @@ const TRAILING_CLICK_IGNORE_MS: f64 = 1000.0;
 const MERGE_GAP_MS: f64 = 2500.0;
 const MIN_SEGMENT_MS: f64 = 100.0;
 
-/// How long a version 1 zoom holds after its click, and how close two zooms
-/// can be before they join into one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoZoomTiming {
     pub hold_ms: f64,

@@ -268,7 +268,7 @@ seconds_2_5 = { text = "2.5 seconds", max_px = 180, size = 12 }
 seconds_4 = { text = "4 seconds", max_px = 180, size = 12 }
 
 [settings.general.recording.auto_zoom_merge]
-description = "Clicks closer together than this stay in one zoom."
+description = "Zooms with a shorter gap between them join into one. Overlapping zooms always join."
 label = "Merge nearby clicks"
 never = { text = "Never", max_px = 180, size = 12 }
 seconds_1 = { text = "1 second", max_px = 180, size = 12 }

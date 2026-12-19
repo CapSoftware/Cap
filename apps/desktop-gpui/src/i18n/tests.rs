@@ -371,7 +371,7 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (
             tr::settings::general::recording::auto_zoom_merge::description(),
-            "Clicks closer together than this stay in one zoom.".into(),
+            "Zooms with a shorter gap between them join into one. Overlapping zooms always join.".into(),
         ),
         (
             tr::settings::general::recording::auto_zoom_merge::label(),
