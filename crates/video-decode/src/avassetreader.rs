@@ -727,6 +727,102 @@ fn scan_keyframes(
     keyframes
 }
 
+fn open_headers(path: &Path) -> Result<avformat::context::Input, String> {
+    let cpath = path
+        .to_str()
+        .and_then(|value| std::ffi::CString::new(value).ok())
+        .ok_or_else(|| format!("Invalid video path: {}", path.display()))?;
+    let mut context = std::ptr::null_mut();
+    let result = unsafe {
+        ffmpeg::ffi::avformat_open_input(
+            &mut context,
+            cpath.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result < 0 {
+        return Err(format!(
+            "Failed to open video for keyframe scan: {}",
+            ffmpeg::Error::from(result)
+        ));
+    }
+    Ok(unsafe { avformat::context::Input::wrap(context) })
+}
+
+fn try_build_from_headers(path: &Path, input: &avformat::context::Input) -> Option<KeyframeIndex> {
+    if !is_mp4_family(input)
+        || !single_video_track(input.streams().map(|stream| stream.parameters().medium()))
+    {
+        return None;
+    }
+    let video_stream = input
+        .streams()
+        .find(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)?;
+    let time_base = video_stream.time_base();
+    let rate = video_stream.avg_frame_rate();
+    let duration = video_stream.duration();
+    if time_base.numerator() <= 0
+        || time_base.denominator() <= 0
+        || rate.numerator() <= 0
+        || rate.denominator() <= 0
+        || duration <= 0
+    {
+        return None;
+    }
+    let parameters = video_stream.parameters();
+    let raw = unsafe { &*parameters.as_ptr() };
+    if raw.width <= 0
+        || raw.height <= 0
+        || raw.codec_id != ffmpeg::ffi::AVCodecID::AV_CODEC_ID_H264
+        || raw.codec_tag != u32::from_le_bytes(*b"avc1")
+        || raw.color_range == ffmpeg::ffi::AVColorRange::AVCOL_RANGE_JPEG
+        || raw.extradata.is_null()
+        || raw.extradata_size <= 0
+        || (raw.format != ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NONE as i32
+            && raw.format != ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+            && raw.format != ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12 as i32)
+    {
+        return None;
+    }
+    let extradata =
+        unsafe { std::slice::from_raw_parts(raw.extradata, raw.extradata_size as usize) };
+    let sps = crate::ffmpeg::avc_record_header_info(extradata)?;
+    if sps.full_range == Some(true)
+        || sps.width != raw.width as u32
+        || sps.height != raw.height as u32
+    {
+        return None;
+    }
+    let fps = f64::from(rate.numerator()) / f64::from(rate.denominator());
+    let duration_secs = ticks_to_secs(duration, time_base);
+    let (keyframes, sample_times) =
+        match container_keyframes(path, input, &video_stream, fps, duration_secs)? {
+            SelectedContainerIndex::Ffmpeg(index) => {
+                // Without probing, video_delay reflects only ctts. A track with absent or
+                // all-zero ctts and no bitstream_restriction_flag has PTS == DTS, so
+                // keyframes match the fallback even if h264dec would raise has_b_frames on
+                // POC jumps > 2 or non-reordered B-slices; sample_times stays populated
+                // after validated_sample_times confirms strict monotonicity.
+                if sps.max_num_reorder_frames.is_some_and(|frames| frames > 0) {
+                    return None;
+                }
+                (index.keyframes, index.sample_times)
+            }
+            SelectedContainerIndex::Parsed(keyframes) => (keyframes, Vec::new()),
+        };
+    Some(KeyframeIndex {
+        keyframes,
+        sample_times,
+        time_base,
+        fps,
+        duration_secs,
+        pixel_format: Some(cv::PixelFormat::_420V),
+        width: sps.width,
+        height: sps.height,
+    })
+}
+
 impl KeyframeIndex {
     pub fn build(path: &Path) -> Result<Self, String> {
         #[cfg(feature = "scripted")]
@@ -736,8 +832,31 @@ impl KeyframeIndex {
 
         let build_start = std::time::Instant::now();
 
-        let mut input = avformat::input(path)
-            .map_err(|e| format!("Failed to open video for keyframe scan: {e}"))?;
+        let mut input = open_headers(path)?;
+        if let Some(index) = try_build_from_headers(path, &input) {
+            let elapsed = build_start.elapsed();
+            tracing::info!(
+                path = %path.display(),
+                keyframe_count = index.keyframes.len(),
+                fps = index.fps,
+                duration_secs = index.duration_secs,
+                from_container = true,
+                from_headers = true,
+                build_ms = elapsed.as_millis(),
+                "Built keyframe index"
+            );
+            return Ok(index);
+        }
+
+        let probed = unsafe {
+            ffmpeg::ffi::avformat_find_stream_info(input.as_mut_ptr(), std::ptr::null_mut())
+        };
+        if probed < 0 {
+            return Err(format!(
+                "Failed to open video for keyframe scan: {}",
+                ffmpeg::Error::from(probed)
+            ));
+        }
 
         let (stream_index, time_base, fps, duration_secs, pixel_format, width, height, indexed) = {
             let video_stream = input
@@ -1602,5 +1721,232 @@ mod tests {
             mismatches.is_empty(),
             "index differs from scan: {mismatches:#?}"
         );
+    }
+
+    fn build_with_full_probe(path: &Path) -> KeyframeIndex {
+        let mut input = avformat::input(path).unwrap();
+        let (stream_index, time_base, fps, duration_secs, pixel_format, width, height, indexed) =
+            {
+                let video_stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+                let rate = video_stream.avg_frame_rate();
+                let fps = if rate.denominator() == 0 {
+                    30.0
+                } else {
+                    rate.numerator() as f64 / rate.denominator() as f64
+                };
+                let time_base = video_stream.time_base();
+                let duration = video_stream.duration();
+                let duration_secs = if duration > 0 {
+                    ticks_to_secs(duration, time_base)
+                } else {
+                    0.0
+                };
+                let decoder = avcodec::Context::from_parameters(video_stream.parameters())
+                    .unwrap()
+                    .decoder()
+                    .video()
+                    .unwrap();
+                let indexed = container_keyframes(path, &input, &video_stream, fps, duration_secs)
+                    .map(|index| match index {
+                        SelectedContainerIndex::Ffmpeg(index) => {
+                            (index.keyframes, index.sample_times)
+                        }
+                        SelectedContainerIndex::Parsed(keyframes) => (keyframes, Vec::new()),
+                    });
+                (
+                    video_stream.index(),
+                    time_base,
+                    fps,
+                    duration_secs,
+                    pixel_to_pixel_format(decoder.format()).ok(),
+                    decoder.width(),
+                    decoder.height(),
+                    indexed,
+                )
+            };
+        let (keyframes, sample_times) = indexed.unwrap_or_else(|| {
+            (
+                scan_keyframes(&mut input, stream_index, time_base, fps),
+                Vec::new(),
+            )
+        });
+        KeyframeIndex {
+            keyframes,
+            sample_times,
+            time_base,
+            fps,
+            duration_secs,
+            pixel_format,
+            width,
+            height,
+        }
+    }
+
+    fn assert_indexes_equal(path: &Path, actual: &KeyframeIndex, expected: &KeyframeIndex) {
+        assert_eq!(actual.keyframes, expected.keyframes, "{path:?}");
+        assert_eq!(actual.sample_times, expected.sample_times, "{path:?}");
+        assert_eq!(actual.time_base, expected.time_base, "{path:?}");
+        assert_eq!(actual.fps.to_bits(), expected.fps.to_bits(), "{path:?}");
+        assert_eq!(
+            actual.duration_secs.to_bits(),
+            expected.duration_secs.to_bits(),
+            "{path:?}"
+        );
+        assert_eq!(actual.pixel_format, expected.pixel_format, "{path:?}");
+        assert_eq!(actual.width, expected.width, "{path:?}");
+        assert_eq!(actual.height, expected.height, "{path:?}");
+    }
+
+    #[test]
+    fn header_fast_path_matches_full_probe_on_repo_fixtures() {
+        ffmpeg::init().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fast_fixtures = [
+            "tests/fixtures/h264-no-reordering.mp4",
+            "tests/fixtures/h264-decoder-lifecycle.mp4",
+            "tests/fixtures/h264-varying-composition-offset.mp4",
+            "tests/fixtures/h264-one-tick-backward-pts.mp4",
+            "../render-farm/tests/fixtures/small.mp4",
+            "../render-farm/tests/fixtures/8k-uhd.mp4",
+            "../../apps/web/public/windows-smartscreen.mp4",
+            "../../apps/web/public/illustrations/homepage-animation.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-bframes-64.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-with-audio.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-no-audio.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-rotated.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-hdr-tagged.mp4",
+        ];
+        for rel in fast_fixtures {
+            let path = root.join(rel);
+            let input = open_headers(&path).unwrap();
+            let fast = try_build_from_headers(&path, &input);
+            assert!(fast.is_some(), "expected header fast path for {rel}");
+            let expected = build_with_full_probe(&path);
+            assert_indexes_equal(&path, &fast.unwrap(), &expected);
+            assert_indexes_equal(&path, &KeyframeIndex::build(&path).unwrap(), &expected);
+        }
+
+        let fallback_fixtures = [
+            "tests/fixtures/h264-fragmented-with-moov-samples.mp4",
+            "../render-farm/tests/fixtures/understated.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-bframes-64-fragmented.mp4",
+            "../../apps/media-server/src/__tests__/fixtures/test-bframes-64-pcm.mov",
+            "../../apps/media-server/src/__tests__/fixtures/test-dolby-vision-p5.mp4",
+        ];
+        for rel in fallback_fixtures {
+            let path = root.join(rel);
+            let input = open_headers(&path).unwrap();
+            assert!(
+                try_build_from_headers(&path, &input).is_none(),
+                "expected fallback for {rel}"
+            );
+            let expected = build_with_full_probe(&path);
+            assert_indexes_equal(&path, &KeyframeIndex::build(&path).unwrap(), &expected);
+        }
+    }
+
+    #[test]
+    fn header_fast_path_rejects_full_range_and_non_420_and_avc3() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (name, pixel, full_range) in [
+            ("fullrange.mp4", avformat::Pixel::YUVJ420P, true),
+            ("yuv444.mp4", avformat::Pixel::YUV444P, false),
+        ] {
+            let path = dir.path().join(name);
+            let codec = avcodec::encoder::find(avcodec::Id::H264).unwrap();
+            let mut output = avformat::output(&path).unwrap();
+            let mut encoder = avcodec::Context::new_with_codec(codec)
+                .encoder()
+                .video()
+                .unwrap();
+            encoder.set_width(64);
+            encoder.set_height(64);
+            encoder.set_format(pixel);
+            encoder.set_time_base((1, 30));
+            if full_range {
+                encoder.set_color_range(ffmpeg::util::color::Range::JPEG);
+            }
+            let mut encoder = encoder.open_as(codec).unwrap();
+            output.add_stream(codec).unwrap().set_parameters(&encoder);
+            output.write_header().unwrap();
+            let mut frame = ffmpeg::frame::Video::new(pixel, 64, 64);
+            for plane in 0..frame.planes() {
+                frame.data_mut(plane).fill(128);
+            }
+            frame.set_pts(Some(0));
+            encoder.send_frame(&frame).unwrap();
+            encoder.send_eof().unwrap();
+            let mut packet = ffmpeg::Packet::empty();
+            while encoder.receive_packet(&mut packet).is_ok() {
+                packet.set_stream(0);
+                packet.rescale_ts((1, 30), output.stream(0).unwrap().time_base());
+                packet.write_interleaved(&mut output).unwrap();
+            }
+            output.write_trailer().unwrap();
+
+            let input = open_headers(&path).unwrap();
+            assert!(
+                try_build_from_headers(&path, &input).is_none(),
+                "expected fallback for {name}"
+            );
+            let expected = build_with_full_probe(&path);
+            assert_indexes_equal(&path, &KeyframeIndex::build(&path).unwrap(), &expected);
+        }
+
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/h264-no-reordering.mp4");
+        let mut bytes = std::fs::read(&source).unwrap();
+        let pos = bytes
+            .windows(4)
+            .rposition(|window| window == b"avc1")
+            .unwrap();
+        bytes[pos..pos + 4].copy_from_slice(b"avc3");
+        let avc3_path = dir.path().join("avc3.mp4");
+        std::fs::write(&avc3_path, bytes).unwrap();
+        let input = open_headers(&avc3_path).unwrap();
+        assert!(try_build_from_headers(&avc3_path, &input).is_none());
+
+        let colr_path = dir.path().join("colr-full-range.mp4");
+        let mut src = avformat::input(&source).unwrap();
+        let src_stream = src.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let mut dst = avformat::output(&colr_path).unwrap();
+        let mut dst_stream = dst.add_stream(ffmpeg::codec::Id::None).unwrap();
+        dst_stream.set_parameters(src_stream.parameters());
+        unsafe {
+            let par = (*dst_stream.as_mut_ptr()).codecpar;
+            (*par).codec_tag = 0;
+            (*par).color_range = ffmpeg::ffi::AVColorRange::AVCOL_RANGE_JPEG;
+        }
+        let mut opts = ffmpeg::Dictionary::new();
+        opts.set("movflags", "write_colr");
+        dst.write_header_with(opts).unwrap();
+        let src_tb = src_stream.time_base();
+        let dst_tb = dst.stream(0).unwrap().time_base();
+        for (_, mut packet) in src.packets() {
+            packet.set_stream(0);
+            packet.rescale_ts(src_tb, dst_tb);
+            packet.write_interleaved(&mut dst).unwrap();
+        }
+        dst.write_trailer().unwrap();
+        let input = open_headers(&colr_path).unwrap();
+        assert!(try_build_from_headers(&colr_path, &input).is_none());
+        let expected = build_with_full_probe(&colr_path);
+        assert_indexes_equal(
+            &colr_path,
+            &KeyframeIndex::build(&colr_path).unwrap(),
+            &expected,
+        );
+    }
+
+    #[test]
+    fn open_headers_rejects_invalid_utf8_and_nul_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let bad_utf8 = Path::new(OsStr::from_bytes(b"/tmp/\xff.mp4"));
+        assert!(KeyframeIndex::build(bad_utf8).is_err());
+        let with_nul = Path::new(OsStr::from_bytes(b"/tmp/a\0b.mp4"));
+        assert!(KeyframeIndex::build(with_nul).is_err());
     }
 }

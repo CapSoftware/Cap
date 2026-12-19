@@ -179,23 +179,177 @@ fn hevc_record_chroma_is_420(record: &[u8]) -> Option<bool> {
     (record.len() > 16 && record[0] == 1).then(|| record[16] & 0b11 == 1)
 }
 
+const AVC_CHROMA_PROFILES: [u8; 13] =
+    [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
+
 /// `chroma_format_idc` from the first sequence parameter set in an `avcC`
 /// record. Profiles below High carry no such field and are always 4:2:0.
 fn avc_record_chroma_is_420(record: &[u8]) -> Option<bool> {
-    const CHROMA_PROFILES: [u8; 13] =
-        [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
     if record.len() < 8 || record[0] != 1 || record[5] & 0x1f == 0 {
         return None;
     }
     let length = usize::from(u16::from_be_bytes([record[6], record[7]]));
     let sps = record.get(8..8 + length)?;
     let profile = *sps.get(1)?;
-    if !CHROMA_PROFILES.contains(&profile) {
+    if !AVC_CHROMA_PROFILES.contains(&profile) {
         return Some(true);
     }
     let mut bits = RbspBits::new(sps.get(4..)?);
     bits.exp_golomb()?;
     Some(bits.exp_golomb()? == 1)
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AvcHeaderInfo {
+    pub width: u32,
+    pub height: u32,
+    pub full_range: Option<bool>,
+    pub max_num_reorder_frames: Option<u32>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn avc_record_header_info(record: &[u8]) -> Option<AvcHeaderInfo> {
+    if record.len() < 8 || record[0] != 1 || record[5] & 0x1f != 1 {
+        return None;
+    }
+    let sps_len = usize::from(u16::from_be_bytes([record[6], record[7]]));
+    let sps_end = 8usize.checked_add(sps_len)?;
+    let sps = record.get(8..sps_end)?;
+    if *sps.first()? & 0x1f != 7 || *record.get(sps_end)? == 0 {
+        return None;
+    }
+    let pps_len = usize::from(u16::from_be_bytes([
+        *record.get(sps_end + 1)?,
+        *record.get(sps_end + 2)?,
+    ]));
+    if sps_end.checked_add(3)?.checked_add(pps_len)? > record.len() {
+        return None;
+    }
+    let profile = *sps.get(1)?;
+    let mut bits = RbspBits::new(sps.get(4..)?);
+    bits.exp_golomb()?;
+    match profile {
+        66 | 77 | 88 => {}
+        p if AVC_CHROMA_PROFILES.contains(&p) => {
+            if bits.exp_golomb()? != 1 || bits.exp_golomb()? != 0 || bits.exp_golomb()? != 0 {
+                return None;
+            }
+            bits.read_bit()?;
+            if bits.read_bit()? != 0 {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if bits.exp_golomb()? > 12 {
+        return None;
+    }
+    match bits.exp_golomb()? {
+        0 => {
+            if bits.exp_golomb()? > 12 {
+                return None;
+            }
+        }
+        1 => {
+            bits.read_bit()?;
+            bits.signed_exp_golomb()?;
+            bits.signed_exp_golomb()?;
+            let cycle_len = bits.exp_golomb()?;
+            if cycle_len > 255 {
+                return None;
+            }
+            for _ in 0..cycle_len {
+                bits.signed_exp_golomb()?;
+            }
+        }
+        2 => {}
+        _ => return None,
+    }
+    bits.exp_golomb()?;
+    bits.read_bit()?;
+    let pic_width_in_mbs = bits.exp_golomb()?.checked_add(1)?;
+    let pic_height_in_map_units = bits.exp_golomb()?.checked_add(1)?;
+    let frame_mbs_only = bits.read_bit()?;
+    if frame_mbs_only == 0 {
+        bits.read_bit()?;
+    }
+    bits.read_bit()?;
+    let (crop_right, crop_bottom) = if bits.read_bit()? == 1 {
+        let left = bits.exp_golomb()?;
+        let right = bits.exp_golomb()?;
+        let top = bits.exp_golomb()?;
+        let bottom = bits.exp_golomb()?;
+        if left != 0 || top != 0 {
+            return None;
+        }
+        (right, bottom)
+    } else {
+        (0, 0)
+    };
+    let field_factor = 2 - frame_mbs_only;
+    let crop_unit_y = 2u32.checked_mul(field_factor)?;
+    let width = pic_width_in_mbs
+        .checked_mul(16)?
+        .checked_sub(crop_right.checked_mul(2)?)?;
+    let height = pic_height_in_map_units
+        .checked_mul(16)?
+        .checked_mul(field_factor)?
+        .checked_sub(crop_bottom.checked_mul(crop_unit_y)?)?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut full_range = None;
+    let mut max_num_reorder_frames = None;
+    if bits.read_bit()? == 1 {
+        if bits.read_bit()? == 1 && bits.read_bits(8)? == 255 {
+            bits.skip_bits(32)?;
+        }
+        if bits.read_bit()? == 1 {
+            bits.skip_bits(1)?;
+        }
+        if bits.read_bit()? == 1 {
+            bits.skip_bits(3)?;
+            full_range = Some(bits.read_bit()? == 1);
+            if bits.read_bit()? == 1 {
+                bits.skip_bits(24)?;
+            }
+        }
+        if bits.read_bit()? == 1 {
+            bits.exp_golomb()?;
+            bits.exp_golomb()?;
+        }
+        if bits.read_bit()? == 1 {
+            bits.skip_bits(65)?;
+        }
+        let nal_hrd = bits.read_bit()? == 1;
+        if nal_hrd {
+            bits.skip_hrd_parameters()?;
+        }
+        let vcl_hrd = bits.read_bit()? == 1;
+        if vcl_hrd {
+            bits.skip_hrd_parameters()?;
+        }
+        if nal_hrd || vcl_hrd {
+            bits.skip_bits(1)?;
+        }
+        bits.skip_bits(1)?;
+        if bits.read_bit()? == 1 {
+            bits.skip_bits(1)?;
+            bits.exp_golomb()?;
+            bits.exp_golomb()?;
+            bits.exp_golomb()?;
+            bits.exp_golomb()?;
+            max_num_reorder_frames = Some(bits.exp_golomb()?);
+            bits.exp_golomb()?;
+        }
+    }
+    Some(AvcHeaderInfo {
+        width,
+        height,
+        full_range,
+        max_num_reorder_frames,
+    })
 }
 
 struct RbspBits<'a> {
@@ -246,6 +400,45 @@ impl<'a> RbspBits<'a> {
             value = (value << 1) | self.read_bit()?;
         }
         Some((1u32 << leading) - 1 + value)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn read_bits(&mut self, count: u8) -> Option<u32> {
+        let mut value = 0u32;
+        for _ in 0..count {
+            value = (value << 1) | self.read_bit()?;
+        }
+        Some(value)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn skip_bits(&mut self, count: usize) -> Option<()> {
+        for _ in 0..count {
+            self.read_bit()?;
+        }
+        Some(())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn signed_exp_golomb(&mut self) -> Option<i64> {
+        let code = self.exp_golomb()?;
+        let magnitude = i64::from(code.div_ceil(2));
+        Some(if code & 1 == 1 { magnitude } else { -magnitude })
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn skip_hrd_parameters(&mut self) -> Option<()> {
+        let cpb_cnt_minus1 = self.exp_golomb()?;
+        if cpb_cnt_minus1 > 31 {
+            return None;
+        }
+        self.skip_bits(8)?;
+        for _ in 0..=cpb_cnt_minus1 {
+            self.exp_golomb()?;
+            self.exp_golomb()?;
+            self.skip_bits(1)?;
+        }
+        self.skip_bits(20)
     }
 }
 
@@ -934,6 +1127,326 @@ mod tests {
         assert_eq!(bits.read_bit(), Some(1));
         assert_eq!(RbspBits::new(&[0b0010_1000]).exp_golomb(), Some(4));
         assert_eq!(RbspBits::new(&[0x00]).exp_golomb(), None);
+        assert_eq!(RbspBits::new(&[0b0010_1000]).signed_exp_golomb(), Some(-2));
+        assert_eq!(RbspBits::new(&[0b0100_0000]).signed_exp_golomb(), Some(1));
+    }
+
+    struct BitWriter {
+        bytes: Vec<u8>,
+        bit_pos: u8,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                bit_pos: 0,
+            }
+        }
+
+        fn bit(&mut self, value: bool) {
+            if self.bit_pos == 0 {
+                self.bytes.push(0);
+            }
+            if value {
+                let last = self.bytes.last_mut().unwrap();
+                *last |= 1 << (7 - self.bit_pos);
+            }
+            self.bit_pos = (self.bit_pos + 1) & 7;
+        }
+
+        fn bits(&mut self, value: u32, count: u8) {
+            for shift in (0..count).rev() {
+                self.bit((value >> shift) & 1 != 0);
+            }
+        }
+
+        fn ue(&mut self, value: u32) {
+            let code = value + 1;
+            let len = 32 - code.leading_zeros();
+            for _ in 0..len - 1 {
+                self.bit(false);
+            }
+            self.bits(code, len as u8);
+        }
+
+        fn se(&mut self, value: i32) {
+            let code = if value <= 0 {
+                (-2 * value) as u32
+            } else {
+                (2 * value - 1) as u32
+            };
+            self.ue(code);
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            self.bit(true);
+            let mut escaped = Vec::with_capacity(self.bytes.len());
+            let mut zeros = 0usize;
+            for byte in self.bytes {
+                if zeros >= 2 && byte <= 3 {
+                    escaped.push(0x03);
+                    zeros = 0;
+                }
+                escaped.push(byte);
+                zeros = if byte == 0 { zeros + 1 } else { 0 };
+            }
+            escaped
+        }
+    }
+
+    #[derive(Default)]
+    struct SpsSpec {
+        profile: u8,
+        chroma: u32,
+        bit_depth_luma: u32,
+        bit_depth_chroma: u32,
+        scaling_matrix: bool,
+        poc_type: u32,
+        mb_width: u32,
+        mb_height: u32,
+        frame_mbs_only: bool,
+        crop: Option<[u32; 4]>,
+        vui: bool,
+        ext_sar: bool,
+        full_range: Option<bool>,
+        hrd: bool,
+        max_reorder: Option<u32>,
+    }
+
+    fn build_sps(spec: &SpsSpec) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        if AVC_CHROMA_PROFILES.contains(&spec.profile) {
+            w.ue(spec.chroma);
+            w.ue(spec.bit_depth_luma);
+            w.ue(spec.bit_depth_chroma);
+            w.bit(false);
+            w.bit(spec.scaling_matrix);
+        }
+        w.ue(0);
+        w.ue(spec.poc_type);
+        match spec.poc_type {
+            0 => w.ue(0),
+            1 => {
+                w.bit(false);
+                w.se(-2);
+                w.se(3);
+                w.ue(1);
+                w.se(-1);
+            }
+            _ => {}
+        }
+        w.ue(2);
+        w.bit(false);
+        w.ue(spec.mb_width - 1);
+        w.ue(spec.mb_height - 1);
+        w.bit(spec.frame_mbs_only);
+        if !spec.frame_mbs_only {
+            w.bit(false);
+        }
+        w.bit(true);
+        if let Some(crop) = spec.crop {
+            w.bit(true);
+            for offset in crop {
+                w.ue(offset);
+            }
+        } else {
+            w.bit(false);
+        }
+        w.bit(spec.vui);
+        if spec.vui {
+            w.bit(spec.ext_sar);
+            if spec.ext_sar {
+                w.bits(255, 8);
+                w.bits(1, 16);
+                w.bits(1, 16);
+            }
+            w.bit(true);
+            w.bit(false);
+            if let Some(full) = spec.full_range {
+                w.bit(true);
+                w.bits(5, 3);
+                w.bit(full);
+                w.bit(true);
+                w.bits(0x01_01_01, 24);
+            } else {
+                w.bit(false);
+            }
+            w.bit(true);
+            w.ue(0);
+            w.ue(0);
+            w.bit(true);
+            w.bits(1, 32);
+            w.bits(60, 32);
+            w.bit(true);
+            w.bit(spec.hrd);
+            if spec.hrd {
+                w.ue(0);
+                w.bits(0, 8);
+                w.ue(100);
+                w.ue(100);
+                w.bit(false);
+                w.bits(0, 20);
+            }
+            w.bit(false);
+            if spec.hrd {
+                w.bit(false);
+            }
+            w.bit(false);
+            if let Some(reorder) = spec.max_reorder {
+                w.bit(true);
+                w.bit(true);
+                w.ue(0);
+                w.ue(0);
+                w.ue(10);
+                w.ue(10);
+                w.ue(reorder);
+                w.ue(reorder.max(2));
+            } else {
+                w.bit(false);
+            }
+        }
+        let mut nal = vec![0x67, spec.profile, 0x00, 0x28];
+        nal.extend(w.finish());
+        nal
+    }
+
+    #[test]
+    fn avc_record_header_info_parses_dimensions_range_and_reorder() {
+        let base = SpsSpec {
+            profile: 100,
+            chroma: 1,
+            mb_width: 120,
+            mb_height: 68,
+            frame_mbs_only: true,
+            crop: Some([0, 0, 0, 4]),
+            vui: true,
+            ext_sar: true,
+            full_range: Some(false),
+            hrd: true,
+            max_reorder: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            avc_record_header_info(&avc_record(&build_sps(&base))),
+            Some(AvcHeaderInfo {
+                width: 1920,
+                height: 1080,
+                full_range: Some(false),
+                max_num_reorder_frames: Some(2),
+            })
+        );
+
+        let full = SpsSpec {
+            full_range: Some(true),
+            poc_type: 1,
+            ..base
+        };
+        assert_eq!(
+            avc_record_header_info(&avc_record(&build_sps(&full)))
+                .unwrap()
+                .full_range,
+            Some(true)
+        );
+
+        let baseline_no_vui = SpsSpec {
+            profile: 66,
+            mb_width: 240,
+            mb_height: 132,
+            frame_mbs_only: true,
+            crop: Some([0, 0, 0, 6]),
+            poc_type: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            avc_record_header_info(&avc_record(&build_sps(&baseline_no_vui))),
+            Some(AvcHeaderInfo {
+                width: 3840,
+                height: 2100,
+                full_range: None,
+                max_num_reorder_frames: None,
+            })
+        );
+    }
+
+    #[test]
+    fn avc_record_header_info_rejects_unsupported_and_malformed_records() {
+        let valid = SpsSpec {
+            profile: 100,
+            chroma: 1,
+            mb_width: 16,
+            mb_height: 16,
+            frame_mbs_only: true,
+            ..Default::default()
+        };
+        for invalid in [
+            SpsSpec {
+                profile: 144,
+                ..valid
+            },
+            SpsSpec {
+                profile: 99,
+                ..valid
+            },
+            SpsSpec { chroma: 3, ..valid },
+            SpsSpec {
+                bit_depth_luma: 2,
+                ..valid
+            },
+            SpsSpec {
+                bit_depth_chroma: 2,
+                ..valid
+            },
+            SpsSpec {
+                scaling_matrix: true,
+                ..valid
+            },
+            SpsSpec {
+                poc_type: 3,
+                ..valid
+            },
+            SpsSpec {
+                crop: Some([1, 0, 0, 0]),
+                ..valid
+            },
+            SpsSpec {
+                crop: Some([0, 0, 1, 0]),
+                ..valid
+            },
+            SpsSpec {
+                crop: Some([0, 128, 0, 0]),
+                ..valid
+            },
+        ] {
+            assert_eq!(
+                avc_record_header_info(&avc_record(&build_sps(&invalid))),
+                None
+            );
+        }
+
+        let sps = build_sps(&valid);
+        let mut two_sps = vec![1, sps[1], 0, sps[3], 0xff, 0xe2];
+        for _ in 0..2 {
+            two_sps.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+            two_sps.extend_from_slice(&sps);
+        }
+        two_sps.extend_from_slice(&[1, 0, 2, 0x68, 0xce]);
+        assert_eq!(avc_record_header_info(&two_sps), None);
+
+        let mut no_pps = vec![1, sps[1], 0, sps[3], 0xff, 0xe1];
+        no_pps.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+        no_pps.extend_from_slice(&sps);
+        no_pps.push(0);
+        assert_eq!(avc_record_header_info(&no_pps), None);
+
+        let mut truncated_pps = avc_record(&sps);
+        truncated_pps.pop();
+        assert_eq!(avc_record_header_info(&truncated_pps), None);
+
+        let mut non_sps = sps;
+        non_sps[0] = 0x68;
+        assert_eq!(avc_record_header_info(&avc_record(&non_sps)), None);
     }
 
     fn encode_segments(directory: &std::path::Path) {
