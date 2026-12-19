@@ -9529,23 +9529,46 @@ fn log_timeline_model(model: &editor_timeline::TimelineModel) {
     );
 }
 
+fn collect_editor_waveform_peaks<T>(
+    instance: Arc<T>,
+    mic: Vec<Option<PathBuf>>,
+    system: Vec<Option<PathBuf>>,
+    cancel: &std::sync::atomic::AtomicBool,
+    read_track: impl Fn(&Path, &std::sync::atomic::AtomicBool) -> Result<Vec<f32>, String>,
+) -> (Vec<Arc<Vec<f32>>>, Vec<Arc<Vec<f32>>>) {
+    let _instance = instance;
+    let read_tracks = |tracks: Vec<Option<PathBuf>>| {
+        tracks
+            .into_iter()
+            .map(|path| {
+                Arc::new(match path {
+                    Some(path) => read_track(&path, cancel).unwrap_or_else(|error| {
+                        tracing::warn!(
+                            path = %path.display(),
+                            %error,
+                            "editor waveform extraction failed"
+                        );
+                        Vec::new()
+                    }),
+                    None => Vec::new(),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    (read_tracks(mic), read_tracks(system))
+}
+
 /// The clip track's waveforms (`get_mic_waveforms` / `get_system_audio_waveforms`,
-/// `apps/desktop/src-tauri/src/lib.rs:4392-4434`).
-///
-/// Deliberately fire-and-forget, exactly as the frontend's own
-/// `commands.getMicWaveforms().then(setMicWaveforms)` is
-/// (`ED/context.ts:1526-1539`): the decode runs in the background after the
-/// editor opens and may resolve well after the first frame, so nothing waits on
-/// it and a failed track simply renders as an empty waveform. `AudioLoader::get`
-/// awaits a tokio watch channel, so it runs on the tokio runtime; the peak
-/// extraction itself is a per-sample loop over a whole track, which goes to the
-/// background executor rather than the UI thread.
+/// `apps/desktop/src-tauri/src/lib.rs:4392-4434`). Peak extraction streams each
+/// file in bounded chunks in the background; it neither starts nor waits for the
+/// playback decoder, so waveform length does not turn into resident PCM.
 fn load_editor_waveforms(
     instance: Arc<cap_editor::EditorInstance>,
     handle: WindowHandle<EditorWindow>,
     cx: &mut gpui::AsyncApp,
 ) {
     cx.spawn(async move |cx| {
+        let streaming_instance = instance.clone();
         let task = cx.update(|cx| {
             gpui_tokio::Tokio::spawn(cx, async move {
                 let mut mic = Vec::with_capacity(instance.segment_medias.len());
@@ -9555,33 +9578,25 @@ fn load_editor_waveforms(
                         (&segment.audio, &mut mic),
                         (&segment.system_audio, &mut system),
                     ] {
-                        out.push(loader.get().await.ok().flatten());
+                        out.push(loader.source_path());
                     }
                 }
-                (mic, system)
+                (mic, system, instance.background_cancel())
             })
         });
-        let Ok((mic, system)) = task.await else {
+        let Ok((mic, system, cancel)) = task.await else {
             return;
         };
         let peaks = cx
             .background_executor()
             .spawn(async move {
-                let [mic, system] = [mic, system].map(|tracks| {
-                    tracks
-                        .into_iter()
-                        .map(|audio| {
-                            Arc::new(match audio {
-                                Some(audio) => editor_timeline::waveform_peaks(
-                                    &audio.sample_slices().collect::<Vec<_>>(),
-                                    audio.channels(),
-                                ),
-                                None => Vec::new(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                (mic, system)
+                collect_editor_waveform_peaks(
+                    streaming_instance,
+                    mic,
+                    system,
+                    &cancel,
+                    cap_editor::track_waveform_peaks,
+                )
             })
             .await;
         let _ = handle.update(cx, |view, window, cx| {
@@ -10539,7 +10554,7 @@ async fn delete_after_editor_cleanup(
 const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Stops the editor engine and waits until nothing holds it. The transport
-/// driver, the engine-stop drain and the waveform loader each own a clone and
+/// driver, the engine-stop drain and the waveform stream each own a clone and
 /// drop it only after they notice the window is gone, and playback tasks own
 /// the segment media. The decoders inside keep the clip's media files open
 /// until the last clone is dropped, and Windows refuses to delete an open
@@ -10547,7 +10562,9 @@ const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 async fn release_editor_instance(instance: Arc<cap_editor::EditorInstance>) {
     for segment in instance.segment_medias.iter() {
         for audio in [&segment.audio, &segment.system_audio] {
-            if let Err(error) = audio.get().await {
+            if audio.is_started()
+                && let Err(error) = audio.get().await
+            {
                 tracing::debug!(%error, "audio reader settled with an error before deletion");
             }
         }
@@ -12639,6 +12656,29 @@ mod tests {
             Some(current)
         );
         assert_eq!(editors, vec![(PathBuf::from("other.cap"), other)]);
+    }
+
+    #[test]
+    fn waveform_extraction_keeps_the_editor_instance_alive_while_reading() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let instance = Arc::new(());
+        let probe = Arc::downgrade(&instance);
+        let path = PathBuf::from("mic.wav");
+        let cancel = AtomicBool::new(false);
+        let (mic, system) = super::collect_editor_waveform_peaks(
+            instance.clone(),
+            vec![Some(path.clone())],
+            vec![None],
+            &cancel,
+            |read_path, _| {
+                assert_eq!(read_path, path);
+                assert!(probe.strong_count() > 1);
+                Ok(vec![0.25])
+            },
+        );
+        assert_eq!(mic[0].as_slice(), &[0.25]);
+        assert!(system[0].is_empty());
     }
 
     struct DeleteFixture(PathBuf);

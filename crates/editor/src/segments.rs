@@ -1,14 +1,19 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use cap_audio::{AudioData, AudioFileDecoder};
+use cap_audio::{
+    AudioData, AudioFileDecoder, VOICE_PREROLL_SAMPLES, VOICE_PROFILE_SAMPLES,
+    VOICE_TONE_LOOKAHEAD_SAMPLES, VOICE_TONE_LOOKBEHIND_SAMPLES,
+};
 use cap_project::ProjectConfiguration;
 use tracing::warn;
 
 use crate::{
     SegmentMedia,
     audio::{
-        AudioSegment, AudioSegmentTrack, MUSIC_SILENCE_DB, MusicTrack, MusicTracks, music_window_at,
+        AudioSegment, AudioSegmentTrack, MUSIC_SILENCE_DB, MusicTrack, MusicTracks,
+        music_window_at, segment_voice_tone,
     },
+    editor_instance::SegmentAudioTimingRepair,
 };
 
 fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
@@ -167,6 +172,203 @@ pub fn load_music_tracks_uncached(
     load_music_tracks(project, project_path, &mut cache)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordingAudioRanges {
+    pub mic: Vec<(usize, usize)>,
+    pub system_audio: Vec<(usize, usize)>,
+}
+
+fn merge_source_ranges(windows: &mut Vec<(usize, usize)>) {
+    const SEEK_PREROLL: usize = 2 * AudioData::SAMPLE_RATE as usize;
+    windows.sort_unstable();
+    windows.dedup_by(|next, current| {
+        if next.0 > current.1.saturating_add(SEEK_PREROLL) {
+            return false;
+        }
+        current.1 = current.1.max(next.1);
+        true
+    });
+}
+
+fn shifted_source_range(
+    segment: &cap_project::TimelineSegment,
+    offset_secs: f32,
+) -> Option<(usize, usize)> {
+    if !segment.start.is_finite() || !segment.end.is_finite() || segment.end <= segment.start {
+        return None;
+    }
+    let rate = AudioData::SAMPLE_RATE as f64;
+    let start = ((segment.start + f64::from(offset_secs)) * rate)
+        .floor()
+        .max(0.0) as usize;
+    let end = ((segment.end + f64::from(offset_secs)) * rate)
+        .ceil()
+        .max(0.0) as usize;
+    (end > start).then_some((start, end))
+}
+
+/// The source sample ranges playback can read for each recording segment. Ranges
+/// follow timeline source times rather than output duration, so speed changes do
+/// not multiply memory; enhancement margins are included only while processing
+/// that needs them is enabled.
+pub fn recording_track_ranges(
+    project: &ProjectConfiguration,
+    repairs: &[SegmentAudioTimingRepair],
+) -> Vec<RecordingAudioRanges> {
+    let mut ranges = vec![RecordingAudioRanges::default(); repairs.len()];
+    if project.audio.mute {
+        return ranges;
+    }
+    let Some(timeline) = &project.timeline else {
+        return ranges;
+    };
+
+    for segment in &timeline.segments {
+        if segment.speed_audio_muted() {
+            continue;
+        }
+        let index = segment.recording_clip as usize;
+        let Some(repair) = repairs.get(index) else {
+            continue;
+        };
+        let offsets = project
+            .clips
+            .iter()
+            .find(|clip| clip.index == segment.recording_clip)
+            .map(|clip| clip.offsets)
+            .unwrap_or_default();
+        let target = &mut ranges[index];
+        let mut mic_used = false;
+        if project.audio.mic_volume_db >= -30.0
+            && let Some(mut range) =
+                shifted_source_range(segment, offsets.mic + repair.mic_offset_secs)
+        {
+            mic_used = true;
+            let voice_tone = segment_voice_tone(segment).is_some();
+            if project.audio.improve || voice_tone {
+                let mut before = 0;
+                let mut after = 0;
+                if project.audio.improve {
+                    before += VOICE_PREROLL_SAMPLES;
+                    after += VOICE_PREROLL_SAMPLES;
+                }
+                if voice_tone {
+                    before += VOICE_TONE_LOOKBEHIND_SAMPLES;
+                    after += VOICE_TONE_LOOKAHEAD_SAMPLES;
+                }
+                range = (
+                    range.0.saturating_sub(before),
+                    range.1.saturating_add(after),
+                );
+            }
+            target.mic.push(range);
+        }
+        if project.audio.improve && mic_used {
+            target.mic.push((0, VOICE_PROFILE_SAMPLES));
+        }
+        if project.audio.system_volume_db >= -30.0
+            && let Some(range) = shifted_source_range(
+                segment,
+                offsets.system_audio + repair.system_audio_offset_secs,
+            )
+        {
+            target.system_audio.push(range);
+        }
+    }
+
+    for target in &mut ranges {
+        merge_source_ranges(&mut target.mic);
+        merge_source_ranges(&mut target.system_audio);
+    }
+    ranges
+}
+
+fn decode_ranged_track(
+    loader: crate::AudioLoader,
+    ranges: Vec<(usize, usize)>,
+    previous: Option<Arc<cap_audio::DecodedAudio>>,
+    label: &'static str,
+) -> tokio::task::JoinHandle<Option<Arc<cap_audio::DecodedAudio>>> {
+    tokio::task::spawn_blocking(move || {
+        let ranges = ranges
+            .into_iter()
+            .map(|(start, end)| start..end)
+            .collect::<Vec<_>>();
+        match loader.decode_ranges(&ranges, previous.as_deref()) {
+            Ok(audio) => audio,
+            Err(error) => {
+                warn!(%error, "Failed to load {label} track; continuing without it");
+                None
+            }
+        }
+    })
+}
+
+fn joined_track(
+    result: Result<Option<Arc<cap_audio::DecodedAudio>>, tokio::task::JoinError>,
+    label: &str,
+) -> Option<Arc<cap_audio::DecodedAudio>> {
+    match result {
+        Ok(audio) => audio,
+        Err(error) => {
+            warn!(%error, "Failed to join {label} decode; continuing without it");
+            None
+        }
+    }
+}
+
+pub async fn get_audio_segments_for_project(
+    segments: &[SegmentMedia],
+    project: &ProjectConfiguration,
+    previous: Option<&[AudioSegment]>,
+) -> Vec<AudioSegment> {
+    let repairs = segments
+        .iter()
+        .map(|segment| segment.audio_timing_repair)
+        .collect::<Vec<_>>();
+    let ranges = recording_track_ranges(project, &repairs);
+    let mut out = Vec::with_capacity(segments.len());
+
+    for (index, segment) in segments.iter().enumerate() {
+        let previous_segment = previous.and_then(|segments| segments.get(index));
+        let previous_mic = previous_segment.and_then(|segment| {
+            segment
+                .tracks
+                .iter()
+                .find(|track| track.is_microphone())
+                .map(|track| Arc::clone(track.data()))
+        });
+        let previous_system = previous_segment.and_then(|segment| {
+            segment
+                .tracks
+                .iter()
+                .find(|track| !track.is_microphone())
+                .map(|track| Arc::clone(track.data()))
+        });
+        let mic = decode_ranged_track(
+            segment.audio.clone(),
+            ranges[index].mic.clone(),
+            previous_mic,
+            "mic audio",
+        );
+        let system = decode_ranged_track(
+            segment.system_audio.clone(),
+            ranges[index].system_audio.clone(),
+            previous_system,
+            "system audio",
+        );
+        let audio = joined_track(mic.await, "mic audio");
+        let system_audio = joined_track(system.await, "system audio");
+        out.push(audio_segment_from_decoded(
+            audio,
+            system_audio,
+            segment.audio_timing_repair,
+        ));
+    }
+
+    out
+}
+
 /// Waits for a segment track's background decode, degrading a failed track to
 /// "no audio" (with a warning) so playback never hard-fails on a corrupt file.
 /// Export validates loaders strictly before reaching this point.
@@ -294,6 +496,135 @@ mod music_track_range_tests {
                 ("a.mp3", vec![(rate, 5 * rate)]),
                 ("b.mp3", vec![(0, 3 * rate)])
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod recording_track_range_tests {
+    use super::*;
+
+    fn make_project(segment: serde_json::Value) -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [segment],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ranges_cover_only_the_edited_source_span() {
+        let project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 2.0,
+            "speedAudioMode": "maintainPitch",
+            "start": 120.0,
+            "end": 120.5
+        }));
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        assert_eq!(ranges[0].mic, [(120 * rate, 120 * rate + rate / 2)]);
+        assert_eq!(
+            ranges[0].system_audio,
+            [(120 * rate, 120 * rate + rate / 2)]
+        );
+    }
+
+    #[test]
+    fn ranges_follow_track_offsets_and_enhancement_context() {
+        let mut project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 120.0,
+            "end": 120.5
+        }));
+        project.clips = serde_json::from_value(serde_json::json!([
+            { "index": 0, "offsets": { "mic": 0.5, "system_audio": -0.25 } }
+        ]))
+        .unwrap();
+        project.audio.improve = true;
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let margin = VOICE_PREROLL_SAMPLES;
+        assert_eq!(
+            ranges[0].mic,
+            [
+                (0, VOICE_PROFILE_SAMPLES),
+                (120 * rate + rate / 2 - margin, 120 * rate + rate + margin)
+            ]
+        );
+        assert_eq!(
+            ranges[0].system_audio,
+            [(120 * rate - rate / 4, 120 * rate + rate / 4)]
+        );
+    }
+
+    #[test]
+    fn studio_sound_and_voice_eq_margins_accumulate() {
+        let mut project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 120.0,
+            "end": 120.5
+        }));
+        project.audio.improve = true;
+        project.timeline.as_mut().unwrap().segments[0].voice_eq = Some(
+            cap_project::VoiceEq::from_preset(cap_project::VoiceEqPreset::Warm),
+        );
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let before = VOICE_PREROLL_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES;
+        let after = VOICE_PREROLL_SAMPLES + VOICE_TONE_LOOKAHEAD_SAMPLES;
+        assert_eq!(
+            ranges[0].mic,
+            [
+                (0, VOICE_PROFILE_SAMPLES),
+                (120 * rate - before, 120 * rate + rate / 2 + after)
+            ]
+        );
+    }
+
+    #[test]
+    fn muted_audio_and_muted_speed_segments_decode_nothing() {
+        let segment = serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 1.0,
+            "start": 0.0,
+            "end": 10.0
+        });
+        let mut project = make_project(segment.clone());
+        project.audio.mute = true;
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
+        );
+
+        let mut project = make_project(segment.clone());
+        project.audio.improve = true;
+        project.audio.mic_volume_db = -60.0;
+        let ranges = recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()]);
+        assert!(ranges[0].mic.is_empty());
+        assert!(!ranges[0].system_audio.is_empty());
+
+        let mut segment = segment;
+        segment["speedAudioMode"] = serde_json::json!("mute");
+        let project = make_project(segment);
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
+        );
+
+        let project = make_project(serde_json::json!({
+            "recordingSegment": 0,
+            "timescale": 2.0,
+            "start": 0.0,
+            "end": 10.0
+        }));
+        assert_eq!(
+            recording_track_ranges(&project, &[SegmentAudioTimingRepair::default()])[0],
+            RecordingAudioRanges::default()
         );
     }
 }
