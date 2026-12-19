@@ -3,6 +3,7 @@ mod blur_pipeline;
 mod gpu_tests;
 mod mask_refinement;
 mod matte;
+mod prepared_mask;
 mod segmentation;
 #[cfg(target_os = "macos")]
 mod vision;
@@ -16,6 +17,7 @@ use mask_refinement::MaskRefiner;
 #[cfg(test)]
 use mask_refinement::smooth_mask_value;
 use matte::{MattePipeline, MatteTextures};
+pub use prepared_mask::{MaskPreparer, SegmentedPicture};
 use segmentation::SegmentationModel;
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -392,6 +394,7 @@ pub struct BlurProcessor {
     segmentation_source: Option<vision::SharedPixelBuffer>,
     #[cfg(target_os = "macos")]
     pending_mask: Option<PendingMask>,
+    prepared_mask: Option<Arc<SegmentedPicture>>,
     readback_pixels: Vec<u8>,
     readback_state: ReadbackState,
     inference_interval: Duration,
@@ -549,6 +552,7 @@ impl BlurProcessor {
             segmentation_source: None,
             #[cfg(target_os = "macos")]
             pending_mask: None,
+            prepared_mask: None,
             readback_pixels: Vec::new(),
             readback_state: ReadbackState::Idle,
             inference_interval: DEFAULT_INFERENCE_INTERVAL,
@@ -593,6 +597,12 @@ impl BlurProcessor {
     #[cfg(target_os = "macos")]
     pub fn set_segmentation_source(&mut self, buffer: cidre::arc::R<cidre::cv::PixelBuf>) {
         self.segmentation_source = Some(vision::SharedPixelBuffer(buffer));
+    }
+
+    /// The model's answer for the next `process*` call's input texture, made
+    /// ahead of time. Only used for the very next frame.
+    pub fn set_prepared_mask(&mut self, mask: Arc<SegmentedPicture>) {
+        self.prepared_mask = Some(mask);
     }
 
     /// Call between outputs after submitting prior work; discard queued output readbacks too.
@@ -681,6 +691,7 @@ impl BlurProcessor {
         let width = input_texture.width();
         let height = input_texture.height();
 
+        let prepared = self.prepared_mask.take();
         self.ensure_textures(device, width, height);
         let input_view = input_texture.create_view(&Default::default());
 
@@ -699,7 +710,7 @@ impl BlurProcessor {
             Segmenter::Onnx(_) => {
                 if should_infer {
                     self.inference_requested = false;
-                    if self.run_segmentation(device, queue, input_texture, wait) {
+                    if self.run_segmentation(device, queue, input_texture, prepared, wait) {
                         self.last_inference = Instant::now();
                         self.mask_dirty = true;
                     }
@@ -874,16 +885,25 @@ impl BlurProcessor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input_texture: &wgpu::Texture,
+        prepared: Option<Arc<SegmentedPicture>>,
         wait: impl FnOnce(&dyn Fn() -> bool) -> Result<wgpu::PollStatus, wgpu::PollError>,
     ) -> bool {
         let failure_revision = self.mask_status.failure_revision;
-        let Some(frame) = self.readback_downsampled(
+        let (submitted_at, dimensions) = if let Some(prepared) = &prepared {
+            self.readback_pixels.clone_from(&prepared.rgba);
+            (
+                Instant::now(),
+                (input_texture.width(), input_texture.height()),
+            )
+        } else if let Some(frame) = self.readback_downsampled(
             device,
             queue,
             input_texture,
             self.frame_synchronous || !self.mask_initialized,
             wait,
-        ) else {
+        ) {
+            (frame.submitted_at, frame.dimensions)
+        } else {
             return false;
         };
 
@@ -892,6 +912,7 @@ impl BlurProcessor {
             Segmenter::Vision(_) => return false,
             Segmenter::Onnx(onnx) => segment_with_onnx(
                 onnx,
+                prepared.as_deref().map(|prepared| prepared.mask.as_slice()),
                 &mut self.readback_pixels,
                 self.mask_initialized,
                 &mut self.mask_bytes,
@@ -904,8 +925,8 @@ impl BlurProcessor {
                 self.mask_initialized = true;
                 self.mask_status.complete(
                     failure_revision,
-                    frame.submitted_at,
-                    frame.dimensions,
+                    submitted_at,
+                    dimensions,
                     Instant::now(),
                 );
                 true
@@ -1250,15 +1271,19 @@ fn create_mask_texture(device: &wgpu::Device, (width, height): (u32, u32)) -> wg
 
 fn segment_with_onnx(
     onnx: &mut OnnxSegmenter,
+    prepared: Option<&[f32]>,
     frame: &mut Vec<u8>,
     initialized: bool,
     mask_bytes: &mut Vec<u8>,
 ) -> Result<(), BlurFailure> {
     let pixel_count = (SEGMENTATION_SIZE * SEGMENTATION_SIZE) as usize;
-    let new_mask = onnx
-        .model
-        .run_inference(frame)
-        .map_err(|error| BlurFailure::Inference(format!("{error:#}")))?;
+    let new_mask = match prepared {
+        Some(mask) => mask,
+        None => onnx
+            .model
+            .run_inference(frame)
+            .map_err(|error| BlurFailure::Inference(format!("{error:#}")))?,
+    };
     validate_mask_samples(new_mask, pixel_count)?;
     for (smoothed, &raw) in onnx.smoothed_mask.iter_mut().zip(new_mask) {
         *smoothed = refine_mask_value(raw);

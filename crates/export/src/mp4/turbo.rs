@@ -242,6 +242,7 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                         }
                     },
                     screenshot_project_path,
+                    false,
                 ))
                 .map_err(|error| match error {
                     cap_rendering::RenderingError::ImageLoadError(message)
