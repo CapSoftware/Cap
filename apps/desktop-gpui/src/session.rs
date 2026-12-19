@@ -574,8 +574,8 @@ pub(crate) fn saving_percent(progress: f32) -> u8 {
 }
 
 impl RecordingSession {
-    pub fn init(cx: &mut App) -> Entity<Self> {
-        let session = cx.new(|_| Self {
+    fn new() -> Self {
+        Self {
             phase: Phase::Idle,
             active: None,
             error: None,
@@ -635,7 +635,11 @@ impl RecordingSession {
             clean_control: CleanControlState::default(),
             #[cfg(target_os = "linux")]
             show_controls_after_pause: false,
-        });
+        }
+    }
+
+    pub fn init(cx: &mut App) -> Entity<Self> {
+        let session = cx.new(|_| Self::new());
         cx.set_global(SessionGlobal(session.clone()));
         session
     }
@@ -995,6 +999,7 @@ impl RecordingSession {
             self.clean_control.invalidate();
             self.clean_control.uncertain = false;
         }
+        crate::network_health::recording_admitted();
         self.phase = Phase::Starting;
         self.error = None;
         self.storage_warning = false;
@@ -1345,6 +1350,8 @@ impl RecordingSession {
             } else {
                 false
             };
+            #[cfg(not(target_os = "linux"))]
+            let startup_joined = true;
             this.update(cx, |this, cx| {
                 #[cfg(target_os = "linux")]
                 if this.finish_cancelled_share(generation, cx) {
@@ -1400,24 +1407,13 @@ impl RecordingSession {
                         {
                             this.phase = Phase::Idle;
                         }
+                        if this.phase == Phase::Idle {
+                            crate::network_health::recording_released();
+                        }
                     }
                     Err(join_error) => {
                         tracing::error!("recording start task died: {join_error}");
-                        this.error = Some("Recording task failed.".into());
-                        this.abort_start_cue();
-                        this.countdown_remaining = None;
-                        #[cfg(target_os = "linux")]
-                        {
-                            this.phase = if startup_joined {
-                                Phase::Idle
-                            } else {
-                                Phase::Starting
-                            };
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            this.phase = Phase::Idle;
-                        }
+                        this.fail_start("Recording task failed.".into(), startup_joined);
                     }
                 }
                 #[cfg(target_os = "linux")]
@@ -1440,6 +1436,20 @@ impl RecordingSession {
             .ok();
         })
         .detach();
+    }
+
+    fn fail_start(&mut self, error: String, cleanup_joined: bool) {
+        self.error = Some(error);
+        self.abort_start_cue();
+        self.countdown_remaining = None;
+        self.phase = if cleanup_joined {
+            Phase::Idle
+        } else {
+            Phase::Starting
+        };
+        if cleanup_joined {
+            crate::network_health::recording_released();
+        }
     }
 
     /// A display recording that keeps its controls on screen checks the
@@ -1493,7 +1503,6 @@ impl RecordingSession {
         }
         cx.defer(move |cx| crate::app_windows::start_with_cap_hidden(config, cx));
     }
-
     fn activate_primed(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = self.primed.take() {
             self.activate(active, cx);
@@ -2652,6 +2661,7 @@ impl RecordingSession {
         {
             self.failure_monitor = None;
         }
+        crate::network_health::recording_admitted();
         self.phase = Phase::Starting;
         self.started_at = None;
         cx.notify();
@@ -2931,6 +2941,7 @@ impl RecordingSession {
         self.limit_monitor = None;
         self.countdown_remaining = None;
         self.phase = Phase::Idle;
+        crate::network_health::recording_released();
         self.mic_muted = false;
         self.storage_warning = false;
         self.stopped_elapsed = None;
@@ -3902,6 +3913,30 @@ mod studio_editor_presentation_tests {
         assert_eq!(state, StudioEditorPresentation::Opened(2));
         state.closed(2);
         assert_eq!(state, StudioEditorPresentation::Dismissed);
+    }
+
+    #[test]
+    fn failed_starts_release_upload_checks_only_after_capture_cleanup() {
+        let mut session = RecordingSession::new();
+        for error in [
+            "Missing device",
+            "Upload setup failed",
+            "Recording task failed.",
+        ] {
+            crate::network_health::recording_admitted();
+            session.phase = Phase::Starting;
+            assert!(!crate::network_health::probe_admitted_for_test());
+            session.fail_start(error.into(), true);
+            assert_eq!(session.phase, Phase::Idle);
+            assert_eq!(session.error.as_deref(), Some(error));
+            assert!(crate::network_health::probe_admitted_for_test());
+        }
+        crate::network_health::recording_admitted();
+        session.fail_start("Cleanup unconfirmed".into(), false);
+        assert_eq!(session.phase, Phase::Starting);
+        assert!(!crate::network_health::probe_admitted_for_test());
+        session.fail_start("Cleanup joined".into(), true);
+        assert!(crate::network_health::probe_admitted_for_test());
     }
 }
 

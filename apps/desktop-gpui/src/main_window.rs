@@ -5646,7 +5646,28 @@ impl MainWindow {
     /// spacer, then Notes, Library and Settings on the right. 20px hit targets
     /// (`size-5`) 4px apart (`gap-1`), 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         let library_open = matches!(self.panel, Some(Panel::Library(_)));
+        let upload_health = crate::network_health::indicator().map(|health| {
+            let color = if health.failed {
+                theme.red_11
+            } else if health.limited {
+                theme.amber_11
+            } else {
+                theme.gray_11
+            };
+            div()
+                .id("upload-health")
+                .tab_index(0)
+                .flex_shrink_0()
+                .text_size(px(9.))
+                .text_color(color)
+                .cursor_pointer()
+                .child(health.label)
+                .tooltip(move |_, cx| ui::Tooltip::new(&theme, health.tooltip.clone()).view(cx))
+                .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                .on_click(cx.listener(|_, _, _, cx| crate::network_health::request(cx, true)))
+        });
         let actions =
             div()
                 .flex()
@@ -5655,6 +5676,7 @@ impl MainWindow {
                 .gap(px(HEADER_BUTTON_GAP))
                 .mx(px(8.))
                 .min_w_0()
+                .children(upload_health)
                 .child(self.header_button(0, false, cx).on_click(cx.listener(
                     |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
                 )))
