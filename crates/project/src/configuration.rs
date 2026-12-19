@@ -39,10 +39,6 @@ pub enum AspectRatio {
     FourByFive,
 }
 
-/// Where a project file keeps a ratio an older Cap does not know: `aspectRatio`
-/// holds the nearest one it does, so that version still opens the project.
-const EXACT_ASPECT_RATIO_KEY: &str = "aspectRatioExact";
-
 impl AspectRatio {
     /// One of the five ratios every Cap version can read.
     pub fn is_legacy(&self) -> bool {
@@ -4467,12 +4463,20 @@ impl ProjectConfiguration {
     pub fn to_file_json(&self) -> Result<String, serde_json::Error> {
         match &self.aspect_ratio {
             Some(ratio) if !ratio.is_legacy() => {
-                let mut value = serde_json::to_value(self)?;
-                if let Some(object) = value.as_object_mut() {
-                    object.insert("aspectRatio".into(), serde_json::to_value(ratio.legacy())?);
-                    object.insert(EXACT_ASPECT_RATIO_KEY.into(), serde_json::to_value(ratio)?);
+                #[derive(Serialize)]
+                #[serde(rename_all = "camelCase")]
+                struct ProjectFile<'a> {
+                    #[serde(flatten)]
+                    project: ProjectConfiguration,
+                    aspect_ratio_exact: &'a AspectRatio,
                 }
-                serde_json::to_string_pretty(&value)
+
+                let mut project = self.clone();
+                project.aspect_ratio = Some(ratio.legacy());
+                serde_json::to_string_pretty(&ProjectFile {
+                    project,
+                    aspect_ratio_exact: ratio,
+                })
             }
             _ => serde_json::to_string_pretty(self),
         }
@@ -4699,14 +4703,16 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut config = ProjectConfiguration::default();
             config.aspect_ratio = Some(ratio.clone());
+            config.background.padding = 12.5;
             config.write(dir.path()).unwrap();
             let file = std::fs::read_to_string(dir.path().join("project-config.json")).unwrap();
             let older: OldConfig = serde_json::from_str(&file).unwrap();
             assert_eq!(older.aspect_ratio, Some(old), "{ratio:?}");
             let reloaded = ProjectConfiguration::load(dir.path()).unwrap();
             assert_eq!(
-                serde_json::to_value(&reloaded.aspect_ratio).unwrap(),
-                serde_json::to_value(Some(&ratio)).unwrap()
+                serde_json::to_value(&reloaded).unwrap(),
+                serde_json::to_value(&config).unwrap(),
+                "{ratio:?}"
             );
         }
 
