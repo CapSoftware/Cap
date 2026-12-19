@@ -1961,11 +1961,13 @@ async function processVideoAsync(
 	let repairedTempFile: TempFileHandle | null = null;
 	let lastResortRepairFile: TempFileHandle | null = null;
 	let sourceUploaded = false;
+	let sourceUpload: Promise<void> | undefined;
 	let outputUploaded = false;
 	let sourceValidation: Promise<boolean> = Promise.resolve(false);
 	const validationStopped = new AbortController();
 	const validationSkipped = new AbortController();
 	const sourceRejected = new AbortController();
+	const sourceUploadFailed = new AbortController();
 	const abortPendingUploads = async () => {
 		const targets = [
 			!sourceUploaded ? options.sourceUpload : undefined,
@@ -2029,9 +2031,10 @@ async function processVideoAsync(
 
 		const sourcePresignedUrl = options.sourcePresignedUrl;
 		if (sourcePresignedUrl || options.sourceUpload) {
-			updateJob(jobId, { message: "Saving original video..." });
-			void sendWebhook(job);
-			await withJobHeartbeat(jobId, () =>
+			// The original only has to be stored before the output is, so it uploads while the probe and transcode
+			// read the same file. A failed upload stops the transcode; a failed transcode still waits for the
+			// original, because a retried import reprocesses from it.
+			sourceUpload = withJobHeartbeat(jobId, () =>
 				options.sourceUpload
 					? uploadFileToStorage(
 							input.path,
@@ -2045,15 +2048,27 @@ async function processVideoAsync(
 							"video/mp4",
 							signal,
 						),
+			).then(
+				() => {
+					sourceUploaded = true;
+				},
+				(error: unknown) => {
+					sourceUploadFailed.abort();
+					throw error;
+				},
 			);
-			sourceUploaded = true;
+			sourceUpload.catch(() => {});
 		}
 
 		const isWebm = isWebmInput(options.inputExtension);
 		// The strict decode only decides how a failure is reported and whether the output gets the recovery checks,
 		// so it runs beside the probe and transcode instead of in front of them. A source it rejects outright (no
 		// video, unreadable) stops the transcode and still fails the job with its own message.
-		const workSignal = AbortSignal.any([signal, sourceRejected.signal]);
+		const workSignal = AbortSignal.any([
+			signal,
+			sourceRejected.signal,
+			sourceUploadFailed.signal,
+		]);
 		if (isWebm && !options.importedOriginal) {
 			sourceValidation = withJobHeartbeat(jobId, () =>
 				validateVideoInput(
@@ -2062,6 +2077,7 @@ async function processVideoAsync(
 						signal,
 						validationStopped.signal,
 						validationSkipped.signal,
+						sourceUploadFailed.signal,
 					]),
 				),
 			).then(
@@ -2152,6 +2168,7 @@ async function processVideoAsync(
 					}),
 				).catch((error: unknown) => {
 					signal.throwIfAborted();
+					sourceUploadFailed.signal.throwIfAborted();
 					console.warn("[video/process] Prefetch lookup failed", {
 						jobId,
 						videoId: options.videoId,
@@ -2178,6 +2195,7 @@ async function processVideoAsync(
 			);
 		}
 
+		sourceUploadFailed.signal.throwIfAborted();
 		const processed = options.existingOutput
 			? { outputFile: input, lastResortRepairFile: null }
 			: speculative?.output
@@ -2252,6 +2270,12 @@ async function processVideoAsync(
 		) {
 			throw new Error("Loom imports are limited to 10 GB");
 		}
+
+		if (sourceUpload && !sourceUploaded) {
+			updateJob(jobId, { message: "Saving original video..." });
+			void sendWebhook(job);
+		}
+		await sourceUpload;
 
 		updateJob(jobId, {
 			phase: "uploading",
@@ -2390,7 +2414,13 @@ async function processVideoAsync(
 				webhookUrl: options.webhookUrl,
 				webhookSecret: options.webhookSecret,
 			});
-	} catch (err) {
+	} catch (caught) {
+		const err = sourceUpload
+			? await sourceUpload.then(
+					() => caught,
+					(uploadError: unknown) => uploadError,
+				)
+			: caught;
 		await abortPendingUploads();
 		if (!signal.aborted) {
 			console.error(`[video/process] Error processing job ${jobId}:`, err);
