@@ -2275,6 +2275,12 @@ impl SegmentUi<'_> {
                     })
             })
     }
+
+    fn row_can_glow(&self, model: &TimelineModel, row: TrackRow) -> bool {
+        self.hovered
+            .is_some_and(|(kind, lane, _)| kind == row.kind && lane == row.lane)
+            || self.row_selected(model, row)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2660,19 +2666,6 @@ pub fn render_row(
         .into_any_element()
 }
 
-fn row_can_glow(
-    row: TrackRow,
-    hovered: Option<(TrackKind, u32, usize)>,
-    selection: Option<&Selection>,
-    group: &[Selection],
-) -> bool {
-    hovered.is_some_and(|(kind, lane, _)| kind == row.kind && lane == row.lane)
-        || selection
-            .into_iter()
-            .chain(group)
-            .any(|selection| selection.track == row.kind)
-}
-
 /// The glow under every hovered or selected segment, as one layer the lane
 /// area draws beneath all of its rows. Lit there rather than on the segment,
 /// the glow spreads past its own lane, across the gaps and up over the ruler
@@ -2696,7 +2689,7 @@ pub fn render_segment_glows(
     let dark = theme.is_dark();
     let mut glows = Vec::new();
     for (row_index, row) in model.rows.iter().enumerate() {
-        if !row_can_glow(*row, ui.hovered, ui.selection, ui.group) {
+        if !ui.row_can_glow(model, *row) {
             continue;
         }
         let segments = model.segments_for(*row);
@@ -5865,30 +5858,39 @@ mod tests {
     }
 
     #[test]
-    fn glow_candidates_match_hover_by_lane_and_selections_by_track() {
-        let row = TrackRow {
-            kind: TrackKind::Text,
-            lane: 2,
+    fn only_hovered_and_selected_lanes_can_glow() {
+        let model = TimelineModel {
+            mask: [1, 2, 0]
+                .map(|lane| Segment {
+                    start: 0.,
+                    end: 1.,
+                    lane,
+                    detail: SegmentDetail::Mask { label: "Highlight" },
+                })
+                .into(),
+            ..Default::default()
         };
-        let hovered = Some((TrackKind::Text, 1, 0));
-        let clip = Selection::single(TrackKind::Clip, 0);
-        let text = Selection::single(TrackKind::Text, 3);
-        assert!(!row_can_glow(row, hovered, Some(&clip), &[]));
-        assert!(!row_can_glow(
-            row,
-            Some((TrackKind::Clip, 2, 0)),
-            None,
-            std::slice::from_ref(&clip)
-        ));
-        assert!(row_can_glow(row, Some((TrackKind::Text, 2, 0)), None, &[]));
-        assert!(row_can_glow(row, hovered, Some(&text), &[]));
+        let group = [
+            Selection::single(TrackKind::Keyboard, 99),
+            Selection::single(TrackKind::Mask, 1),
+        ];
+        let ui = SegmentUi {
+            hovered: Some((TrackKind::Mask, 0, 2)),
+            group: &group,
+            ..Default::default()
+        };
+        let mask = |lane| TrackRow {
+            kind: TrackKind::Mask,
+            lane,
+        };
+        assert!(ui.row_can_glow(&model, mask(0)));
+        assert!(ui.row_can_glow(&model, mask(2)));
+        assert!(!ui.row_can_glow(&model, mask(1)));
         let keyboard = TrackRow {
             kind: TrackKind::Keyboard,
             lane: 0,
         };
-        let clip_hover = Some((TrackKind::Clip, 0, 0));
-        assert!(!row_can_glow(keyboard, clip_hover, Some(&clip), &[]));
-        assert!(row_can_glow(row, None, None, &[clip, text]));
+        assert!(!ui.row_can_glow(&model, keyboard));
     }
 
     #[test]
