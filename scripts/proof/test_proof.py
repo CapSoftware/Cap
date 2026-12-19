@@ -229,6 +229,14 @@ class HostedResourceTest(unittest.TestCase):
         within = [{"cpu_s": 9.8}, {"cpu_s": 10.1}]
         self.assertEqual(proof.judge(row, summary, head, within, within, set(), machine="blacksmith-macos-15")[1], [])
 
+    def test_one_slow_main_rep_does_not_widen_the_bound(self):
+        row = rowlib.Row("export.x", "", [], {"cpu_s": "lower"}, None)
+        summary = {"cpu_s": {"kind": "lower", "median": 10.0, "envelope_pct": 8.0}}
+        control = [{"cpu_s": 10.0}, {"cpu_s": 20.0}]
+        head = [{"cpu_s": 21.0}] * 3
+        self.assertEqual(proof.judge(row, summary, head, control, control, set(), machine="blacksmith-macos-15")[1],
+                         ["cpu_s"])
+
     def test_main_now_is_the_reference_when_the_runner_drifted(self):
         row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower"}, None)
         summary = {"rss_mb_median": {"kind": "lower", "median": 400.0, "envelope_pct": 8.0}}

@@ -8,8 +8,8 @@ name: Proof baseline
 # control reps say the machine drifted.
 #
 # Runs on dispatch, on the commit it is dispatched on, once that commit's
-# release binaries exist (push the commit to prebuilt/<name> first, or label a
-# pull request proof-kit).
+# release binaries exist (scripts/proof/fetch_binaries.py --build-if-missing
+# <sha> requests them; a commit on main is built on main).
 # A key that already has a baseline on a machine is skipped unless the
 # dispatch sets force. Proof kits also store the main baselines they measure,
 # so most keys are filled that way. Notes rows come from the scripted-meeting
@@ -106,7 +106,7 @@ jobs:
           # A baseline counts only from this repository's baseline or kit runs,
           # never from a pull request's.
           exists() {
-            [[ -n "$(python3 tools/scripts/proof/fetch_binaries.py --find "$1" --no-pr \
+            [[ -n "$(python3 tools/scripts/proof/fetch_binaries.py --find "$1" --no-pr --main-only \
               --from-workflows .github/workflows/proof-baseline.yml,.github/workflows/proof-kit.yml)" ]] && echo 1 || echo 0
           }
           for machine in "$MACHINE_MACOS-$CAP_PROOF_DISPLAY_TAG:macos" "meetings-reliability:notes"; do
@@ -143,7 +143,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.plan.outputs.key }}
-        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 75
+          # Main's commits are built (and fetched) only by runs on main.
+          MAIN_KEYS: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.key || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --main-keys $MAIN_KEYS --target macos --wait-min 75
 
   macos:
     name: Rows (macOS)
@@ -220,7 +224,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # A run limited to some rows is not the baseline later runs look for.
-          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}${{ inputs.rows != '' && format('-rows-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          name: proof-baseline-${{ needs.plan.outputs.key }}-${{ env.MACHINE_MACOS }}-${{ steps.display.outputs.tag }}${{ inputs.rows != '' && format('-rows-{0}', github.run_id) || '' }}${{ github.ref != 'refs/heads/main' && '-pr' || '' }}
           path: ${{ runner.temp }}/baseline
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
 
@@ -278,6 +282,6 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: proof-baseline-${{ needs.plan.outputs.key }}-meetings-reliability${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          name: proof-baseline-${{ needs.plan.outputs.key }}-meetings-reliability${{ github.ref != 'refs/heads/main' && '-pr' || '' }}
           path: ${{ runner.temp }}/baseline
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
