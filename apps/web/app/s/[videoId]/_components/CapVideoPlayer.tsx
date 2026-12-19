@@ -150,6 +150,7 @@ interface Props {
 	enhancedAudioStatus?: EnhancedAudioStatus | null;
 	captionLanguage?: string;
 	onCaptionLanguageChange?: (language: string) => void;
+	onCaptionsShown?: () => void;
 	availableCaptions?: CaptionOption[];
 	isCaptionLoading?: boolean;
 	hasCaptions?: boolean;
@@ -212,6 +213,7 @@ export function CapVideoPlayer({
 	enhancedAudioStatus: _enhancedAudioStatus,
 	captionLanguage,
 	onCaptionLanguageChange,
+	onCaptionsShown,
 	availableCaptions = NO_CAPTIONS,
 	isCaptionLoading = false,
 	hasCaptions = false,
@@ -228,6 +230,9 @@ export function CapVideoPlayer({
 	const [controlsVisible, setControlsVisible] = useState(false);
 	const [mainControlsVisible, setMainControlsVisible] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
+	useEffect(() => {
+		if (toggleCaptions && !disableCaptions) onCaptionsShown?.();
+	}, [toggleCaptions, disableCaptions, onCaptionsShown]);
 	const [showPlayButton, setShowPlayButton] = useState(false);
 	const [videoLoaded, setVideoLoaded] = useState(false);
 	const [hasPlayedOnce, setHasPlayedOnce] = useState(false);
