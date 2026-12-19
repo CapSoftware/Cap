@@ -7015,6 +7015,7 @@ mod tests {
                 delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
             });
             editor.read_with(cx, |editor, _| {
                 assert_ne!(editor.pan, pan, "a scroll over the notice pans");

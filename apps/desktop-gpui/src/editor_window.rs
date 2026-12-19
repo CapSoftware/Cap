@@ -20308,6 +20308,7 @@ mod tests {
                 delta,
                 modifiers: gpui::Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
             };
             let position = |cx: &mut gpui::VisualTestContext| {
                 editor.read_with(cx, |editor, _| editor.view.transform.position)
