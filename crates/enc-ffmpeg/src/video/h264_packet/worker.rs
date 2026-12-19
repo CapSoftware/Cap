@@ -362,7 +362,7 @@ pub fn packet_channel() -> io::Result<(UnixStream, UnixStream)> {
 }
 
 pub struct Worker {
-    child: Child,
+    child: Option<Child>,
     surfaces: Option<surface::Sender>,
     held: u64,
     capacity: usize,
@@ -428,7 +428,7 @@ impl Worker {
         // Keeping the child's socket in Command hides EOF if it exits before the handshake.
         drop(command);
         let mut worker = Self {
-            child,
+            child: Some(child),
             surfaces: None,
             socket: BufReader::with_capacity(32 * 1024, socket),
             held: 0,
@@ -440,7 +440,12 @@ impl Worker {
         )?;
         let stream: Stream = receive(worker.socket.get_mut())?;
         if let Some(listener) = listener {
-            worker.surfaces = Some(listener.accept(worker.child.id(), config)?);
+            let pid = worker
+                .child
+                .as_ref()
+                .map(Child::id)
+                .ok_or_else(|| invalid("missing encoder worker process"))?;
+            worker.surfaces = Some(listener.accept(pid, config)?);
         }
         if stream.layout.as_ref() != frames.map(|f| &f.layout) {
             return Err(invalid("encoder shared frame layout changed"));
@@ -489,8 +494,11 @@ impl Worker {
 
     pub fn acknowledge_finish(&mut self) -> io::Result<()> {
         self.socket.get_mut().write_all(&[FINISH_ACK])?;
+        let Some(child) = self.child.as_mut() else {
+            return Ok(());
+        };
         let start = Instant::now();
-        while self.child.try_wait()?.is_none() && start.elapsed() < Duration::from_millis(100) {
+        while child.try_wait()?.is_none() && start.elapsed() < Duration::from_millis(100) {
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
@@ -590,10 +598,28 @@ fn flush_tail(encoder: &mut H264PacketEncoder, packets: &mut Vec<EncodedPacket>)
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
         }
+        let _ = child.kill();
+        // A killed worker usually exits at once, but one tearing down its
+        // encoder session can stay in uninterruptible exit for tens of seconds.
+        // Never hold Stop on that: reap it in the background.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(200) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::thread::Builder::new()
+            .name("encoder-worker-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
     }
 }
 
