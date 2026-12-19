@@ -309,13 +309,14 @@ impl PreviewStretcher {
                 }
             }
         }
-        for n in 0..self.frame_len {
-            let weight = self.window[n];
-            for channel in 0..channels {
-                self.accumulator[n * channels + channel] +=
-                    weight * self.sample(start + n, channel);
-            }
-        }
+        let start_offset = (self.head + start - self.input_start) * channels;
+        let src = &self.input[start_offset..start_offset + self.frame_len * channels];
+        overlap_add(
+            &mut self.accumulator[..self.frame_len * channels],
+            src,
+            &self.window,
+            channels,
+        );
 
         let hop_samples = self.hop * channels;
         self.output[..hop_samples].copy_from_slice(&self.accumulator[..hop_samples]);
@@ -341,6 +342,42 @@ impl PreviewStretcher {
     fn align_channel_signs(&mut self, template: usize) {
         let channels = self.channels;
         if channels == 1 {
+            return;
+        }
+        if channels == 2 {
+            let base = (self.head + template - self.input_start) * 2;
+            let src = &self.input[base..base + self.frame_len * 2];
+            let mut e0 = [0.0f64; 4];
+            let mut e1 = [0.0f64; 4];
+            let mut dot = [0.0f64; 4];
+            let mut chunks = src.chunks_exact(8);
+            for chunk in &mut chunks {
+                for lane in 0..4 {
+                    let a = f64::from(chunk[lane * 2]);
+                    let b = f64::from(chunk[lane * 2 + 1]);
+                    e0[lane] += a * a;
+                    e1[lane] += b * b;
+                    dot[lane] += a * b;
+                }
+            }
+            for frame in chunks.remainder().chunks_exact(2) {
+                let a = f64::from(frame[0]);
+                let b = f64::from(frame[1]);
+                e0[0] += a * a;
+                e1[0] += b * b;
+                dot[0] += a * b;
+            }
+            let energy0 = e0.iter().sum::<f64>();
+            let energy1 = e1.iter().sum::<f64>();
+            let agreement = dot.iter().sum::<f64>();
+            let flip = if agreement < 0.0 { -1.0 } else { 1.0 };
+            if energy1 > energy0 {
+                self.channel_signs[0] = flip;
+                self.channel_signs[1] = 1.0;
+            } else {
+                self.channel_signs[0] = 1.0;
+                self.channel_signs[1] = flip;
+            }
             return;
         }
         let mut loudest = 0;
@@ -370,22 +407,25 @@ impl PreviewStretcher {
         let span = hi - lo;
         let channels = self.channels;
         self.align_channel_signs(template);
-        for i in 0..span + len {
-            let mut sum = 0.0;
-            for channel in 0..channels {
-                sum += self.channel_signs[channel] * self.sample(lo + i, channel);
-            }
-            self.mono[i] = sum;
-        }
-        let mut template_energy = 0.0f64;
-        for i in 0..len {
-            let mut sum = 0.0;
-            for channel in 0..channels {
-                sum += self.channel_signs[channel] * self.sample(template + i, channel);
-            }
-            self.template_mono[i] = sum;
-            template_energy += f64::from(sum) * f64::from(sum);
-        }
+
+        let search_frames = span + len;
+        let lo_offset = (self.head + lo - self.input_start) * channels;
+        mix_to_mono(
+            &self.input[lo_offset..lo_offset + search_frames * channels],
+            &self.channel_signs,
+            channels,
+            &mut self.mono[..search_frames],
+        );
+
+        let template_offset = (self.head + template - self.input_start) * channels;
+        mix_to_mono(
+            &self.input[template_offset..template_offset + len * channels],
+            &self.channel_signs,
+            channels,
+            &mut self.template_mono[..len],
+        );
+
+        let template_energy = sum_squares_f64(&self.template_mono[..len]);
         let fallback = nominal.clamp(lo, hi);
         if template_energy < SILENT_ENERGY * len as f64 {
             return fallback;
@@ -393,39 +433,56 @@ impl PreviewStretcher {
 
         let coarse_len = len / COARSE;
         let coarse_count = span / COARSE + 1;
-        for (i, value) in self.coarse[..coarse_count + coarse_len - 1]
-            .iter_mut()
-            .enumerate()
+        for (chunk, value) in self.mono[..(coarse_count + coarse_len - 1) * COARSE]
+            .chunks_exact(COARSE)
+            .zip(self.coarse[..coarse_count + coarse_len - 1].iter_mut())
         {
-            *value = self.mono[i * COARSE..(i + 1) * COARSE].iter().sum::<f32>();
+            *value = chunk[0] + chunk[1] + chunk[2] + chunk[3];
         }
-        for (i, value) in self.coarse_template.iter_mut().enumerate() {
-            *value = self.template_mono[i * COARSE..(i + 1) * COARSE]
-                .iter()
-                .sum::<f32>();
+        for (chunk, value) in self.template_mono[..coarse_len * COARSE]
+            .chunks_exact(COARSE)
+            .zip(self.coarse_template.iter_mut())
+        {
+            *value = chunk[0] + chunk[1] + chunk[2] + chunk[3];
         }
-        let mut energy: f64 = self.coarse[..coarse_len]
-            .iter()
-            .map(|v| f64::from(*v) * f64::from(*v))
-            .sum();
+
+        let mut energy = sum_squares_f64(&self.coarse[..coarse_len]);
         let mut best_coarse = (fallback - lo) / COARSE;
         let mut best_score = f64::NEG_INFINITY;
-        for k in 0..coarse_count {
+        let mut k = 0;
+        while k + 4 <= coarse_count {
+            let dots = dot4_f64(&self.coarse[k..], &self.coarse_template[..coarse_len]);
+            for (step, dot) in dots.into_iter().enumerate() {
+                let lag = k + step;
+                if lag > 0 {
+                    let leaving = f64::from(self.coarse[lag - 1]);
+                    let entering = f64::from(self.coarse[lag + coarse_len - 1]);
+                    energy = (energy - leaving * leaving + entering * entering).max(0.0);
+                }
+                let score = dot / energy.max(SILENT_ENERGY).sqrt();
+                if score > best_score {
+                    best_score = score;
+                    best_coarse = lag;
+                }
+            }
+            k += 4;
+        }
+        while k < coarse_count {
             if k > 0 {
                 let leaving = f64::from(self.coarse[k - 1]);
                 let entering = f64::from(self.coarse[k + coarse_len - 1]);
                 energy = (energy - leaving * leaving + entering * entering).max(0.0);
             }
-            let dot: f64 = self.coarse[k..k + coarse_len]
-                .iter()
-                .zip(self.coarse_template.iter())
-                .map(|(a, b)| f64::from(a * b))
-                .sum();
+            let dot = dot1_f64(
+                &self.coarse[k..k + coarse_len],
+                &self.coarse_template[..coarse_len],
+            );
             let score = dot / energy.max(SILENT_ENERGY).sqrt();
             if score > best_score {
                 best_score = score;
                 best_coarse = k;
             }
+            k += 1;
         }
 
         let center = lo + best_coarse * COARSE;
@@ -433,22 +490,264 @@ impl PreviewStretcher {
         let to = (center + COARSE - 1).min(hi);
         let mut best = center.clamp(lo, hi);
         let mut best_score = f64::NEG_INFINITY;
-        for candidate in from..=to {
-            let offset = candidate - lo;
-            let region = &self.mono[offset..offset + len];
-            let mut dot = 0.0f64;
-            let mut energy = 0.0f64;
-            for (a, b) in region.iter().zip(self.template_mono.iter()) {
-                dot += f64::from(a * b);
-                energy += f64::from(a * a);
+        let fine_count = to - from + 1;
+        let base_offset = from - lo;
+        let mut fine_energy = sum_squares_f64(&self.mono[base_offset..base_offset + len]);
+        let mut f = 0;
+        while f + 4 <= fine_count {
+            let dots = dot4_f64(&self.mono[base_offset + f..], &self.template_mono[..len]);
+            for (step, dot) in dots.into_iter().enumerate() {
+                let idx = f + step;
+                if idx > 0 {
+                    let leaving = f64::from(self.mono[base_offset + idx - 1]);
+                    let entering = f64::from(self.mono[base_offset + idx + len - 1]);
+                    fine_energy = (fine_energy - leaving * leaving + entering * entering).max(0.0);
+                }
+                let score = dot / fine_energy.max(SILENT_ENERGY).sqrt();
+                if score > best_score {
+                    best_score = score;
+                    best = from + idx;
+                }
             }
-            let score = dot / energy.max(SILENT_ENERGY).sqrt();
+            f += 4;
+        }
+        while f < fine_count {
+            if f > 0 {
+                let leaving = f64::from(self.mono[base_offset + f - 1]);
+                let entering = f64::from(self.mono[base_offset + f + len - 1]);
+                fine_energy = (fine_energy - leaving * leaving + entering * entering).max(0.0);
+            }
+            let dot = dot1_f64(
+                &self.mono[base_offset + f..base_offset + f + len],
+                &self.template_mono[..len],
+            );
+            let score = dot / fine_energy.max(SILENT_ENERGY).sqrt();
             if score > best_score {
                 best_score = score;
-                best = candidate;
+                best = from + f;
             }
+            f += 1;
         }
         best
+    }
+}
+
+fn overlap_add(acc: &mut [f32], src: &[f32], window: &[f32], channels: usize) {
+    match channels {
+        1 => {
+            for ((dst, &sample), &weight) in acc.iter_mut().zip(src).zip(window) {
+                *dst += weight * sample;
+            }
+        }
+        2 => {
+            for ((dst, frame), &weight) in
+                acc.chunks_exact_mut(2).zip(src.chunks_exact(2)).zip(window)
+            {
+                dst[0] += weight * frame[0];
+                dst[1] += weight * frame[1];
+            }
+        }
+        _ => {
+            for ((dst, frame), &weight) in acc
+                .chunks_exact_mut(channels)
+                .zip(src.chunks_exact(channels))
+                .zip(window)
+            {
+                for (out, &sample) in dst.iter_mut().zip(frame) {
+                    *out += weight * sample;
+                }
+            }
+        }
+    }
+}
+
+fn mix_to_mono(src: &[f32], signs: &[f32], channels: usize, dst: &mut [f32]) {
+    match channels {
+        1 => dst.copy_from_slice(src),
+        2 => {
+            let s0 = signs[0];
+            let s1 = signs[1];
+            for (frame, out) in src.chunks_exact(2).zip(dst.iter_mut()) {
+                *out = s0 * frame[0] + s1 * frame[1];
+            }
+        }
+        _ => {
+            for (frame, out) in src.chunks_exact(channels).zip(dst.iter_mut()) {
+                let mut sum = 0.0f32;
+                for (&sign, &sample) in signs.iter().zip(frame) {
+                    sum += sign * sample;
+                }
+                *out = sum;
+            }
+        }
+    }
+}
+
+fn sum_squares_f64(samples: &[f32]) -> f64 {
+    let mut acc = [0.0f64; 4];
+    let mut chunks = samples.chunks_exact(4);
+    for chunk in &mut chunks {
+        for lane in 0..4 {
+            let v = f64::from(chunk[lane]);
+            acc[lane] += v * v;
+        }
+    }
+    for &sample in chunks.remainder() {
+        let v = f64::from(sample);
+        acc[0] += v * v;
+    }
+    acc[0] + acc[1] + acc[2] + acc[3]
+}
+
+fn dot1_f64(a: &[f32], b: &[f32]) -> f64 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        return unsafe { avx2::dot1_f64(a, b) };
+    }
+    dot1_f64_portable(a, b)
+}
+
+fn dot1_f64_portable(a: &[f32], b: &[f32]) -> f64 {
+    let mut acc = [0.0f64; 4];
+    let mut a_chunks = a.chunks_exact(4);
+    let mut b_chunks = b.chunks_exact(4);
+    for (ac, bc) in (&mut a_chunks).zip(&mut b_chunks) {
+        for lane in 0..4 {
+            acc[lane] += f64::from(ac[lane]) * f64::from(bc[lane]);
+        }
+    }
+    for (&x, &y) in a_chunks.remainder().iter().zip(b_chunks.remainder()) {
+        acc[0] += f64::from(x) * f64::from(y);
+    }
+    acc[0] + acc[1] + acc[2] + acc[3]
+}
+
+fn dot4_f64(haystack: &[f32], template: &[f32]) -> [f64; 4] {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
+        return unsafe { avx2::dot4_f64(haystack, template) };
+    }
+    dot4_f64_portable(haystack, template)
+}
+
+fn dot4_f64_portable(haystack: &[f32], template: &[f32]) -> [f64; 4] {
+    let len = template.len();
+    let h0 = &haystack[..len];
+    let h1 = &haystack[1..1 + len];
+    let h2 = &haystack[2..2 + len];
+    let h3 = &haystack[3..3 + len];
+    let mut s0 = [0.0f64; 4];
+    let mut s1 = [0.0f64; 4];
+    let mut s2 = [0.0f64; 4];
+    let mut s3 = [0.0f64; 4];
+    let mut i = 0;
+    while i + 4 <= len {
+        for lane in 0..4 {
+            let t = f64::from(template[i + lane]);
+            s0[lane] += f64::from(h0[i + lane]) * t;
+            s1[lane] += f64::from(h1[i + lane]) * t;
+            s2[lane] += f64::from(h2[i + lane]) * t;
+            s3[lane] += f64::from(h3[i + lane]) * t;
+        }
+        i += 4;
+    }
+    while i < len {
+        let t = f64::from(template[i]);
+        s0[0] += f64::from(h0[i]) * t;
+        s1[0] += f64::from(h1[i]) * t;
+        s2[0] += f64::from(h2[i]) * t;
+        s3[0] += f64::from(h3[i]) * t;
+        i += 1;
+    }
+    [
+        s0[0] + s0[1] + s0[2] + s0[3],
+        s1[0] + s1[1] + s1[2] + s1[3],
+        s2[0] + s2[1] + s2[2] + s2[3],
+        s3[0] + s3[1] + s3[2] + s3[3],
+    ]
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod avx2 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    #[inline]
+    #[target_feature(enable = "avx2", enable = "fma")]
+    unsafe fn hsum(v: __m256d) -> f64 {
+        let hi = _mm256_extractf128_pd(v, 1);
+        let lo = _mm256_castpd256_pd128(v);
+        let sum2 = _mm_add_pd(lo, hi);
+        let shuf = _mm_unpackhi_pd(sum2, sum2);
+        _mm_cvtsd_f64(_mm_add_sd(sum2, shuf))
+    }
+
+    #[target_feature(enable = "avx2", enable = "fma")]
+    pub(super) unsafe fn dot1_f64(a: &[f32], b: &[f32]) -> f64 {
+        let len = a.len().min(b.len());
+        let ap = a.as_ptr();
+        let bp = b.as_ptr();
+        let mut acc0 = _mm256_setzero_pd();
+        let mut acc1 = _mm256_setzero_pd();
+        let mut i = 0;
+        unsafe {
+            while i + 8 <= len {
+                let a0 = _mm256_cvtps_pd(_mm_loadu_ps(ap.add(i)));
+                let b0 = _mm256_cvtps_pd(_mm_loadu_ps(bp.add(i)));
+                acc0 = _mm256_fmadd_pd(a0, b0, acc0);
+                let a1 = _mm256_cvtps_pd(_mm_loadu_ps(ap.add(i + 4)));
+                let b1 = _mm256_cvtps_pd(_mm_loadu_ps(bp.add(i + 4)));
+                acc1 = _mm256_fmadd_pd(a1, b1, acc1);
+                i += 8;
+            }
+            while i + 4 <= len {
+                let a0 = _mm256_cvtps_pd(_mm_loadu_ps(ap.add(i)));
+                let b0 = _mm256_cvtps_pd(_mm_loadu_ps(bp.add(i)));
+                acc0 = _mm256_fmadd_pd(a0, b0, acc0);
+                i += 4;
+            }
+            let mut total = hsum(_mm256_add_pd(acc0, acc1));
+            while i < len {
+                total += f64::from(*ap.add(i)) * f64::from(*bp.add(i));
+                i += 1;
+            }
+            total
+        }
+    }
+
+    #[target_feature(enable = "avx2", enable = "fma")]
+    pub(super) unsafe fn dot4_f64(haystack: &[f32], template: &[f32]) -> [f64; 4] {
+        let len = template.len();
+        assert!(haystack.len() >= len + 3);
+        let hp = haystack.as_ptr();
+        let tp = template.as_ptr();
+        let mut s0 = _mm256_setzero_pd();
+        let mut s1 = _mm256_setzero_pd();
+        let mut s2 = _mm256_setzero_pd();
+        let mut s3 = _mm256_setzero_pd();
+        let mut i = 0;
+        unsafe {
+            while i + 4 <= len {
+                let t = _mm256_cvtps_pd(_mm_loadu_ps(tp.add(i)));
+                s0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(hp.add(i))), t, s0);
+                s1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(hp.add(i + 1))), t, s1);
+                s2 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(hp.add(i + 2))), t, s2);
+                s3 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(hp.add(i + 3))), t, s3);
+                i += 4;
+            }
+            let mut out = [hsum(s0), hsum(s1), hsum(s2), hsum(s3)];
+            while i < len {
+                let t = f64::from(*tp.add(i));
+                out[0] += f64::from(*hp.add(i)) * t;
+                out[1] += f64::from(*hp.add(i + 1)) * t;
+                out[2] += f64::from(*hp.add(i + 2)) * t;
+                out[3] += f64::from(*hp.add(i + 3)) * t;
+                i += 1;
+            }
+            out
+        }
     }
 }
 
@@ -882,5 +1181,91 @@ mod tests {
         render_blocks(&mut stretcher, &mut source, 3.0, 480_000, 512);
         let position = stretcher.position().unwrap();
         assert!((position - (start + 1_440_000.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dot_helpers_match_scalar_reference() {
+        for len in [1usize, 3, 4, 7, 8, 15, 360, 1440] {
+            let haystack: Vec<f32> = (0..len + 3)
+                .map(|i| ((i as f32) * 0.37).sin() * 0.8)
+                .collect();
+            let template: Vec<f32> = (0..len)
+                .map(|i| ((i as f32) * 0.53 + 0.4).cos() * 0.7)
+                .collect();
+            let expected: Vec<f64> = (0..4)
+                .map(|lag| {
+                    haystack[lag..lag + len]
+                        .iter()
+                        .zip(&template)
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum()
+                })
+                .collect();
+            let got4 = dot4_f64(&haystack, &template);
+            let got4_port = dot4_f64_portable(&haystack, &template);
+            for lag in 0..4 {
+                assert!(
+                    (got4[lag] - expected[lag]).abs() < 1e-11,
+                    "dot4 len={len} lag={lag}: {} vs {}",
+                    got4[lag],
+                    expected[lag]
+                );
+                assert!(
+                    (got4_port[lag] - expected[lag]).abs() < 1e-11,
+                    "dot4_portable len={len} lag={lag}"
+                );
+                let got1 = dot1_f64(&haystack[lag..lag + len], &template);
+                assert!(
+                    (got1 - expected[lag]).abs() < 1e-11,
+                    "dot1 len={len} lag={lag}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_preview_stretch() {
+        use std::time::Instant;
+
+        let mono_in = voice(20.0);
+        let mut stereo_in = Vec::with_capacity(mono_in.len() * 2);
+        for (i, &s) in mono_in.iter().enumerate() {
+            let r = s * 0.85 + (((i as f32) * 0.03).sin() * 0.05);
+            stereo_in.push(s);
+            stereo_in.push(r);
+        }
+
+        for (channels, label, input) in [
+            (2usize, "stereo_48k", &stereo_in),
+            (1usize, "mono_48k", &mono_in),
+        ] {
+            for speed in [1.5f64, 2.0] {
+                let out_frames = RATE as usize * 5;
+                let hops = out_frames / ((f64::from(RATE) * HOP_SECS).round() as usize);
+                let mut times_ms = Vec::new();
+                for _ in 0..11 {
+                    let mut source = VecSource::new(input.clone(), channels);
+                    let mut stretcher = PreviewStretcher::new(RATE, channels);
+                    let mut out = vec![0.0f32; 512 * channels];
+                    let started = Instant::now();
+                    let mut done = 0;
+                    while done < out_frames {
+                        let n = 512.min(out_frames - done);
+                        stretcher.render(&mut out[..n * channels], speed, &mut source);
+                        std::hint::black_box(out[0]);
+                        done += n;
+                    }
+                    times_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+                }
+                times_ms.sort_by(f64::total_cmp);
+                let med = times_ms[times_ms.len() / 2];
+                let min = times_ms[0];
+                let us_per_hop = med * 1000.0 / hops as f64;
+                println!(
+                    "stretch {label} {speed:.2}x (5s audio, {hops} hops): median={med:.3} ms min={min:.3} ms ({us_per_hop:.1} us/hop)"
+                );
+            }
+        }
     }
 }
