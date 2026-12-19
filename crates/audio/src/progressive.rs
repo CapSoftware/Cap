@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::sync::watch;
@@ -594,9 +594,15 @@ pub struct ProgressiveAudio {
     source: Option<Arc<DeferredDecode>>,
 }
 
+struct CachedDecode {
+    audio: Arc<DecodedAudio>,
+    generation: u64,
+}
+
 struct DeferredDecode {
     path: PathBuf,
-    preloaded: Mutex<Option<Arc<DecodedAudio>>>,
+    cached_decode: Mutex<Option<CachedDecode>>,
+    cache_generation: AtomicU64,
     started: AtomicBool,
     start: Mutex<Option<DeferredDecodeStart>>,
     runtime: tokio::runtime::Handle,
@@ -669,7 +675,8 @@ impl ProgressiveAudio {
         let pending = Arc::new(Mutex::new(PendingBlocks::default()));
         let source = Arc::new(DeferredDecode {
             path: path.clone(),
-            preloaded: Mutex::new(None),
+            cached_decode: Mutex::new(None),
+            cache_generation: AtomicU64::new(0),
             started: AtomicBool::new(false),
             start: Mutex::new(Some(DeferredDecodeStart {
                 path,
@@ -691,9 +698,12 @@ impl ProgressiveAudio {
     pub fn deferred_with_decoded(path: PathBuf, label: String, audio: Arc<DecodedAudio>) -> Self {
         let loader = Self::deferred(path, label);
         if let Some(source) = &loader.source
-            && let Ok(mut preloaded) = source.preloaded.lock()
+            && let Ok(mut cached) = source.cached_decode.lock()
         {
-            *preloaded = Some(audio);
+            *cached = Some(CachedDecode {
+                audio,
+                generation: 0,
+            });
         }
         loader
     }
@@ -716,30 +726,39 @@ impl ProgressiveAudio {
         previous: Option<&DecodedAudio>,
     ) -> Result<Option<Arc<DecodedAudio>>, String> {
         if let Some(source) = &self.source {
-            let preloaded = source
-                .preloaded
+            let generation = source.cache_generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let cached = source
+                .cached_decode
                 .lock()
                 .ok()
-                .and_then(|preloaded| preloaded.clone());
-            if let Some(preloaded) = preloaded {
-                match reuse_decoded_audio_for_ranges(preloaded.clone(), ranges) {
+                .and_then(|cached| cached.as_ref().map(|cached| Arc::clone(&cached.audio)));
+            let cache_result = |result: &Option<Arc<DecodedAudio>>| {
+                if let Ok(mut cached) = source.cached_decode.lock()
+                    && cached
+                        .as_ref()
+                        .is_none_or(|cached| generation >= cached.generation)
+                {
+                    *cached = result.as_ref().map(|audio| CachedDecode {
+                        audio: Arc::clone(audio),
+                        generation,
+                    });
+                }
+            };
+            if let Some(cached_audio) = cached.as_ref() {
+                match reuse_decoded_audio_for_ranges(Arc::clone(cached_audio), ranges) {
                     Ok(Some(audio)) => {
-                        if !Arc::ptr_eq(&audio, &preloaded)
-                            && let Ok(mut cached) = source.preloaded.lock()
-                        {
-                            *cached = Some(audio.clone());
-                        }
-                        return Ok(Some(audio));
+                        let result = Some(audio);
+                        cache_result(&result);
+                        return Ok(result);
                     }
-                    Ok(None) => {
-                        if let Ok(mut cached) = source.preloaded.lock() {
-                            *cached = None;
-                        }
-                    }
+                    Ok(None) => {}
                     Err(error) => return Err(error),
                 }
             }
-            return decode_audio_windows(&source.path, ranges, previous);
+            let result =
+                decode_audio_windows(&source.path, ranges, cached.as_deref().or(previous))?;
+            cache_result(&result);
+            return Ok(result);
         }
         self.rx
             .borrow()
@@ -885,10 +904,10 @@ impl ProgressiveAudio {
     pub async fn get(&self) -> Result<Option<Arc<DecodedAudio>>, String> {
         if let Some(source) = &self.source
             && let Some(audio) = source
-                .preloaded
+                .cached_decode
                 .lock()
                 .ok()
-                .and_then(|preloaded| preloaded.clone())
+                .and_then(|cached| cached.as_ref().map(|cached| Arc::clone(&cached.audio)))
             && decoded_audio_is_complete(&audio)
         {
             return Ok(Some(audio));
@@ -1352,6 +1371,83 @@ mod tests {
         assert_eq!(shrunk.sample(rate), full.sample(rate));
         assert!(shrunk.sample(rate - 1).is_none());
         assert!(shrunk.sample(rate + rate / 10).is_none());
+    }
+
+    #[tokio::test]
+    async fn cached_ranged_decode_serves_a_restart_without_reading_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let range = rate..rate + rate / 10;
+        let loader = ProgressiveAudio::deferred(path.clone(), "restart cache".into());
+        let first = loader
+            .decode_ranges(std::slice::from_ref(&range), None)
+            .unwrap()
+            .unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        let restarted = loader
+            .decode_ranges(std::slice::from_ref(&range), None)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(restarted.sample(rate), first.sample(rate));
+        assert_eq!(
+            restarted
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            rate / 10
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_ranged_decode_shrinks_and_invalidates_with_edit_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audio.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let loader = ProgressiveAudio::deferred(path.clone(), "edit cache".into());
+        let first_range = 0..rate * 2;
+        let first = loader
+            .decode_ranges(std::slice::from_ref(&first_range), None)
+            .unwrap()
+            .unwrap();
+        let first_window = match &first.storage {
+            AudioStorage::Windows(windows) => Arc::downgrade(&windows[0]),
+            AudioStorage::Contiguous(_) | AudioStorage::Blocks(_) => {
+                panic!("ranged decode should use windows")
+            }
+        };
+
+        std::fs::remove_file(&path).unwrap();
+        let shrunk_range = rate..rate + rate / 10;
+        let shrunk = loader
+            .decode_ranges(std::slice::from_ref(&shrunk_range), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            shrunk
+                .sample_slices()
+                .map(|slice| slice.len())
+                .sum::<usize>(),
+            rate / 10
+        );
+        assert!(shrunk.sample(rate - 1).is_none());
+        drop(first);
+        assert!(first_window.upgrade().is_none());
+
+        let shrunk_window = match &shrunk.storage {
+            AudioStorage::Windows(windows) => Arc::downgrade(&windows[0]),
+            AudioStorage::Contiguous(_) | AudioStorage::Blocks(_) => {
+                panic!("ranged decode should use windows")
+            }
+        };
+        let empty: [Range<usize>; 0] = [];
+        assert!(loader.decode_ranges(&empty, None).unwrap().is_none());
+        drop(shrunk);
+        assert!(shrunk_window.upgrade().is_none());
     }
 
     #[test]
