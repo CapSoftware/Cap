@@ -1,0 +1,5 @@
+# Native Nano transcription
+
+The Swift engine and Metal shaders in `vendor/` come from [cohere-metal at 57f856f](https://github.com/BradleyFarquharson/cohere-metal/tree/57f856fe755ed1e3d35d3cf88006f57107d93221), under the [MIT license](vendor/LICENSE). This copy includes [the timing fix for short clips](https://github.com/BradleyFarquharson/cohere-metal/commit/d53830eb63b615d3ce56c560de8148625f04a013). It uses the GPU for both transcription and word alignment. The separate Neural Engine encoder and profiling tools are omitted.
+
+Cap builds the Swift code into a static library and embeds both shaders. No model or additional executable goes into the app bundle. At runtime the caller supplies a verified directory containing the compact Q8 encoder, Q4 decoder, vocabulary and alignment data from [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano). The engine takes mono 16 kHz PCM. It reports word start and end times in seconds. The caller needs to handle a failed load or transcription by selecting another engine.

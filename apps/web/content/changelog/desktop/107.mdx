@@ -1,0 +1,138 @@
+---
+title: Cap Notes, Better Screenshots & Audio Only Recording
+app: Cap Desktop
+publishedAt: "2026-12-13"
+version: 0.7.0
+image:
+---
+
+Cap 0.7.0 introduces Cap Notes, which records your meetings and writes up the notes, and makes screenshots much better, with Quick Capture, pins, scrolling screenshots, Copy Text and a far bigger editor. You can also record audio only, draw on screen while you record and switch microphone or camera mid-recording. The release also brings one-click Looks for the editor and hundreds of fixes across macOS, Windows and Linux.
+
+## Cap Notes
+
+Cap Notes records your meetings and writes up the notes. Nothing joins your call: Cap records your microphone and your computer's audio, shows a live transcript, and when the meeting ends writes a summary of decisions and action items.
+
+- **Start a note** - Press Start note in the main window, the menu bar or the new Notes window. A short setup walks through permissions, transcription and calendars.
+- **Meeting detection** - Cap notices calls in about 30 apps, including Zoom, Teams, Slack huddles, Discord, FaceTime and WhatsApp, plus Google Meet and other calls in your browser, and offers to take notes. It can also start recording on its own after a short countdown and stop when the call ends.
+- **Live transcript** - Words appear as they're spoken. Your lines are labelled Me and others Person 1, 2 and so on, which you can rename or merge.
+- **AI notes** - When you stop, Cap writes a summary focused on outcomes, decisions and agreed tasks, from one of 10 templates such as Stand-up or Sales discovery. Every point links to its moment in the transcript. Your own notes are never overwritten, and you can regenerate with an instruction like "Make it shorter".
+- **Ask** - Ask questions about a meeting and get answers linked to timestamps, or have Cap draft a follow-up email.
+- **Local or cloud transcription** - Transcription on your computer is free, works offline and needs no account. Cap Cloud transcription is the most accurate and is included with Cap Pro. Free accounts get AI notes and Ask for their first three meetings.
+- **Cohere Nano** - On Apple silicon Macs with macOS 26 or later, Cap recommends Cohere Nano, a 486 MB model that runs on the GPU for faster live transcripts and editor captions.
+- **Calendars** - Connect the macOS Calendar app or paste a private iCal link from Google, Outlook or iCloud. Cap names notes after events, reminds you before meetings and offers Join and take notes.
+- **Organise and share** - Folders, pins, search across notes and transcripts, and Trash. Export as Markdown, copy the notes or transcript, download the audio, or open it in the editor.
+- **Dictionary** - A new Settings page for names and terms Cap should spell right in notes, transcripts, captions and Ask. Right-click a transcript word to always spell it your way.
+- **Nothing lost** - If Cap quits mid-meeting, it finishes the note on the next launch. Offline meetings finish transcribing when you're back, and Record more adds to a finished note.
+
+## Better screenshots
+
+Until now, Cap could take an area, window or display screenshot, then copy it or open it in a basic editor. In 0.7.0, every step is better: how you capture, what happens straight after, how you edit, and how you share.
+
+- **Quick Capture** - One shortcut opens a capture bar with every mode: Area (A), Display (F), Window (W or Space), Scrolling (S), Timer (T) and Copy Text (O). Switch the bar to Studio or Instant to record the selection instead, with camera and microphone buttons right in the bar.
+- **After-capture card** - Instead of only copying or opening the editor, new screenshots appear as a card in the corner. Drag it into any app, or hover to Copy, Save, Edit, Pin or Get link. Right-click for Rotate, Resize, Open With, Share, Print and more. Choose any mix of actions under Settings → Screenshots → After you capture.
+- **Pinned screenshots** - Pin a screenshot or any image so it floats above your windows. Drag or arrow-key it into place, pinch or ⌘-scroll to zoom, two-finger scroll to fade it, and lock it with Click-through so clicks pass to the app underneath.
+- **Scrolling screenshots** - Pick a window or area and scroll, and Cap stitches one tall image with a live preview. Auto-Scroll does the scrolling for you on macOS, Windows and Linux X11.
+- **Copy Text from Screen** - Drag over text or click a window to copy its text, with line breaks kept or joined into paragraphs. It reads QR codes too, and runs entirely on your computer (Tesseract on Linux).
+- **A much bigger editor** - Alongside Arrow, Circle, Rectangle, Draw and Text, the editor adds Line, Ellipse, Highlighter, Spotlight, numbered Counter and emoji tools, curved and tapered arrows, an eyedropper and saved colours. Crop & Resize (K) adds rotate, flip and exact pixel sizes. Add image places a second screenshot or file beside the first, and the canvas grows to fit your annotations. Export to PNG, JPEG or WebP, or save an editable Cap file.
+- **Redact** - The old Pixelate mask becomes a Redact tool with Black out, Pixelate, Secure blur and Soft blur. The strength never drops below what keeps the text underneath unreadable.
+- **Better pickers** - The area, window and display pickers gain new tools. Freeze the screen while you select so menus and hover states hold still. The magnifier shows the colour under the pointer (C copies its hex), and the crosshair shows position and size. Same area again retakes your last area, and a self-timer waits 2 to 15 seconds.
+- **Window screenshots on your wallpaper** - Instead of a bare window, window screenshots can sit on your wallpaper, a colour or an image, with padding and a shadow. Hold Shift for a plain transparent window.
+- **Recent Captures** - A strip of your latest screenshots and recordings, opened from the menu bar or a shortcut. Copy, edit, pin, preview (Space) or drag out from it. Items stay for 3 days by default; your library is never touched.
+- **Get link from anywhere** - Shareable links are no longer tied to the editor. With Cap Pro, Get link works from the card, pins and Recent Captures, or automatically after every capture. After you edit a capture, Update link refreshes the shared image.
+- **Use Cap for the system screenshot keys** - Cap can take over ⇧⌘3, ⇧⌘4 and ⇧⌘5 on macOS, or Print Screen on Windows. It offers this during onboarding and in Settings → Shortcuts, and you can give the keys back at any time.
+- **HDR screenshots** - An optional setting on Apple silicon Macs running macOS 26 or later. It also keeps a 10-bit HEIC original.
+- **More ways in** - Edit in Cap and Pin with Cap in the macOS Services menu. Open images with Cap from Open With or the Dock, or edit the image on your clipboard. Hide desktop icons and widgets for clean screenshots on macOS and Windows.
+
+Freeze, the magnifier, the after-capture card and wallpaper window screenshots are on by default for new installs. If you're updating, your current screenshot behaviour is kept; turn them on in Settings → Screenshots.
+
+## Recording
+
+- **Audio Only recording** - A new mode records your microphone, system audio or both, with no screen or camera. Export it as MP3 or WAV, or add a background and visualiser to turn it into a video.
+- **Draw on screen** - Draw with a pen, highlighter, arrow or rectangle while you record, from the pen button in the recording bar or ⌃⌘P on macOS. Drawings are recorded but the tools never are. Available for display and area recordings on macOS and Linux X11.
+- **Switch devices mid-recording** - The recording bar's settings menu changes the microphone or camera, or hides the camera preview, in Studio and Instant. Switching cameras in Studio no longer leaves a gap.
+- **Use a picture as your camera** - Pick an image from the camera menu to appear in place of your webcam, or add one in the editor to a recording made without a camera.
+- **Studio frame rates** - Record at 24 to 240 FPS, or Match display to follow your screen's refresh rate. Rates above 120 FPS are macOS only.
+- **Custom Studio bitrate** - A Custom option on the Studio quality card sets the bitrate from 2 to 400 Mbps. The card also shows the resolution your computer records at.
+- **Hide desktop icons** - A new setting keeps desktop icons out of Studio and Instant recordings on macOS and Windows.
+- **Instant auto resolution** - An optional setting picks the Instant resolution from your recent upload speeds, and Cap suggests a lower one if your last upload fell behind.
+- **Device warnings** - If your microphone or camera disconnects mid-recording, the recording bar tells you. Cap fills the gap and picks the device back up when it returns.
+
+## Editing and export
+
+- **Looks** - One-click styles for your video: Launch day, Smooth demo, Tutorial, Mac native, Web product, Minimal, Midnight and Retro desk. Hover a look to preview it on your recording.
+- **Keycaps and sounds** - Key presses can show as macOS, Windows, Linux or mechanical keycaps in light, dark or retro themes, for shortcuts only or every key. Add key and mouse click sounds with their own volume.
+- **Add keystrokes** - Type or paste text or a shortcut like cmd+shift+p and it plays out on the timeline as keys.
+- **Auto zooms from the start** - New Studio recordings open with zooms already placed from your clicks, at a 2x default with smoother motion. Each zoom has its own in and out speed: Slow, Normal, Fast or Instant.
+- **Timeline tools for long recordings** - The timeline now zooms out to any length (it stopped at 10 minutes). Zoom to fit (Shift+Z), mark in and out (I and O) to delete a range, trim to the playhead with Q and W, and use the new Select tool (R) and right-click menus.
+- **Export separate tracks** - The new Tracks format saves screen, camera, microphone and system audio as separate files that follow your edit, ready for another editor.
+- **Enhance** - An optional on-device pass sharpens small text and fine detail when a recording is zoomed in or scaled down, for exports and the paused preview.
+- **Cursor lands where you click** - The smoothed cursor now meets the real pointer at clicks, drags and buttons that react to hover. Shape changes under a still pointer are recorded, and hover shapes like the pointing hand are kept.
+- **Grab a frame** - Copy, edit or pin the current frame as an image, or copy the text in it.
+- **Captions** - Double-click a transcript word to correct it, add a caption at the playhead, and download captions as SRT or WebVTT.
+- **Blank projects** - Start an empty project from the Library and build a video from backgrounds, music, keys, text and images, then import or record into it.
+- **More styling** - Even padding keeps the same margin on every side and is the new default. Animated backgrounds can be drawn as a dither.
+- **Better export defaults** - New exports start at 1080p60, never above the source. Shareable links default to Social quality (just over half the size of Maximum), and MP4s are written to start playing sooner when shared.
+
+## App
+
+- **Library window** - The Library is now its own window, with upload status, Studio and Instant badges, a mode filter and keyboard navigation.
+- **Refreshed design** - A calmer editor, new timeline look, consistent settings pages and new app, dock and tray icons.
+- **Menu bar and tray** - The icon stays put and shows a badge while recording, with a Stop Recording row. You can hide it with the new Show menu bar icon setting.
+- **Open at login** - A new switch in Settings → General.
+- **Streaming mode** - Hides recording titles, names, emails and thumbnails in Cap while you share your screen.
+- **Feedback diagnostics** - Settings → Feedback shows Cap's live CPU, memory and free space, can send an optional report, and lets you pick the test length again.
+- **Safer links** - Cap asks before another app can control it, and before a link starts or stops a recording.
+- **Back from 0.6.0** - Saved automation rules run again, the recordings overlay returns after Studio recordings, and the area picker snaps to common ratios.
+- **Free plan limit** - Instant recordings on the free plan show a countdown and stop at the plan limit, as in 0.6.0.
+
+## Recording fixes
+
+- **Camera recordings on macOS** - Studio recordings with a camera no longer freeze the screen for up to 6 seconds about every 30 seconds.
+- **Lost capture source on macOS** - A recording whose display sleeps or is unplugged, whose lid closes or whose window closes now stops and saves, instead of counting on while capturing nothing.
+- **Encoder failures** - If the macOS hardware encoder fails mid-recording, Cap switches to software and keeps recording. NVENC failures on Windows hand over cleanly too.
+- **Quiet microphones** - A microphone that goes silent after pause and resume no longer freezes that clip's video.
+- **Recovery** - Projects left unfinished when Cap closed open again. Interrupted recordings keep their sound, audio-only recordings are recovered, Instant recovery uploads every finished segment, and a partial recovery never replaces a complete Instant recording.
+- **Round camera** - A round camera preview now records as a round camera.
+- **System audio on macOS** - Virtual microphone devices are no longer recorded as system audio.
+- **Low storage** - Studio records longer before stopping for low disk space.
+
+## Editing and export fixes
+
+- **Transitions** - Exports with clip transitions no longer end early.
+- **Cursor timing** - The cursor no longer runs a frame ahead after uneven trims or jumps to the drop point during drags.
+- **Sharper scaling** - Screen and camera layers that are scaled down keep small text crisp.
+- **Colours** - Imported videos with BT.601 or missing colour tags keep their true colours.
+- **Audio playback** - Editor playback works on audio devices that don't run at 48 kHz.
+- **Decode errors** - A decode error during export retries in software instead of repeating a frame.
+- **Safer exports** - A failed or cancelled export leaves any existing file untouched.
+- **Project safety** - An unreadable project file is kept aside instead of being replaced with defaults.
+- **Disk space** - Clips you delete free their disk space when the editor closes.
+- **Instant uploads** - Camera-only Instant recordings upload once, and a retried upload no longer brings back a cap you deleted.
+
+## Platform fixes
+
+- **macOS** - Onboarding works on macOS 27.3. Focus mode records the whole window, even after it's resized. Cap shows above fullscreen apps, and the area picker can cover the menu bar. A Studio recording that fails to start is marked Failed. The cursor picker defaults to Tahoe on macOS 26.
+- **Windows** - Cap opens on clean Windows 11 installs and no longer exits silently when an earlier copy hangs. Intel's built-in encoder no longer crashes exports and recordings. Unplugging the microphone records silence and picks it back up. 30 fps recordings on 60 Hz displays get every frame. Studio recordings stopped under heavy load keep all their tracks, and keep screen and audio aligned. Confirmation dialogs show their own button labels.
+- **Linux** - A full tray menu, Open at login and starting in the background. Recordings are saved when the computer sleeps, shuts down or logs out. Packages run on glibc 2.35 (Ubuntu 22.04, Debian 12). On Wayland, window recordings keep the window's size, the cursor is its own track on GNOME and KDE, the screen share approval is remembered, and shortcuts work in every app. Focus mode comes to X11, and the camera can change during Instant recordings. Microphones work alongside system audio without `pipewire-alsa`, and system audio no longer picks up the microphone. Hyprland area recordings work on every display, and the recording bar can be kept out of captures.
+
+## CLI
+
+- **Edit projects** - `cap project edit` (with `--dry-run`), `undo`, `effects`, `asset`, `activity` and `frame`, which renders a frame or contact sheet as PNG.
+- **More recording options** - `--area`, `--window-only`, `--camera-only`, `--no-keyboard`, `--video-bitrate`, `--video-encoder hardware` for macOS Studio, and `--fps` up to 240 on macOS.
+- **Export tracks** - `cap export --tracks` writes separate screen, camera and audio files. `--enhance-screen` and `--force-ffmpeg-decoder` are new too.
+- **Local MCP for Studio** - `cap mcp serve --studio` gives trusted AI agents local tools to record, inspect, edit, export and upload. Set it up from Settings → MCP & CLI.
+- **Clearer errors** - JSON errors include a `code`, `message` and `hint`, and `cap doctor` reports desktop portals on Linux.
+- **Fixes** - `cap record` won't start with 512 MB or less free and stops cleanly before the drive fills. Failed Studio captures are recovered. Export falls back to a default config. `CAP_SERVER_URL` and environment credentials take priority over a stored login. Windows exports exit cleanly.
+
+## Performance
+
+- **Faster live transcription** - Cohere Nano processes each transcript update in 25 ms instead of 125 ms on an M4 Mac mini.
+- **PCs without a GPU** - The editor opens in 222 ms instead of 379 ms, and shows its first frame in about half the time.
+- **Uploads** - Large uploads are about 18% faster on high-latency connections.
+- **Smaller macOS app** - About 12.5 MB smaller.
+- **Lower CPU** - Editor playback on Windows and Linux and clicking through settings use less CPU.
+- **Screenshots** - Blurring a 4K screenshot uses half the memory.
+
+## Thanks
+
+A huge thank you to everyone who contributed to this release: @AatmanAJ, @patrickballard, @AksharP5, @yashranaway, @thedavidweng, @MinitJain, @ghazy2001, @kyzer1023, @Reet24-del, @vedanth-jadhav, @tadhgdowdall, @sheeesh3, @samanyudas, @kartikayshukla17, @ofri-peretz and @bestgopher.

@@ -15,6 +15,7 @@ struct Fixture {
     constants: RenderVideoConstants,
     project: Arc<ProjectConfiguration>,
     directory: PathBuf,
+    _one_fixture_at_a_time: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Fixture {
@@ -28,6 +29,12 @@ async fn fixture(with_overlay: bool) -> Fixture {
 }
 
 async fn fixture_with(with_overlay: bool, with_mask: bool) -> Fixture {
+    // D3D12 gives every device on an adapter in one process the same
+    // underlying device, so on a GPU-less Windows runner these tests all feed
+    // one WARP rasterizer. Run side by side they stalled together until their
+    // readbacks failed with BufferMapWaitingFailed.
+    static FIXTURES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let one_fixture_at_a_time = FIXTURES.lock().await;
     let instance = create_wgpu_instance_sync();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -123,6 +130,7 @@ async fn fixture_with(with_overlay: bool, with_mask: bool) -> Fixture {
         constants,
         project: Arc::new(project),
         directory,
+        _one_fixture_at_a_time: one_fixture_at_a_time,
     }
 }
 
@@ -138,6 +146,7 @@ fn frames(color: [u8; 4], time: f32) -> DecodedSegmentFrames {
         segment_time: time,
         recording_time: time,
         segment_has_camera: false,
+        display_placeholder: false,
     }
 }
 

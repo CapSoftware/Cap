@@ -249,24 +249,20 @@ mod platform {
         cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEST_READER_EXCLUDE_FAIL").is_some()
     }
 
-    fn run(program: &str, args: &[&str]) -> Result<String, String> {
-        let out = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{program}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("{program} {} failed", args.first().unwrap_or(&"")));
+    fn run(program: &str, args: &[&str], stop: &AtomicBool) -> Result<String, String> {
+        let asked = || format!("{program} {}", args.first().unwrap_or(&""));
+        let (status, out) = super::super::ask_sound_server(program, args, stop)
+            .ok_or_else(|| format!("{} did not answer", asked()))?;
+        if !status.success() {
+            return Err(format!("{} failed", asked()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// The graph. Older pw-dump (0.3.65) can print a second document when
     /// the graph changes while it dumps; the first is the whole graph.
-    fn dump() -> Result<serde_json::Value, String> {
-        let text = run("pw-dump", &[])?;
+    fn dump(stop: &AtomicBool) -> Result<serde_json::Value, String> {
+        let text = run("pw-dump", &[], stop)?;
         match serde_json::Deserializer::from_str(&text)
             .into_iter::<serde_json::Value>()
             .next()
@@ -291,18 +287,18 @@ mod platform {
 
     /// Links every non-reader stream that plays to `output` into our capture
     /// too. The number of links made.
-    fn link(output: &str) -> Result<usize, String> {
-        let plan = plan_links(&dump()?, output, NODE);
+    fn link(output: &str, stop: &AtomicBool) -> Result<usize, String> {
+        let plan = plan_links(&dump(stop)?, output, NODE);
         for (from, to) in &plan {
-            run("pw-link", &[&from.to_string(), &to.to_string()])?;
+            run("pw-link", &[&from.to_string(), &to.to_string()], stop)?;
         }
         Ok(plan.len())
     }
 
     /// Links what plays to `output` into our capture and removes our links
     /// from streams that play elsewhere now, from one look at the graph.
-    fn reconcile(output: &str) -> Result<(), String> {
-        let graph = dump()?;
+    fn reconcile(output: &str, stop: &AtomicBool) -> Result<(), String> {
+        let graph = dump(stop)?;
         let links = plan_links(&graph, output, NODE);
         let unlinks = plan_unlinks(&graph, output, NODE);
         tracing::debug!(
@@ -312,10 +308,10 @@ mod platform {
             "reader-free links reconciled"
         );
         for (from, to) in links {
-            run("pw-link", &[&from.to_string(), &to.to_string()])?;
+            run("pw-link", &[&from.to_string(), &to.to_string()], stop)?;
         }
         for id in unlinks {
-            run("pw-link", &["-d", &id.to_string()])?;
+            run("pw-link", &["-d", &id.to_string()], stop)?;
         }
         Ok(())
     }
@@ -496,17 +492,42 @@ mod platform {
         events: Option<Child>,
         thread: Option<JoinHandle<()>>,
         reconciler: Option<JoinHandle<()>>,
+        /// Set as it goes: a question to PipeWire still waiting is given up.
+        gone: Arc<AtomicBool>,
         /// Wakes the reconciler: every link update runs there, one at a time.
         wake: Option<flume::Sender<()>>,
+    }
+
+    /// Makes `pactl subscribe` die with Cap. The kernel sends the child SIGKILL
+    /// when the thread that spawned it exits, so a killed or crashed Cap never
+    /// leaves it holding a sound server connection. Call it only from a thread
+    /// that lives as long as the child's owner.
+    fn die_with_parent(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // Cap went before the line above took effect.
+                if libc::getppid() != parent {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
     }
 
     impl ReaderFree {
         /// Starts our capture and links what plays to `output` (the output
         /// the meeting reads now) into it. Samples reach `sink` only once
-        /// live. Everything is undone on failure.
+        /// live. Everything is undone on failure, and on `stop`.
         pub fn start(
             output: &str,
             mut sink: impl FnMut(&[f32]) + Send + 'static,
+            stop: &AtomicBool,
         ) -> Result<Self, String> {
             if refused_for_test() {
                 return Err("refused for the test".into());
@@ -526,11 +547,12 @@ mod platform {
                 thread: None,
                 reconciler: None,
                 wake: None,
+                gone: Arc::new(AtomicBool::new(false)),
             };
             // Our node appears in the graph a moment after it connects.
             let waited = Instant::now();
             loop {
-                if dump().is_ok_and(|d| node_present(&d)) {
+                if dump(stop).is_ok_and(|d| node_present(&d)) {
                     break;
                 }
                 if waited.elapsed() > Duration::from_secs(2) {
@@ -540,18 +562,23 @@ mod platform {
             }
             // Subscribed before the first look at the graph, so a stream that
             // appears meanwhile still wakes a look.
-            let mut events = Command::new("pactl")
+            let mut command = Command::new("pactl");
+            command
                 .arg("subscribe")
                 .env("LC_ALL", "C")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
+                .stderr(Stdio::null());
+            // Spawned on cap-meeting-monitor or cap-meeting-sink-watch, which both run until the
+            // meeting stops, so the helper's thread rule holds.
+            die_with_parent(&mut command);
+            let mut events = cap_meeting_platform::spawn_pactl_subscribe(&mut command)
                 .map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
             made.events = Some(events);
-            link(output)?;
+            link(output, stop)?;
             let current = made.output.clone();
+            let gone = made.gone.clone();
             // A stream that appears or changes (moved to another output, or
             // only its volume) wakes one look at the graph; a burst of
             // changes is one look.
@@ -573,7 +600,7 @@ mod platform {
                         std::thread::sleep(Duration::from_millis(30));
                         while woken.try_recv().is_ok() {}
                         let output = current.lock().map(|o| o.clone()).unwrap_or_default();
-                        if let Err(error) = reconcile(&output) {
+                        if let Err(error) = reconcile(&output, &gone) {
                             tracing::debug!(%error, "could not update the reader-free capture's links");
                         }
                         std::thread::sleep(Duration::from_millis(100));
@@ -638,6 +665,7 @@ mod platform {
     impl Drop for ReaderFree {
         fn drop(&mut self) {
             self.live.store(false, Ordering::Release);
+            self.gone.store(true, Ordering::Release);
             if let Some(mut events) = self.events.take() {
                 let _ = events.kill();
                 let _ = events.wait();
@@ -653,6 +681,67 @@ mod platform {
             }
             // Our node, and every link into it, goes with the capture.
             drop(self.capture.take());
+        }
+    }
+
+    #[cfg(test)]
+    mod die_with_parent_tests {
+        use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const ROLE: &str = "CAP_DIE_WITH_PARENT_ROLE";
+
+        fn gone(pid: u32) -> bool {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => stat
+                    .rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+                Err(_) => true,
+            }
+        }
+
+        #[test]
+        fn the_child_dies_with_its_parent() {
+            if std::env::var(ROLE).is_ok() {
+                let mut sleeper = Command::new("sleep");
+                sleeper.arg("30").stdin(Stdio::null());
+                die_with_parent(&mut sleeper);
+                let sleeper = sleeper.spawn().unwrap();
+                println!("SLEEPER {}", sleeper.id());
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            let name = module_path!().split_once("::").unwrap().1.to_owned()
+                + "::the_child_dies_with_its_parent";
+            let mut parent = Command::new(std::env::current_exe().unwrap())
+                .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+                .env(ROLE, "1")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let sleeper: u32 = BufReader::new(parent.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| {
+                    line.rsplit_once("SLEEPER ")
+                        .and_then(|(_, pid)| pid.trim().parse().ok())
+                })
+                .expect("the parent started the child");
+            assert!(!gone(sleeper));
+            parent.kill().unwrap();
+            parent.wait().unwrap();
+            let waited = Instant::now();
+            while !gone(sleeper) && waited.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let died = gone(sleeper);
+            if !died {
+                unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+            }
+            assert!(died, "the child outlived its parent");
         }
     }
 }
