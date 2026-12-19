@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { isHlsPath, isPrivateHostLiteral } from "../../lib/media-common";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+	isHlsPath,
+	isPrivateHostLiteral,
+	normalizeLocalPath,
+} from "../../lib/media-common";
+
+test("local media file URLs round-trip through native paths", () => {
+	const path = join(import.meta.dir, "clip #1 50%.mp4");
+	expect(normalizeLocalPath(pathToFileURL(path).href)).toBe(path);
+	expect(normalizeLocalPath(path)).toBe(path);
+});
 
 describe("isPrivateHostLiteral", () => {
 	test.each([

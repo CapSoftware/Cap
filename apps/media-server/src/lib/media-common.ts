@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
 	ALL_FORMATS,
 	BufferSource,
@@ -393,8 +394,8 @@ export function scaleToFitEven(
 export function normalizeLocalPath(path: string): string {
 	try {
 		const url = new URL(path);
-		if (url.protocol === "file:") {
-			return decodeURIComponent(url.pathname);
+		if (url.protocol === "file:" && !url.hostname) {
+			return fileURLToPath(url);
 		}
 	} catch {}
 	return path;
