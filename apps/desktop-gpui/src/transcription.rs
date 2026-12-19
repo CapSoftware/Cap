@@ -2093,8 +2093,9 @@ fn parakeet_chunk_ranges(samples: &[f32], sample_rate: usize) -> Vec<std::ops::R
         let end = start + target;
         let quietest = (end - search..=end - window)
             .step_by(sample_rate / 100)
-            .min_by(|a, b| energy(*a).total_cmp(&energy(*b)))
-            .unwrap_or(end - window);
+            .map(|at| (at, energy(at)))
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(end - window, |(at, _)| at);
         let cut = quietest + window / 2;
         ranges.push(start..cut);
         start = cut;
@@ -3962,6 +3963,23 @@ mod tests {
             ranges
                 .iter()
                 .all(|r| r.len() <= rate * PARAKEET_CHUNK_SECONDS)
+        );
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    #[test]
+    fn parakeet_uses_the_first_of_equally_quiet_windows() {
+        let rate = 16_000;
+        let mut samples = vec![0.5; rate * 61];
+        for second in [56, 58] {
+            let start = second * rate;
+            samples[start..start + rate / 10].fill(0.0);
+        }
+
+        let cut = 56 * rate + rate / 20;
+        assert_eq!(
+            parakeet_chunk_ranges(&samples, rate),
+            [0..cut, cut..samples.len()]
         );
     }
 
