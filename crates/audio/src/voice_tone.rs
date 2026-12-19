@@ -524,8 +524,7 @@ fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
 #[target_feature(enable = "avx2")]
 unsafe fn autocorrelation_avx2(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
     use std::arch::x86_64::{
-        _mm256_add_pd, _mm256_broadcast_sd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
-        _mm256_storeu_pd,
+        _mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_storeu_pd,
     };
 
     let mut correlation = [-0.0; AR_ORDER + 1];
@@ -537,7 +536,7 @@ unsafe fn autocorrelation_avx2(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
         let main_len = len - 3;
         let mut acc = _mm256_set1_pd(-0.0);
         for (index, value) in window[..main_len].iter().enumerate() {
-            let v = _mm256_broadcast_sd(value);
+            let v = _mm256_set1_pd(*value);
             let s = unsafe { _mm256_loadu_pd(base_ptr.add(shift + index)) };
             acc = _mm256_add_pd(acc, _mm256_mul_pd(s, v));
         }
@@ -649,8 +648,8 @@ unsafe fn compute_sub_block_residuals_avx2(
     backward_slice: &mut [f64],
 ) {
     use std::arch::x86_64::{
-        _mm256_add_pd, _mm256_andnot_pd, _mm256_broadcast_sd, _mm256_loadu_pd, _mm256_mul_pd,
-        _mm256_set1_pd, _mm256_setzero_pd, _mm256_storeu_pd,
+        _mm256_add_pd, _mm256_andnot_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
+        _mm256_setzero_pd, _mm256_storeu_pd,
     };
 
     let sign_mask = _mm256_set1_pd(-0.0);
@@ -663,7 +662,7 @@ unsafe fn compute_sub_block_residuals_avx2(
         let mut behind = _mm256_setzero_pd();
         let mut ahead = _mm256_setzero_pd();
         for (lag, coefficient) in a.iter().enumerate() {
-            let c = _mm256_broadcast_sd(coefficient);
+            let c = _mm256_set1_pd(*coefficient);
             let back = unsafe { _mm256_loadu_pd(pad_ptr.add(center - lag)) };
             let front = unsafe { _mm256_loadu_pd(pad_ptr.add(center + lag)) };
             behind = _mm256_add_pd(behind, _mm256_mul_pd(c, back));
