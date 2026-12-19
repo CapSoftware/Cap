@@ -38,8 +38,6 @@ impl AudioEncoderBase {
         self
     }
 
-    /// Encodes `samples` of silence before the first input sample and moves
-    /// every input sample that much later.
     pub fn with_leading_silence(mut self, samples: usize) -> Self {
         self.leading_silence = samples;
         self
@@ -52,7 +50,6 @@ impl AudioEncoderBase {
         }
     }
 
-    /// The silence to encode before `first`, the first frame for the encoder.
     fn take_leading_silence(&mut self, first: &frame::Audio) -> Option<frame::Audio> {
         if self.leading_silence == 0 {
             return None;

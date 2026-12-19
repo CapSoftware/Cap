@@ -80,8 +80,7 @@ mod benchmark {
         samples
     }
 
-    /// Signal-to-noise ratio of the decoded file against its input, in dB.
-    /// Both encoders leave FFmpeg aac's 1024 priming samples at the start.
+    // Both encoders leave FFmpeg aac's 1024 priming samples at the start.
     fn snr_db(input: &[f32], path: &Path) -> f64 {
         let decoded = decode_first_channel(path);
         let decoded = &decoded[(AACEncoder::FFMPEG_AAC_PRIMING as usize).min(decoded.len())..];
