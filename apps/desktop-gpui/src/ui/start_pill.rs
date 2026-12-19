@@ -14,12 +14,10 @@ pub fn hover() -> Hsla {
     gpui::hsla(0., 0., 0., 0.08)
 }
 
-/// `border-l border-white/20` between the action and the caret.
 pub fn divider() -> Hsla {
     gpui::hsla(0., 0., 1., 0.2)
 }
 
-/// `bg-white/5` under the caret.
 pub fn caret_fill() -> Hsla {
     gpui::hsla(0., 0., 1., 0.05)
 }
