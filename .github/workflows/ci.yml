@@ -125,8 +125,35 @@ jobs:
           bun test apps/render-farm
           bun run --cwd apps/render-farm typecheck
 
+      # Saved from main only: a cache saved on a PR ref is invisible to every
+      # other PR and still counts against the repository cache quota.
+      - name: Restore TypeScript build info
+        id: tsbuildinfo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          # Composite projects emit declarations into packages/*/dist; tsc -b
+          # fails with TS6305 if their build info is restored without them.
+          path: |
+            apps/*/tsconfig.tsbuildinfo
+            packages/*/tsconfig.tsbuildinfo
+            packages/*/dist
+          key: ${{ runner.os }}-tsbuildinfo-${{ hashFiles('bun.lock', 'tsconfig.json', 'apps/*/tsconfig*.json', 'packages/*/tsconfig*.json', 'packages/config/*.json') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-tsbuildinfo-${{ hashFiles('bun.lock', 'tsconfig.json', 'apps/*/tsconfig*.json', 'packages/*/tsconfig*.json', 'packages/config/*.json') }}-
+
       - name: Typecheck
         run: bun run typecheck
+
+      - name: Save TypeScript build info
+        if: ${{ github.ref == 'refs/heads/main' && steps.tsbuildinfo-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            apps/*/tsconfig.tsbuildinfo
+            packages/*/tsconfig.tsbuildinfo
+            packages/*/dist
+          key: ${{ steps.tsbuildinfo-cache.outputs.cache-primary-key }}
 
   web-tests:
     name: Web tests
