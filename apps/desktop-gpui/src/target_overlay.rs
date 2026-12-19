@@ -557,17 +557,31 @@ pub struct HoveredWindow {
 impl HoveredWindow {
     pub fn from_window(window: &scap_targets::Window) -> Option<Self> {
         let bounds = window.display_relative_logical_bounds()?;
-        Some(Self {
-            id: window.id(),
-            app_name: window.owner_name()?,
-            display_id: window.display()?.id(),
+        Some(Self::new(
+            window.id(),
+            window.owner_name()?,
+            window.display()?.id(),
+            &bounds,
+        ))
+    }
+
+    pub fn new(
+        id: WindowId,
+        app_name: String,
+        display_id: DisplayId,
+        bounds: &scap_targets::bounds::LogicalBounds,
+    ) -> Self {
+        Self {
+            id,
+            app_name,
+            display_id,
             bounds: AreaRect {
                 x: bounds.position().x() as f32,
                 y: bounds.position().y() as f32,
                 width: bounds.size().width() as f32,
                 height: bounds.size().height() as f32,
             },
-        })
+        }
     }
 }
 

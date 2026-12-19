@@ -5,6 +5,7 @@ use cocoa::appkit::NSScreen;
 use core_foundation::{
     array::CFArray,
     base::{FromVoid, TCFType},
+    boolean::CFBoolean,
     number::CFNumber,
     string::CFString,
 };
@@ -14,8 +15,8 @@ use core_graphics::{
         CGRect, kCGWindowListOptionIncludingWindow,
     },
     window::{
-        CGWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
-        kCGWindowOwnerName,
+        CGWindowID, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
+        kCGWindowNumber, kCGWindowOwnerName,
     },
 };
 
@@ -619,15 +620,62 @@ impl WindowImpl {
                 .downcast::<CFDictionary>()?,
         )?;
 
-        for id in CGDisplay::active_displays().ok()? {
-            let display = CGDisplay::new(id);
-            if window_bounds.is_intersects(&display.bounds()) {
-                return Some(DisplayImpl(display));
-            }
+        display_intersecting(&window_bounds)
+    }
+
+    pub fn on_screen_placement(&self) -> Option<(DisplayImpl, LogicalBounds, String)> {
+        let windows =
+            core_graphics::window::copy_window_info(kCGWindowListOptionIncludingWindow, self.0)?;
+
+        let window_dict =
+            unsafe { CFDictionary::<CFString, *const c_void>::from_void(*windows.get(0)?) };
+
+        let on_screen = unsafe {
+            window_dict
+                .find(kCGWindowIsOnscreen)
+                .is_some_and(|v| bool::from(CFBoolean::from_void(*v).clone()))
+        };
+        if !on_screen {
+            return None;
         }
 
-        None
+        let window_bounds = unsafe {
+            window_dict
+                .find(kCGWindowBounds)
+                .and_then(|v| CGRect::from_dict_representation(&CFDictionary::from_void(*v)))
+        }?;
+        let owner_name = unsafe {
+            window_dict
+                .find(kCGWindowOwnerName)
+                .map(|v| CFString::from_void(*v).to_string())
+        }?;
+        let display = display_intersecting(&window_bounds)?;
+        let display_position = display.logical_position();
+
+        Some((
+            display,
+            LogicalBounds {
+                position: LogicalPosition {
+                    x: window_bounds.origin.x - display_position.x,
+                    y: window_bounds.origin.y - display_position.y,
+                },
+                size: LogicalSize {
+                    width: window_bounds.size.width,
+                    height: window_bounds.size.height,
+                },
+            },
+            owner_name,
+        ))
     }
+}
+
+fn display_intersecting(window_bounds: &CGRect) -> Option<DisplayImpl> {
+    CGDisplay::active_displays()
+        .ok()?
+        .into_iter()
+        .map(CGDisplay::new)
+        .find(|display| window_bounds.is_intersects(&display.bounds()))
+        .map(DisplayImpl)
 }
 
 #[derive(Clone, PartialEq, Debug)]
