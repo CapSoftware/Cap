@@ -23,6 +23,8 @@ pub enum GifEncodingError {
     EncoderFinished,
 }
 
+const MIN_GIF_DELAY_CENTIS: u64 = 2;
+
 /// Quality settings for GIF encoding
 #[derive(Clone, Debug)]
 pub struct GifQuality {
@@ -48,6 +50,8 @@ pub struct GifEncoderWrapper {
     width: u32,
     height: u32,
     frame_index: u32,
+    submitted_frames: u32,
+    last_submitted_centis: Option<u64>,
     fps: u32,
     finished: bool,
 }
@@ -94,6 +98,8 @@ impl GifEncoderWrapper {
             width,
             height,
             frame_index: 0,
+            submitted_frames: 0,
+            last_submitted_centis: None,
             fps,
             finished: false,
         })
@@ -194,12 +200,26 @@ impl GifEncoderWrapper {
             .ok_or(GifEncodingError::EncoderFinished)?;
 
         let pts = (self.frame_index as f64) / (self.fps as f64);
+        self.frame_index += 1;
+
+        // GIF delays are whole centiseconds and gifski raises any delay under 2
+        // to 2 without dropping frames, so above 50 fps every frame would last
+        // 20 ms and the animation would run long (60 fps plays at 0.83x).
+        // Drop a frame that would land under 2 centiseconds after the last one.
+        let centis = (pts * 100.0).round() as u64;
+        if self
+            .last_submitted_centis
+            .is_some_and(|last| centis < last + MIN_GIF_DELAY_CENTIS)
+        {
+            return Ok(());
+        }
 
         collector
-            .add_frame_rgba(self.frame_index as usize, img, pts)
+            .add_frame_rgba(self.submitted_frames as usize, img, pts)
             .map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
 
-        self.frame_index += 1;
+        self.submitted_frames += 1;
+        self.last_submitted_centis = Some(centis);
         Ok(())
     }
 
@@ -311,6 +331,78 @@ impl Drop for GifEncoderWrapper {
 mod tests {
     use super::*;
     use std::io;
+
+    fn gif_frames_and_delay(bytes: &[u8]) -> (usize, u32) {
+        let mut pos = 13;
+        let packed = bytes[10];
+        if packed & 0x80 != 0 {
+            pos += 3 * (1usize << ((packed & 0x07) + 1));
+        }
+        let skip_sub_blocks = |pos: &mut usize| {
+            while bytes[*pos] != 0 {
+                *pos += usize::from(bytes[*pos]) + 1;
+            }
+            *pos += 1;
+        };
+        let (mut frames, mut delay) = (0, 0u32);
+        loop {
+            match bytes[pos] {
+                0x21 => {
+                    if bytes[pos + 1] == 0xF9 {
+                        delay += u32::from(u16::from_le_bytes([bytes[pos + 4], bytes[pos + 5]]));
+                    }
+                    pos += 2;
+                    skip_sub_blocks(&mut pos);
+                }
+                0x2C => {
+                    frames += 1;
+                    let local = bytes[pos + 9];
+                    pos += 10;
+                    if local & 0x80 != 0 {
+                        pos += 3 * (1usize << ((local & 0x07) + 1));
+                    }
+                    pos += 1;
+                    skip_sub_blocks(&mut pos);
+                }
+                0x3B => return (frames, delay),
+                other => panic!("unexpected GIF block 0x{other:02x} at {pos}"),
+            }
+        }
+    }
+
+    #[test]
+    fn frame_rates_above_fifty_keep_the_animation_length() {
+        for fps in [30u32, 50, 60, 120] {
+            let path = std::env::temp_dir().join(format!(
+                "cap-enc-gif-timing-{}-{fps}.gif",
+                std::process::id()
+            ));
+            let mut encoder = GifEncoderWrapper::new(&path, 16, 16, fps).unwrap();
+            for index in 0..fps {
+                // a white column that moves every frame, so no two frames match
+                let frame: Vec<u8> = (0..16 * 16)
+                    .flat_map(|pixel| {
+                        let lit = pixel % 16 == index % 16;
+                        if lit {
+                            [255, 255, 255, 255]
+                        } else {
+                            [0, 0, 0, 255]
+                        }
+                    })
+                    .collect();
+                encoder.add_frame(&frame, 16 * 4).unwrap();
+            }
+            encoder.finish().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let (frames, delay) = gif_frames_and_delay(&bytes);
+            assert!(frames > 0, "{fps} fps: no frames");
+            assert!(
+                (98..=102).contains(&delay),
+                "{fps} fps: one second of frames lasts {delay} cs in {frames} frames"
+            );
+        }
+    }
 
     fn single_frame_writer() -> gifski::Writer {
         let (collector, writer) = gifski::new(Settings {
