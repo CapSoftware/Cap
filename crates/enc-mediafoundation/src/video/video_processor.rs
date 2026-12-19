@@ -16,7 +16,8 @@ use windows::{
                 D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VPIV_DIMENSION_TEXTURE2D,
                 D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
                 ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor,
-                ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+                ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
+                ID3D11VideoProcessorOutputView,
             },
             Dxgi::Common::{DXGI_FORMAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC},
         },
@@ -25,18 +26,100 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+const INPUT_VIEW_CACHE_CAPACITY: usize = 8;
+const INPUT_VIEW_CACHE_MAX_IDLE_FRAMES: u64 = 64;
+
+#[derive(Clone)]
+struct CachedInputView<V> {
+    texture_key: usize,
+    last_used_frame: u64,
+    view: V,
+}
+
+#[derive(Clone)]
+struct InputViewCache<V> {
+    entries: Vec<CachedInputView<V>>,
+    capacity: usize,
+    frame_counter: u64,
+}
+
+impl<V: Clone> InputViewCache<V> {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            capacity,
+            frame_counter: 0,
+        }
+    }
+
+    fn get_or_try_insert<F>(&mut self, texture_key: usize, create: F) -> Option<V>
+    where
+        F: FnOnce() -> Option<V>,
+    {
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        let now = self.frame_counter;
+        self.entries
+            .retain(|entry| now.wrapping_sub(entry.last_used_frame) < INPUT_VIEW_CACHE_MAX_IDLE_FRAMES);
+
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|entry| entry.texture_key == texture_key)
+        {
+            self.entries[pos].last_used_frame = now;
+            if pos != 0 {
+                self.entries[..=pos].rotate_right(1);
+            }
+            return Some(self.entries[0].view.clone());
+        }
+
+        let view = create()?;
+        if self.capacity > 0 {
+            if self.entries.len() >= self.capacity {
+                self.entries.pop();
+            }
+            self.entries.insert(
+                0,
+                CachedInputView {
+                    texture_key,
+                    last_used_frame: now,
+                    view: view.clone(),
+                },
+            );
+        }
+        Some(view)
+    }
+}
+
+fn input_texture_matches(
+    desc: &D3D11_TEXTURE2D_DESC,
+    expected_width: u32,
+    expected_height: u32,
+    expected_format: DXGI_FORMAT,
+) -> bool {
+    desc.Width == expected_width
+        && desc.Height == expected_height
+        && desc.Format == expected_format
+        && desc.SampleDesc.Count == 1
+}
+
 #[derive(Clone)]
 pub struct VideoProcessor {
     _d3d_device: ID3D11Device,
     d3d_context: ID3D11DeviceContext,
 
-    _video_device: ID3D11VideoDevice,
+    video_device: ID3D11VideoDevice,
+    video_enum: ID3D11VideoProcessorEnumerator,
     video_context: ID3D11VideoContext,
     video_processor: ID3D11VideoProcessor,
     video_output_texture: ID3D11Texture2D,
     video_output: ID3D11VideoProcessorOutputView,
     video_input_texture: ID3D11Texture2D,
     video_input: ID3D11VideoProcessorInputView,
+    input_format: DXGI_FORMAT,
+    input_width: u32,
+    input_height: u32,
+    input_view_cache: InputViewCache<ID3D11VideoProcessorInputView>,
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -177,16 +260,7 @@ impl VideoProcessor {
             texture.unwrap()
         };
 
-        let input_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV {
-                    MipSlice: 0,
-                    ..Default::default()
-                },
-            },
-            ..Default::default()
-        };
+        let input_view_desc = default_input_view_desc();
         let video_input = unsafe {
             let mut input = None;
             video_device
@@ -204,13 +278,18 @@ impl VideoProcessor {
             _d3d_device: d3d_device,
             d3d_context,
 
-            _video_device: video_device,
+            video_device,
+            video_enum,
             video_context,
             video_processor,
             video_output_texture,
             video_output,
             video_input_texture,
             video_input,
+            input_format,
+            input_width: input_size.Width as u32,
+            input_height: input_size.Height as u32,
+            input_view_cache: InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY),
         })
     }
 
@@ -218,33 +297,92 @@ impl VideoProcessor {
         &self.video_output_texture
     }
 
+    fn get_or_create_input_view(
+        &mut self,
+        input_texture: &ID3D11Texture2D,
+    ) -> Option<ID3D11VideoProcessorInputView> {
+        let texture_key = input_texture.as_raw() as usize;
+        let expected_width = self.input_width;
+        let expected_height = self.input_height;
+        let expected_format = self.input_format;
+        let video_device = &self.video_device;
+        let video_enum = &self.video_enum;
+
+        self.input_view_cache.get_or_try_insert(texture_key, || {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { input_texture.GetDesc(&mut desc) };
+            if !input_texture_matches(&desc, expected_width, expected_height, expected_format) {
+                return None;
+            }
+
+            let input_view_desc = default_input_view_desc();
+            unsafe {
+                let mut input = None;
+                video_device
+                    .CreateVideoProcessorInputView(
+                        input_texture,
+                        video_enum,
+                        &input_view_desc,
+                        Some(&mut input),
+                    )
+                    .ok()?;
+                input
+            }
+        })
+    }
+
+    pub fn disable_input_view_cache(&mut self) {
+        self.input_view_cache.capacity = 0;
+        self.input_view_cache.entries.clear();
+    }
+
     pub fn process_texture(
         &mut self,
         input_texture: &ID3D11Texture2D,
     ) -> windows::core::Result<()> {
-        // The caller is responsible for making sure they give us a
-        // texture that matches the input size we were initialized with.
+        let input_view = match self.get_or_create_input_view(input_texture) {
+            Some(view) => view,
+            None => {
+                unsafe {
+                    self.d3d_context
+                        .CopyResource(&self.video_input_texture, input_texture);
+                }
+                self.video_input.clone()
+            }
+        };
 
         unsafe {
-            // Copy the texture to the video input texture
-            self.d3d_context
-                .CopyResource(&self.video_input_texture, input_texture);
-
-            // Convert to NV12
-            let video_stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            let mut video_streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 OutputIndex: 0,
                 InputFrameOrField: 0,
-                pInputSurface: ManuallyDrop::new(Some(self.video_input.clone())),
+                pInputSurface: ManuallyDrop::new(Some(input_view)),
                 ..Default::default()
-            };
-            self.video_context.VideoProcessorBlt(
+            }];
+            let result = self.video_context.VideoProcessorBlt(
                 &self.video_processor,
                 &self.video_output,
                 0,
-                &[video_stream],
-            )
+                &video_streams,
+            );
+            // D3D11_VIDEO_PROCESSOR_STREAM holds pInputSurface in ManuallyDrop;
+            // drop it explicitly so cached input views are not leaked on every frame.
+            ManuallyDrop::drop(&mut video_streams[0].pInputSurface);
+            result
         }
+    }
+}
+
+fn default_input_view_desc() -> D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+        ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_VPIV {
+                MipSlice: 0,
+                ..Default::default()
+            },
+        },
+        ..Default::default()
     }
 }
 
@@ -288,5 +426,466 @@ fn compute_dest_rect(output_size: &SizeInt32, input_size: &SizeInt32) -> RectInt
         Y: offset_y,
         Width: new_size.Width,
         Height: new_size.Height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0},
+            Direct3D11::{
+                D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+                D3D11_SUBRESOURCE_DATA, D3D11_USAGE_STAGING, D3D11CreateDevice,
+            },
+            Dxgi::Common::{
+                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_R8G8B8A8_UNORM,
+            },
+        },
+    };
+
+    fn create_warp_device() -> ID3D11Device {
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+            .expect("D3D11 WARP device should be available on Windows")
+        };
+        device.unwrap()
+    }
+
+    fn create_default_texture(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+        pixel: [u8; 4],
+    ) -> ID3D11Texture2D {
+        let pixels: Vec<u8> = pixel
+            .iter()
+            .copied()
+            .cycle()
+            .take((width * height * 4) as usize)
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, Some(&init_data), Some(&mut texture))
+                .expect("CreateTexture2D should succeed")
+        };
+        texture.unwrap()
+    }
+
+    fn create_staging_texture(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        format: DXGI_FORMAT,
+        pixel: [u8; 4],
+    ) -> ID3D11Texture2D {
+        let pixels: Vec<u8> = pixel
+            .iter()
+            .copied()
+            .cycle()
+            .take((width * height * 4) as usize)
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: (D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0) as u32,
+            ..Default::default()
+        };
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: width * 4,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, Some(&init_data), Some(&mut texture))
+                .expect("CreateTexture2D for staging texture should succeed")
+        };
+        texture.unwrap()
+    }
+
+    fn read_output_center_luma(
+        device: &ID3D11Device,
+        output_texture: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> u8 {
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut staging = None;
+        unsafe {
+            device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                .expect("CreateTexture2D for NV12 readback should succeed");
+        }
+        let staging = staging.unwrap();
+        let context = unsafe { device.GetImmediateContext() }.unwrap();
+        unsafe {
+            context.CopyResource(&staging, output_texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("Map should succeed");
+            let row_offset = (height / 2) as usize * mapped.RowPitch as usize;
+            let luma = *mapped
+                .pData
+                .cast::<u8>()
+                .add(row_offset + (width / 2) as usize);
+            context.Unmap(&staging, 0);
+            luma
+        }
+    }
+
+    #[test]
+    fn input_view_cache_reuses_views_for_warp_textures() {
+        let device = create_warp_device();
+        let tex_a =
+            create_default_texture(&device, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM, [0, 0, 0, 255]);
+        let tex_b = create_default_texture(
+            &device,
+            64,
+            64,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            [255, 255, 255, 255],
+        );
+
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+        let mut create_calls = 0usize;
+
+        fn resolve(
+            cache: &mut InputViewCache<usize>,
+            create_calls: &mut usize,
+            tex: &ID3D11Texture2D,
+        ) -> Option<usize> {
+            cache.get_or_try_insert(tex.as_raw() as usize, || {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { tex.GetDesc(&mut desc) };
+                if !input_texture_matches(&desc, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM) {
+                    return None;
+                }
+                *create_calls += 1;
+                Some(*create_calls)
+            })
+        }
+
+        assert_eq!(resolve(&mut cache, &mut create_calls, &tex_a), Some(1));
+        assert_eq!(resolve(&mut cache, &mut create_calls, &tex_a), Some(1));
+        assert_eq!(create_calls, 1);
+
+        assert_eq!(resolve(&mut cache, &mut create_calls, &tex_b), Some(2));
+        assert_eq!(create_calls, 2);
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.entries[0].texture_key, tex_b.as_raw() as usize);
+
+        assert_eq!(resolve(&mut cache, &mut create_calls, &tex_a), Some(1));
+        assert_eq!(create_calls, 2);
+        assert_eq!(cache.entries[0].texture_key, tex_a.as_raw() as usize);
+    }
+
+    #[test]
+    fn input_view_cache_evicts_least_recently_used_entry_at_capacity() {
+        let device = create_warp_device();
+        let textures: Vec<ID3D11Texture2D> = (0..(INPUT_VIEW_CACHE_CAPACITY + 2))
+            .map(|i| {
+                create_default_texture(
+                    &device,
+                    64,
+                    64,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    [(i * 20) as u8, 128, 128, 255],
+                )
+            })
+            .collect();
+
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+        for (idx, tex) in textures[..INPUT_VIEW_CACHE_CAPACITY].iter().enumerate() {
+            assert_eq!(
+                cache.get_or_try_insert(tex.as_raw() as usize, || Some(idx)),
+                Some(idx)
+            );
+        }
+        assert_eq!(cache.entries.len(), INPUT_VIEW_CACHE_CAPACITY);
+
+        assert_eq!(
+            cache.get_or_try_insert(textures[0].as_raw() as usize, || {
+                panic!("cached texture should not be recreated")
+            }),
+            Some(0)
+        );
+        assert_eq!(cache.entries[0].texture_key, textures[0].as_raw() as usize);
+
+        assert_eq!(
+            cache.get_or_try_insert(
+                textures[INPUT_VIEW_CACHE_CAPACITY].as_raw() as usize,
+                || Some(INPUT_VIEW_CACHE_CAPACITY)
+            ),
+            Some(INPUT_VIEW_CACHE_CAPACITY)
+        );
+        assert_eq!(cache.entries.len(), INPUT_VIEW_CACHE_CAPACITY);
+        assert!(
+            cache
+                .entries
+                .iter()
+                .any(|e| e.texture_key == textures[0].as_raw() as usize),
+            "recently accessed texture should remain cached"
+        );
+        assert!(
+            !cache
+                .entries
+                .iter()
+                .any(|e| e.texture_key == textures[1].as_raw() as usize),
+            "least recently used texture should be evicted"
+        );
+
+        assert_eq!(
+            cache.get_or_try_insert(
+                textures[INPUT_VIEW_CACHE_CAPACITY + 1].as_raw() as usize,
+                || Some(INPUT_VIEW_CACHE_CAPACITY + 1)
+            ),
+            Some(INPUT_VIEW_CACHE_CAPACITY + 1)
+        );
+        assert_eq!(cache.entries.len(), INPUT_VIEW_CACHE_CAPACITY);
+        assert!(
+            !cache
+                .entries
+                .iter()
+                .any(|e| e.texture_key == textures[2].as_raw() as usize),
+            "next least recently used texture should be evicted"
+        );
+    }
+
+    #[test]
+    fn input_view_cache_falls_back_on_creation_failure_or_desc_mismatch() {
+        let device = create_warp_device();
+        let context = unsafe { device.GetImmediateContext() }.unwrap();
+        let fallback_target =
+            create_default_texture(&device, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM, [0, 0, 0, 255]);
+
+        let mut cache: InputViewCache<usize> =
+            InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+
+        let staging_tex = create_staging_texture(
+            &device,
+            64,
+            64,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            [255, 255, 255, 255],
+        );
+        let staging_result = cache.get_or_try_insert(staging_tex.as_raw() as usize, || {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { staging_tex.GetDesc(&mut desc) };
+            assert!(input_texture_matches(
+                &desc,
+                64,
+                64,
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            ));
+            None
+        });
+        assert!(staging_result.is_none());
+        assert!(cache.entries.is_empty());
+        unsafe { context.CopyResource(&fallback_target, &staging_tex) };
+
+        let wrong_size_tex = create_default_texture(
+            &device,
+            32,
+            32,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            [128, 128, 128, 255],
+        );
+        let wrong_size_result = cache.get_or_try_insert(wrong_size_tex.as_raw() as usize, || {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { wrong_size_tex.GetDesc(&mut desc) };
+            input_texture_matches(&desc, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM).then_some(1)
+        });
+        assert!(wrong_size_result.is_none());
+        assert!(cache.entries.is_empty());
+
+        let wrong_format_tex = create_default_texture(
+            &device,
+            64,
+            64,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            [128, 128, 128, 255],
+        );
+        let wrong_format_result =
+            cache.get_or_try_insert(wrong_format_tex.as_raw() as usize, || {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { wrong_format_tex.GetDesc(&mut desc) };
+                input_texture_matches(&desc, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM).then_some(1)
+            });
+        assert!(wrong_format_result.is_none());
+        assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs a hardware D3D11 device with ID3D11VideoDevice support"]
+    fn hardware_video_processor_direct_input_view_and_fallback() {
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+            .expect("hardware D3D11 device required")
+        };
+        let device = device.unwrap();
+        let size = SizeInt32 {
+            Width: 64,
+            Height: 64,
+        };
+        let mut processor = VideoProcessor::new(
+            device.clone(),
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            size,
+            DXGI_FORMAT_NV12,
+            size,
+            30,
+        )
+        .expect("VideoProcessor::new should succeed on hardware D3D11 device");
+
+        let dark_tex =
+            create_default_texture(&device, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM, [0, 0, 0, 255]);
+        let bright_tex = create_default_texture(
+            &device,
+            64,
+            64,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            [255, 255, 255, 255],
+        );
+
+        processor.process_texture(&dark_tex).unwrap();
+        assert_eq!(processor.input_view_cache.entries.len(), 1);
+        let dark_view_ptr = processor.input_view_cache.entries[0].view.as_raw();
+        assert!(read_output_center_luma(&device, processor.output_texture(), 64, 64) < 40);
+
+        processor.process_texture(&bright_tex).unwrap();
+        assert_eq!(processor.input_view_cache.entries.len(), 2);
+        assert!(read_output_center_luma(&device, processor.output_texture(), 64, 64) > 200);
+
+        processor.process_texture(&dark_tex).unwrap();
+        assert_eq!(
+            processor.input_view_cache.entries[0].view.as_raw(),
+            dark_view_ptr
+        );
+
+        let staging_tex = create_staging_texture(
+            &device,
+            64,
+            64,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            [255, 255, 255, 255],
+        );
+        processor.process_texture(&staging_tex).unwrap();
+        assert_eq!(processor.input_view_cache.entries.len(), 2);
+        assert!(read_output_center_luma(&device, processor.output_texture(), 64, 64) > 200);
+    }
+
+    #[test]
+    fn input_view_cache_prunes_stale_entries_after_capture_restart() {
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+
+        // Old capture pool of 2 textures.
+        assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
+        assert_eq!(cache.get_or_try_insert(2, || Some(102usize)), Some(102));
+        assert_eq!(cache.entries.len(), 2);
+
+        // Simulate capture restart: 2 new pool textures cycle without hitting capacity 8.
+        for i in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
+            let key = if i % 2 == 0 { 10 } else { 11 };
+            assert!(cache.get_or_try_insert(key, || Some(key + 100)).is_some());
+        }
+
+        // Old capture pool entries must have been pruned even though total textures < capacity.
+        let keys: Vec<usize> = cache.entries.iter().map(|e| e.texture_key).collect();
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&10));
+        assert!(keys.contains(&11));
+
+        // Simulate resize/fallback (create returns None) for another idle window: all entries drop.
+        for _ in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
+            assert_eq!(cache.get_or_try_insert(99, || None), None);
+        }
+        assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn input_view_cache_disabled_returns_view_without_retaining_entries() {
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+        assert_eq!(cache.get_or_try_insert(1, || Some(101usize)), Some(101));
+        assert_eq!(cache.entries.len(), 1);
+
+        cache.capacity = 0;
+        cache.entries.clear();
+
+        for key in 2..16 {
+            assert_eq!(cache.get_or_try_insert(key, || Some(key + 100)), Some(key + 100));
+            assert!(cache.entries.is_empty());
+        }
     }
 }
