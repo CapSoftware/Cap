@@ -601,8 +601,11 @@ impl Editor {
                     continue;
                 }
                 match &mut result {
-                    None => result = Some(run.marks.clone()),
+                    None => result = Some(run.marks),
                     Some(set) => set.intersect(&run.marks),
+                }
+                if result.as_ref().is_some_and(MarkSet::is_empty) {
+                    return MarkSet::new();
                 }
             }
         }
