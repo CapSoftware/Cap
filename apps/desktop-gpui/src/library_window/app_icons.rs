@@ -393,7 +393,7 @@ pub(crate) mod freedesktop {
         Some(if decoded.width() == size && decoded.height() == size {
             decoded
         } else {
-            image::imageops::resize(&decoded, size, size, image::imageops::FilterType::Lanczos3)
+            cap_gpui_kernels::thumbnail::resize_lanczos3(&decoded, size, size)
         })
     }
 }
@@ -446,6 +446,39 @@ mod tests {
             image::RgbaImage::from_pixel(side, side, image::Rgba([10, 140, 250, 255]))
                 .save(path)
                 .unwrap();
+        }
+
+        #[test]
+        fn resized_raster_icons_match_lanczos_with_transparency() {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("app.png");
+            for (w, h) in [(129, 97), (31, 23)] {
+                let icon = image::RgbaImage::from_fn(w, h, |x, y| {
+                    image::Rgba([x as u8, y as u8, 73, (3 * x + y) as u8])
+                });
+                icon.save(&path).unwrap();
+                let expected =
+                    image::imageops::resize(&icon, 64, 64, image::imageops::FilterType::Lanczos3);
+                assert_eq!(load(&path, 64).unwrap(), expected);
+            }
+        }
+
+        #[test]
+        #[ignore = "manual Linux meeting icon benchmark"]
+        fn benchmark_raster_icon_load() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/128x128@2x.png");
+            let decoded = image::open(&path).unwrap().into_rgba8();
+            let expected =
+                image::imageops::resize(&decoded, 64, 64, image::imageops::FilterType::Lanczos3);
+            let mut times = [0; 21];
+            for time in &mut times {
+                let start = std::time::Instant::now();
+                let icon = load(&path, 64).unwrap();
+                *time = start.elapsed().as_micros();
+                assert_eq!(icon, expected);
+            }
+            times.sort_unstable();
+            eprintln!("raster icon load: {} us", times[10]);
         }
 
         #[test]
