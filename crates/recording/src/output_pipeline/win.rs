@@ -696,13 +696,14 @@ impl SharedDecodeBudget {
             return None;
         }
 
-        let mut shared = SharedDecodedFrame {
-            frame: ffmpeg::frame::Video::empty(),
-            budget: self.clone(),
+        let Some(frame) = reference_video_frame(frame) else {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+            return None;
         };
-        let status =
-            unsafe { ffmpeg::ffi::av_frame_ref(shared.frame.as_mut_ptr(), frame.as_ptr()) };
-        (status >= 0).then(|| Arc::new(shared))
+        Some(Arc::new(SharedDecodedFrame {
+            frame,
+            budget: self.clone(),
+        }))
     }
 }
 
@@ -1456,8 +1457,10 @@ pub(crate) fn camera_frame_to_ffmpeg(
     use cap_mediafoundation_utils::IMFMediaBufferExt;
 
     if frame.pixel_format == cap_camera_windows::PixelFormat::MJPEG {
-        if let Some(decoded) = &frame.decoded {
-            return Ok(reference_video_frame(&decoded.frame));
+        if let Some(decoded) = &frame.decoded
+            && let Some(shared) = reference_video_frame(&decoded.frame)
+        {
+            return Ok(shared);
         }
         return decode_mjpeg_frame(frame, mjpeg_decoder);
     }
