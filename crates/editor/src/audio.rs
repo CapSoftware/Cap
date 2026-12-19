@@ -407,7 +407,7 @@ impl AudioRenderer {
                 output.fill(0.0);
                 match mapping {
                     TimelineFrameMapping::Single { source, .. } => {
-                        if source.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
+                        if !source.segment.speed_audio_muted() {
                             sources.render(
                                 project,
                                 source.segment.recording_clip,
@@ -432,7 +432,7 @@ impl AudioRenderer {
                         let incoming_buffer = &mut incoming_buffer[..count * 2];
                         outgoing_buffer.fill(0.0);
                         incoming_buffer.fill(0.0);
-                        if outgoing.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
+                        if !outgoing.segment.speed_audio_muted() {
                             sources.render(
                                 project,
                                 outgoing.segment.recording_clip,
@@ -443,7 +443,7 @@ impl AudioRenderer {
                             )?;
                             apply_clip_volume(outgoing_buffer, outgoing.segment);
                         }
-                        if incoming.segment.speed_audio_mode != Some(ClipSpeedAudioMode::Mute) {
+                        if !incoming.segment.speed_audio_muted() {
                             sources.render(
                                 project,
                                 incoming.segment.recording_clip,
