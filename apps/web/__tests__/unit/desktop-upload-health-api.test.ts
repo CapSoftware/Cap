@@ -58,6 +58,28 @@ describe("desktop upload health HttpApi", () => {
 		}
 	});
 
+	it.each([
+		["14", 400, "Probe body length mismatch"],
+		["16", 400, "Probe body length mismatch"],
+		["524289", 413, "Probe payload is too large"],
+	] as const)("rejects a 15-byte probe declaring %s bytes with %i", async (length, status, error) => {
+		const app = handler(async () => false);
+		try {
+			const response = await app.handler(
+				new Request("http://localhost/api/desktop/upload-health", {
+					method: "POST",
+					headers: { "content-length": length },
+					body: "synthetic-video",
+				}),
+			);
+			expect(response.status).toBe(status);
+			expect(await response.json()).toEqual({ error });
+			expect(response.headers.get("cache-control")).toBe("no-store");
+		} finally {
+			await app.dispose();
+		}
+	});
+
 	it("rejects limited accounts before acquiring a body reader", async () => {
 		const app = handler(async () => true);
 		const request = new Request("http://localhost/api/desktop/upload-health", {
