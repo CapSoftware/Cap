@@ -124,15 +124,22 @@ pub fn hash_line(line: &[u8]) -> u64 {
 /// Whether a line is anything but one colour: thin text can average out to
 /// a flat profile.
 fn line_has_detail(line: &[u8]) -> bool {
-    let Some(first) = line.get(..3) else {
+    let pixels = line.as_chunks::<4>().0;
+    let Some(&color) = pixels.first() else {
         return false;
     };
-    line.as_chunks::<4>().0.iter().any(|pixel| {
+    let (groups, tail) = pixels.as_chunks::<16>();
+    let uniform = [color; 16];
+    let differs = |pixel: &[u8; 4]| {
         pixel[..3]
             .iter()
-            .zip(first)
-            .any(|(a, b)| a.abs_diff(*b) > FLAT_SPAN)
-    })
+            .zip(color)
+            .any(|(a, b)| a.abs_diff(b) > FLAT_SPAN)
+    };
+    groups
+        .iter()
+        .any(|group| group != &uniform && group.iter().any(differs))
+        || tail.iter().any(differs)
 }
 
 fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
@@ -179,6 +186,32 @@ mod tests {
                 assert_eq!(actual, expected);
             }
         }
+    }
+
+    #[test]
+    fn flat_lines_ignore_alpha_and_find_the_last_detail() {
+        let mut line = [10, 20, 30, 255].repeat(129);
+        line[7] = 0;
+        line[128 * 4] = 12;
+        assert!(!line_has_detail(&line));
+        line[128 * 4] = 13;
+        assert!(line_has_detail(&line));
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_scroll_detail() {
+        let mut line = [240, 240, 240, 255].repeat(1920);
+        line[1919 * 4] = 249;
+        let expected = describe_line(&line);
+        let mut samples = [0; 101];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(describe_line(std::hint::black_box(&line)));
+            *sample = start.elapsed().as_nanos();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("scroll_detail {} ns", samples[50]);
     }
 
     #[test]
