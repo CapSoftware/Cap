@@ -18,11 +18,13 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "./translation-languages";
 import {
-	isCompleteTranslation,
+	applyTranslatedLines,
+	formatTranslationLines,
 	joinTranslationChunks,
 	readCachedTranslation,
 	sourceDigest,
 	splitTranslationChunks,
+	translationLines,
 	withSourceFingerprint,
 } from "./translation-vtt";
 
@@ -433,20 +435,24 @@ async function translateVttContent(
 
 	const translations: string[] = [];
 	for (const chunk of chunks) {
-		const prompt = `Translate the following WebVTT subtitle file to ${targetLanguageName}.
+		const lines = translationLines(chunk);
+		if (!lines) return null;
+		if (lines.length === 0) {
+			translations.push(chunk);
+			continue;
+		}
+		const prompt = `Translate the following numbered subtitle lines to ${targetLanguageName}.
 
 IMPORTANT RULES:
-1. Keep the "WEBVTT" header exactly as is
-2. Keep all timestamp lines exactly as they are (e.g., "00:00:01.234 --> 00:00:03.456")
-3. Keep all cue numbers exactly as they are
-4. Only translate the actual text content on each line
-5. Preserve all newlines and formatting
-6. Do not add any explanations or comments
-7. Return ONLY the translated VTT content
+1. Return one line for every numbered line, in the same order
+2. Start each line with its number and a colon, exactly as given
+3. Only translate the text after the colon; do not merge or split lines
+4. Do not add any explanations or comments
+5. Return ONLY the numbered lines
 
-VTT content to translate:
+Lines to translate:
 
-${chunk}`;
+${formatTranslationLines(lines)}`;
 
 		try {
 			const translatedChunk = await runWithAiProviders(
@@ -459,14 +465,15 @@ ${chunk}`;
 						...(selection.supportsTemperature ? { temperature: 0.3 } : {}),
 					});
 
-					if (
-						response.finishReason === "length" ||
-						!isCompleteTranslation(chunk, response.text)
-					) {
+					const translatedChunk =
+						response.finishReason === "length"
+							? null
+							: applyTranslatedLines(chunk, response.text);
+					if (!translatedChunk) {
 						throw new Error("translation response has missing or changed cues");
 					}
 
-					return response.text.trim();
+					return translatedChunk;
 				},
 			);
 			translations.push(translatedChunk);
