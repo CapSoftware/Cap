@@ -640,21 +640,15 @@ const probeMicrophone = async (
 	}
 };
 
-// The mix runs in a context with no output device. A context that renders to
-// the speakers stops producing samples when that device changes under it
-// (AirPods switching to their headset profile mid-recording), and the
-// recording then loses its audio while the video keeps going. It also means
-// nothing captured here can reach the speakers and feed back into the mic.
-const createRecordingAudioContext = () => {
-	const options: AudioContextOptions & { sinkId: { type: "none" } } = {
-		sinkId: { type: "none" },
-	};
-	try {
-		return new AudioContext(options);
-	} catch {
-		return new AudioContext();
-	}
-};
+// The mix renders on the default output device; nothing is connected to its
+// destination, so nothing reaches the speakers. A context with no output device
+// (sinkId "none") is clocked by a timer instead of the audio device and falls
+// behind real time on a busy machine: on Windows with the CPU saturated it
+// produced 269 s of audio over a 300 s recording, so long recordings drifted
+// out of sync. Switching the default output device mid-recording did not
+// interrupt this context on Windows; the case sinkId "none" was added for, an
+// AirPods profile switch on macOS, has not been measured either way.
+const createRecordingAudioContext = () => new AudioContext();
 
 const addAudioTracks = ({
 	output,
