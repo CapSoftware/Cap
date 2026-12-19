@@ -151,9 +151,15 @@ pub fn analyze(
             let video_secs = ticks as f64 * seconds_per_tick;
             let time_ms = video_secs * 1000.0 + cursor_offset_ms;
             let stride = gray.stride(0);
-            let mut luma = Vec::with_capacity(width as usize * height as usize);
-            for row in gray.data(0).chunks(stride).take(height as usize) {
-                luma.extend_from_slice(&row[..width as usize]);
+            let mut luma = detector.take_luma_buffer();
+            let row_bytes = width as usize;
+            let row_count = height as usize;
+            if stride == row_bytes {
+                luma.extend_from_slice(&gray.data(0)[..row_bytes * row_count]);
+            } else {
+                for row in gray.data(0).chunks(stride).take(row_count) {
+                    luma.extend_from_slice(&row[..row_bytes]);
+                }
             }
             let position = pointer.position(time_ms).and_then(|(x, y)| {
                 let (px, py) = (x * f64::from(width), y * f64::from(height));
@@ -311,7 +317,6 @@ struct Frame {
     pointer: Option<(usize, usize)>,
     busy: bool,
     active: bool,
-    global: f32,
 }
 
 /// Thresholds are tuned at a 395 px wide analysis frame and scaled with the
@@ -348,6 +353,7 @@ struct HoverDetector {
     max_shift: i32,
     still_pointer: f32,
     frames: VecDeque<Frame>,
+    spare_luma: Option<Vec<u8>>,
     first_index: usize,
     burst: Option<Burst>,
     last_active_ms: Option<f64>,
@@ -372,11 +378,23 @@ impl HoverDetector {
             max_shift: (MAX_SHIFT * scale).round() as i32,
             still_pointer: STILL_POINTER * scale,
             frames: VecDeque::with_capacity(RING_FRAMES),
+            spare_luma: None,
             first_index: 0,
             burst: None,
             last_active_ms: None,
             changes: Vec::new(),
         }
+    }
+
+    fn take_luma_buffer(&mut self) -> Vec<u8> {
+        let len = self.width * self.height;
+        let mut buf = self
+            .spare_luma
+            .take()
+            .unwrap_or_else(|| Vec::with_capacity(len));
+        buf.clear();
+        buf.reserve(len);
+        buf
     }
 
     fn frame(&self, index: usize) -> Option<&Frame> {
@@ -390,21 +408,28 @@ impl HoverDetector {
             pointer,
             busy,
             active: false,
-            global: 0.0,
         };
         if let Some(previous) = self.frames.back() {
-            let activity = [frame.pointer, previous.pointer]
-                .into_iter()
-                .flatten()
-                .map(|(x, y)| self.changed_fraction(&previous.luma, &frame.luma, x, y))
-                .fold(0.0, f32::max);
+            let activity = match (frame.pointer, previous.pointer) {
+                (Some(a), Some(b)) if a == b => {
+                    self.changed_fraction(&previous.luma, &frame.luma, a.0, a.1)
+                }
+                (Some(a), Some(b)) => self
+                    .changed_fraction(&previous.luma, &frame.luma, a.0, a.1)
+                    .max(self.changed_fraction(&previous.luma, &frame.luma, b.0, b.1)),
+                (Some(p), None) | (None, Some(p)) => {
+                    self.changed_fraction(&previous.luma, &frame.luma, p.0, p.1)
+                }
+                (None, None) => 0.0,
+            };
             frame.active = activity >= ACTIVE_FRACTION;
-            frame.global = global_fraction(&previous.luma, &frame.luma);
         }
 
         let index = self.first_index + self.frames.len();
         if self.frames.len() == RING_FRAMES {
-            self.frames.pop_front();
+            if let Some(evicted) = self.frames.pop_front() {
+                self.spare_luma = Some(evicted.luma);
+            }
             self.first_index += 1;
         }
         let active = frame.active;
@@ -462,29 +487,35 @@ impl HoverDetector {
         if last.time_ms - first.time_ms > MAX_BURST_MS {
             return;
         }
-        let probes: Vec<(usize, usize)> = [first.pointer, before.pointer]
-            .into_iter()
-            .flatten()
-            .collect();
-        let Some(&(cx, cy)) = probes.first() else {
+        let Some((cx, cy)) = first.pointer.or(before.pointer) else {
             return;
         };
-        let net = (start..=after)
-            .filter_map(|i| self.frame(i))
-            .flat_map(|frame| {
-                probes
-                    .iter()
-                    .map(|&(x, y)| self.changed_fraction(&before.luma, &frame.luma, x, y))
-            })
-            .fold(0.0, f32::max);
-        if net < NET_CHANGE_FRACTION {
+        let in_burst = start..=end;
+        if in_burst
+            .clone()
+            .any(|i| self.frame(i).is_none_or(|f| f.busy))
+        {
             return;
         }
-        let in_burst = start..=end;
         if in_burst.clone().any(|i| {
-            self.frame(i)
-                .is_none_or(|f| f.busy || f.global > GLOBAL_LIMIT)
+            let (Some(prev), Some(curr)) = (self.frame(i - 1), self.frame(i)) else {
+                return true;
+            };
+            global_fraction_exceeds(&prev.luma, &curr.luma, GLOBAL_LIMIT)
         }) {
+            return;
+        }
+        let second_probe = match (first.pointer, before.pointer) {
+            (Some(a), Some(b)) if a != b => Some(b),
+            _ => None,
+        };
+        let has_net_change = (start..=after).filter_map(|i| self.frame(i)).any(|frame| {
+            self.changed_fraction(&before.luma, &frame.luma, cx, cy) >= NET_CHANGE_FRACTION
+                || second_probe.is_some_and(|(x, y)| {
+                    self.changed_fraction(&before.luma, &frame.luma, x, y) >= NET_CHANGE_FRACTION
+                })
+        });
+        if !has_net_change {
             return;
         }
         let scrolled = self.content_moved_past_pointer(start - 1, after, cx, cy)
@@ -522,44 +553,112 @@ impl HoverDetector {
         )
     }
 
+    fn shifted_span(
+        &self,
+        bounds: (usize, usize, usize, usize),
+        dx: i32,
+        dy: i32,
+    ) -> Option<RectSpan> {
+        let (x0, x1, y0, y1) = bounds;
+        let (w, h) = (self.width as i32, self.height as i32);
+        let y_start = (y0 as i32).max(-dy);
+        let y_end = (y1 as i32).min(h - 1 - dy);
+        let x_start = (x0 as i32).max(-dx);
+        let x_end = (x1 as i32).min(w - 1 - dx);
+        if y_start > y_end || x_start > x_end {
+            return None;
+        }
+        Some(RectSpan {
+            stride: self.width,
+            a_start: ((y_start + dy) as usize) * self.width + ((x_start + dx) as usize),
+            b_start: (y_start as usize) * self.width + (x_start as usize),
+            row_len: (x_end - x_start + 1) as usize,
+            num_rows: (y_end - y_start + 1) as usize,
+        })
+    }
+
     fn changed_fraction(&self, a: &[u8], b: &[u8], cx: usize, cy: usize) -> f32 {
         let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
-        let mut changed = 0u32;
-        let mut total = 0u32;
-        for y in y0..=y1 {
-            let row = y * self.width;
-            for x in x0..=x1 {
-                total += 1;
-                changed += u32::from(a[row + x].abs_diff(b[row + x]) > PIXEL_THRESHOLD);
+        let start = y0 * self.width + x0;
+        let span = RectSpan {
+            stride: self.width,
+            a_start: start,
+            b_start: start,
+            row_len: x1 - x0 + 1,
+            num_rows: y1 - y0 + 1,
+        };
+        let total = (span.row_len * span.num_rows) as u32;
+        let changed = {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: `avx2` support was verified above; `count_changed_rect_avx2` slices within `a` and `b`.
+                unsafe { count_changed_rect_avx2(a, b, span) }
+            } else {
+                count_changed_rect_scalar(a, b, span)
             }
-        }
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            {
+                count_changed_rect_scalar(a, b, span)
+            }
+        };
         changed as f32 / total.max(1) as f32
     }
 
     fn mean_difference(&self, a: &[u8], b: &[u8], cx: usize, cy: usize, dx: i32, dy: i32) -> f32 {
-        let (x0, x1, y0, y1) = self.probe_bounds(cx, cy);
-        let (w, h) = (self.width as i32, self.height as i32);
-        let mut sum = 0u64;
-        let mut count = 0u64;
-        for y in y0 as i32..=y1 as i32 {
-            let sy = y + dy;
-            if !(0..h).contains(&sy) {
-                continue;
+        let Some(span) = self.shifted_span(self.probe_bounds(cx, cy), dx, dy) else {
+            return f32::INFINITY;
+        };
+        let count = (span.row_len * span.num_rows) as u64;
+        let sum = {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: `avx2` support was verified above; `rect_sad_avx2` slices within `a` and `b`.
+                unsafe { rect_sad_avx2(a, b, span) }
+            } else {
+                rect_sad_scalar(a, b, span)
             }
-            for x in x0 as i32..=x1 as i32 {
-                let sx = x + dx;
-                if !(0..w).contains(&sx) {
-                    continue;
-                }
-                sum += u64::from(a[(sy * w + sx) as usize].abs_diff(b[(y * w + x) as usize]));
-                count += 1;
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            {
+                rect_sad_scalar(a, b, span)
             }
+        };
+        sum as f32 / count as f32
+    }
+
+    fn mean_difference_below(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        bounds: (usize, usize, usize, usize),
+        shift: (i32, i32),
+        threshold: f32,
+    ) -> bool {
+        let Some(span) = self.shifted_span(bounds, shift.0, shift.1) else {
+            return false;
+        };
+        let count = (span.row_len * span.num_rows) as u64;
+        let raw_limit = (f64::from(threshold) * count as f64).ceil();
+        if raw_limit <= 0.0 {
+            return false;
         }
-        if count == 0 {
-            f32::INFINITY
-        } else {
-            sum as f32 / count as f32
+        let mut limit_sum = raw_limit as u64;
+        while (limit_sum as f32 / count as f32) < threshold {
+            limit_sum += 1;
         }
+        let sum = {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: `avx2` support was verified above; `rect_sad_below_avx2` slices within `a` and `b`.
+                unsafe { rect_sad_below_avx2(a, b, span, limit_sum) }
+            } else {
+                rect_sad_below_scalar(a, b, span, limit_sum)
+            }
+            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+            {
+                rect_sad_below_scalar(a, b, span, limit_sum)
+            }
+        };
+        sum.is_some_and(|total| (total as f32 / count as f32) < threshold)
     }
 
     fn spread(&self, luma: &[u8], cx: usize, cy: usize) -> f32 {
@@ -599,24 +698,238 @@ impl HoverDetector {
         if base < 0.5 {
             return false;
         }
-        let mut best = base;
+        let threshold = base * SCROLL_RATIO;
+        let bounds = self.probe_bounds(cx, cy);
+
         for shift in (1..=self.max_shift).filter(|s| *s <= 8 || s % 2 == 0) {
             for (dx, dy) in [(0, shift), (0, -shift), (shift, 0), (-shift, 0)] {
-                best = best.min(self.mean_difference(&a.luma, &b.luma, cx, cy, dx, dy));
+                if self.mean_difference_below(&a.luma, &b.luma, bounds, (dx, dy), threshold) {
+                    return true;
+                }
             }
         }
-        best < base * SCROLL_RATIO
+        false
     }
 }
 
-fn global_fraction(a: &[u8], b: &[u8]) -> f32 {
-    let mut changed = 0u32;
-    let mut total = 0u32;
-    for i in (0..a.len()).step_by(7) {
-        total += 1;
-        changed += u32::from(a[i].abs_diff(b[i]) > PIXEL_THRESHOLD);
+#[derive(Clone, Copy)]
+struct RectSpan {
+    stride: usize,
+    a_start: usize,
+    b_start: usize,
+    row_len: usize,
+    num_rows: usize,
+}
+
+#[inline]
+fn row_sad_scalar(a: &[u8], b: &[u8]) -> u64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum()
+}
+
+#[inline]
+fn count_changed_row_scalar(a: &[u8], b: &[u8]) -> u32 {
+    a.iter()
+        .zip(b)
+        .filter(|&(&x, &y)| x.abs_diff(y) > PIXEL_THRESHOLD)
+        .count() as u32
+}
+
+fn rect_sad_scalar(a: &[u8], b: &[u8], span: RectSpan) -> u64 {
+    let mut sum = 0u64;
+    for row in 0..span.num_rows {
+        let a_off = span.a_start + row * span.stride;
+        let b_off = span.b_start + row * span.stride;
+        sum += row_sad_scalar(
+            &a[a_off..a_off + span.row_len],
+            &b[b_off..b_off + span.row_len],
+        );
     }
-    changed as f32 / total.max(1) as f32
+    sum
+}
+
+fn rect_sad_below_scalar(a: &[u8], b: &[u8], span: RectSpan, limit_sum: u64) -> Option<u64> {
+    let mut sum = 0u64;
+    for row in 0..span.num_rows {
+        let a_off = span.a_start + row * span.stride;
+        let b_off = span.b_start + row * span.stride;
+        sum += row_sad_scalar(
+            &a[a_off..a_off + span.row_len],
+            &b[b_off..b_off + span.row_len],
+        );
+        if sum >= limit_sum {
+            return None;
+        }
+    }
+    Some(sum)
+}
+
+fn count_changed_rect_scalar(a: &[u8], b: &[u8], span: RectSpan) -> u32 {
+    let mut changed = 0u32;
+    for row in 0..span.num_rows {
+        let off = span.a_start + row * span.stride;
+        changed +=
+            count_changed_row_scalar(&a[off..off + span.row_len], &b[off..off + span.row_len]);
+    }
+    changed
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn row_sad_avx2(a: &[u8], b: &[u8]) -> u64 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{
+        __m256i, _mm256_add_epi64, _mm256_loadu_si256, _mm256_sad_epu8, _mm256_setzero_si256,
+        _mm256_storeu_si256,
+    };
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi64, _mm256_loadu_si256, _mm256_sad_epu8, _mm256_setzero_si256,
+        _mm256_storeu_si256,
+    };
+
+    let len = a.len().min(b.len());
+    let mut i = 0usize;
+    let mut acc = _mm256_setzero_si256();
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    while i + 32 <= len {
+        // SAFETY: `i + 32 <= len` guarantees 32 readable bytes from both `pa` and `pb`.
+        let va = unsafe { _mm256_loadu_si256(pa.add(i) as *const __m256i) };
+        let vb = unsafe { _mm256_loadu_si256(pb.add(i) as *const __m256i) };
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(va, vb));
+        i += 32;
+    }
+    let mut lanes = [0u64; 4];
+    // SAFETY: `lanes` is a valid 32-byte array on the stack.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc) };
+    let mut sum = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+    if i < len {
+        sum += row_sad_scalar(&a[i..len], &b[i..len]);
+    }
+    sum
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn rect_sad_avx2(a: &[u8], b: &[u8], span: RectSpan) -> u64 {
+    let mut sum = 0u64;
+    for row in 0..span.num_rows {
+        let a_off = span.a_start + row * span.stride;
+        let b_off = span.b_start + row * span.stride;
+        // SAFETY: caller verified `avx2` support; both row slices have length `span.row_len`.
+        sum += unsafe {
+            row_sad_avx2(
+                &a[a_off..a_off + span.row_len],
+                &b[b_off..b_off + span.row_len],
+            )
+        };
+    }
+    sum
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn rect_sad_below_avx2(a: &[u8], b: &[u8], span: RectSpan, limit_sum: u64) -> Option<u64> {
+    let mut sum = 0u64;
+    for row in 0..span.num_rows {
+        let a_off = span.a_start + row * span.stride;
+        let b_off = span.b_start + row * span.stride;
+        // SAFETY: caller verified `avx2` support; both row slices have length `span.row_len`.
+        sum += unsafe {
+            row_sad_avx2(
+                &a[a_off..a_off + span.row_len],
+                &b[b_off..b_off + span.row_len],
+            )
+        };
+        if sum >= limit_sum {
+            return None;
+        }
+    }
+    Some(sum)
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn count_changed_row_avx2(a: &[u8], b: &[u8]) -> u32 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::{
+        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+        _mm256_set1_epi8, _mm256_setzero_si256, _mm256_subs_epu8,
+    };
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{
+        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+        _mm256_set1_epi8, _mm256_setzero_si256, _mm256_subs_epu8,
+    };
+
+    let len = a.len().min(b.len());
+    let mut i = 0usize;
+    let mut changed = 0u32;
+    let thresh = _mm256_set1_epi8(PIXEL_THRESHOLD as i8);
+    let zero = _mm256_setzero_si256();
+    let pa = a.as_ptr();
+    let pb = b.as_ptr();
+    while i + 32 <= len {
+        // SAFETY: `i + 32 <= len` guarantees 32 readable bytes from both `pa` and `pb`.
+        let va = unsafe { _mm256_loadu_si256(pa.add(i) as *const __m256i) };
+        let vb = unsafe { _mm256_loadu_si256(pb.add(i) as *const __m256i) };
+        let diff = _mm256_or_si256(_mm256_subs_epu8(va, vb), _mm256_subs_epu8(vb, va));
+        let excess = _mm256_subs_epu8(diff, thresh);
+        let eq_zero = _mm256_cmpeq_epi8(excess, zero);
+        let mask = !(_mm256_movemask_epi8(eq_zero) as u32);
+        changed += mask.count_ones();
+        i += 32;
+    }
+    if i < len {
+        changed += count_changed_row_scalar(&a[i..len], &b[i..len]);
+    }
+    changed
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn count_changed_rect_avx2(a: &[u8], b: &[u8], span: RectSpan) -> u32 {
+    let mut changed = 0u32;
+    for row in 0..span.num_rows {
+        let off = span.a_start + row * span.stride;
+        // SAFETY: caller verified `avx2` support; both row slices have length `span.row_len`.
+        changed += unsafe {
+            count_changed_row_avx2(&a[off..off + span.row_len], &b[off..off + span.row_len])
+        };
+    }
+    changed
+}
+
+fn global_fraction_exceeds(a: &[u8], b: &[u8], limit: f32) -> bool {
+    let len = a.len().min(b.len());
+    if len == 0 {
+        return 0.0 > limit;
+    }
+    let total = len.div_ceil(7) as u32;
+    let mut max_allowed =
+        ((f64::from(limit) * f64::from(total)).floor().max(0.0) as u32).min(total);
+    while max_allowed > 0 && (max_allowed as f32 / total as f32) > limit {
+        max_allowed -= 1;
+    }
+    while max_allowed < total && ((max_allowed + 1) as f32 / total as f32) <= limit {
+        max_allowed += 1;
+    }
+    let mut changed = 0u32;
+    let mut remaining = total;
+    for i in (0..len).step_by(7) {
+        changed += u32::from(a[i].abs_diff(b[i]) > PIXEL_THRESHOLD);
+        remaining -= 1;
+        if changed > max_allowed {
+            return true;
+        }
+        if changed + remaining <= max_allowed {
+            return false;
+        }
+    }
+    changed > max_allowed
 }
 
 #[cfg(test)]
@@ -877,5 +1190,130 @@ mod tests {
         ]));
         assert!(track.busy(2000.0));
         assert!(!track.busy(3400.0));
+    }
+
+    #[test]
+    fn mean_difference_below_matches_exact_mean_difference() {
+        let det = HoverDetector::new(W, H);
+        let mut a = vec![0u8; W * H];
+        let mut b = vec![0u8; W * H];
+        for y in 0..H {
+            for x in 0..W {
+                a[y * W + x] = ((x * 13 + y * 29) & 0xff) as u8;
+                b[y * W + x] = ((x * 7 + y * 31 + 17) & 0xff) as u8;
+            }
+        }
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let use_avx2 = false;
+
+        for (cx, cy) in [(0, 0), (W - 1, H - 1), (W / 2, H / 2), (5, H - 3)] {
+            let bounds = det.probe_bounds(cx, cy);
+            for (dx, dy) in [
+                (0, 0),
+                (0, 5),
+                (0, -12),
+                (9, 0),
+                (-18, 0),
+                (0, H as i32),
+                (W as i32, 0),
+            ] {
+                let exact = det.mean_difference(&a, &b, cx, cy, dx, dy);
+                for threshold in [0.0, 1.0, exact - 1e-4, exact, exact + 1e-4, 255.0] {
+                    if !threshold.is_finite() {
+                        continue;
+                    }
+                    let expected = exact < threshold;
+                    assert_eq!(
+                        det.mean_difference_below(&a, &b, bounds, (dx, dy), threshold),
+                        expected,
+                        "mismatch at ({cx},{cy}) shift ({dx},{dy}) exact={exact} threshold={threshold}"
+                    );
+                    if let Some(span) = det.shifted_span(bounds, dx, dy) {
+                        let count = (span.row_len * span.num_rows) as u64;
+                        let raw_limit = (f64::from(threshold) * count as f64).ceil();
+                        if raw_limit > 0.0 {
+                            let mut limit_sum = raw_limit as u64;
+                            while (limit_sum as f32 / count as f32) < threshold {
+                                limit_sum += 1;
+                            }
+                            let scalar = rect_sad_below_scalar(&a, &b, span, limit_sum)
+                                .is_some_and(|s| (s as f32 / count as f32) < threshold);
+                            assert_eq!(
+                                scalar, expected,
+                                "scalar mismatch at ({cx},{cy}) shift ({dx},{dy}) exact={exact} threshold={threshold}"
+                            );
+                            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                            if use_avx2 {
+                                // SAFETY: `avx2` support was verified above.
+                                let avx2 = unsafe { rect_sad_below_avx2(&a, &b, span, limit_sum) }
+                                    .is_some_and(|s| (s as f32 / count as f32) < threshold);
+                                assert_eq!(
+                                    avx2, expected,
+                                    "avx2 mismatch at ({cx},{cy}) shift ({dx},{dy}) exact={exact} threshold={threshold}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_kernels_match_scalar_across_lengths_and_thresholds() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        for len in 0..=129 {
+            let a: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) & 0xff) as u8).collect();
+            let b: Vec<u8> = (0..len)
+                .map(|i| {
+                    let base = ((i * 37 + 11) & 0xff) as u8;
+                    match i % 5 {
+                        0 => base,
+                        1 => base.saturating_add(PIXEL_THRESHOLD),
+                        2 => base.saturating_add(PIXEL_THRESHOLD + 1),
+                        3 => base.saturating_sub(PIXEL_THRESHOLD),
+                        _ => base.wrapping_add(127),
+                    }
+                })
+                .collect();
+            // SAFETY: `avx2` support was verified at the start of the test.
+            let sad_avx2 = unsafe { row_sad_avx2(&a, &b) };
+            let changed_avx2 = unsafe { count_changed_row_avx2(&a, &b) };
+            assert_eq!(sad_avx2, row_sad_scalar(&a, &b), "sad mismatch len={len}");
+            assert_eq!(
+                changed_avx2,
+                count_changed_row_scalar(&a, &b),
+                "changed mismatch len={len}"
+            );
+        }
+    }
+
+    #[test]
+    fn recycled_luma_buffer_is_reused_after_ring_fills() {
+        let mut det = HoverDetector::new(W, H);
+        let mut first_ptr = std::ptr::null();
+        for i in 0..RING_FRAMES {
+            let mut buf = det.take_luma_buffer();
+            buf.resize(W * H, 0);
+            if i == 0 {
+                first_ptr = buf.as_ptr();
+            }
+            det.push(i as f64 * 33.0, buf, Some((60, 40)), false);
+        }
+        assert!(det.spare_luma.is_none());
+        let mut extra = det.take_luma_buffer();
+        extra.resize(W * H, 0);
+        det.push(RING_FRAMES as f64 * 33.0, extra, Some((60, 40)), false);
+        assert!(det.spare_luma.is_some());
+        let recycled = det.take_luma_buffer();
+        assert_eq!(recycled.as_ptr(), first_ptr);
+        assert!(recycled.capacity() >= W * H);
+        assert!(recycled.is_empty());
+        assert!(det.spare_luma.is_none());
     }
 }
