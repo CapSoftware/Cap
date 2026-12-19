@@ -209,6 +209,19 @@ fn input(
     mean: [f32; 3],
     deviation: [f32; 3],
 ) -> ort::Result<Tensor<f32>> {
+    let planes = input_planes(image, area, width, height, stride, mean, deviation);
+    Tensor::from_array(([1, 3, height, stride], planes))
+}
+
+fn input_planes(
+    image: &RgbImage,
+    area: Region,
+    width: usize,
+    height: usize,
+    stride: usize,
+    mean: [f32; 3],
+    deviation: [f32; 3],
+) -> Vec<f32> {
     let mut planes = vec![0.; 3 * height * stride];
     let columns: Vec<_> = (0..width).map(|x| axis(x, area.w, width)).collect();
     let row_bytes = image.width() as usize * 3;
@@ -232,7 +245,7 @@ fn input(
             }
         }
     }
-    Tensor::from_array(([1, 3, height, stride], planes))
+    planes
 }
 
 fn detect(model: &mut Session, image: &RgbImage) -> Result<Vec<Region>> {
@@ -470,6 +483,58 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn input_planes_interpolate_the_crop_in_bgr_order_and_leave_padding_zero() {
+        let mut image = RgbImage::from_pixel(4, 4, image::Rgb([255; 3]));
+        for (x, y, v) in [(1, 1, 0), (2, 1, 40), (1, 2, 80), (2, 2, 120)] {
+            image.put_pixel(x, y, image::Rgb([v, v + 10, v + 20]));
+        }
+        let crop = Region {
+            x: 1,
+            y: 1,
+            w: 2,
+            h: 2,
+        };
+        let planes = input_planes(&image, crop, 3, 1, 4, [0., 0.5, 0.25], [1., 0.5, 0.25]);
+        for (i, v) in [40., 60., 80.].into_iter().enumerate() {
+            assert_eq!(planes[i], (v + 20.) / 255.);
+            assert_eq!(planes[i + 4], ((v + 10.) / 255. - 0.5) / 0.5);
+            assert_eq!(planes[i + 8], (v / 255. - 0.25) / 0.25);
+        }
+        assert_eq!([planes[3], planes[7], planes[11]], [0.; 3]);
+    }
+
+    #[test]
+    #[ignore = "manual offline detector input benchmark"]
+    fn benchmark_detector_input() {
+        let image = RgbImage::from_fn(1920, 1080, |x, y| {
+            image::Rgb([(x * y) as u8, (x + 3 * y) as u8, (x ^ y) as u8])
+        });
+        let area = Region {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let mut times = [0; 11];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            let planes = input_planes(
+                &image,
+                area,
+                1280,
+                736,
+                1280,
+                [0.485, 0.456, 0.406],
+                [0.229, 0.224, 0.225],
+            );
+            *time = start.elapsed().as_micros();
+            std::hint::black_box(planes);
+        }
+        times.sort_unstable();
+        eprintln!("detector input {} us", times[5]);
     }
 
     #[test]
