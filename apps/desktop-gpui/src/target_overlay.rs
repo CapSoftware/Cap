@@ -1785,7 +1785,6 @@ pub struct SharedDesktopArea {
     pub screens: Vec<DisplayId>,
     pub controls_display: DisplayId,
     drag_pointer: Option<(f32, f32)>,
-    pub dragging: bool,
     pub recording: bool,
     pub snapped_ratio: Option<(u32, u32)>,
 }
@@ -2809,7 +2808,7 @@ impl OverlayWindow {
             self.select.update(cx, |select, cx| {
                 if let Some(area) = &mut select.desktop_area {
                     area.recording = true;
-                    area.dragging = false;
+                    area.drag_pointer = None;
                 }
                 cx.notify();
             });
@@ -3340,7 +3339,7 @@ impl Render for OverlayWindow {
         if !self.recording_area && self.display_size != display_size {
             self.display_size = display_size;
             self.crop = self.crop.map(|crop| crop.clamped(display_size));
-            self.drag = None;
+            self.discard_area_drag(cx);
             self.snap_guides.clear();
             self.sync_area_camera(cx);
         }
@@ -5748,7 +5747,7 @@ impl OverlayWindow {
                 ],
                 interactive,
             ));
-            if interactive && shared.dragging && is_controls_display {
+            if interactive && shared.drag_pointer.is_some() && is_controls_display {
                 root = root.child(self.render_area_size_with_label(
                     slice.rect,
                     shared.bounds.width,
@@ -6499,13 +6498,26 @@ impl OverlayWindow {
             )
     }
 
+    fn discard_area_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_none() {
+            return;
+        }
+        self.select.update(cx, |select, cx| {
+            if let Some(area) = &mut select.desktop_area
+                && area.drag_pointer.take().is_some()
+            {
+                cx.notify();
+            }
+        });
+    }
+
     /// Put the area back where the drag found it. False when nothing was
     /// being dragged, so Escape can go on to close the picker.
     pub fn cancel_area_drag(&mut self, cx: &mut Context<Self>) -> bool {
         // The screenshot picker closes on Escape even mid-drag, as the
         // reference does; the caller goes on to dismiss.
         if self.screenshot_aids(cx) {
-            self.drag = None;
+            self.discard_area_drag(cx);
             return false;
         }
         let Some(drag) = self.drag.take() else {
@@ -7432,7 +7444,6 @@ impl OverlayWindow {
                             screens,
                             controls_display,
                             drag_pointer: pointer.filter(|_| dragging),
-                            dragging,
                             recording: false,
                             snapped_ratio: None,
                         }),
@@ -8500,7 +8511,7 @@ impl OverlayWindow {
         if let Some(seconds) = crate::capture_overlay::armed_timer(cx) {
             options.cursor = Some(true);
             let display = self.display_id.clone();
-            self.drag = None;
+            self.discard_area_drag(cx);
             self.snap_guides.clear();
             cx.defer(move |cx: &mut App| {
                 crate::capture_overlay::start_countdown(
