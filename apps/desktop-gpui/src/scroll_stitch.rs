@@ -104,16 +104,65 @@ struct Signature {
 }
 
 impl Signature {
-    fn of(frame: &Frame) -> Self {
+    fn of(frame: &Frame, prior: Option<(&Frame, &Self, i32)>) -> Self {
+        // Only use an alignment hint if several sampled rows actually match.
+        // A stale hint can cost a few comparisons, but never changes matching.
+        let prior = prior.filter(|(prev, signature, shift)| {
+            let n = frame.height as usize;
+            let skip = shift.unsigned_abs() as usize;
+            if *shift == 0
+                || prev.width != frame.width
+                || prev.height != frame.height
+                || signature.len() != n
+                || skip >= n
+                || n - skip < n / 4
+            {
+                return false;
+            }
+            let (cur_start, prev_start) = if *shift > 0 { (0, skip) } else { (skip, 0) };
+            let overlap = n - skip;
+            (1..=8)
+                .filter(|k| {
+                    let i = (overlap - 1) * k / 9;
+                    frame.line(cur_start + i) == prev.line(prev_start + i)
+                })
+                .take(6)
+                .count()
+                == 6
+        });
         let lines = frame.height as usize;
         let mut hashes = Vec::with_capacity(lines);
         let mut profiles = Vec::with_capacity(lines);
         let mut detailed = Vec::with_capacity(lines);
         let mut previous = &[][..];
         let mut summary = Default::default();
-        for line in frame.rgba.chunks_exact(frame.width as usize * 4) {
+        for (i, line) in frame
+            .rgba
+            .chunks_exact(frame.width as usize * 4)
+            .enumerate()
+        {
             if line != previous {
-                summary = scroll::describe_line(line);
+                // Compare all pixel bytes before copying the previous row's
+                // summary. Even on repaints the fallback is the original code.
+                let reused = prior.and_then(|(prev, signature, shift)| {
+                    let j = i.checked_add_signed(shift as isize)?;
+                    if j >= lines {
+                        return None;
+                    }
+                    let prior_line = prev.line(j);
+                    // Reject changed right edges (e.g. scrollbars) cheaply.
+                    if line.last_chunk::<16>() != prior_line.last_chunk::<16>()
+                        || line != prior_line
+                    {
+                        return None;
+                    }
+                    Some((
+                        signature.hashes[j],
+                        signature.profiles[j],
+                        signature.detailed[j],
+                    ))
+                });
+                summary = reused.unwrap_or_else(|| scroll::describe_line(line));
                 previous = line;
             }
             let (hash, profile, detail) = summary;
@@ -1066,7 +1115,12 @@ impl Stitcher {
             self.identical = self.identical.saturating_add(1);
             return Step::Still;
         }
-        let signature = Signature::of(&frame);
+        let signature = Signature::of(
+            &frame,
+            self.prev
+                .as_ref()
+                .map(|(prev, signature)| (prev.as_ref(), signature, self.last_shift)),
+        );
         let frame = std::sync::Arc::new(frame);
 
         let Some((prev, prev_signature)) = &self.prev else {
@@ -1706,6 +1760,32 @@ fn transpose_rgb(image: &Stitched) -> Stitched {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_signatures_match_full_recomputation() {
+        let (width, height) = (4, 20);
+        let rows: Vec<u8> = (0..((height + 3) * width * 4))
+            .map(|i| ((i * 53 + i / 11) % 251) as u8)
+            .collect();
+        let row_bytes = width as usize * 4;
+        let bytes = height as usize * row_bytes;
+        let first = Frame::new(width, height, rows[..bytes].to_vec()).unwrap();
+        let original = Signature::of(&first, None);
+        let mut new_pixels = rows[3 * row_bytes..][..bytes].to_vec();
+        new_pixels[8 * row_bytes] ^= 0xff;
+        let second = Frame::new(width, height, new_pixels).unwrap();
+        let expected = Signature::of(&second, None);
+        for shift in [3, -3, 0, 50] {
+            let hinted = Signature::of(&second, Some((&first, &original, shift)));
+            assert_eq!(hinted.hashes, expected.hashes);
+            assert_eq!(hinted.profiles, expected.profiles);
+            assert_eq!(hinted.detailed, expected.detailed);
+        }
+        let backwards = Signature::of(&first, Some((&second, &expected, -3)));
+        assert_eq!(backwards.hashes, original.hashes);
+        assert_eq!(backwards.profiles, original.profiles);
+        assert_eq!(backwards.detailed, original.detailed);
+    }
 
     const LIMIT: usize = 1 << 30;
 
