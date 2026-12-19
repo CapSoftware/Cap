@@ -4757,6 +4757,40 @@ fn a_no_mic_wait_runs_the_start_once_computer_audio_opens(cx: &mut gpui::TestApp
     });
 }
 
+#[gpui::test]
+fn stopping_while_idle_still_cancels_a_stray_pending_no_mic_wait(cx: &mut gpui::TestAppContext) {
+    use cap_meetings::session::{SessionState, StopReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = cap_meetings::settings::MeetingSettings::default();
+    settings.enabled = true;
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let (tx, rx) = flume::unbounded();
+    meetings.update(cx, |m, cx| {
+        assert_eq!(m.session.state(), SessionState::Idle);
+        m.wait_for_first_open(
+            super::NoMicWait {
+                doc_id: "stray-note".into(),
+                created: false,
+                start_title: String::new(),
+                restore_mic: None,
+                first_open: rx,
+                refused_reason: "No microphone is connected".into(),
+            },
+            |_, _, _| panic!("cancelled stray wait must not run"),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    meetings.update(cx, |m, cx| {
+        m.stop_recording(StopReason::User, cx);
+        assert!(m.starting_doc.is_none());
+        assert!(m.pending_first_open.is_none());
+    });
+    cx.run_until_parked();
+    assert!(tx.send(Ok(())).is_err());
+}
+
 #[test]
 fn a_meeting_link_names_the_call_app_it_opens_in() {
     use cap_calendar::link::Provider;

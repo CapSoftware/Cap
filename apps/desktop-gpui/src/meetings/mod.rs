@@ -2438,6 +2438,7 @@ impl Meetings {
         if self.session.state() != SessionState::Idle {
             return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
         }
+        self.session_doc = None;
         if let Some(active) = &self.active
             && active.state == ActiveState::ResumeOffered
         {
@@ -2497,8 +2498,14 @@ impl Meetings {
 
     pub fn stop_recording(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let actions = self.session.stop(self.now(), reason);
+        let stopped_capture = actions
+            .iter()
+            .any(|action| matches!(action, SessionAction::StopCapture { .. }));
         self.apply_session_actions(actions, cx);
-        self.starting_doc = None;
+        if !stopped_capture {
+            self.starting_doc = None;
+            self.cancel_pending_first_open(cx);
+        }
         self.rearm(cx);
     }
 
