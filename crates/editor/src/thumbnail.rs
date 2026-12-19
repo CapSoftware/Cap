@@ -3,7 +3,11 @@ use cap_project::{ProjectConfiguration, XY};
 use cap_rendering::{
     PrecomputedCursorTimeline, ProjectUniforms, RenderedFrame, ZoomTransformTimeline,
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+    sync::Arc,
+};
 
 const THUMBNAIL_SIZE: XY<u32> = XY { x: 640, y: 640 };
 const THUMBNAIL_FPS: u32 = 30;
@@ -162,8 +166,9 @@ fn save_thumbnail(
     if !screenshots.is_dir() {
         std::fs::create_dir(&screenshots).map_err(|e| e.to_string())?;
     }
-    let mut image = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut image, 75)
+    let image = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::new(image);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 75)
         .encode(
             &rgb,
             frame.width,
@@ -171,6 +176,7 @@ fn save_thumbnail(
             image::ExtendedColorType::Rgb8,
         )
         .map_err(|e| e.to_string())?;
+    let image = writer.into_inner().map_err(|e| e.to_string())?;
     let mut config = tempfile::NamedTempFile::new_in(&screenshots).map_err(|e| e.to_string())?;
     config.write_all(signature).map_err(|e| e.to_string())?;
     let mut current = ProjectConfiguration::load(project_path).map_err(|e| e.to_string())?;
