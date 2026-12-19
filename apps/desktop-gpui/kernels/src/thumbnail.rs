@@ -305,6 +305,17 @@ fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns:
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        if ROWS == 8 {
+            unsafe { horizontal_pass_neon_8(output, input, columns) };
+            return;
+        }
+        if ROWS == 1 {
+            unsafe { horizontal_pass_neon_1(output, input, columns) };
+            return;
+        }
+    }
     horizontal_pass_portable::<ROWS>(output, input, columns);
 }
 
@@ -439,6 +450,124 @@ unsafe fn horizontal_pass_avx2_1(output: &mut [u8], input: &[f32], columns: &Tap
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn horizontal_pass_neon_8(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::aarch64::{
+        vaddq_f32, vcombine_u16, vcvtaq_u32_f32, vdupq_n_f32, vget_lane_u32, vld1q_f32, vmaxq_f32,
+        vminq_f32, vmulq_f32, vqmovn_u16, vqmovn_u32, vreinterpret_u32_u8,
+    };
+
+    let output_row = output.len() / 8;
+    let source_row = input.len() / 8;
+    let source_pixels = source_row / 4;
+    let out_cols = columns.spans.len();
+    assert!(output_row >= out_cols * 4);
+    assert!(input.len() >= source_row * 8);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = vdupq_n_f32(0.0);
+    let max255 = vdupq_n_f32(255.0);
+
+    for column in 0..out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let base_off = span.start * 4;
+        let r0 = unsafe { in_base.add(base_off) };
+        let r1 = unsafe { in_base.add(source_row + base_off) };
+        let r2 = unsafe { in_base.add(source_row * 2 + base_off) };
+        let r3 = unsafe { in_base.add(source_row * 3 + base_off) };
+        let r4 = unsafe { in_base.add(source_row * 4 + base_off) };
+        let r5 = unsafe { in_base.add(source_row * 5 + base_off) };
+        let r6 = unsafe { in_base.add(source_row * 6 + base_off) };
+        let r7 = unsafe { in_base.add(source_row * 7 + base_off) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+
+        let mut a0 = zero;
+        let mut a1 = zero;
+        let mut a2 = zero;
+        let mut a3 = zero;
+        let mut a4 = zero;
+        let mut a5 = zero;
+        let mut a6 = zero;
+        let mut a7 = zero;
+
+        for tap in 0..span.len {
+            let w = vdupq_n_f32(unsafe { *w_ptr.add(tap) });
+            let off = tap * 4;
+            a0 = vaddq_f32(a0, vmulq_f32(unsafe { vld1q_f32(r0.add(off)) }, w));
+            a1 = vaddq_f32(a1, vmulq_f32(unsafe { vld1q_f32(r1.add(off)) }, w));
+            a2 = vaddq_f32(a2, vmulq_f32(unsafe { vld1q_f32(r2.add(off)) }, w));
+            a3 = vaddq_f32(a3, vmulq_f32(unsafe { vld1q_f32(r3.add(off)) }, w));
+            a4 = vaddq_f32(a4, vmulq_f32(unsafe { vld1q_f32(r4.add(off)) }, w));
+            a5 = vaddq_f32(a5, vmulq_f32(unsafe { vld1q_f32(r5.add(off)) }, w));
+            a6 = vaddq_f32(a6, vmulq_f32(unsafe { vld1q_f32(r6.add(off)) }, w));
+            a7 = vaddq_f32(a7, vmulq_f32(unsafe { vld1q_f32(r7.add(off)) }, w));
+        }
+
+        let col_off = column * 4;
+        for (row, acc) in [a0, a1, a2, a3, a4, a5, a6, a7].into_iter().enumerate() {
+            let clamped = vminq_f32(vmaxq_f32(acc, zero), max255);
+            let q32 = vcvtaq_u32_f32(clamped);
+            let q16 = vqmovn_u32(q32);
+            let q8 = vqmovn_u16(vcombine_u16(q16, q16));
+            let px = vget_lane_u32::<0>(vreinterpret_u32_u8(q8));
+            unsafe {
+                out_base
+                    .add(row * output_row + col_off)
+                    .cast::<u32>()
+                    .write_unaligned(px);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn horizontal_pass_neon_1(output: &mut [u8], input: &[f32], columns: &TapPlan) {
+    use std::arch::aarch64::{
+        vaddq_f32, vcombine_u16, vcvtaq_u32_f32, vdupq_n_f32, vget_lane_u32, vld1q_f32, vmaxq_f32,
+        vminq_f32, vmulq_f32, vqmovn_u16, vqmovn_u32, vreinterpret_u32_u8,
+    };
+
+    let source_pixels = input.len() / 4;
+    let out_cols = columns.spans.len();
+    assert!(output.len() >= out_cols * 4);
+
+    let in_base = input.as_ptr();
+    let out_base = output.as_mut_ptr();
+    let weights_base = columns.weights.as_ptr();
+    let zero = vdupq_n_f32(0.0);
+    let max255 = vdupq_n_f32(255.0);
+
+    for column in 0..out_cols {
+        let span = unsafe { *columns.spans.get_unchecked(column) };
+        assert!(span.start + span.len <= source_pixels);
+        assert!(span.offset + span.len <= columns.weights.len());
+
+        let mut acc = zero;
+        let row_ptr = unsafe { in_base.add(span.start * 4) };
+        let w_ptr = unsafe { weights_base.add(span.offset) };
+        for tap in 0..span.len {
+            let w = vdupq_n_f32(unsafe { *w_ptr.add(tap) });
+            let p = unsafe { vld1q_f32(row_ptr.add(tap * 4)) };
+            acc = vaddq_f32(acc, vmulq_f32(p, w));
+        }
+        let clamped = vminq_f32(vmaxq_f32(acc, zero), max255);
+        let q32 = vcvtaq_u32_f32(clamped);
+        let q16 = vqmovn_u32(q32);
+        let q8 = vqmovn_u16(vcombine_u16(q16, q16));
+        let px = vget_lane_u32::<0>(vreinterpret_u32_u8(q8));
+        unsafe {
+            out_base.add(column * 4).cast::<u32>().write_unaligned(px);
+        }
+    }
+}
+
 #[inline(always)]
 fn horizontal_pass_portable<const ROWS: usize>(
     output: &mut [u8],
@@ -463,7 +592,7 @@ fn horizontal_pass_portable<const ROWS: usize>(
         for (row, sum) in sums.iter().enumerate() {
             let pixel = &mut output[row * output_row + column * 4..][..4];
             for (channel, &value) in pixel.iter_mut().zip(sum) {
-                *channel = crate::screenshot::quantize_channel(value);
+                *channel = value.clamp(0.0, 255.0).round() as u8;
             }
         }
     }
