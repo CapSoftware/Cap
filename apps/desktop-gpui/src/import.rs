@@ -2714,15 +2714,14 @@ fn open_h264_with_codec(
     matrix: ImportMatrix,
     before_open: &dyn Fn(&mut ffmpeg::codec::encoder::video::Video),
 ) -> Result<ffmpeg::codec::encoder::Video, ffmpeg::Error> {
-    // `get_codec_and_options` (`h264.rs:1021-1126`) for `H264Preset::Medium`
-    // off the export path, which is what the import asks the builder for.
     let keyframe_interval = (KEYFRAME_INTERVAL_SECS * fps).max(1).to_string();
     let mut options = ffmpeg::Dictionary::new();
     match name {
         "h264_videotoolbox" => {
-            options.set("realtime", "true");
-            options.set("prio_speed", "true");
+            options.set("realtime", "false");
             options.set("profile", "main");
+            options.set("allow_sw", "0");
+            options.set("g", &keyframe_interval);
         }
         "libx264" => {
             options.set("preset", "veryfast");
@@ -2778,7 +2777,11 @@ fn open_h264_with_codec(
 
     let bitrate = h264_bitrate(width, height, fps as f32);
     encoder.set_bit_rate(bitrate);
-    encoder.set_max_bit_rate(bitrate * 3 / 2);
+    // Setting rc_max_rate causes FFmpeg's videotoolboxenc to configure
+    // kVTCompressionPropertyKey_DataRateLimits, throttling offline encodes by ~2x.
+    if name != "h264_videotoolbox" {
+        encoder.set_max_bit_rate(bitrate * 3 / 2);
+    }
 
     before_open(&mut encoder);
     encoder.open_as_with(codec, options)
@@ -5811,6 +5814,78 @@ mod tests {
                 duration / median,
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hardware_videotoolbox_available() -> bool {
+        let Some(codec) = avcodec::encoder::find_by_name("h264_videotoolbox") else {
+            return false;
+        };
+        let Ok(mut encoder) = avcodec::Context::new_with_codec(codec).encoder().video() else {
+            return false;
+        };
+        encoder.set_width(320);
+        encoder.set_height(180);
+        encoder.set_format(avformat::Pixel::NV12);
+        encoder.set_time_base((1, 30));
+        encoder.set_frame_rate(Some((30, 1)));
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("allow_sw", "0");
+        encoder.open_as_with(codec, options).is_ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_import_uses_offline_unthrottled_session() {
+        ffmpeg::init().unwrap();
+        let require_vt = std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_some();
+        let hw_available = hardware_videotoolbox_available();
+        assert!(
+            hw_available || !require_vt,
+            "h264_videotoolbox hardware is required but unavailable"
+        );
+        if !hw_available {
+            return;
+        }
+
+        let root = temp_dir("vt-import-opts");
+        let path = root.join("display.mp4");
+        let mut output = avformat::output(&path).unwrap();
+        let encoder = open_h264_encoder(
+            &mut output,
+            1920,
+            1080,
+            60,
+            (1, 60).into(),
+            ImportMatrix::Bt709,
+            false,
+        )
+        .unwrap();
+        let codec_name = encoder
+            .encoder
+            .codec()
+            .map(|codec| codec.name().to_string())
+            .unwrap_or_default();
+        assert_eq!(codec_name, "h264_videotoolbox");
+        let mut realtime = -1;
+        let (rc_max_rate, gop_size) = unsafe {
+            let context = encoder.encoder.as_ptr();
+            assert!(
+                ffmpeg::ffi::av_opt_get_int(
+                    (*context).priv_data,
+                    c"realtime".as_ptr(),
+                    0,
+                    &mut realtime
+                ) >= 0
+            );
+            ((*context).rc_max_rate, (*context).gop_size)
+        };
+        assert_eq!(realtime, 0);
+        assert_eq!(rc_max_rate, 0);
+        assert_eq!(gop_size, (KEYFRAME_INTERVAL_SECS * 60) as i32);
+        drop(encoder);
+        drop(output);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
