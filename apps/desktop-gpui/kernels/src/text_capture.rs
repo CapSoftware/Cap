@@ -5,8 +5,7 @@ fn over_white_trunc(value: u8, alpha: u16, white_term: u16) -> u8 {
     ((numerator + 1 + (numerator >> 8)) >> 8) as u8
 }
 
-#[inline(always)]
-fn flatten_branchless(src: &[u8], dst: &mut [u8]) {
+fn flatten_rgba_over_white(src: &[u8], dst: &mut [u8]) {
     for (pixel, out) in src
         .as_chunks::<4>()
         .0
@@ -19,40 +18,6 @@ fn flatten_branchless(src: &[u8], dst: &mut [u8]) {
         out[1] = over_white_trunc(pixel[1], a, white);
         out[2] = over_white_trunc(pixel[2], a, white);
     }
-}
-
-fn flatten_rgba_over_white(src: &[u8], dst: &mut [u8]) {
-    const ALPHA_MASK: u128 = 0xFF00_0000_FF00_0000_FF00_0000_FF00_0000;
-    let (src_blocks, rem_src) = src.as_chunks::<64>();
-    let (dst_blocks, rem_dst) = dst.as_chunks_mut::<48>();
-    for (sb, db) in src_blocks.iter().zip(dst_blocks) {
-        let mut and_mask = u128::MAX;
-        let mut or_mask = 0u128;
-        for chunk in sb.as_chunks::<16>().0 {
-            let a = u128::from_le_bytes(*chunk) & ALPHA_MASK;
-            and_mask &= a;
-            or_mask |= a;
-        }
-        if and_mask == ALPHA_MASK {
-            for (in_chunk, out_chunk) in sb
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(db.as_chunks_mut::<12>().0)
-            {
-                let p = in_chunk.as_chunks::<4>().0;
-                out_chunk[0..3].copy_from_slice(&p[0][0..3]);
-                out_chunk[3..6].copy_from_slice(&p[1][0..3]);
-                out_chunk[6..9].copy_from_slice(&p[2][0..3]);
-                out_chunk[9..12].copy_from_slice(&p[3][0..3]);
-            }
-        } else if or_mask == 0 {
-            db.fill(255);
-        } else {
-            flatten_branchless(sb, db);
-        }
-    }
-    flatten_branchless(rem_src, rem_dst);
 }
 
 #[inline(always)]
