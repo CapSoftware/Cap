@@ -43,6 +43,9 @@ export async function receiveUploadProbe(
 			}
 		}
 		if (received === 0) throw new UploadProbeError("Probe body is empty", 400);
+		if (declared !== null && received !== Number(declared)) {
+			throw new UploadProbeError("Probe body length mismatch", 400);
+		}
 		return received;
 	} catch (error) {
 		void reader.cancel().catch(() => {});

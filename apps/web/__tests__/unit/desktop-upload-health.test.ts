@@ -27,6 +27,28 @@ describe("bounded desktop upload probe", () => {
 		).toBe(30);
 	});
 
+	test("accepts a matching length across multiple chunks", async () => {
+		expect(
+			await receiveUploadProbe(
+				request([new Uint8Array(10), new Uint8Array(20)], {
+					"content-length": "30",
+				}),
+			),
+		).toBe(30);
+	});
+
+	test("rejects truncated and underdeclared streams", async () => {
+		for (const length of ["29", "31"]) {
+			await expect(
+				receiveUploadProbe(
+					request([new Uint8Array(10), new Uint8Array(20)], {
+						"content-length": length,
+					}),
+				),
+			).rejects.toMatchObject({ status: 400 });
+		}
+	});
+
 	test("enforces its limit without Content-Length", async () => {
 		await expect(
 			receiveUploadProbe(request([new Uint8Array(MAX_UPLOAD_PROBE_BYTES + 1)])),
