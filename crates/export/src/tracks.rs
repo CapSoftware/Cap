@@ -489,17 +489,16 @@ async fn prepare(
     // read back; the FFmpeg decoders give CPU frames on every platform.
     let force_ffmpeg_decoder = force_ffmpeg_decoder || !cfg!(target_os = "macos");
     cap_editor::release_playback_audio_caches();
-    let needs_audio = tracks.iter().any(|kind| !kind.is_video());
-    let segments = if needs_audio {
-        cap_editor::create_segments(&recording_meta, studio_meta, force_ffmpeg_decoder).await
-    } else {
-        cap_editor::create_segments_without_audio(
-            &recording_meta,
-            studio_meta,
-            force_ffmpeg_decoder,
-        )
-        .await
-    }
+    let segments = cap_editor::create_segments_for_tracks(
+        &recording_meta,
+        studio_meta,
+        force_ffmpeg_decoder,
+        cap_editor::SegmentAudioSelection {
+            microphone: tracks.contains(&TrackKind::Microphone),
+            system_audio: tracks.contains(&TrackKind::SystemAudio),
+        },
+    )
+    .await
     .map_err(TrackExportError::Failed)?;
     if crate::reads_recordings_forward(&project) {
         for segment in &segments {
