@@ -61,12 +61,12 @@ fn icon(path: &Path, size: Option<(f64, f64)>, scale: u32) -> Option<DragIcon> {
         .inspect_err(|error| tracing::warn!(%error, "drag picture unreadable"))
         .ok()?;
     let (width, height) = icon_pixels((image.width(), image.height()), size, scale);
-    let rgba = image.thumbnail_exact(width, height).to_rgba8();
+    let rgba = image.thumbnail_exact(width, height).into_rgba8();
     Some(DragIcon {
         width,
         height,
         scale,
-        pixels: premultiplied_bgra(rgba.as_raw()),
+        pixels: premultiplied_bgra(rgba.into_raw()),
     })
 }
 
@@ -86,14 +86,13 @@ fn icon_pixels(image: (u32, u32), size: Option<(f64, f64)>, scale: u32) -> (u32,
 
 /// RGBA as the compositor's ARGB8888 wants it: little-endian BGRA with the
 /// colour multiplied by its alpha.
-fn premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgba.len());
-    for pixel in rgba.chunks_exact(4) {
-        let alpha = u16::from(pixel[3]);
-        let times = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-        out.extend_from_slice(&[times(pixel[2]), times(pixel[1]), times(pixel[0]), pixel[3]]);
+fn premultiplied_bgra(mut rgba: Vec<u8>) -> Vec<u8> {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
+        let times = |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
+        *pixel = [times(b), times(g), times(r), a];
     }
-    out
+    rgba
 }
 
 #[cfg(test)]
@@ -152,10 +151,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_wayland_icon() {
+        let pixels: Vec<u8> = (0..320 * 180)
+            .flat_map(|i| [i as u8, 125, 191, (i / 320) as u8])
+            .collect();
+        let expected: Vec<_> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|px| {
+                let scale = |v: u8| ((u32::from(v) * u32::from(px[3]) + 127) / 255) as u8;
+                [scale(px[2]), scale(px[1]), scale(px[0]), px[3]]
+            })
+            .collect();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let input = pixels.clone();
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(premultiplied_bgra(input));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("wayland_icon {} us", samples[10]);
+    }
+
+    #[test]
     fn pixels_become_premultiplied_bgra() {
         let rgba = [255, 128, 0, 255, 255, 255, 255, 128, 10, 20, 30, 0];
         assert_eq!(
-            premultiplied_bgra(&rgba),
+            premultiplied_bgra(rgba.to_vec()),
             vec![0, 128, 255, 255, 128, 128, 128, 128, 0, 0, 0, 0]
         );
     }
