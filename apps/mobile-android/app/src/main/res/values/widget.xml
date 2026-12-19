@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_open_recorder">Open recorder</string>
+    <string name="widget_start_mode">Start %1$s</string>
+    <string name="widget_select_mode">Choose %1$s</string>
+    <string name="widget_chosen_mode">%1$s, selected</string>
+    <string name="widget_instant_shortcut">Start Instant</string>
+    <string name="widget_screenshot_shortcut">Take screenshot</string>
+
+    <style name="RecorderWidgetButton">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:background">@drawable/widget_mode</item>
+        <item name="android:gravity">center</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:drawableTint">@color/widget_accent</item>
+        <item name="android:drawablePadding">4dp</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">11sp</item>
+        <item name="android:autoSizeMaxTextSize">14sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:maxLines">1</item>
+    </style>
+</resources>
