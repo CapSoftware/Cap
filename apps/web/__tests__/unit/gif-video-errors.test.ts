@@ -85,7 +85,20 @@ beforeEach(async () => {
 			videos.push(this);
 			if (sourceThrows) throw new Error("Video source unavailable");
 			this.setAttribute("src", value);
-			queueMicrotask(() => this.dispatchEvent(new Event(srcEvent)));
+			const event = srcEvent;
+			queueMicrotask(() => {
+				this.dispatchEvent(new Event(event));
+				if (event === "loadedmetadata") {
+					queueMicrotask(() => {
+						if (!this.hasAttribute("src")) return;
+						Object.defineProperty(this, "readyState", {
+							configurable: true,
+							value: 2,
+						});
+						this.dispatchEvent(new Event("loadeddata"));
+					});
+				}
+			});
 		},
 	);
 	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
