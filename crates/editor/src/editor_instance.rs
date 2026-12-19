@@ -33,6 +33,9 @@ const PREVIEW_SCRUB_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// video is shown again from that file. Playback and scrubbing stay on
 /// `display.mp4`, so they decode exactly what they always did.
 const PREVIEW_STILL_SETTLE: Duration = Duration::from_millis(150);
+/// A drag re-renders the paused frame on every move. Prefetching after each one
+/// keeps the decoder busy, and on Windows evicts that frame from FFmpeg's cache.
+const PREVIEW_PREFETCH_SETTLE: Duration = Duration::from_millis(100);
 
 type PreviewRequest = Option<PreviewFrameInstruction>;
 
@@ -1948,6 +1951,11 @@ impl EditorInstance {
                                 let cancel_token = new_cancel_token.clone();
                                 let playback_rx = self.playback_active_rx.clone();
                                 tokio::spawn(async move {
+                                    tokio::select! {
+                                        biased;
+                                        _ = cancel_token.cancelled() => return,
+                                        _ = tokio::time::sleep(PREVIEW_PREFETCH_SETTLE) => {}
+                                    }
                                     for offset in 1..=15u32 {
                                         if cancel_token.is_cancelled()
                                             || *playback_rx.borrow()
