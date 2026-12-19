@@ -92,18 +92,41 @@ pub fn profile_error(prev: &[Profile], cur: &[Profile], step: usize) -> f32 {
     let mut total = 0u64;
     let mut lines = 0u64;
     for (a, b) in prev.iter().zip(cur).step_by(step.max(1)) {
-        let row_diff: u16 = a
-            .iter()
-            .zip(b)
-            .map(|(&x, &y)| u16::from(x.abs_diff(y)))
-            .sum();
-        total += u64::from(row_diff);
+        total += profile_distance(a, b);
         lines += 1;
     }
     if lines == 0 {
         return f32::MAX;
     }
     total as f32 / (lines as f32 * PROFILE_BINS as f32)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn profile_distance(a: &Profile, b: &Profile) -> u64 {
+    use std::arch::x86_64::*;
+
+    let a: &[u8; 32] = a;
+    let b: &[u8; 32] = b;
+    unsafe {
+        let low = _mm_sad_epu8(
+            _mm_loadu_si128(a.as_ptr().cast()),
+            _mm_loadu_si128(b.as_ptr().cast()),
+        );
+        let high = _mm_sad_epu8(
+            _mm_loadu_si128(a.as_ptr().add(16).cast()),
+            _mm_loadu_si128(b.as_ptr().add(16).cast()),
+        );
+        let sums = _mm_add_epi64(low, high);
+        _mm_cvtsi128_si64(_mm_add_epi64(sums, _mm_srli_si128::<8>(sums))) as u64
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn profile_distance(a: &Profile, b: &Profile) -> u64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum()
 }
 
 pub fn hash_line(line: &[u8]) -> u64 {
@@ -158,6 +181,29 @@ fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_scores_match_scalar_distances() {
+        let rows: Vec<Profile> = (0..137)
+            .map(|i| std::array::from_fn(|j| (i * 71 + j * 13 + i * j) as u8))
+            .collect();
+        assert_eq!(profile_error(&[], &rows, 1), f32::MAX);
+        assert_eq!(profile_error(&[[0; 32]], &[[255; 32]], 1), 255.0);
+        for step in [0, 1, 2, 7, 64, 150] {
+            let mut total = 0u64;
+            let mut count = 0;
+            for (a, b) in rows.iter().zip(&rows[3..]).step_by(step.max(1)) {
+                for (&x, &y) in a.iter().zip(b) {
+                    total += u64::from(x.abs_diff(y));
+                    count += 1;
+                }
+            }
+            assert_eq!(
+                profile_error(&rows, &rows[3..], step),
+                total as f32 / count as f32
+            );
+        }
+    }
 
     #[test]
     fn transposes_rgb_and_rgba_across_partial_blocks() {
