@@ -40,7 +40,7 @@ const PREFERRED_STEPWISE_SIZES: &[(u32, u32)] = &[
     (320, 240),
 ];
 
-const PREFERRED_STEPWISE_FPS: &[u32] = &[60, 30, 24, 15];
+const PREFERRED_STEPWISE_FPS: &[u32] = &[60, 30, 25, 24, 15];
 const CAMERA_POLL_INTERVAL_MS: i32 = 250;
 const CAMERA_FRAME_TIMEOUT: Duration = Duration::from_secs(4);
 const POLLIN: i16 = 0x0001;
@@ -507,21 +507,68 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
             let min_fps = fps_from_fraction(stepwise.max).unwrap_or(0.0);
             let max_fps = fps_from_fraction(stepwise.min).unwrap_or(f32::MAX);
 
+            let continuous =
+                interval.typ == v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS;
+
             PREFERRED_STEPWISE_FPS
                 .iter()
                 .copied()
-                .filter(|fps| {
-                    let fps = *fps as f32;
-                    fps >= min_fps && fps <= max_fps
+                .filter(|&fps| {
+                    (min_fps..=max_fps).contains(&(fps as f32))
+                        && (continuous || interval_on_step(fps, stepwise.min, stepwise.step))
                 })
-                .map(|fps| (fps as f32, v4l::Fraction::new(1, fps)))
+                .map(|fps| v4l::Fraction::new(1, fps))
+                .chain([stepwise.min, stepwise.max])
+                .filter_map(|fraction| fps_from_fraction(fraction).map(|fps| (fps, fraction)))
                 .collect()
         }
     }
 }
 
+fn interval_on_step(fps: u32, min: v4l::Fraction, step: v4l::Fraction) -> bool {
+    let fps = u128::from(fps);
+    let Some(delta) = u128::from(min.denominator).checked_sub(fps * u128::from(min.numerator))
+    else {
+        return false;
+    };
+    let denominator = fps * u128::from(min.denominator) * u128::from(step.numerator);
+    denominator != 0
+        && step.denominator != 0
+        && (delta * u128::from(step.denominator)).is_multiple_of(denominator)
+}
+
 fn fps_from_fraction(fraction: v4l::Fraction) -> Option<f32> {
-    (fraction.numerator != 0).then_some(fraction.denominator as f32 / fraction.numerator as f32)
+    (fraction.numerator != 0 && fraction.denominator != 0)
+        .then_some(fraction.denominator as f32 / fraction.numerator as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertises_only_intervals_a_stepwise_camera_can_set() {
+        let interval = FrameInterval {
+            index: 0,
+            fourcc: FourCC::new(b"YUYV"),
+            width: 640,
+            height: 480,
+            typ: v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_STEPWISE,
+            interval: FrameIntervalEnum::Stepwise(v4l::frameinterval::Stepwise {
+                min: v4l::Fraction::new(1, 50),
+                max: v4l::Fraction::new(1, 10),
+                step: v4l::Fraction::new(1, 50),
+            }),
+        };
+        let rates = frame_rate_candidates(interval);
+        assert!(rates.iter().any(|(fps, _)| *fps == 50.0));
+        assert!(rates.iter().any(|(fps, _)| *fps == 25.0));
+        assert!(
+            rates
+                .iter()
+                .all(|(_, f)| (50 * f.numerator).is_multiple_of(f.denominator))
+        );
+    }
 }
 
 #[cfg(test)]
