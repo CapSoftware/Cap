@@ -125,7 +125,18 @@ fn can_write_direct_rgba(width: u32) -> bool {
     width.is_multiple_of(16)
 }
 
-fn scaler_thread_count(input_format: format::Pixel, width: u32, height: u32) -> i64 {
+fn vertical_chroma_align(format: format::Pixel) -> usize {
+    format
+        .descriptor()
+        .map_or(1, |descriptor| 1usize << descriptor.log2_chroma_h())
+}
+
+fn clamp_scaler_threads(
+    input_format: format::Pixel,
+    width: u32,
+    height: u32,
+    max_threads: usize,
+) -> i64 {
     if u64::from(width) * u64::from(height) < 128 * 128 {
         return 1;
     }
@@ -134,10 +145,26 @@ fn scaler_thread_count(input_format: format::Pixel, width: u32, height: u32) -> 
     if is_planar_8bit_420_or_422(input_format) && !width.is_multiple_of(16) {
         return 1;
     }
-    std::thread::available_parallelism()
+    let max_threads = max_threads.clamp(1, 8);
+    // Multi-threaded sws_scale_frame can corrupt vertically subsampled formats
+    // when per-thread slice heights split chroma rows unevenly (e.g. 1080p at
+    // 8 threads or 3024x1964 at 4).
+    let align = vertical_chroma_align(input_format);
+    if align <= 1 {
+        return max_threads as i64;
+    }
+    let height = height as usize;
+    (1..=max_threads)
+        .rev()
+        .find(|&threads| height.is_multiple_of(threads * align))
+        .unwrap_or(1) as i64
+}
+
+fn scaler_thread_count(input_format: format::Pixel, width: u32, height: u32) -> i64 {
+    let max_threads = std::thread::available_parallelism()
         .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, 8) as i64
+        .unwrap_or(1);
+    clamp_scaler_threads(input_format, width, height, max_threads)
 }
 
 impl FrameScaler {
@@ -147,6 +174,18 @@ impl FrameScaler {
         height: u32,
         flags: software::scaling::Flags,
         matrix: YuvMatrix,
+    ) -> Result<Self, ffmpeg::Error> {
+        let threads = scaler_thread_count(input_format, width, height);
+        Self::new_with_threads(input_format, width, height, flags, matrix, threads)
+    }
+
+    fn new_with_threads(
+        input_format: format::Pixel,
+        width: u32,
+        height: u32,
+        flags: software::scaling::Flags,
+        matrix: YuvMatrix,
+        threads: i64,
     ) -> Result<Self, ffmpeg::Error> {
         let context = unsafe { ffmpeg::ffi::sws_alloc_context() };
         if context.is_null() {
@@ -169,7 +208,7 @@ impl FrameScaler {
                 ffmpeg::ffi::AVPixelFormat::from(format::Pixel::RGBA) as i64,
             ),
             (c"sws_flags", i64::from(flags.bits())),
-            (c"threads", scaler_thread_count(input_format, width, height)),
+            (c"threads", threads),
         ];
         for (name, value) in options {
             let status =
@@ -952,6 +991,75 @@ mod tests {
             let mut source = frame::Video::new(format::Pixel::BGRA, width, height);
             fill_test_frame(&mut source, format::Pixel::BGRA, 31);
             assert_eq!(converter.convert(&mut source), reference_convert(&source));
+        }
+    }
+
+    #[test]
+    fn even_slice_heights_keep_420_parity_at_1080p_and_3024x1964() {
+        ffmpeg::init().unwrap();
+        for fmt in [
+            format::Pixel::NV12,
+            format::Pixel::NV21,
+            format::Pixel::YUV420P,
+            format::Pixel::YUVJ420P,
+            format::Pixel::YUV420P10LE,
+            format::Pixel::P010LE,
+        ] {
+            assert_eq!(clamp_scaler_threads(fmt, 1920, 1080, 8), 6, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 1920, 1080, 4), 4, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 3024, 1964, 4), 2, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 3024, 1964, 8), 2, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 3840, 2160, 8), 8, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 1920, 1082, 8), 1, "{fmt:?}");
+            assert_eq!(clamp_scaler_threads(fmt, 1920, 1081, 8), 1, "{fmt:?}");
+        }
+        assert_eq!(
+            clamp_scaler_threads(format::Pixel::YUV420P, 1366, 768, 8),
+            1
+        );
+        assert_eq!(
+            clamp_scaler_threads(format::Pixel::YUV422P, 1920, 1080, 8),
+            8
+        );
+        assert_eq!(clamp_scaler_threads(format::Pixel::BGRA, 1920, 1080, 8), 8);
+
+        let parity_cases = [
+            (format::Pixel::NV12, 1920, 1080, 8),
+            (format::Pixel::NV21, 1920, 1080, 8),
+            (format::Pixel::NV12, 3024, 1964, 4),
+            (format::Pixel::NV21, 3024, 1964, 4),
+            (format::Pixel::YUV420P, 1920, 1080, 8),
+            (format::Pixel::YUV420P, 3024, 1964, 4),
+            (format::Pixel::YUV420P10LE, 1920, 1080, 8),
+            (format::Pixel::P010LE, 3024, 1964, 4),
+        ];
+
+        for (fmt, width, height, max_threads) in parity_cases {
+            let mut source = frame::Video::new(fmt, width, height);
+            source.set_color_range(ffmpeg::color::Range::MPEG);
+            source.set_color_space(ffmpeg::color::Space::BT709);
+            fill_test_frame(&mut source, fmt, 64);
+
+            let expected = reference_convert(&source);
+            let threads = clamp_scaler_threads(fmt, width, height, max_threads);
+            let mut scaler = FrameScaler::new_with_threads(
+                fmt,
+                width,
+                height,
+                scaler_flags(fmt, width, height),
+                YuvMatrix::Bt709,
+                threads,
+            )
+            .unwrap();
+            let mut output = vec![0xAAu8; expected.len()];
+            output.clear();
+            scaler
+                .run_into_vec(&source, &mut output, width, height)
+                .unwrap();
+            assert_eq!(
+                output, expected,
+                "{fmt:?} {width}x{height} max_threads={max_threads} threads={threads}"
+            );
         }
     }
 }
