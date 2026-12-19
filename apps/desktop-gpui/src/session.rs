@@ -1896,8 +1896,9 @@ impl RecordingSession {
             return;
         }
         #[cfg(target_os = "linux")]
-        if crate::app_windows::clean_capture_active(cx)
-            && clean_capture_stop_must_wait(self.phase, self.clean_control.pending_kind())
+        if (self.phase == Phase::Starting && self.mode() == Some(recording::RecordingMode::Studio))
+            || (crate::app_windows::clean_capture_active(cx)
+                && clean_capture_stop_must_wait(self.phase, self.clean_control.pending_kind()))
         {
             self.stop_requested = true;
             cx.notify();
@@ -3024,6 +3025,45 @@ mod countdown_tests {
         drop(ready);
         cue.await.unwrap();
         assert!(!gate.is_armed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn stop_during_studio_restart_survives_until_discard_finishes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let session = RecordingSession::init(cx);
+            session.update(cx, |session, cx| {
+                assert!(!crate::app_windows::clean_capture_active(cx));
+                session.last_config = Some(StartConfig {
+                    mode: recording::RecordingMode::Studio,
+                    instant_account: None,
+                    instant_resolution_choice: None,
+                    target: cap_recording::sources::screen_capture::ScreenCaptureTarget::Display {
+                        id: "1".parse().unwrap(),
+                    },
+                    camera: None,
+                    microphone: None,
+                    camera_picture: None,
+                    device_settings: Default::default(),
+                    input_readiness: Default::default(),
+                    system_audio: false,
+                    excluded_windows: Vec::new(),
+                    camera_feed: None,
+                    mic_feed: None,
+                    mic_meter: None,
+                    linux_instant_camera: None,
+                    linux_instant_picture: None,
+                    start_gate: None,
+                });
+                session.phase = Phase::Starting;
+                session.stop(cx);
+                assert!(session.stop_requested);
+                assert_eq!(session.phase, Phase::Starting);
+                session.finish(cx);
+                assert_eq!(session.phase, Phase::Idle);
+                assert!(!session.stop_requested);
+            });
+        });
     }
 
     #[cfg(target_os = "linux")]
