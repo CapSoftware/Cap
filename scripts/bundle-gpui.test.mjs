@@ -14,6 +14,10 @@ import test from "node:test";
 import {
 	bundleArguments,
 	bundleEnvironment,
+	captureHelperBundle,
+	captureHelperFiles,
+	captureHelperInfoPlist,
+	captureHelperLibraryChanges,
 	gpuiBinaryPath,
 	gpuiDirectory,
 	gpuiPlatformConfig,
@@ -423,3 +427,64 @@ test(
 		});
 	},
 );
+
+test("the capture helper bundle loads Cap.app's frameworks and has its own identity", () => {
+	const otool = `/x/Cap.app/Contents/MacOS/Cap:
+	@executable_path/../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib (compatibility version 61.0.0, current version 61.19.100)
+	/System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (compatibility version 1.0.0, current version 2.0.0)
+`;
+	assert.deepEqual(captureHelperLibraryChanges(otool), [
+		[
+			"@executable_path/../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib",
+			"@executable_path/../../../../Frameworks/Spacedrive.framework/Libraries/libavcodec.61.19.100.dylib",
+		],
+	]);
+	const plist = captureHelperInfoPlist("1.2.3");
+	assert.match(plist, /<string>so\.cap\.desktop\.capture-helper<\/string>/);
+	assert.match(
+		plist,
+		/<key>CFBundleExecutable<\/key>\n\t<string>cap-capture-helper<\/string>/,
+	);
+	assert.match(
+		plist,
+		/<key>CFBundleVersion<\/key>\n\t<string>1\.2\.3<\/string>/,
+	);
+	assert.doesNotMatch(gpuiConfig.identifier, /capture-helper/);
+	const helper = path.join(
+		gpuiDirectory,
+		"target",
+		"t",
+		"release",
+		"capture-helper",
+		captureHelperBundle,
+	);
+	assert.deepEqual(captureHelperFiles(helper), {
+		"Helpers/Cap Capture Helper.app": path.join(
+			"target",
+			"t",
+			"release",
+			"capture-helper",
+			captureHelperBundle,
+		),
+	});
+});
+
+test("a codesign timestamp failure is told apart from other signing errors", async () => {
+	const { isCodesignTimestampFailure } = await import("./bundle-gpui.mjs");
+	assert.equal(
+		isCodesignTimestampFailure(
+			"/tmp/Cap Capture Helper.app: The timestamp service is not available.\n",
+		),
+		true,
+	);
+	assert.equal(
+		isCodesignTimestampFailure(
+			"/tmp/x.app: code object is not signed at all\n",
+		),
+		false,
+	);
+	assert.equal(
+		isCodesignTimestampFailure("helper.app: bad entitlements\n"),
+		false,
+	);
+});

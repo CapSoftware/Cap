@@ -688,6 +688,8 @@ title = "कमांड लाइन"
 [settings.experimental]
 muxer = "अलग प्रोसेस में मक्सर"
 muxer_description = "फ़्रैगमेंटेड-MP4 मक्सर को अलग सबप्रोसेस में चलाता है ताकि मक्सर क्रैश होने से आपकी रिकॉर्डिंग न रुके। इसके लिए बंडल की गई cap-muxer बाइनरी ज़रूरी है।"
+protected = "Protected recording"
+protected_description = "Keeps recording if part of Cap's recorder stops. Uses a little more CPU and memory."
 reliability = "विश्वसनीयता"
 
 [settings.feedback]

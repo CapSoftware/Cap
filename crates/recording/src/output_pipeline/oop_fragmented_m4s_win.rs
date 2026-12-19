@@ -1,11 +1,13 @@
+mod protected;
+
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    resolve_oop_thread_finish, wait_for_blocking_thread_finish,
+    resolve_oop_thread_finish, wait_for_blocking_thread_finish, wait_for_writer_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::oop_muxer::{
     MuxerSubprocessConfig, MuxerSubprocessError, RespawningMuxerSubprocess, VideoStreamInit,
-    resolve_muxer_binary,
+    WriterProgress, resolve_muxer_binary,
 };
 use super::win::reference_video_frame;
 use crate::{
@@ -114,6 +116,8 @@ type ScreenFrameItem = Option<(screen_capture::ScreenFrame, Duration)>;
 struct EncoderState {
     video_tx: SyncSender<ScreenFrameItem>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
+    /// Protected recording only: Stop waits while the writer makes progress.
+    progress: Option<WriterProgress>,
 }
 
 pub struct WindowsOOPFragmentedM4SMuxerConfig {
@@ -126,6 +130,11 @@ pub struct WindowsOOPFragmentedM4SMuxerConfig {
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     pub max_respawns: u32,
+    /// Protected recording: the writer is watched, restarted and replayed.
+    pub protected: bool,
+    /// Hold before the first repeat of a stalled frame; see
+    /// `FramePacer::holding_first_repeat`.
+    pub repeat_hold: Option<Duration>,
 }
 
 impl Default for WindowsOOPFragmentedM4SMuxerConfig {
@@ -140,6 +149,8 @@ impl Default for WindowsOOPFragmentedM4SMuxerConfig {
             disk_space_callback: None,
             segment_tx: None,
             max_respawns: DEFAULT_MAX_RESPAWNS,
+            protected: false,
+            repeat_hold: None,
         }
     }
 }
@@ -158,6 +169,8 @@ pub struct WindowsOOPFragmentedM4SMuxer {
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     health_tx: SharedHealthSender,
     max_respawns: u32,
+    protected: bool,
+    repeat_hold: Option<Duration>,
 }
 
 impl Muxer for WindowsOOPFragmentedM4SMuxer {
@@ -204,6 +217,8 @@ impl Muxer for WindowsOOPFragmentedM4SMuxer {
             segment_tx: config.segment_tx,
             health_tx: SharedHealthSender::new(),
             max_respawns: config.max_respawns,
+            protected: config.protected,
+            repeat_hold: config.repeat_hold,
         };
 
         muxer.start_encoder()?;
@@ -242,8 +257,18 @@ fn finish_oop_encoder(
     let thread_result = state
         .encoder_handle
         .take()
-        .map(|handle| {
-            wait_for_blocking_thread_finish(handle, Duration::from_secs(10), "Windows OOP encoder")
+        .map(|handle| match &state.progress {
+            Some(progress) => wait_for_writer_thread_finish(
+                handle,
+                progress,
+                Duration::from_secs(10),
+                "Windows OOP encoder",
+            ),
+            None => wait_for_blocking_thread_finish(
+                handle,
+                Duration::from_secs(10),
+                "Windows OOP encoder",
+            ),
         })
         .unwrap_or(BlockingThreadFinish::Clean);
 
@@ -252,6 +277,9 @@ fn finish_oop_encoder(
 
 impl WindowsOOPFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
+        if self.protected {
+            return self.start_protected_encoder();
+        }
         let buffer_size = get_muxer_buffer_size();
         debug!(
             buffer_size = buffer_size,
@@ -613,6 +641,7 @@ impl WindowsOOPFragmentedM4SMuxer {
         self.state = Some(EncoderState {
             video_tx,
             encoder_handle: Some(encoder_handle),
+            progress: None,
         });
 
         info!(

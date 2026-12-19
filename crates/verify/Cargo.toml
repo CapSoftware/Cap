@@ -47,4 +47,9 @@ scap-targets = { path = "../scap-targets" }
 scap-targets = { path = "../scap-targets" }
 cap-camera-windows = { path = "../camera-windows" }
 cap-mediafoundation-utils = { path = "../mediafoundation-utils" }
-windows = { workspace = true, features = ["Win32_Media_MediaFoundation"] }
+windows = { workspace = true, features = [
+    "Win32_Media_MediaFoundation",
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }

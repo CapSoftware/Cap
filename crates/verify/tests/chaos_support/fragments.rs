@@ -70,6 +70,7 @@ async fn record(dir: &Path) -> anyhow::Result<()> {
         .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
             shared_pause_state: None,
             write_behind: false,
+            fragment: None,
         })
         .await
         .map_err(|e| anyhow!("mic pipeline: {e:#}"))?;

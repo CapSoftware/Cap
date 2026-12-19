@@ -319,6 +319,9 @@ pub struct ScreenCaptureConfig<TCaptureFormat: ScreenCaptureFormat> {
     hide_desktop_icons: bool,
     #[cfg(target_os = "macos")]
     leave_out_hidden_sinks: bool,
+    /// Protected recording: video comes from capture helper processes.
+    #[cfg(target_os = "macos")]
+    protected: bool,
 }
 
 fn constrain_capture_size(size: PhysicalSize, max_size: Option<(u32, u32)>) -> PhysicalSize {
@@ -391,6 +394,8 @@ impl<TCaptureFormat: ScreenCaptureFormat> Clone for ScreenCaptureConfig<TCapture
             hide_desktop_icons: self.hide_desktop_icons,
             #[cfg(target_os = "macos")]
             leave_out_hidden_sinks: self.leave_out_hidden_sinks,
+            #[cfg(target_os = "macos")]
+            protected: self.protected,
         }
     }
 }
@@ -656,7 +661,17 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
             excluded_windows,
             #[cfg(target_os = "macos")]
             leave_out_hidden_sinks,
+            #[cfg(target_os = "macos")]
+            protected: false,
         })
+    }
+
+    /// Takes the video from capture helpers with a live standby instead of
+    /// this process. Falls back to in-process capture if they cannot start.
+    #[cfg(target_os = "macos")]
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
+        self
     }
 
     #[cfg(windows)]

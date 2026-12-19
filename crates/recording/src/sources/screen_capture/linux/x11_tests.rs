@@ -262,3 +262,97 @@ async fn x11_resolution_limit_reaches_the_encoded_recording() {
         .unwrap();
     assert_eq!((decoder.width(), decoder.height()), (320, 240));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a dedicated 800x600 Xvfb display and a built cap-muxer"]
+async fn x11_studio_keeps_recording_after_the_writer_exits() {
+    use crate::{
+        ffmpeg::{SegmentedVideoMuxerConfig, linux_studio::StudioMuxer},
+        recovery::RecoveryManager,
+    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let _display = paint_display().await;
+    let source = configured_source(None, Some((320, 240))).await;
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("display");
+    let binary = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("../cap-muxer");
+    assert!(binary.is_file());
+    symlink(binary, root.path().join("real")).unwrap();
+    let wrapper = root.path().join("writer");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+if mkdir first 2>/dev/null; then
+    exec timeout --foreground --signal=KILL 0.6 ./real
+fi
+exec ./real
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = SegmentedVideoMuxerConfig {
+        timed_fragments: true,
+        output_size: Some((256, 192)),
+        segment_duration: Duration::from_millis(500),
+        ..Default::default()
+    };
+    let mut pipeline = output_pipeline::OutputPipeline::builder(output.clone())
+        .with_video::<VideoSource>(source)
+        .with_timestamps(cap_timestamp::Timestamps::now())
+        .build::<StudioMuxer>((config, wrapper))
+        .await
+        .unwrap();
+    let mut health = pipeline.take_health_rx().unwrap();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if matches!(
+                health.recv().await.unwrap(),
+                crate::PipelineHealthEvent::MuxerCrashed { .. }
+            ) {
+                break;
+            }
+        }
+        while !output.join("respawn-1/init.mp4").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let finished = pipeline.stop().await.unwrap();
+    assert!(finished.video_frame_count > 0);
+    assert!(!output.join("respawn-2").exists());
+    let file = root.path().join("result.mp4");
+    RecoveryManager::finalize_to_progressive_mp4(&output, &file).unwrap();
+    let mut input = ffmpeg::format::input(&file).unwrap();
+    let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+    let index = stream.index();
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+        .unwrap()
+        .decoder()
+        .video()
+        .unwrap();
+    assert_eq!((decoder.width(), decoder.height()), (256, 192));
+    let mut times = Vec::new();
+    let mut collect = |decoder: &mut ffmpeg::decoder::Video| {
+        let mut frame = ffmpeg::frame::Video::empty();
+        while decoder.receive_frame(&mut frame).is_ok() {
+            times.push(frame.pts().unwrap());
+        }
+    };
+    for (track, packet) in input.packets() {
+        if track.index() == index {
+            decoder.send_packet(&packet).unwrap();
+            collect(&mut decoder);
+        }
+    }
+    decoder.send_eof().unwrap();
+    collect(&mut decoder);
+    assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(times.len() as u64, finished.video_frame_count);
+}

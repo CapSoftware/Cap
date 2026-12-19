@@ -7,9 +7,14 @@ use ffmpeg::{codec, format};
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::io::{self, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+mod heartbeat;
+mod segment_sync;
+use heartbeat::Heartbeat;
+use segment_sync::SegmentSync;
 
 const EXIT_OK: u8 = 0;
 const EXIT_PROTOCOL_ERROR: u8 = 10;
@@ -18,9 +23,26 @@ const EXIT_INIT_ERROR: u8 = 30;
 const EXIT_ABORT: u8 = 40;
 const EXIT_BAD_STATE: u8 = 50;
 pub const EXIT_DISK_FULL: u8 = 60;
+/// Protected recording's writer stuck on one frame (see `heartbeat`).
+const EXIT_STUCK: u8 = 70;
 
 fn main() -> ExitCode {
     init_tracing();
+
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            cap_enc_ffmpeg::h264_packet::worker::ARG,
+        ))
+    {
+        return match cap_enc_ffmpeg::h264_packet::worker::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report(format_args!("cap-muxer encoder stopped: {error}"));
+                ExitCode::from(EXIT_FFMPEG_ERROR)
+            }
+        };
+    }
 
     match run() {
         Ok(()) => ExitCode::from(EXIT_OK),
@@ -83,6 +105,12 @@ enum MuxerError {
     DiskFull(anyhow::Error),
 }
 
+/// `SegmentSync::poll` fails only on a full disk, which keeps the disk-full
+/// exit code.
+fn segment_sync_error(error: io::Error) -> MuxerError {
+    MuxerError::DiskFull(anyhow!("make a closed segment durable: {error}"))
+}
+
 fn classify_io_error(err: &ffmpeg::Error) -> bool {
     let ffmpeg::Error::Other { errno } = err else {
         return false;
@@ -98,14 +126,23 @@ fn classify_io_error(err: &ffmpeg::Error) -> bool {
 }
 
 const DEFAULT_FRAME_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+/// Protected recording's writer reads only this far ahead of what it has
+/// written. The parent holds the rest, where a disk slower than the recording
+/// drops frames as it does for the in-app writer, instead of queueing them
+/// here for Stop to write out.
+const PROTECTED_FRAME_QUEUE_BYTES: usize = 2 * 1024 * 1024;
 
-fn resolve_queue_capacity() -> usize {
+fn resolve_queue_capacity(protected: bool) -> usize {
     std::env::var("CAP_MUXER_IO_BUF_MB")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&mb| mb > 0 && mb <= 1024)
         .map(|mb| mb * 1024 * 1024)
-        .unwrap_or(DEFAULT_FRAME_QUEUE_BYTES)
+        .unwrap_or(if protected {
+            PROTECTED_FRAME_QUEUE_BYTES
+        } else {
+            DEFAULT_FRAME_QUEUE_BYTES
+        })
 }
 
 struct FrameQueueInner {
@@ -239,9 +276,21 @@ fn cancel_reader(queue: &FrameQueue, reader_handle: std::thread::JoinHandle<()>)
 }
 
 fn run() -> Result<(), MuxerError> {
+    // Protected recording's writer starts lean: it registers only FFmpeg's
+    // error strings and reads its input in small pieces. Every other writer
+    // starts as it always has.
+    let protected = std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some();
+    #[cfg(any(target_os = "macos", windows))]
+    if protected {
+        ffmpeg::util::error::register_all();
+    } else {
+        ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     ffmpeg::init().map_err(|e| MuxerError::Init(anyhow::Error::from(e)))?;
+    let read_buffer = if protected { 32 * 1024 } else { 1024 * 1024 };
 
-    let capacity_bytes = resolve_queue_capacity();
+    let capacity_bytes = resolve_queue_capacity(protected);
     let queue = Arc::new(FrameQueue::new(capacity_bytes));
     tracing::info!(
         capacity_mb = capacity_bytes / 1024 / 1024,
@@ -254,7 +303,7 @@ fn run() -> Result<(), MuxerError> {
             .name("cap-muxer-stdin-reader".to_string())
             .spawn(move || {
                 let stdin = io::stdin();
-                let mut reader = BufReader::with_capacity(1024 * 1024, stdin.lock());
+                let mut reader = BufReader::with_capacity(read_buffer, stdin.lock());
                 loop {
                     match read_frame(&mut reader) {
                         Ok(frame) => {
@@ -280,21 +329,50 @@ fn run() -> Result<(), MuxerError> {
 
     let mut state = State::default();
     let mut result = Ok(());
+    let heartbeat = Heartbeat::start();
+    let mut segments = None;
 
     loop {
-        match queue.pop() {
-            PopResult::Frame(frame) => match handle_frame(&mut state, frame) {
-                Ok(Control::Continue) => {}
-                Ok(Control::Finish) => {
-                    break;
+        Heartbeat::set_busy(&heartbeat, false);
+        let popped = queue.pop();
+        Heartbeat::set_busy(&heartbeat, true);
+        match popped {
+            PopResult::Frame(frame) => {
+                if let Frame::Start(params) = &frame {
+                    Heartbeat::set_output(&heartbeat, Path::new(&params.output_directory));
+                    if heartbeat.is_some() {
+                        segments = SegmentSync::new(params);
+                    }
                 }
-                Err(e) => {
-                    result = Err(e);
-                    break;
+                match handle_frame(&mut state, frame) {
+                    Ok(Control::Continue) => {
+                        Heartbeat::note_slow(&heartbeat, "frame");
+                        if let Some(segments) = segments.as_mut()
+                            && let Err(error) = segments.poll(&heartbeat, false)
+                        {
+                            result = Err(segment_sync_error(error));
+                            break;
+                        }
+                    }
+                    Ok(Control::Finish) => {
+                        break;
+                    }
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
                 }
-            },
+            }
             PopResult::Drained => {
                 tracing::warn!("cap-muxer stdin closed without Finish; attempting graceful finish");
+                #[cfg(target_os = "macos")]
+                if std::env::args_os().nth(1).as_deref()
+                    == Some(std::ffi::OsStr::new(
+                        cap_enc_ffmpeg::h264_packet::worker::TAIL_ARG,
+                    ))
+                {
+                    result = recover_encoder_tail(&mut state);
+                }
                 break;
             }
             PopResult::Error(e) => {
@@ -305,12 +383,66 @@ fn run() -> Result<(), MuxerError> {
     }
 
     cancel_reader(&queue, reader_handle);
-    let finish_result = state.finish();
+    let mut finish_result = state.finish();
+    if finish_result.is_ok()
+        && let Some(segments) = segments.as_mut()
+        && let Err(error) = segments.poll(&heartbeat, true)
+    {
+        finish_result = Err(segment_sync_error(error));
+    }
+    Heartbeat::note_slow(&heartbeat, "finish");
 
     result?;
     finish_result?;
 
     writeln!(io::stderr(), "cap-muxer finished cleanly").ok();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn recover_encoder_tail(state: &mut State) -> Result<(), MuxerError> {
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    let Some(output) = state.output.as_ref() else {
+        return Ok(());
+    };
+    // The parent can die after forwarding only part of a batch. The encoder
+    // sends the entire last batch again, followed by its buffered frames.
+    let mut last = output
+        .pending_video_packet
+        .as_ref()
+        .map(|packet| packet.pts);
+    let mut socket = UnixStream::from(
+        io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(ProtocolError::Io)?,
+    );
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(ProtocolError::Io)?;
+    let packets = cap_enc_ffmpeg::h264_packet::worker::receive_packets(&mut socket)
+        .map_err(ProtocolError::Io)?;
+    for packet in packets {
+        if last.is_some_and(|pts| packet.pts <= pts) {
+            continue;
+        }
+        last = Some(packet.pts);
+        write_packet(
+            state,
+            Packet {
+                stream_index: STREAM_INDEX_VIDEO,
+                pts: packet.pts,
+                dts: packet.dts,
+                duration: packet.duration.max(0) as u64,
+                flags: if packet.is_keyframe {
+                    PACKET_FLAG_KEYFRAME
+                } else {
+                    0
+                },
+                data: packet.data,
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -405,6 +537,10 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
             let output = open_output(state, &params)?;
             state.output = Some(output);
             state.started = true;
+            // Protected recording's writer waits for this before its first frame.
+            if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some() {
+                report(format_args!("{}", cap_muxer_protocol::OUTPUT_READY));
+            }
             Ok(Control::Continue)
         }
         Frame::Packet(packet) => {
@@ -416,6 +552,23 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
         }
         Frame::Finish => Ok(Control::Finish),
         Frame::Abort(reason) => Err(MuxerError::Abort(reason)),
+    }
+}
+
+/// Options for the MP4 files inside the DASH output. A replaced protected
+/// writer starts mid-take, and FFmpeg keeps that start as an empty edit in the
+/// movie timescale, which is milliseconds by default and moves every frame
+/// after it up to 1 ms early. The video's own timescale keeps the start exact.
+fn mp4_options(video: Option<&InitVideo>) -> String {
+    let options = "movflags=+negative_cts_offsets+skip_trailer";
+    match video {
+        Some(video)
+            if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some()
+                && video.time_base_den >= 1000 =>
+        {
+            format!("{options}:movie_timescale={}", video.time_base_den)
+        }
+        _ => options.to_string(),
     }
 }
 
@@ -457,10 +610,14 @@ fn open_output(state: &mut State, params: &StartParams) -> Result<OpenOutput, Mu
         set_opt("use_template", "1")?;
         set_opt("single_file", "0")?;
         set_opt("hls_playlist", "1")?;
-        set_opt(
-            "format_options",
-            "movflags=+negative_cts_offsets+skip_trailer",
-        )?;
+        set_opt("format_options", &mp4_options(state.init_video.as_ref()))?;
+        // Protected recording on Windows writes every frame as its own
+        // fragment, so a disk that fills mid-segment keeps what came before.
+        #[cfg(windows)]
+        if std::env::var_os(cap_muxer_protocol::HEARTBEAT_ENV).is_some() {
+            set_opt("frag_type", "every_frame")?;
+            set_opt("streaming", "1")?;
+        }
     }
 
     let mut video_stream_index = None;
@@ -839,6 +996,12 @@ fn write_ready_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_disk_at_segment_sync_exits_as_disk_full() {
+        let error = segment_sync_error(io::Error::from_raw_os_error(libc::ENOSPC));
+        assert!(matches!(error, MuxerError::DiskFull(_)));
+    }
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -8,10 +9,10 @@ use cap_enc_ffmpeg::RelocatableSource;
 use cap_enc_ffmpeg::fragmented_mp4::{read_fragment_prefix, tail_is_complete};
 use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
-    concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
-    concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
-    merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file,
+    concatenate_m4s_segments_with_init_validated, concatenate_replayed_video_fragments_on_timeline,
+    concatenate_video_fragments, concatenate_video_fragments_on_timeline, get_media_duration,
+    get_video_base_fps, merge_video_audio, probe_media_valid, probe_video_can_decode,
+    probe_video_seek_points, remux_file,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -2630,8 +2631,17 @@ impl RecoveryManager {
         let can_be_left_out = |index: u32| picture_recorded && stand_ins.contains(&index);
         let mut left_out = Vec::new();
 
+        let mut display_rates = BTreeMap::new();
         let mut audio_validations = Vec::with_capacity(recording.recoverable_segments.len());
         for segment in &recording.recoverable_segments {
+            // Finalization removes the manifest. A restarted host can leave no segment metadata,
+            // and a variable-rate MP4 alone cannot reliably tell us the capture rate.
+            if !stand_ins.contains(&segment.index)
+                && let Some(init) = &segment.display_init_segment
+                && let Some(rate) = Self::display_frame_rate(init)
+            {
+                display_rates.insert(segment.index, rate);
+            }
             match Self::finalize_segment(recording, segment, video_validation) {
                 Ok(validations) => audio_validations.push(Some(validations)),
                 Err(error) if can_be_left_out(segment.index) => {
@@ -2671,7 +2681,7 @@ impl RecoveryManager {
             .retain(|segment| !left_out.contains(&segment.index));
         stand_ins.retain(|index| !left_out.contains(index));
         let recording = &*recording;
-        let meta = Self::build_recovered_meta(recording, stand_ins)?;
+        let meta = Self::build_recovered_meta(recording, stand_ins, &display_rates)?;
 
         let mut recording_meta = recording.meta.clone();
         recording_meta.inner = RecordingMetaInner::Studio(Box::new(meta.clone()));
@@ -3338,6 +3348,13 @@ impl RecoveryManager {
             group_outputs.push(main_tmp);
         }
 
+        let replayed = respawn_groups.iter().any(|(_, init, _)| {
+            init.parent().is_some_and(|directory| {
+                directory
+                    .join(crate::oop_muxer::REPLAYED_WRITER_MARKER)
+                    .exists()
+            })
+        });
         for (n, init, fragments) in respawn_groups {
             let group_tmp = parent.join(format!("{stem}.respawn-{n}.mp4"));
             Self::finalize_fragments_to_progressive_mp4(
@@ -3355,6 +3372,9 @@ impl RecoveryManager {
         let concat_result = if group_outputs.len() == 1 {
             std::fs::rename(&group_outputs[0], output)
                 .map_err(|e| RecoveryError::VideoConcat(cap_enc_ffmpeg::remux::RemuxError::Io(e)))
+        } else if replayed {
+            concatenate_replayed_video_fragments_on_timeline(&group_outputs, output)
+                .map_err(RecoveryError::VideoConcat)
         } else {
             concatenate_video_fragments_on_timeline(&group_outputs, output)
                 .map_err(RecoveryError::VideoConcat)
@@ -3581,9 +3601,30 @@ impl RecoveryManager {
         Ok(())
     }
 
+    fn display_frame_rate(init: &Path) -> Option<u32> {
+        let directory = init.parent()?;
+        Self::manifest_frame_rate(&directory.join("manifest.json")).or_else(|| {
+            // If the first writer died before closing a fragment, only the replacement
+            // has usable media. The encoder still owns the manifest in the track directory.
+            respawn_directory_index(directory).flatten()?;
+            Self::manifest_frame_rate(&directory.parent()?.join("manifest.json"))
+        })
+    }
+
+    fn manifest_frame_rate(path: &Path) -> Option<u32> {
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let info = manifest.get("codec_info")?;
+        let num = u32::try_from(info.get("frame_rate_num")?.as_u64()?).ok()?;
+        let den = u32::try_from(info.get("frame_rate_den")?.as_u64()?).ok()?;
+        let fps = num.checked_add(den / 2)?.checked_div(den)?;
+        (1..=240).contains(&fps).then_some(fps)
+    }
+
     fn build_recovered_meta(
         recording: &IncompleteRecording,
         stand_ins: &[u32],
+        display_rates: &BTreeMap<u32, u32>,
     ) -> Result<StudioRecordingMeta, RecoveryError> {
         let original_segments = match recording.meta.studio_meta() {
             Some(StudioRecordingMeta::MultipleSegments { inner, .. }) => Some(&inner.segments),
@@ -3648,7 +3689,13 @@ impl RecoveryManager {
                 MultipleSegment {
                     display: VideoMeta {
                         path: RelativePathBuf::from(format!("{segment_base}/display.mp4")),
-                        fps: recorded_fps(original_segment.map(|s| s.display.fps), "display.mp4"),
+                        fps: recorded_fps(
+                            original_segment
+                                .map(|s| s.display.fps)
+                                .filter(|fps| *fps > 0)
+                                .or_else(|| display_rates.get(&segment_index).copied()),
+                            "display.mp4",
+                        ),
                         start_time: display_start_time,
                         device_id: original_segment.and_then(|s| s.display.device_id.clone()),
                     },
@@ -6379,6 +6426,17 @@ fn full_validation_decode_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(8))
 }
 
+/// Whether an audio file holds no frame its decoder can produce: a recorder
+/// that stopped right after it opened the file leaves only a header.
+#[cfg(target_os = "macos")]
+pub(crate) fn audio_has_no_frames(path: &Path) -> bool {
+    matches!(
+        validate_recovery_track(path, ffmpeg::media::Type::Audio, VideoValidation::Bounded),
+        Err(RecoveryError::Validation(message))
+            if message.ends_with("Track contains no decoded frames")
+    )
+}
+
 fn validate_recovery_track(
     path: &Path,
     kind: ffmpeg::media::Type,
@@ -8545,6 +8603,80 @@ mod clean_studio_snapshot_tests {
         assert_eq!(inner.segments[0].display.fps, 120);
     }
 
+    fn recover_without_segment_metadata(project: &Path) -> u32 {
+        let mut meta = RecordingMeta::load_for_project(project).unwrap();
+        let RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+            panic!()
+        };
+        let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+            panic!()
+        };
+        inner.segments.clear();
+        meta.save_for_project().unwrap();
+        let take = RecoveryManager::find_incomplete_single(project).unwrap();
+        let recovered = RecoveryManager::recover(&take).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = recovered.meta else {
+            panic!()
+        };
+        inner.segments[0].display.fps
+    }
+
+    #[test]
+    fn studio_finalization_keeps_manifest_rate_after_host_death() {
+        let directory = studio_project_with_frames(
+            StudioRecordingStatus::InProgress,
+            60,
+            (0..60).map(|i| i * 1_000_000 / 30),
+        );
+        let project = directory.path();
+        assert_eq!(recover_without_segment_metadata(project), 60);
+    }
+
+    #[test]
+    fn studio_finalization_keeps_capture_rate_when_only_the_replacement_wrote_video() {
+        let directory = respawn_only_studio_project();
+        let project = directory.path();
+        let display = project.join(DISPLAY);
+        fs::remove_file(display.join("respawn-1/manifest.json")).unwrap();
+        fs::write(
+            display.join("manifest.json"),
+            br#"{"version":5,"type":"m4s_segments","init_segment":"init.mp4","codec_info":{"frame_rate_num":60000,"frame_rate_den":1001},"segments":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(recover_without_segment_metadata(project), 60);
+    }
+
+    /// Unprotected takes too: a recovered take whose segment metadata has no
+    /// frame rate gets the rate the capture ran at, which is what a normal
+    /// Stop records (`video_info.fps()`), not the rate the screen happened
+    /// to change at. Here a 60 fps capture of a 30 fps animation: the MP4
+    /// alone says 30.
+    #[test]
+    fn studio_finalization_without_a_recorded_fps_uses_the_capture_rate() {
+        let times = (0..60u64).map(|k| k * 1_000_000 / 30);
+        let directory = studio_project_with_frames(StudioRecordingStatus::NeedsRemux, 60, times);
+        let project = directory.path();
+        let mut meta = RecordingMeta::load_for_project(project).unwrap();
+        let RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+            panic!()
+        };
+        let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+            panic!()
+        };
+        inner.segments[0].display.fps = 0;
+        meta.save_for_project().unwrap();
+
+        assert!(RecoveryManager::remux_if_needed(project).unwrap());
+        let meta = RecordingMeta::load_for_project(project).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+            panic!()
+        };
+        let display = meta.path(&inner.segments[0].display.path);
+        let from_file = cap_enc_ffmpeg::remux::get_video_fps(&display).unwrap();
+        assert!(from_file <= 31, "fixture reads as {from_file} fps");
+        assert_eq!(inner.segments[0].display.fps, 60);
+    }
+
     #[test]
     fn studio_finalization_without_a_recorded_fps_uses_the_base_rate_not_the_average() {
         // A 60 fps capture of a mostly static screen: short bursts on the
@@ -8562,6 +8694,11 @@ mod clean_studio_snapshot_tests {
         };
         inner.segments[0].display.fps = 0;
         meta.save_for_project().unwrap();
+        let path = project.join(DISPLAY).join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["codec_info"] = serde_json::Value::Null;
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
         assert!(RecoveryManager::remux_if_needed(project).unwrap());
         let meta = RecordingMeta::load_for_project(project).unwrap();

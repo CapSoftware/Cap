@@ -891,6 +891,7 @@ async fn run_audio(
                 .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
                     shared_pause_state: None,
                     write_behind: false,
+                    fragment: None,
                 })
                 .await
         }
@@ -1117,6 +1118,7 @@ async fn run_mic(ctx: &Ctx, script: &MicScript, fragmented: bool) -> anyhow::Res
             .build::<FragmentedAudioMuxer>(FragmentedAudioMuxerConfig {
                 shared_pause_state: None,
                 write_behind: false,
+                fragment: None,
             })
             .await
     } else {

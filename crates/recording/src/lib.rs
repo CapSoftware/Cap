@@ -20,8 +20,17 @@ pub mod recovery;
 mod resolution_limits;
 pub mod screenshot;
 pub mod sources;
+pub mod standby;
+#[cfg(target_os = "linux")]
+pub mod standby_linux;
+#[cfg(target_os = "macos")]
+pub mod standby_macos;
+#[cfg(windows)]
+pub mod standby_windows;
 #[cfg(windows)]
 mod stop_progress;
+#[cfg(target_os = "macos")]
+pub mod studio_host;
 pub mod studio_recording;
 pub mod sync_calibration;
 pub mod track_heal;
@@ -69,7 +78,7 @@ pub enum RecordingMode {
     Screenshot,
 }
 
-#[derive(Clone, Debug, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudioQuality {
     Compatibility,
     #[default]

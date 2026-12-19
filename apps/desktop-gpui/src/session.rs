@@ -769,14 +769,35 @@ impl RecordingSession {
         if !self.markers_available() {
             return;
         }
-        let Some(count) = self
-            .active
-            .as_ref()
-            .and_then(|active| active.add_marker(at))
-        else {
+        let Some(active) = self.active.as_ref() else {
             return;
         };
-        self.marker_count = count;
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = active.controller() {
+            let generation = self.recording_generation;
+            let marker = controller.add_marker(at);
+            cx.spawn(async move |this, cx| match marker.await {
+                Ok(count) => {
+                    this.update(cx, |session, cx| {
+                        if generation == session.recording_generation && session.markers_available()
+                        {
+                            session.confirm_marker(count, at, cx);
+                        }
+                    })
+                    .ok();
+                }
+                Err(error) => tracing::warn!(%error, "Recording marker was not saved"),
+            })
+            .detach();
+            return;
+        }
+        if let Some(count) = active.add_marker(at) {
+            self.confirm_marker(count, at, cx);
+        }
+    }
+
+    fn confirm_marker(&mut self, count: usize, at: Instant, cx: &mut Context<Self>) {
+        self.marker_count = self.marker_count.max(count);
         self.marker_added_at = Some(Instant::now());
         tracing::info!(
             count,
@@ -1500,7 +1521,43 @@ impl RecordingSession {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn hosted(&self) -> bool {
+        self.active
+            .as_ref()
+            .and_then(ActiveRecording::controller)
+            .is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reconnect(
+        &mut self,
+        restored: recording::host::Reconnected,
+        cx: &mut Context<Self>,
+    ) {
+        if self.phase != Phase::Idle {
+            return;
+        }
+        self.recording_generation = self.recording_generation.wrapping_add(1);
+        self.last_config = Some(restored.config);
+        self.activate_recording(restored.active, Some(restored.position), cx);
+    }
+
     fn activate(&mut self, active: ActiveRecording, cx: &mut Context<Self>) {
+        self.activate_recording(
+            active,
+            #[cfg(target_os = "macos")]
+            None,
+            cx,
+        );
+    }
+
+    fn activate_recording(
+        &mut self,
+        active: ActiveRecording,
+        #[cfg(target_os = "macos")] restored: Option<cap_recording::studio_host::Position>,
+        cx: &mut Context<Self>,
+    ) {
         tracing::info!(dir = %active.project_dir.display(), "recording started");
         if let Some(video_id) = active.instant_video_id().map(str::to_owned) {
             cx.background_spawn(async move {
@@ -1512,13 +1569,36 @@ impl RecordingSession {
         let done = active.done_fut();
         self.active = Some(active);
         self.input_switch = input_switch::InputSwitchState::default();
-        self.phase = Phase::Recording { paused: false };
-        crate::automation::recording_started(&project_dir);
-        // A fresh mic lock always starts unmuted.
+        #[cfg(target_os = "macos")]
+        let (paused, elapsed, reconnected) = {
+            if let Some(controller) = self.active.as_ref().and_then(ActiveRecording::controller) {
+                if restored.is_none()
+                    && let Err(error) = controller.arm()
+                {
+                    tracing::error!(%error, "Could not arm Studio capture");
+                }
+                // The host hears from the app every heartbeat from the
+                // recording controls thread, so a busy main thread does not
+                // end the take.
+            }
+            if let Some(position) = restored {
+                self.marker_count = position.markers;
+                (position.paused, position.elapsed, true)
+            } else {
+                (false, Duration::ZERO, false)
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (paused, elapsed, reconnected) = (false, Duration::ZERO, false);
+        self.phase = Phase::Recording { paused };
+        if !reconnected {
+            crate::automation::recording_started(&project_dir);
+        }
         self.mic_muted = false;
-        self.started_at = Some(Instant::now());
+        let now = Instant::now();
+        self.started_at = Some(now.checked_sub(elapsed).unwrap_or(now));
         self.paused_accum = Duration::ZERO;
-        self.paused_since = None;
+        self.paused_since = paused.then_some(now);
         self.start_cue = None;
         if self.mode() == Some(recording::RecordingMode::Studio) {
             crate::app_windows::prewarm_shared_wgpu_device(cx);
@@ -1596,6 +1676,13 @@ impl RecordingSession {
         self.failure_monitor = Some(cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let source_lost = capture_ended_cleanly(&outcome);
+            // The recording host died too often, but every segment was saved:
+            // stop like a normal stop so the editor opens, and say why.
+            #[cfg(target_os = "macos")]
+            let restarts_exhausted = matches!(&outcome, Ok(Err(error))
+                if error.is_caused_by::<cap_recording::studio_host::RestartsExhausted>());
+            #[cfg(not(target_os = "macos"))]
+            let restarts_exhausted = false;
             let error = match outcome {
                 Ok(Ok(())) => "Recording ended unexpectedly.".to_string(),
                 Ok(Err(error)) => error.to_string(),
@@ -1605,6 +1692,13 @@ impl RecordingSession {
                 if !recording_failure_is_current(this.phase, this.recording_generation, generation)
                     || this.active.is_none()
                 {
+                    return;
+                }
+                if restarts_exhausted {
+                    tracing::warn!(%error, "recording host stopped too often; stopping and saving the recording");
+                    this.stop(cx);
+                    this.error = Some(error);
+                    cx.notify();
                     return;
                 }
                 if source_lost {

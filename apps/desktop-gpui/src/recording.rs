@@ -24,6 +24,15 @@ use kameo::{Actor, actor::ActorRef};
 
 pub use cap_recording::feeds::camera::DeviceOrModelID;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod capture_helper_macos;
+#[cfg(target_os = "macos")]
+pub(crate) mod host;
+#[cfg(windows)]
+pub(crate) mod capture_helper_windows;
+#[cfg(target_os = "linux")]
+pub(crate) mod capture_helper_linux;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
     Studio,
@@ -208,6 +217,8 @@ enum Handle {
     // Studio's handle is `Clone`; instant's is not, so it rides in an `Arc`.
     // Both give the owned handles pause/resume need for `'static` futures.
     Studio(studio_recording::ActorHandle),
+    #[cfg(target_os = "macos")]
+    Hosted(cap_recording::studio_host::Controller),
     Instant(Arc<instant_recording::ActorHandle>),
 }
 
@@ -1267,6 +1278,8 @@ fn save_unconfirmed_upload_loss(
 impl ActiveRecording {
     pub fn done_fut(&self) -> cap_recording::DoneFut {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => controller.done_fut(),
             Handle::Studio(handle) => handle.done_fut(),
             Handle::Instant(handle) => handle.done_fut(),
         }
@@ -1308,6 +1321,8 @@ impl ActiveRecording {
 
     pub(crate) fn studio_handle(&self) -> Option<studio_recording::ActorHandle> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(_) => None,
             Handle::Studio(handle) => Some(handle.clone()),
             Handle::Instant(_) => None,
         }
@@ -1344,6 +1359,8 @@ impl ActiveRecording {
     /// they take none.
     pub fn add_marker(&self, at: std::time::Instant) -> Option<usize> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(_) => None,
             Handle::Studio(handle) => handle.add_marker(at),
             Handle::Instant(_) => None,
         }
@@ -1351,6 +1368,8 @@ impl ActiveRecording {
 
     pub fn marker_count(&self) -> usize {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => controller.marker_count(),
             Handle::Studio(handle) => handle.marker_count(),
             Handle::Instant(_) => 0,
         }
@@ -1381,6 +1400,8 @@ impl ActiveRecording {
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => Box::pin(controller.set_paused(true)),
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 Box::pin(async move { handle.pause().await })
@@ -1399,6 +1420,8 @@ impl ActiveRecording {
         #[cfg(windows)]
         let icons = self.hidden_icons.clone();
         let resume = match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => return Box::pin(controller.set_paused(false)),
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 futures_util::future::Either::Left(async move { handle.resume().await })
@@ -1421,6 +1444,11 @@ impl ActiveRecording {
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send>> {
         match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                let controller = controller.clone();
+                Box::pin(async move { Ok(controller.position().await?.paused) })
+            }
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 Box::pin(async move { handle.is_paused().await })
@@ -1473,6 +1501,10 @@ impl ActiveRecording {
         progress: Option<StudioFinalizationPublisher>,
         camera_snapshot: Option<StudioCameraSnapshot>,
     ) -> Option<CaptureStopFuture> {
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = self.controller() {
+            return Some(host::stop(controller, &self.project_dir, false, progress));
+        }
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1570,6 +1602,10 @@ impl ActiveRecording {
 
     #[cfg(any(target_os = "macos", windows))]
     fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = self.controller() {
+            return Some(host::stop(controller, &self.project_dir, true, None));
+        }
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1668,6 +1704,10 @@ impl ActiveRecording {
     pub(crate) fn failed_stop_handle(&self) -> CaptureStopFuture {
         let stop: futures_util::future::BoxFuture<'static, anyhow::Result<()>> = match &self.handle
         {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                return host::stop(controller, &self.project_dir, false, None);
+            }
             Handle::Studio(handle) => {
                 let handle = handle.clone();
                 #[cfg(windows)]
@@ -1814,6 +1854,8 @@ impl ActiveRecording {
         #[cfg(target_os = "linux")]
         let _operation = self.instant_operation.lock().await;
         let result = match &self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => return controller.finish(true).await.1.map(|_| ()),
             Handle::Studio(handle) => {
                 #[cfg(any(target_os = "macos", windows))]
                 {
@@ -1942,6 +1984,12 @@ impl ActiveRecording {
         };
         let mut instant_upload = upload_guard.as_deref_mut().and_then(Option::as_mut);
         match self.handle {
+            #[cfg(target_os = "macos")]
+            Handle::Hosted(controller) => {
+                host::stop(&controller, &self.project_dir, false, None)
+                    .await
+                    .1
+            }
             Handle::Studio(handle) => {
                 let capture_target = handle.capture_target.clone();
                 let completed = handle.stop().await?;
@@ -3372,6 +3420,10 @@ async fn start_with_inputs(
     }
 
     let project_dir = create_project_dir(&config.target, config.mode)?;
+    #[cfg(target_os = "macos")]
+    if host::eligible(&config) {
+        return host::start(config, project_dir).await;
+    }
     let project_name = project_dir
         .file_stem()
         .and_then(|name| name.to_str())
@@ -3415,6 +3467,10 @@ async fn start_with_inputs(
         config,
         project_dir,
         pre_created_video.clone(),
+        #[cfg(target_os = "macos")]
+        None,
+        #[cfg(target_os = "macos")]
+        None,
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
@@ -3498,10 +3554,64 @@ fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
     anyhow!(MICROPHONE_UNAVAILABLE)
 }
 
+/// The user's persisted settings as recording defaults. Protected recording
+/// turns on crash recovery and the separate writer for the take, whatever
+/// those settings say.
+fn recording_defaults(
+    settings: &crate::store::GeneralSettings,
+    protected: bool,
+) -> cap_recording::RecordingDefaults {
+    cap_recording::RecordingDefaults {
+        custom_cursor_capture: settings.custom_cursor_capture,
+        capture_keyboard_events: settings.capture_keyboard_events,
+        crash_recovery_recording: settings.crash_recovery_recording || protected,
+        max_fps: settings.max_fps,
+        studio_recording_quality: settings.studio_recording_quality.into(),
+        studio_video_bitrate: settings.studio_video_bitrate(),
+        out_of_process_muxer: settings.out_of_process_muxer || protected,
+        instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
+    }
+}
+
+/// The take's own windows plus the windows the user's exclusion rules match now.
+#[cfg(target_os = "macos")]
+fn excluded_window_ids(
+    config: &StartConfig,
+    settings: &crate::store::GeneralSettings,
+) -> Vec<scap_targets::WindowId> {
+    let mut excluded = config.excluded_windows.clone();
+    let mut rules = settings.excluded_windows.clone();
+    if config.mode == RecordingMode::Instant {
+        // `filter_for_instant_mode`: instant has no compositing step,
+        // so the camera bubble stays in the picture there.
+        rules.retain(|rule| rule.window_title.as_deref() != Some("Cap Camera"));
+    }
+    for id in resolve_excluded_window_ids(&rules) {
+        if !excluded.contains(&id) {
+            excluded.push(id);
+        }
+    }
+    excluded
+}
+
+/// The settings a hosted take starts with, read once in the app.
+#[cfg(target_os = "macos")]
+fn take_settings(config: &StartConfig) -> cap_recording::studio_host::TakeSettings {
+    let settings = crate::store::GeneralSettings::load();
+    let protected = capture_helper_macos::protected(config, &settings);
+    cap_recording::studio_host::TakeSettings {
+        defaults: recording_defaults(&settings, protected),
+        window_only: config.window_only(&settings),
+        excluded_windows: excluded_window_ids(config, &settings),
+    }
+}
+
 async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
+    #[cfg(target_os = "macos")] continuation: Option<cap_recording::studio_host::Continuation>,
+    #[cfg(target_os = "macos")] pinned: Option<cap_recording::studio_host::TakeSettings>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
     // The selected camera stays selected for the next video recording, but an
@@ -3656,39 +3766,33 @@ async fn start_attempt_with_upload(
     // the user's persisted settings, applied through the same shared
     // `RecordingDefaults` seam so both apps build recordings identically.
     let settings = crate::store::GeneralSettings::load();
-    let defaults = cap_recording::RecordingDefaults {
-        custom_cursor_capture: settings.custom_cursor_capture,
-        capture_keyboard_events: settings.capture_keyboard_events,
-        crash_recovery_recording: settings.crash_recovery_recording,
-        max_fps: settings.max_fps,
-        studio_recording_quality: settings.studio_recording_quality.into(),
-        studio_video_bitrate: settings.studio_video_bitrate(),
-        out_of_process_muxer: settings.out_of_process_muxer,
-        instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
-    };
+    // Protected recording turns on crash recovery and the separate writer
+    // for the take, whatever those settings say.
+    // A continued take is protected whatever the setting says now: it was
+    // decided once, when the take started.
+    #[cfg(target_os = "macos")]
+    let protected = continuation.is_some() || capture_helper_macos::protected(&config, &settings);
+    #[cfg(not(target_os = "macos"))]
+    let protected = false;
+    #[cfg(target_os = "macos")]
+    cap_recording::standby_macos::set_protected(protected);
+    let defaults = recording_defaults(&settings, protected);
 
     #[cfg(target_os = "macos")]
-    let excluded_windows = {
-        let mut excluded = config.excluded_windows.clone();
-        let mut rules = settings.excluded_windows.clone();
-        if config.mode == RecordingMode::Instant {
-            // `filter_for_instant_mode`: instant has no compositing step,
-            // so the camera bubble stays in the picture there.
-            rules.retain(|rule| rule.window_title.as_deref() != Some("Cap Camera"));
-        }
-        for id in resolve_excluded_window_ids(&rules) {
-            if !excluded.contains(&id) {
-                excluded.push(id);
-            }
-        }
-        excluded
-    };
+    let excluded_windows = excluded_window_ids(&config, &settings);
     let mut instant_upload = None;
     // Focus in the picker and the window capture style setting are the same
     // stored choice; recording reads it here, as it starts.
     // Instant draws a picture the way it draws a camera, by recording the
     // bubble on screen, so like a camera it keeps the screen region.
     let window_only = config.window_only(&settings);
+    // A hosted take records every segment with the settings it started with,
+    // whichever host records it and whatever the settings say by then.
+    #[cfg(target_os = "macos")]
+    let (defaults, excluded_windows, window_only) = match pinned {
+        Some(take) => (take.defaults, take.excluded_windows, take.window_only),
+        None => (defaults, excluded_windows, window_only),
+    };
     #[cfg(windows)]
     let hidden_icons = (settings.hide_desktop_icons
         && records_desktop(
@@ -3712,6 +3816,26 @@ async fn start_attempt_with_upload(
                 camera_lock.is_some(),
                 None,
             );
+            #[cfg(target_os = "macos")]
+            if let Some(continuation) = continuation {
+                builder = builder.with_continuation(continuation);
+            }
+            // Protected recording: the writer out of process, fragmented
+            // files and capture helpers with a live standby.
+            #[cfg(target_os = "linux")]
+            if settings.protected_recording
+                && matches!(
+                    config.target,
+                    ScreenCaptureTarget::Display { .. }
+                        | ScreenCaptureTarget::Window { .. }
+                        | ScreenCaptureTarget::Area { .. }
+                )
+            {
+                builder = builder
+                    .with_fragmented(true)
+                    .with_out_of_process_muxer(true)
+                    .with_capture_helpers(true);
+            }
             if let Some(gate) = config.start_gate.clone() {
                 builder = builder.with_start_gate(gate);
             }
@@ -3720,6 +3844,10 @@ async fn start_attempt_with_upload(
                 builder = builder
                     .with_excluded_windows(excluded_windows.clone())
                     .with_hide_desktop_icons(settings.hide_desktop_icons);
+            }
+            #[cfg(windows)]
+            {
+                builder = capture_helper_windows::apply(builder, &settings, &config.target);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);
@@ -3847,6 +3975,8 @@ async fn start_attempt_with_upload(
     }
 
     let microphone_switch = match &handle {
+        #[cfg(target_os = "macos")]
+        Handle::Hosted(_) => None,
         Handle::Instant(handle) => handle.microphone_switch(),
         Handle::Studio(_) => None,
     };

@@ -305,7 +305,7 @@ pub(crate) fn trim_audio_frame_front(
     Some(new_frame)
 }
 
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 pub(crate) enum BlockingThreadFinish {
     Clean,
     Failed(anyhow::Error),
@@ -347,7 +347,7 @@ pub(crate) fn resolve_oop_thread_finish(
     }
 }
 
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 fn join_blocking_thread(
     handle: std::thread::JoinHandle<anyhow::Result<()>>,
     label: &str,
@@ -362,7 +362,7 @@ fn join_blocking_thread(
     }
 }
 
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn spawn_blocking_thread_timeout_cleanup(
     handle: std::thread::JoinHandle<anyhow::Result<()>>,
     label: &str,
@@ -763,7 +763,7 @@ pub(crate) fn send_with_stall_budget_flume_for<T>(
 
 /// An encoder or writer thread that did not finish in time and may still be
 /// running.
-#[cfg(any(test, target_os = "macos", windows))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub(crate) struct BlockingThreadStillRunning(String);
@@ -788,6 +788,43 @@ pub(crate) fn wait_for_blocking_thread_finish(
             drop(spawn_blocking_thread_timeout_cleanup(handle, label));
             return BlockingThreadFinish::TimedOut(anyhow::Error::new(BlockingThreadStillRunning(
                 format!("{label} did not finish within {timeout:?}"),
+            )));
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits for a protected recording's writer thread for as long as it makes
+/// progress: frames handed to its writer, or cap-muxer reporting (a backlog
+/// draining to a slow disk, or a stuck writer being replaced). One that makes
+/// none for `silent_limit` is left to finish on its own, as
+/// `wait_for_blocking_thread_finish` does.
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows))]
+pub(crate) fn wait_for_writer_thread_finish(
+    handle: std::thread::JoinHandle<anyhow::Result<()>>,
+    progress: &super::oop_muxer::WriterProgress,
+    silent_limit: Duration,
+    label: &str,
+) -> BlockingThreadFinish {
+    let start = Instant::now();
+
+    loop {
+        if handle.is_finished() {
+            return match join_blocking_thread(handle, label) {
+                Ok(()) => BlockingThreadFinish::Clean,
+                Err(error) => BlockingThreadFinish::Failed(error),
+            };
+        }
+
+        let waited = start.elapsed();
+        let silent = progress
+            .silent_for()
+            .map_or(waited, |silent| silent.min(waited));
+        if silent >= silent_limit {
+            drop(spawn_blocking_thread_timeout_cleanup(handle, label));
+            return BlockingThreadFinish::TimedOut(anyhow::Error::new(BlockingThreadStillRunning(
+                format!("{label} made no progress for {silent_limit:?}"),
             )));
         }
 
@@ -1919,7 +1956,8 @@ async fn next_frame<S: futures::Stream + Unpin>(rx: &mut S) -> (Option<S::Item>,
 
 const DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: usize = 300;
 
-fn get_video_source_channel_capacity() -> usize {
+/// Frames a video source may queue ahead of its muxer.
+pub(crate) fn get_video_source_channel_capacity() -> usize {
     std::env::var("CAP_VIDEO_SOURCE_BUFFER_SIZE")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -5947,9 +5985,13 @@ impl std::error::Error for PipelineDoneError {
 }
 
 impl PipelineDoneError {
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn from_message(message: String) -> Self {
         Self(Arc::new(anyhow!(message)))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_error(error: anyhow::Error) -> Self {
+        Self(Arc::new(error))
     }
 
     pub fn is_caused_by<T>(&self) -> bool
@@ -6156,6 +6198,11 @@ pub struct ChannelVideoSourceConfig<TVideoFrame> {
 impl<TVideoFrame> ChannelVideoSourceConfig<TVideoFrame> {
     pub fn new(info: VideoInfo, rx: flume::Receiver<TVideoFrame>) -> Self {
         Self { info, rx }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn into_receiver(self) -> flume::Receiver<TVideoFrame> {
+        self.rx
     }
 }
 

@@ -69,7 +69,7 @@ impl SoftwareEncoderTuning {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum H264Preset {
     Slow,
     Medium,
@@ -660,6 +660,11 @@ impl H264EncoderBuilder {
             hardware_session: None,
             past_ceiling_hardware: session == VideoToolboxHwInputSession::NonRealtime,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn supports_surface_input(&self) -> bool {
+        self.videotoolbox_hw_input_session().is_ok()
     }
 
     #[cfg(target_os = "macos")]
@@ -2363,25 +2368,37 @@ pub(crate) fn hardware_encoder_self_test(
         return Err("encoder produced no packets".to_string());
     }
 
+    let extradata = unsafe {
+        let enc = encoder.as_ptr();
+        if (*enc).extradata.is_null() || (*enc).extradata_size <= 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts((*enc).extradata, (*enc).extradata_size as usize)
+        }
+    };
+    verify_test_packets(&packets, extradata)
+}
+
+pub(super) fn verify_test_packets(
+    packets: &[ffmpeg::Packet],
+    extradata: &[u8],
+) -> Result<(), String> {
     let decoder_codec = ffmpeg::codec::decoder::find(ffmpeg::codec::Id::H264)
         .ok_or_else(|| "no software H264 decoder available".to_string())?;
     let mut decoder_ctx = context::Context::new_with_codec(decoder_codec);
-    // Hand over out-of-band SPS/PPS when the encoder produced extradata;
-    // in-band parameter sets (the common case without GLOBAL_HEADER) decode
-    // without it.
-    unsafe {
-        let enc = encoder.as_ptr();
-        if !(*enc).extradata.is_null() && (*enc).extradata_size > 0 {
-            let size = (*enc).extradata_size as usize;
-            let buf =
-                ffmpeg::ffi::av_mallocz(size + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize)
-                    .cast::<u8>();
-            if !buf.is_null() {
-                std::ptr::copy_nonoverlapping((*enc).extradata, buf, size);
-                let dec = decoder_ctx.as_mut_ptr();
-                (*dec).extradata = buf;
-                (*dec).extradata_size = size as i32;
+    if !extradata.is_empty() {
+        unsafe {
+            let buf = ffmpeg::ffi::av_mallocz(
+                extradata.len() + ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
+            )
+            .cast::<u8>();
+            if buf.is_null() {
+                return Err("could not allocate decoder header".into());
             }
+            std::ptr::copy_nonoverlapping(extradata.as_ptr(), buf, extradata.len());
+            let dec = decoder_ctx.as_mut_ptr();
+            (*dec).extradata = buf;
+            (*dec).extradata_size = extradata.len() as i32;
         }
     }
     let mut decoder = decoder_ctx
@@ -2391,7 +2408,7 @@ pub(crate) fn hardware_encoder_self_test(
 
     let mut decoded = frame::Video::empty();
     let mut decoded_count = 0usize;
-    for packet in &packets {
+    for packet in packets {
         if decoder.send_packet(packet).is_err() {
             continue;
         }
@@ -2433,7 +2450,13 @@ fn verify_neutral_gray(frame: &frame::Video) -> Result<(), String> {
             let Some(slice) = data.get(start..start + row_bytes) else {
                 break;
             };
-            sum += slice.iter().map(|&b| u64::from(b)).sum::<u64>();
+            sum += if let Some((&value, rest)) = slice.split_first()
+                && rest == &slice[..rest.len()]
+            {
+                u64::from(value) * row_bytes as u64
+            } else {
+                slice.iter().map(|&b| u64::from(b)).sum::<u64>()
+            };
             count += row_bytes as u64;
         }
         if count == 0 {
@@ -2514,6 +2537,20 @@ mod self_test_tests {
         assert!(verify_neutral_gray(&yuv420p_frame(0, 0, 0)).is_err());
         // A black frame means the encoder dropped the content entirely.
         assert!(verify_neutral_gray(&yuv420p_frame(16, 128, 128)).is_err());
+    }
+
+    #[test]
+    fn verifier_checks_the_entire_row_when_the_first_pixel_is_gray() {
+        let mut image = yuv420p_frame(128, 128, 128);
+        let stride = image.stride(0);
+        for row in image.data_mut(0).chunks_mut(stride) {
+            row[1..64].fill(16);
+        }
+        assert!(verify_neutral_gray(&image).is_err());
+        for row in image.data_mut(0).chunks_mut(stride) {
+            row[1..64].fill(127);
+        }
+        assert!(verify_neutral_gray(&image).is_ok());
     }
 
     #[test]

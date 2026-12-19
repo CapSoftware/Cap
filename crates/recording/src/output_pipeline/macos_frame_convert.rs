@@ -1,3 +1,4 @@
+use cap_enc_ffmpeg::h264_packet::worker::WritableFrame;
 use cidre::cv::{self, pixel_buffer::LockFlags};
 
 pub(crate) fn copy_plane_data(
@@ -132,10 +133,11 @@ impl Drop for BaseAddrLockGuard<'_> {
     }
 }
 
-pub(crate) fn fill_frame_from_sample_buf(
+pub(crate) fn fill_frame_from_sample_buf<'a>(
     sample_buf: &cidre::cm::SampleBuf,
-    frame: &mut ffmpeg::frame::Video,
+    frame: impl Into<WritableFrame<'a>>,
 ) -> Result<(), SampleBufConversionError> {
+    let mut frame = frame.into();
     let Some(image_buf_ref) = sample_buf.image_buf() else {
         return Err(SampleBufConversionError::NoImageBuffer);
     };
@@ -223,6 +225,9 @@ pub(crate) fn fill_frame_from_sample_buf(
         format => return Err(SampleBufConversionError::UnsupportedFormat(format)),
     }
 
+    if width < frame.width() as usize || height < frame.height() as usize {
+        clear_uncovered(&mut frame, width, height);
+    }
     Ok(())
 }
 
@@ -237,12 +242,119 @@ pub(crate) fn ffmpeg_pixel_format_for_cap(
     }
 }
 
+fn clear_uncovered(frame: &mut WritableFrame<'_>, width: usize, height: usize) {
+    for i in 0..frame.planes() {
+        let (row_bytes, rows, black): (_, _, &[u8]) = match (frame.format(), i) {
+            (ffmpeg::format::Pixel::NV12, 0) => (width, height, &[16]),
+            (ffmpeg::format::Pixel::NV12, _) => (width.div_ceil(2) * 2, height.div_ceil(2), &[128]),
+            (ffmpeg::format::Pixel::BGRA, _) => (width * 4, height, &[0, 0, 0, 255]),
+            (ffmpeg::format::Pixel::UYVY422, _) => (width * 2, height, &[128, 16]),
+            _ => unreachable!(),
+        };
+        let stride = frame.stride(i);
+        for (y, row) in frame.data_mut(i).chunks_exact_mut(stride).enumerate() {
+            let start = if y < rows { row_bytes.min(stride) } else { 0 };
+            let gap = &mut row[start..];
+            if black.len() == 1 {
+                gap.fill(black[0]);
+            } else {
+                for pixel in gap.chunks_exact_mut(black.len()) {
+                    pixel.copy_from_slice(black);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::copy_plane_data;
 
     fn plane(rows: usize, stride: usize) -> Vec<u8> {
         (0..rows * stride).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// A window that shrinks mid-take hands the encoder a smaller picture
+    /// than the pooled frames it reuses. What the picture does not cover is
+    /// black, not what an earlier, larger picture left in the reused frame
+    /// (which is what the encoder got before).
+    #[test]
+    fn a_shrunken_window_leaves_nothing_of_an_earlier_picture() {
+        use cidre::{cm, cv::pixel_buffer::LockFlags};
+        let pool = crate::sources::screen_capture::create_pixel_buffer_pool(16, 4, 1).unwrap();
+        let mut image = pool.pixel_buf().unwrap();
+        unsafe { image.lock_base_addr(LockFlags::DEFAULT) }
+            .result()
+            .unwrap();
+        for (plane, value) in [(0, 200u8), (1, 60u8)] {
+            let rows = image.plane_height(plane);
+            let stride = image.plane_bytes_per_row(plane);
+            let base = image.plane_base_address(plane) as *mut u8;
+            unsafe { std::ptr::write_bytes(base, value, rows * stride) };
+        }
+        unsafe { image.unlock_lock_base_addr(LockFlags::DEFAULT) };
+        let desc = cm::VideoFormatDesc::with_image_buf(&image).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::invalid(),
+            pts: cm::Time::new(0, 1_000_000_000),
+            dts: cm::Time::invalid(),
+        };
+        let sample =
+            cm::SampleBuf::with_image_buf(&image, true, None, std::ptr::null(), &desc, &timing)
+                .unwrap();
+
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 32, 8);
+        for plane in 0..2 {
+            frame.data_mut(plane).fill(92);
+        }
+        super::fill_frame_from_sample_buf(&sample, &mut frame).unwrap();
+
+        for (plane, covered_bytes, covered_rows, picture, black) in
+            [(0, 16, 4, 200, 16), (1, 16, 2, 60, 128)]
+        {
+            let stride = frame.stride(plane);
+            for (y, row) in frame.data(plane).chunks_exact(stride).enumerate() {
+                let covered = if y < covered_rows { covered_bytes } else { 0 };
+                assert!(
+                    row[..covered].iter().all(|b| *b == picture),
+                    "plane {plane} row {y}"
+                );
+                assert!(
+                    row[covered..].iter().all(|b| *b == black),
+                    "plane {plane} row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn smaller_sources_cannot_reveal_old_pixels_or_source_padding() {
+        use ffmpeg::format::Pixel;
+        for (format, plane, bytes, rows, black) in [
+            (Pixel::NV12, 0, 17, 5, &[16][..]),
+            (Pixel::NV12, 1, 18, 3, &[128][..]),
+            (Pixel::BGRA, 0, 68, 5, &[0, 0, 0, 255][..]),
+            (Pixel::UYVY422, 0, 34, 5, &[128, 16][..]),
+        ] {
+            let mut frame = ffmpeg::frame::Video::new(format, 32, 8);
+            for i in 0..frame.planes() {
+                frame.data_mut(i).fill(92);
+            }
+            super::clear_uncovered(&mut (&mut frame).into(), 17, 5);
+            for (y, row) in frame
+                .data(plane)
+                .chunks_exact(frame.stride(plane))
+                .enumerate()
+            {
+                let start = if y < rows { bytes } else { 0 };
+                assert!(row[..start].iter().all(|b| *b == 92));
+                assert!(
+                    row[start..]
+                        .chunks_exact(black.len())
+                        .all(|pixel| pixel == black)
+                );
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
+
 [lints]
 workspace = true
 
