@@ -26,6 +26,8 @@ import {
 	isMediaLoadError,
 	isSignedMediaUrl,
 	type PlaybackSnapshot,
+	playbackRefreshDueAt,
+	restorePlaybackOnLoad,
 	signedUrlRefreshDueAt,
 	sourceMayHaveExpired,
 	trackPlaybackIntent,
@@ -164,6 +166,45 @@ interface Props {
 }
 
 const FRAME_COVER_LEAD_MS = 100;
+const STALL_NUDGE_DELAY_MS = 6_000;
+const STALL_RELOAD_DELAY_MS = 12_000;
+const STALL_WATCH_INTERVAL_MS = 1_000;
+const STALL_TIME_ADVANCE_TOLERANCE_SECONDS = 0.05;
+const STALL_NUDGE_SECONDS = 0.001;
+const HAVE_FUTURE_DATA = 3;
+const MEDIA_ERR_ABORTED = 1;
+const MEDIA_ERR_NETWORK = 2;
+const IOS_DECODE_CHECK_SECONDS = 1.5;
+
+function trackPlaybackEvent(
+	eventName: string,
+	properties: Record<string, unknown>,
+) {
+	void import("@/app/utils/analytics")
+		.then(({ trackEvent }) => trackEvent(eventName, properties))
+		.catch(() => undefined);
+}
+
+function bufferedAheadSeconds(video: HTMLVideoElement): number {
+	const time = video.currentTime;
+	for (let index = 0; index < video.buffered.length; index++) {
+		const start = video.buffered.start(index);
+		const end = video.buffered.end(index);
+		if (time >= start && time <= end) return Math.max(0, end - time);
+	}
+	return 0;
+}
+
+function isUnprobedRouteSource(
+	source: ResolvedPlaybackSource | null | undefined,
+): boolean {
+	return Boolean(
+		source?.unprobed &&
+			!source.fromInitialUrl &&
+			source.url.startsWith("/") &&
+			!source.url.startsWith("//"),
+	);
+}
 
 type HeldTimeRef = { current: (() => void) | null };
 
@@ -258,6 +299,15 @@ export function CapVideoPlayer({
 	const signedSourceRefreshes = useRef(createSourceRefreshBudget());
 	const sourceObtainedAt = useRef(Date.now());
 	const heldTime = useRef<(() => void) | null>(null);
+	const iosLevelPatchAttemptedFor = useRef<string | null>(null);
+	const iosLevelPatchController = useRef<AbortController | null>(null);
+	const cancelIosPlaybackRestore = useRef<(() => void) | null>(null);
+	const stall = useRef<{
+		startedAt: number | null;
+		time: number;
+		nudged: boolean;
+		nudgeSeekPending: boolean;
+	}>({ startedAt: null, time: 0, nudged: false, nudgeSeekPending: false });
 
 	useEffect(() => {
 		const checkMobile = () => {
@@ -297,14 +347,15 @@ export function CapVideoPlayer({
 		isUploading || isProcessing || isGeneratingThumbnail;
 	const shouldDeferResolvedSource = shouldDeferPlaybackSource(uploadProgress);
 
+	const resolvedSrcQueryKey = [
+		"resolvedSrc",
+		videoSrc,
+		rawFallbackSrc,
+		enableCrossOrigin,
+		preferredSource,
+	] as const;
 	const resolvedSrc = useQuery<ResolvedPlaybackSource | null>({
-		queryKey: [
-			"resolvedSrc",
-			videoSrc,
-			rawFallbackSrc,
-			enableCrossOrigin,
-			preferredSource,
-		],
+		queryKey: resolvedSrcQueryKey,
 		queryFn: shouldDeferResolvedSource
 			? skipToken
 			: async () => {
@@ -321,6 +372,8 @@ export function CapVideoPlayer({
 						rawFallbackSrc,
 						enableCrossOrigin,
 						preferredSource,
+						refresh:
+							queryClient.getQueryData(resolvedSrcQueryKey) !== undefined,
 					});
 				},
 		initialData:
@@ -331,6 +384,7 @@ export function CapVideoPlayer({
 						supportsCrossOrigin: enableCrossOrigin,
 						fromInitialUrl: true,
 						fromServer: true,
+						unprobed: true,
 					}
 				: undefined,
 		refetchOnWindowFocus: false,
@@ -351,80 +405,42 @@ export function CapVideoPlayer({
 		playbackToRestore.current = null;
 		releaseHeldTime(heldTime);
 		signedSourceRefreshes.current = createSourceRefreshBudget();
+		iosLevelPatchAttemptedFor.current = null;
+		iosLevelPatchController.current?.abort();
+		iosLevelPatchController.current = null;
+		cancelIosPlaybackRestore.current?.();
+		cancelIosPlaybackRestore.current = null;
 		setIsRefreshingInitialPlaybackSource(false);
 	}, [videoSrc, rawFallbackSrc]);
 
 	useEffect(() => {
-		const resolvedUrl = resolvedSrc.data?.url;
-		const resolvedType = resolvedSrc.data?.type;
+		void resolvedSrc.data?.url;
+		void resolvedSrc.data?.type;
 		sourceObtainedAt.current = Date.now();
-
+		iosLevelPatchController.current?.abort();
+		iosLevelPatchController.current = null;
+		cancelIosPlaybackRestore.current?.();
+		cancelIosPlaybackRestore.current = null;
 		setIosLevelPatchedUrl((previous) => {
 			if (previous) URL.revokeObjectURL(previous);
 			return null;
 		});
-
-		if (!resolvedUrl || resolvedType !== "mp4") {
-			return;
-		}
-
-		if (
-			typeof window === "undefined" ||
-			!isIosSafari(window.navigator?.userAgent)
-		) {
-			return;
-		}
-
-		const controller = new AbortController();
-		let cancelled = false;
-		let createdUrl: string | null = null;
-
-		(async () => {
-			const probe = await probeAvcFromUrl(resolvedUrl, {
-				signal: controller.signal,
-			});
-
-			if (cancelled) return;
-			if (!shouldPatchAvcLevelForIos(probe)) return;
-
-			const patched = await createLevelPatchedMp4ObjectUrl(resolvedUrl, {
-				signal: controller.signal,
-			});
-
-			if (cancelled || !patched) {
-				if (patched) URL.revokeObjectURL(patched.objectUrl);
-				return;
-			}
-
-			if (!patched.patched) {
-				URL.revokeObjectURL(patched.objectUrl);
-				return;
-			}
-
-			createdUrl = patched.objectUrl;
-			setIosLevelPatchedUrl(patched.objectUrl);
-		})();
-
-		return () => {
-			cancelled = true;
-			controller.abort();
-			if (createdUrl) URL.revokeObjectURL(createdUrl);
-		};
 	}, [resolvedSrc.data?.url, resolvedSrc.data?.type]);
 
 	const currentSourceUrl = resolvedSrc.data?.url;
 	const currentSourceType = resolvedSrc.data?.type;
+	const currentSourceIsRoute = isUnprobedRouteSource(resolvedSrc.data);
 	useEffect(() => {
 		const video = videoRef.current;
-		if (
-			!video ||
-			!currentSourceUrl ||
-			!currentSourceType ||
-			iosLevelPatchedUrl ||
-			!isSignedMediaUrl(currentSourceUrl)
-		)
+		if (!video || !currentSourceUrl || !currentSourceType || iosLevelPatchedUrl)
 			return;
-		const dueAt = signedUrlRefreshDueAt(currentSourceUrl);
+		// The playlist route hides the signed URL it redirects to, so its
+		// expiry is the route's signing lifetime from when it was loaded.
+		const dueAt = isSignedMediaUrl(currentSourceUrl)
+			? signedUrlRefreshDueAt(currentSourceUrl)
+			: currentSourceIsRoute
+				? playbackRefreshDueAt(sourceObtainedAt.current)
+				: null;
 		if (dueAt === null) return;
 		const intent = trackPlaybackIntent(video);
 		const stopDueCheck = whenSourceRefreshDue(video, dueAt, async () => {
@@ -434,6 +450,7 @@ export function CapVideoPlayer({
 				rawFallbackSrc,
 				enableCrossOrigin,
 				preferredSource,
+				refresh: true,
 			});
 			if (
 				!fresh ||
@@ -478,6 +495,7 @@ export function CapVideoPlayer({
 			intent.stop();
 		};
 	}, [
+		currentSourceIsRoute,
 		currentSourceType,
 		currentSourceUrl,
 		enableCrossOrigin,
@@ -492,6 +510,8 @@ export function CapVideoPlayer({
 	useEffect(() => {
 		return () => {
 			releaseHeldTime(heldTime);
+			iosLevelPatchController.current?.abort();
+			cancelIosPlaybackRestore.current?.();
 			setIosLevelPatchedUrl((previous) => {
 				if (previous) URL.revokeObjectURL(previous);
 				return null;
@@ -619,6 +639,7 @@ export function CapVideoPlayer({
 			sourceUrl: string,
 			sourceType: ResolvedPlaybackSource["type"],
 			keepPlayerVisible: boolean,
+			{ fallBackWhenUnchanged = true } = {},
 		) => {
 			initialPlaybackSourceRetryPending.current = true;
 			const snapshot = capturePlayback(video, playbackIntent.isPlaying());
@@ -639,6 +660,8 @@ export function CapVideoPlayer({
 				playbackToRestore.current = null;
 				releaseHeldTime(heldTime);
 				setIsRefreshingInitialPlaybackSource(false);
+				// A stalled source that can't be replaced keeps playing what it has.
+				if (!fallBackWhenUnchanged) return;
 				if (
 					shouldFallbackToRawPlaybackSource(
 						sourceType,
@@ -671,8 +694,7 @@ export function CapVideoPlayer({
 				});
 		};
 
-		const handleError = () => {
-			if (initialPlaybackSourceRetryPending.current) return;
+		const continueErrorFallback = () => {
 			const sourceUrl = resolvedSrc.data?.url;
 			const sourceType = resolvedSrc.data?.type;
 			// A signed URL refused after the page sat open has expired; signing it
@@ -681,7 +703,8 @@ export function CapVideoPlayer({
 				sourceUrl &&
 				sourceType &&
 				!video.currentSrc.startsWith("blob:") &&
-				isSignedMediaUrl(sourceUrl) &&
+				(isSignedMediaUrl(sourceUrl) ||
+					isUnprobedRouteSource(resolvedSrc.data)) &&
 				isMediaLoadError(video.error) &&
 				sourceMayHaveExpired(sourceObtainedAt.current) &&
 				signedSourceRefreshes.current.tryStart()
@@ -689,11 +712,10 @@ export function CapVideoPlayer({
 				refreshPlaybackSource(sourceUrl, sourceType, hasPlayedOnce);
 				return;
 			}
-			// A server-rendered source never ran the client probe, so its failure
-			// takes the path a failed probe would: playlist route, then raw.
+			// An unprobed source has not been checked yet, so its failure takes
+			// the path a failed probe would: the playlist route, then raw.
 			if (
-				(!rawFallbackSrc || resolvedSrc.data?.fromServer) &&
-				resolvedSrc.data?.fromInitialUrl &&
+				resolvedSrc.data?.unprobed &&
 				sourceUrl &&
 				!hasRetriedInitialPlaybackSource.current
 			) {
@@ -720,6 +742,89 @@ export function CapVideoPlayer({
 			releaseHeldTime(heldTime);
 			setIsRefreshingInitialPlaybackSource(false);
 			setHasError(true);
+		};
+
+		// Older web recordings label 1080p as AVC level 6.2, which iOS refuses
+		// to decode. Only a source that fails on iOS is checked, and the patched
+		// copy is streamed under a size cap rather than buffered whole.
+		const attemptIosLevelPatch = (onNotPatched: () => void) => {
+			const sourceUrl = resolvedSrc.data?.url;
+			if (
+				!sourceUrl ||
+				resolvedSrc.data?.type !== "mp4" ||
+				iosLevelPatchAttemptedFor.current === sourceUrl ||
+				video.currentSrc.startsWith("blob:") ||
+				typeof window === "undefined" ||
+				!isIosSafari(window.navigator?.userAgent)
+			) {
+				return false;
+			}
+
+			iosLevelPatchAttemptedFor.current = sourceUrl;
+			const controller = new AbortController();
+			iosLevelPatchController.current = controller;
+
+			const giveUp = () => {
+				if (controller.signal.aborted) return;
+				if (iosLevelPatchController.current === controller) {
+					iosLevelPatchController.current = null;
+				}
+				onNotPatched();
+			};
+
+			void (async () => {
+				try {
+					const probe = await probeAvcFromUrl(sourceUrl, {
+						signal: controller.signal,
+					});
+					if (controller.signal.aborted) return;
+					if (!shouldPatchAvcLevelForIos(probe)) {
+						giveUp();
+						return;
+					}
+
+					const patched = await createLevelPatchedMp4ObjectUrl(sourceUrl, {
+						probe,
+						signal: controller.signal,
+					});
+					if (controller.signal.aborted) {
+						if (patched) URL.revokeObjectURL(patched.objectUrl);
+						return;
+					}
+					if (!patched?.patched) {
+						if (patched) URL.revokeObjectURL(patched.objectUrl);
+						giveUp();
+						return;
+					}
+
+					if (iosLevelPatchController.current === controller) {
+						iosLevelPatchController.current = null;
+					}
+					cancelIosPlaybackRestore.current?.();
+					cancelIosPlaybackRestore.current = restorePlaybackOnLoad(
+						video,
+						capturePlayback(video, playbackIntent.isPlaying()),
+					);
+					setIosLevelPatchedUrl(patched.objectUrl);
+				} catch {
+					giveUp();
+				}
+			})();
+
+			return true;
+		};
+
+		const handleError = () => {
+			if (initialPlaybackSourceRetryPending.current) return;
+			// A network failure is never the AVC level, so it skips the check.
+			const code = video.error?.code;
+			if (
+				code !== MEDIA_ERR_ABORTED &&
+				code !== MEDIA_ERR_NETWORK &&
+				attemptIosLevelPatch(continueErrorFallback)
+			)
+				return;
+			continueErrorFallback();
 		};
 
 		const cleanupCaptionTracks = bindCaptionTrackCueText(video, setCurrentCue);
@@ -791,6 +896,151 @@ export function CapVideoPlayer({
 			if (restore?.loadStarted) restore.wasPlaying = false;
 		};
 
+		// A progressive MP4 whose connection hangs leaves the element waiting
+		// without ever reporting an error. After a while the playhead is nudged
+		// to make the browser request the range again, and if that doesn't help
+		// the source is loaded again at the same time, speed and play state.
+		// The stall state outlives this effect, which reruns on state changes
+		// such as the first play, so a stall that began before a rerun keeps
+		// its clock and its watcher.
+		const stallState = stall.current;
+		let stallInterval: number | null = null;
+
+		const clearStallInterval = () => {
+			if (stallInterval !== null) window.clearInterval(stallInterval);
+			stallInterval = null;
+		};
+		const resetStallRecovery = () => {
+			stallState.startedAt = null;
+			stallState.nudged = false;
+			clearStallInterval();
+		};
+		const playbackLooksStalled = () =>
+			!video.paused && !video.ended && video.readyState < HAVE_FUTURE_DATA;
+		const playheadMovedSinceStall = () =>
+			Math.abs(video.currentTime - stallState.time) >
+			STALL_TIME_ADVANCE_TOLERANCE_SECONDS;
+		const emitStallTelemetry = (recovery: string, stallDurationMs: number) => {
+			trackPlaybackEvent("video_stall", {
+				videoId,
+				sourceType: resolvedSrc.data?.type,
+				playbackRate: video.playbackRate,
+				bufferedAheadSec: bufferedAheadSeconds(video),
+				stallDurationMs,
+				recovery,
+			});
+		};
+		const checkStallRecovery = () => {
+			if (stallState.startedAt === null) return;
+			if (!playbackLooksStalled() || playheadMovedSinceStall()) {
+				resetStallRecovery();
+				return;
+			}
+			// A source swap already in flight owns the element until it settles.
+			if (
+				isRefreshingInitialPlaybackSource ||
+				initialPlaybackSourceRetryPending.current
+			)
+				return;
+
+			const elapsed = Date.now() - stallState.startedAt;
+			if (elapsed >= STALL_RELOAD_DELAY_MS && stallState.nudged) {
+				emitStallTelemetry("reload", elapsed);
+				resetStallRecovery();
+				const sourceUrl = resolvedSrc.data?.url;
+				const sourceType = resolvedSrc.data?.type;
+				if (
+					sourceUrl &&
+					sourceType &&
+					!video.currentSrc.startsWith("blob:") &&
+					signedSourceRefreshes.current.tryStart()
+				) {
+					refreshPlaybackSource(sourceUrl, sourceType, true, {
+						fallBackWhenUnchanged: false,
+					});
+				}
+				return;
+			}
+
+			if (elapsed >= STALL_NUDGE_DELAY_MS && !stallState.nudged) {
+				stallState.nudged = true;
+				emitStallTelemetry("nudge", elapsed);
+				const duration = video.duration;
+				const step =
+					Number.isFinite(duration) &&
+					video.currentTime + STALL_NUDGE_SECONDS >= duration
+						? -STALL_NUDGE_SECONDS
+						: STALL_NUDGE_SECONDS;
+				stallState.nudgeSeekPending = true;
+				try {
+					video.currentTime = Math.max(0, video.currentTime + step);
+				} catch {
+					stallState.nudgeSeekPending = false;
+				}
+			}
+		};
+		const startStallRecovery = () => {
+			if (!playbackLooksStalled()) return;
+			if (stallState.startedAt === null) {
+				stallState.startedAt = Date.now();
+				stallState.time = video.currentTime;
+				stallState.nudged = false;
+			}
+			if (stallInterval === null) {
+				stallInterval = window.setInterval(
+					checkStallRecovery,
+					STALL_WATCH_INTERVAL_MS,
+				);
+			}
+		};
+		const handleStallProgress = () => {
+			if (stallState.startedAt !== null && playheadMovedSinceStall()) {
+				resetStallRecovery();
+			}
+		};
+		// The nudge is a seek of its own, so only the viewer's seeks start over.
+		const handleStallSeeking = () => {
+			if (stallState.nudgeSeekPending) {
+				stallState.nudgeSeekPending = false;
+				return;
+			}
+			resetStallRecovery();
+		};
+
+		// iOS can play the audio of a level it won't decode without reporting an
+		// error, so a source that plays a while without a decoded frame is
+		// checked too.
+		let iosDecodeCheckFrom: number | null = null;
+		let iosDecodeChecked = false;
+		const checkIosDecode = () => {
+			if (
+				iosDecodeChecked ||
+				iosLevelPatchAttemptedFor.current === resolvedSrc.data?.url ||
+				video.paused ||
+				video.seeking ||
+				typeof video.getVideoPlaybackQuality !== "function" ||
+				typeof window === "undefined" ||
+				!isIosSafari(window.navigator?.userAgent)
+			)
+				return;
+			if (iosDecodeCheckFrom === null) {
+				iosDecodeCheckFrom = video.currentTime;
+				return;
+			}
+			if (video.currentTime - iosDecodeCheckFrom < IOS_DECODE_CHECK_SECONDS)
+				return;
+			iosDecodeChecked = true;
+			const quality = video.getVideoPlaybackQuality();
+			const decodedFrames =
+				quality.totalVideoFrames -
+				quality.droppedVideoFrames -
+				(quality.corruptedVideoFrames ?? 0);
+			if (decodedFrames <= 0) attemptIosLevelPatch(() => undefined);
+		};
+		const handleIosDecodeSeeking = () => {
+			if (!iosDecodeChecked) iosDecodeCheckFrom = null;
+		};
+
 		video.addEventListener("loadeddata", handleLoadedData);
 		video.addEventListener("canplay", handleCanPlay);
 		video.addEventListener("loadedmetadata", handleLoadedMetadataWithTracks);
@@ -799,6 +1049,16 @@ export function CapVideoPlayer({
 		video.addEventListener("error", handleError as EventListener);
 		video.addEventListener("loadstart", handleRestoreLoadStart);
 		video.addEventListener("pause", handleRestorePause);
+		video.addEventListener("waiting", startStallRecovery);
+		video.addEventListener("stalled", startStallRecovery);
+		video.addEventListener("playing", resetStallRecovery);
+		video.addEventListener("timeupdate", handleStallProgress);
+		video.addEventListener("seeking", handleStallSeeking);
+		video.addEventListener("timeupdate", checkIosDecode);
+		video.addEventListener("seeking", handleIosDecodeSeeking);
+
+		if (playbackLooksStalled()) startStallRecovery();
+		else resetStallRecovery();
 
 		if (video.readyState === 4) {
 			handleLoadedData();
@@ -812,6 +1072,14 @@ export function CapVideoPlayer({
 			video.removeEventListener("seeked", handleSeeked);
 			video.removeEventListener("loadstart", handleRestoreLoadStart);
 			video.removeEventListener("pause", handleRestorePause);
+			video.removeEventListener("waiting", startStallRecovery);
+			video.removeEventListener("stalled", startStallRecovery);
+			video.removeEventListener("playing", resetStallRecovery);
+			video.removeEventListener("timeupdate", handleStallProgress);
+			video.removeEventListener("seeking", handleStallSeeking);
+			video.removeEventListener("timeupdate", checkIosDecode);
+			video.removeEventListener("seeking", handleIosDecodeSeeking);
+			clearStallInterval();
 			video.removeEventListener(
 				"loadedmetadata",
 				handleLoadedMetadataWithTracks,
@@ -824,12 +1092,12 @@ export function CapVideoPlayer({
 		hasTriedRawFallback,
 		isRefreshingInitialPlaybackSource,
 		rawFallbackSrc,
-		resolvedSrc.data?.fromInitialUrl,
-		resolvedSrc.data?.fromServer,
+		resolvedSrc.data,
 		resolvedSrc.data?.type,
 		resolvedSrc.data?.url,
 		resolvedSrc.refetch,
 		resolvedSrc.isPending,
+		videoId,
 		videoRef.current,
 	]);
 
@@ -1094,6 +1362,8 @@ export function CapVideoPlayer({
 					crossOrigin={
 						resolvedSrc.data.supportsCrossOrigin ? "anonymous" : undefined
 					}
+					preload="auto"
+					poster={posterUrl ?? undefined}
 					playsInline
 					autoPlay={autoplay}
 					muted={muted || undefined}
