@@ -9529,6 +9529,35 @@ fn log_timeline_model(model: &editor_timeline::TimelineModel) {
     );
 }
 
+fn collect_editor_waveform_peaks<T>(
+    instance: Arc<T>,
+    mic: Vec<Option<PathBuf>>,
+    system: Vec<Option<PathBuf>>,
+    cancel: &std::sync::atomic::AtomicBool,
+    read_track: impl Fn(&Path, &std::sync::atomic::AtomicBool) -> Result<Vec<f32>, String>,
+) -> (Vec<Arc<Vec<f32>>>, Vec<Arc<Vec<f32>>>) {
+    let _instance = instance;
+    let read_tracks = |tracks: Vec<Option<PathBuf>>| {
+        tracks
+            .into_iter()
+            .map(|path| {
+                Arc::new(match path {
+                    Some(path) => read_track(&path, cancel).unwrap_or_else(|error| {
+                        tracing::warn!(
+                            path = %path.display(),
+                            %error,
+                            "editor waveform extraction failed"
+                        );
+                        Vec::new()
+                    }),
+                    None => Vec::new(),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    (read_tracks(mic), read_tracks(system))
+}
+
 /// The clip track's waveforms (`get_mic_waveforms` / `get_system_audio_waveforms`,
 /// `apps/desktop/src-tauri/src/lib.rs:4392-4434`). Peak extraction streams each
 /// file in bounded chunks in the background; it neither starts nor waits for the
@@ -9539,6 +9568,7 @@ fn load_editor_waveforms(
     cx: &mut gpui::AsyncApp,
 ) {
     cx.spawn(async move |cx| {
+        let streaming_instance = instance.clone();
         let task = cx.update(|cx| {
             gpui_tokio::Tokio::spawn(cx, async move {
                 let mut mic = Vec::with_capacity(instance.segment_medias.len());
@@ -9560,26 +9590,13 @@ fn load_editor_waveforms(
         let peaks = cx
             .background_executor()
             .spawn(async move {
-                let [mic, system] = [mic, system].map(|tracks| {
-                    tracks
-                        .into_iter()
-                        .map(|path| {
-                            Arc::new(match path {
-                                Some(path) => cap_editor::track_waveform_peaks(&path, &cancel)
-                                    .unwrap_or_else(|error| {
-                                        tracing::warn!(
-                                            path = %path.display(),
-                                            %error,
-                                            "editor waveform extraction failed"
-                                        );
-                                        Vec::new()
-                                    }),
-                                None => Vec::new(),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                (mic, system)
+                collect_editor_waveform_peaks(
+                    streaming_instance,
+                    mic,
+                    system,
+                    &cancel,
+                    cap_editor::track_waveform_peaks,
+                )
             })
             .await;
         let _ = handle.update(cx, |view, window, cx| {
@@ -10537,8 +10554,8 @@ async fn delete_after_editor_cleanup(
 const EDITOR_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Stops the editor engine and waits until nothing holds it. The transport
-/// driver and the engine-stop drain each own a clone and drop it only after
-/// they notice the window is gone, and playback tasks own
+/// driver, the engine-stop drain and the waveform stream each own a clone and
+/// drop it only after they notice the window is gone, and playback tasks own
 /// the segment media. The decoders inside keep the clip's media files open
 /// until the last clone is dropped, and Windows refuses to delete an open
 /// file, so deleting straight after `dispose` failed with a sharing violation.
@@ -12639,6 +12656,29 @@ mod tests {
             Some(current)
         );
         assert_eq!(editors, vec![(PathBuf::from("other.cap"), other)]);
+    }
+
+    #[test]
+    fn waveform_extraction_keeps_the_editor_instance_alive_while_reading() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let instance = Arc::new(());
+        let probe = Arc::downgrade(&instance);
+        let path = PathBuf::from("mic.wav");
+        let cancel = AtomicBool::new(false);
+        let (mic, system) = super::collect_editor_waveform_peaks(
+            instance.clone(),
+            vec![Some(path.clone())],
+            vec![None],
+            &cancel,
+            |read_path, _| {
+                assert_eq!(read_path, path);
+                assert!(probe.strong_count() > 1);
+                Ok(vec![0.25])
+            },
+        );
+        assert_eq!(mic[0].as_slice(), &[0.25]);
+        assert!(system[0].is_empty());
     }
 
     struct DeleteFixture(PathBuf);
