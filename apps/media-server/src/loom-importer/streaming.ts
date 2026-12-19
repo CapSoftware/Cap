@@ -201,6 +201,7 @@ export interface PrefetchOptions extends Omit<DownloadToFileOptions, "signal"> {
 	globalSemaphore: Semaphore;
 	priority?: boolean;
 	maxBytes: number;
+	allowMissingSegments?: boolean;
 	onProgress?: (progress: PrefetchProgress) => void;
 }
 
@@ -272,6 +273,11 @@ export async function prefetchMaterializedHls(
 	];
 	const loaded = await Promise.all(
 		tracks.map(async (track) => {
+			if (/^https?:\/\//i.test(track.path)) {
+				throw new UnsupportedStreamError(
+					"Remote child playlists cannot be prefetched",
+				);
+			}
 			const content = await readFile(track.path, "utf8");
 			let resources: MediaPlaylistResource[];
 			try {
@@ -318,51 +324,61 @@ export async function prefetchMaterializedHls(
 	const results = await Promise.allSettled(
 		downloads.map((download) =>
 			options.jobSemaphore
-				.run(() =>
-					options.globalSemaphore.run(async () => {
-						signal.throwIfAborted();
-						let bytes: number;
-						try {
-							bytes = await downloadToFile(
-								download.resource.url,
-								download.path,
-								{ ...options, signal },
-							);
-						} catch (error) {
-							if (
-								!(error instanceof LoomSegmentStatusError) ||
-								error.status !== 404 ||
-								download.resource.attribute
-							)
-								throw error;
-							missing.add(download);
-							progress.completedSegments++;
-							const lost = [...missing]
-								.filter((entry) => entry.playlist === download.playlist)
-								.map((entry) => entry.duration);
-							if (!canSkipMissingSegments(lost, download.playlist.durations)) {
-								const tooMany = new Error(
-									`Loom is missing ${lost.length} of ${download.playlist.durations.length} ${download.playlist.name} segments`,
-								);
-								failure.abort(tooMany);
-								throw tooMany;
-							}
-							return;
-						}
-						if (!download.resource.attribute)
-							playlistBytes.set(
-								download.playlist.name,
-								(playlistBytes.get(download.playlist.name) ?? 0) + bytes,
-							);
-						progress.bytes += bytes;
-						progress.completedSegments++;
-						if (progress.bytes > options.maxBytes) {
-							const error = new Error("Loom imports are limited to 10 GB");
-							failure.abort(error);
-							throw error;
-						}
-						options.onProgress?.({ ...progress });
-					}, options.priority),
+				.run(
+					() =>
+						options.globalSemaphore.run(
+							async () => {
+								signal.throwIfAborted();
+								let bytes: number;
+								try {
+									bytes = await downloadToFile(
+										download.resource.url,
+										download.path,
+										{ ...options, signal },
+									);
+								} catch (error) {
+									if (
+										options.allowMissingSegments === false ||
+										!(error instanceof LoomSegmentStatusError) ||
+										error.status !== 404 ||
+										download.resource.attribute
+									)
+										throw error;
+									missing.add(download);
+									progress.completedSegments++;
+									const lost = [...missing]
+										.filter((entry) => entry.playlist === download.playlist)
+										.map((entry) => entry.duration);
+									if (
+										!canSkipMissingSegments(lost, download.playlist.durations)
+									) {
+										const tooMany = new Error(
+											`Loom is missing ${lost.length} of ${download.playlist.durations.length} ${download.playlist.name} segments`,
+										);
+										failure.abort(tooMany);
+										throw tooMany;
+									}
+									return;
+								}
+								if (!download.resource.attribute)
+									playlistBytes.set(
+										download.playlist.name,
+										(playlistBytes.get(download.playlist.name) ?? 0) + bytes,
+									);
+								progress.bytes += bytes;
+								progress.completedSegments++;
+								if (progress.bytes > options.maxBytes) {
+									const error = new Error("Loom imports are limited to 10 GB");
+									failure.abort(error);
+									throw error;
+								}
+								options.onProgress?.({ ...progress });
+							},
+							options.priority,
+							signal,
+						),
+					false,
+					signal,
 				)
 				.catch((error) => {
 					failure.abort(error);
