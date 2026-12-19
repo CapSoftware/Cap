@@ -703,6 +703,7 @@ impl DisplayLayer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> bool {
         self.pending_copy = None;
+        self.yuv_converter.recall_staging();
 
         let Some(screen_frame) = &segment_frames.screen_frame else {
             tracing::debug!(
@@ -825,9 +826,8 @@ impl DisplayLayer {
                             let y_stride = screen_frame.y_stride();
                             let uv_stride = screen_frame.uv_stride();
 
-                            let convert_result = self.yuv_converter.convert_nv12_to_encoder(
+                            let convert_result = self.yuv_converter.convert_nv12_into(
                                 device,
-                                queue,
                                 encoder,
                                 y_data,
                                 uv_data,
@@ -835,23 +835,10 @@ impl DisplayLayer {
                                 actual_height,
                                 y_stride,
                                 uv_stride,
+                                &self.frame_texture_views[next_texture],
                             );
 
-                            match convert_result {
-                                Ok(_) => {
-                                    if self.yuv_converter.output_texture().is_some() {
-                                        self.pending_copy = Some(PendingTextureCopy {
-                                            width: actual_width,
-                                            height: actual_height,
-                                            dst_texture_index: next_texture,
-                                        });
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                Err(_) => false,
-                            }
+                            convert_result.is_ok()
                         } else {
                             self.try_d3d11_staging_fallback(
                                 device,
@@ -957,33 +944,19 @@ impl DisplayLayer {
                             let y_stride = screen_frame.y_stride();
                             let uv_stride = screen_frame.uv_stride();
 
-                            let convert_result = self.yuv_converter.convert_nv12_to_encoder(
-                                device,
-                                queue,
-                                encoder,
-                                y_data,
-                                uv_data,
-                                source_size.x,
-                                source_size.y,
-                                y_stride,
-                                uv_stride,
-                            );
-
-                            match convert_result {
-                                Ok(_) => {
-                                    if self.yuv_converter.output_texture().is_some() {
-                                        self.pending_copy = Some(PendingTextureCopy {
-                                            width: source_size.x,
-                                            height: source_size.y,
-                                            dst_texture_index: next_texture,
-                                        });
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                Err(_) => false,
-                            }
+                            self.yuv_converter
+                                .convert_nv12_into(
+                                    device,
+                                    encoder,
+                                    y_data,
+                                    uv_data,
+                                    source_size.x,
+                                    source_size.y,
+                                    y_stride,
+                                    uv_stride,
+                                    &self.frame_texture_views[next_texture],
+                                )
+                                .is_ok()
                         } else {
                             false
                         }
@@ -1029,47 +1002,47 @@ impl DisplayLayer {
 
                     if let (Some(y_data), Some(u_data), Some(v_data)) = (y_plane, u_plane, v_plane)
                     {
-                        let convert_result = if self.prefer_cpu_conversion {
-                            self.yuv_converter.convert_yuv420p_cpu(
-                                device,
-                                queue,
-                                y_data,
-                                u_data,
-                                v_data,
-                                source_size.x,
-                                source_size.y,
-                                screen_frame.y_stride(),
-                                screen_frame.uv_stride(),
-                            )
-                        } else {
-                            self.yuv_converter.convert_yuv420p_to_encoder(
-                                device,
-                                queue,
-                                encoder,
-                                y_data,
-                                u_data,
-                                v_data,
-                                source_size.x,
-                                source_size.y,
-                                screen_frame.y_stride(),
-                                screen_frame.uv_stride(),
-                            )
-                        };
-
-                        match convert_result {
-                            Ok(_) => {
-                                if self.yuv_converter.output_texture().is_some() {
-                                    self.pending_copy = Some(PendingTextureCopy {
-                                        width: source_size.x,
-                                        height: source_size.y,
-                                        dst_texture_index: next_texture,
-                                    });
-                                    true
-                                } else {
-                                    false
-                                }
+                        if self.prefer_cpu_conversion {
+                            if self
+                                .yuv_converter
+                                .convert_yuv420p_cpu(
+                                    device,
+                                    queue,
+                                    y_data,
+                                    u_data,
+                                    v_data,
+                                    source_size.x,
+                                    source_size.y,
+                                    screen_frame.y_stride(),
+                                    screen_frame.uv_stride(),
+                                )
+                                .is_ok()
+                                && self.yuv_converter.output_texture().is_some()
+                            {
+                                self.pending_copy = Some(PendingTextureCopy {
+                                    width: source_size.x,
+                                    height: source_size.y,
+                                    dst_texture_index: next_texture,
+                                });
+                                true
+                            } else {
+                                false
                             }
-                            Err(_) => false,
+                        } else {
+                            self.yuv_converter
+                                .convert_yuv420p_into(
+                                    device,
+                                    encoder,
+                                    y_data,
+                                    u_data,
+                                    v_data,
+                                    source_size.x,
+                                    source_size.y,
+                                    screen_frame.y_stride(),
+                                    screen_frame.uv_stride(),
+                                    &self.frame_texture_views[next_texture],
+                                )
+                                .is_ok()
                         }
                     } else {
                         false

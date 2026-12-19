@@ -40,6 +40,8 @@ pub enum YuvConversionError {
         value: u32,
         max: u32,
     },
+    #[error("failed to map staging buffer for YUV upload")]
+    StagingMapFailed,
     #[cfg(target_os = "macos")]
     #[error("IOSurface error: {0}")]
     IOSurfaceError(#[from] IOSurfaceTextureError),
@@ -51,6 +53,271 @@ pub enum YuvConversionError {
     D3D11Error(String),
 }
 
+const PLANE_OFFSET_ALIGNMENT: u64 = 512;
+const MAX_STAGING_POOL_BUFFERS: usize = 3;
+
+fn validate_plane_slice(
+    data_len: usize,
+    min_stride: u32,
+    height: u32,
+    stride: u32,
+    plane_name: &'static str,
+) -> Result<usize, YuvConversionError> {
+    if stride < min_stride {
+        return Err(YuvConversionError::PlaneStrideTooSmall {
+            plane: plane_name,
+            expected: min_stride,
+            actual: stride,
+        });
+    }
+
+    let expected_data_size = usize::try_from(stride)
+        .ok()
+        .and_then(|s| usize::try_from(height).ok().and_then(|h| s.checked_mul(h)))
+        .ok_or(YuvConversionError::PlaneSizeMismatch {
+            plane: plane_name,
+            expected: usize::MAX,
+            actual: data_len,
+        })?;
+
+    if data_len < expected_data_size {
+        return Err(YuvConversionError::PlaneSizeMismatch {
+            plane: plane_name,
+            expected: expected_data_size,
+            actual: data_len,
+        });
+    }
+
+    Ok(expected_data_size)
+}
+
+#[derive(Clone, Copy)]
+struct StagedPlaneLayout {
+    offset: u64,
+    bytes_per_row: u32,
+    stage_bytes: u64,
+    row_bytes: u32,
+    height: u32,
+    src_stride: u32,
+}
+
+fn plan_staged_plane(
+    running_offset: u64,
+    data_len: usize,
+    row_bytes: u32,
+    height: u32,
+    stride: u32,
+    plane_name: &'static str,
+) -> Result<(StagedPlaneLayout, u64), YuvConversionError> {
+    validate_plane_slice(data_len, row_bytes, height, stride, plane_name)?;
+    let bytes_per_row = row_bytes
+        .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        .ok_or(YuvConversionError::PlaneSizeMismatch {
+            plane: plane_name,
+            expected: usize::MAX,
+            actual: data_len,
+        })?;
+    let stage_bytes = u64::from(bytes_per_row)
+        .checked_mul(u64::from(height))
+        .ok_or(YuvConversionError::PlaneSizeMismatch {
+            plane: plane_name,
+            expected: usize::MAX,
+            actual: data_len,
+        })?;
+    let offset = running_offset
+        .checked_next_multiple_of(PLANE_OFFSET_ALIGNMENT)
+        .ok_or(YuvConversionError::PlaneSizeMismatch {
+            plane: plane_name,
+            expected: usize::MAX,
+            actual: data_len,
+        })?;
+    let next_offset =
+        offset
+            .checked_add(stage_bytes)
+            .ok_or(YuvConversionError::PlaneSizeMismatch {
+                plane: plane_name,
+                expected: usize::MAX,
+                actual: data_len,
+            })?;
+    Ok((
+        StagedPlaneLayout {
+            offset,
+            bytes_per_row,
+            stage_bytes,
+            row_bytes,
+            height,
+            src_stride: stride,
+        },
+        next_offset,
+    ))
+}
+
+fn copy_plane_into_mapped(dst: &mut [u8], src: &[u8], layout: StagedPlaneLayout) {
+    let row_len = layout.row_bytes as usize;
+    let src_stride = layout.src_stride as usize;
+    let dst_stride = layout.bytes_per_row as usize;
+    let rows = layout.height as usize;
+    if src_stride == dst_stride {
+        let total = dst_stride * rows;
+        dst[..total].copy_from_slice(&src[..total]);
+    } else {
+        for row in 0..rows {
+            let src_off = row * src_stride;
+            let dst_off = row * dst_stride;
+            dst[dst_off..dst_off + row_len].copy_from_slice(&src[src_off..src_off + row_len]);
+        }
+    }
+}
+
+fn copy_staged_plane_to_texture(
+    encoder: &mut wgpu::CommandEncoder,
+    staging: &wgpu::Buffer,
+    texture: &wgpu::Texture,
+    layout: StagedPlaneLayout,
+    extent_width: u32,
+) {
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: layout.offset,
+                bytes_per_row: Some(layout.bytes_per_row),
+                rows_per_image: Some(layout.height),
+            },
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: extent_width,
+            height: layout.height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+struct StagingBufferPool {
+    buffer_size: u64,
+    ready: Vec<wgpu::Buffer>,
+    pending_recall: Vec<wgpu::Buffer>,
+    returned: Arc<std::sync::Mutex<Vec<wgpu::Buffer>>>,
+}
+
+impl StagingBufferPool {
+    fn new() -> Self {
+        Self {
+            buffer_size: 0,
+            ready: Vec::new(),
+            pending_recall: Vec::new(),
+            returned: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    fn drain_returned(&mut self) {
+        let mut returned = self
+            .returned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for buffer in returned.drain(..) {
+            if buffer.size() >= self.buffer_size && self.ready.len() < MAX_STAGING_POOL_BUFFERS {
+                self.ready.push(buffer);
+            }
+        }
+    }
+
+    fn recall_buffer(&self, buffer: wgpu::Buffer) {
+        if buffer.size() < self.buffer_size {
+            return;
+        }
+        let returned = Arc::clone(&self.returned);
+        let recycled = buffer.clone();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Write, move |result| {
+                if result.is_ok() {
+                    returned
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(recycled);
+                }
+            });
+    }
+
+    fn recall(&mut self) {
+        self.drain_returned();
+        let pending: Vec<_> = self.pending_recall.drain(..).collect();
+        for buffer in pending {
+            self.recall_buffer(buffer);
+        }
+    }
+
+    fn write_mapped<F>(
+        &mut self,
+        staging: &wgpu::Buffer,
+        staging_size: u64,
+        write: F,
+    ) -> Result<(), YuvConversionError>
+    where
+        F: FnOnce(&mut [u8]),
+    {
+        // wgpu 25 has no fallible get_mapped_range_mut and panics via handle_error_fatal
+        // on lost/destroyed devices instead of invoking on_uncaptured_error.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut mapped = staging.slice(..staging_size).get_mapped_range_mut();
+            write(&mut mapped);
+        }));
+        if result.is_err() {
+            self.ready.clear();
+            return Err(YuvConversionError::StagingMapFailed);
+        }
+        staging.unmap();
+        Ok(())
+    }
+
+    fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        required_size: u64,
+        label: &'static str,
+    ) -> wgpu::Buffer {
+        let max_buf = device.limits().max_buffer_size;
+        let aligned_size = required_size
+            .checked_next_multiple_of(65536)
+            .filter(|&s| s <= max_buf)
+            .unwrap_or(required_size)
+            .max(wgpu::COPY_BUFFER_ALIGNMENT);
+        if aligned_size > self.buffer_size {
+            self.buffer_size = aligned_size;
+            self.ready.retain(|buf| buf.size() >= self.buffer_size);
+        }
+        self.drain_returned();
+        if let Some(buffer) = self.ready.pop() {
+            return buffer;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        self.drain_returned();
+        if let Some(buffer) = self.ready.pop() {
+            return buffer;
+        }
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: self.buffer_size,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        })
+    }
+
+    fn finish_upload(&mut self, buffer: wgpu::Buffer) {
+        if self.pending_recall.len() < MAX_STAGING_POOL_BUFFERS {
+            self.pending_recall.push(buffer);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn upload_plane_with_stride(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
@@ -60,22 +327,7 @@ fn upload_plane_with_stride(
     stride: u32,
     plane_name: &'static str,
 ) -> Result<(), YuvConversionError> {
-    if stride < width {
-        return Err(YuvConversionError::PlaneStrideTooSmall {
-            plane: plane_name,
-            expected: width,
-            actual: stride,
-        });
-    }
-
-    let expected_data_size = (stride * height) as usize;
-    if data.len() < expected_data_size {
-        return Err(YuvConversionError::PlaneSizeMismatch {
-            plane: plane_name,
-            expected: expected_data_size,
-            actual: data.len(),
-        });
-    }
+    validate_plane_slice(data.len(), width, height, stride, plane_name)?;
 
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
@@ -102,17 +354,6 @@ fn upload_plane_with_stride(
 const MAX_TEXTURE_WIDTH: u32 = 7680;
 const MAX_TEXTURE_HEIGHT: u32 = 4320;
 
-// On macOS, IOSurface frames convert straight into the layer textures, so the
-// converter's own textures start minimal and only grow for a fallback path.
-#[cfg(target_os = "macos")]
-const INITIAL_TEXTURE_WIDTH: u32 = TEXTURE_SIZE_PADDING;
-#[cfg(target_os = "macos")]
-const INITIAL_TEXTURE_HEIGHT: u32 = TEXTURE_SIZE_PADDING;
-#[cfg(not(target_os = "macos"))]
-const INITIAL_TEXTURE_WIDTH: u32 = 1920;
-#[cfg(not(target_os = "macos"))]
-const INITIAL_TEXTURE_HEIGHT: u32 = 1080;
-
 const TEXTURE_SIZE_PADDING: u32 = 64;
 
 // The 2x2 block kernel was only measured as a win on Linux; Apple GPUs were slower and Windows is untested.
@@ -134,6 +375,21 @@ fn validate_dimensions(
     height: u32,
     gpu_max_texture_size: u32,
 ) -> Result<(u32, u32, bool), YuvConversionError> {
+    if width == 0 {
+        return Err(YuvConversionError::DimensionExceedsLimit {
+            dimension: "width",
+            value: 0,
+            max: MAX_TEXTURE_WIDTH.min(gpu_max_texture_size),
+        });
+    }
+    if height == 0 {
+        return Err(YuvConversionError::DimensionExceedsLimit {
+            dimension: "height",
+            value: 0,
+            max: MAX_TEXTURE_HEIGHT.min(gpu_max_texture_size),
+        });
+    }
+
     let effective_max_width = MAX_TEXTURE_WIDTH.min(gpu_max_texture_size);
     let effective_max_height = MAX_TEXTURE_HEIGHT.min(gpu_max_texture_size);
 
@@ -159,11 +415,17 @@ fn validate_dimensions(
     Ok((new_width, new_height, true))
 }
 
+const EXTERNAL_TARGET_BIND_GROUPS: usize = 2;
+
 struct BindGroupCache {
     nv12_bind_groups: [Option<wgpu::BindGroup>; 2],
     yuv420p_bind_groups: [Option<wgpu::BindGroup>; 2],
+    nv12_target_bind_groups: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
+    yuv420p_target_bind_groups: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
     cached_width: u32,
     cached_height: u32,
+    cached_target_width: u32,
+    cached_target_height: u32,
 }
 
 impl BindGroupCache {
@@ -171,16 +433,29 @@ impl BindGroupCache {
         Self {
             nv12_bind_groups: [None, None],
             yuv420p_bind_groups: [None, None],
+            nv12_target_bind_groups: Vec::new(),
+            yuv420p_target_bind_groups: Vec::new(),
             cached_width: 0,
             cached_height: 0,
+            cached_target_width: 0,
+            cached_target_height: 0,
         }
     }
 
     fn invalidate(&mut self) {
         self.nv12_bind_groups = [None, None];
         self.yuv420p_bind_groups = [None, None];
+        self.nv12_target_bind_groups.clear();
+        self.yuv420p_target_bind_groups.clear();
         self.cached_width = 0;
         self.cached_height = 0;
+        self.cached_target_width = 0;
+        self.cached_target_height = 0;
+    }
+
+    fn invalidate_internal(&mut self) {
+        self.nv12_bind_groups = [None, None];
+        self.yuv420p_bind_groups = [None, None];
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -224,6 +499,58 @@ impl BindGroupCache {
         }
 
         self.nv12_bind_groups[output_index].as_ref().unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_nv12_for_target(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        y_view: &wgpu::TextureView,
+        uv_view: &wgpu::TextureView,
+        output_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::BindGroup {
+        if self.cached_target_width != width || self.cached_target_height != height {
+            self.nv12_target_bind_groups.clear();
+            self.yuv420p_target_bind_groups.clear();
+            self.cached_target_width = width;
+            self.cached_target_height = height;
+        }
+
+        if let Some(pos) = self
+            .nv12_target_bind_groups
+            .iter()
+            .position(|(view, _)| view == output_view)
+        {
+            return &self.nv12_target_bind_groups[pos].1;
+        }
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("NV12 Converter Bind Group (Direct Target)"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(y_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(uv_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(output_view),
+                },
+            ],
+        });
+        if self.nv12_target_bind_groups.len() >= EXTERNAL_TARGET_BIND_GROUPS {
+            self.nv12_target_bind_groups.remove(0);
+        }
+        self.nv12_target_bind_groups
+            .push((output_view.clone(), bind_group));
+        &self.nv12_target_bind_groups.last().unwrap().1
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -272,6 +599,63 @@ impl BindGroupCache {
         }
 
         self.yuv420p_bind_groups[output_index].as_ref().unwrap()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_yuv420p_for_target(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        y_view: &wgpu::TextureView,
+        u_view: &wgpu::TextureView,
+        v_view: &wgpu::TextureView,
+        output_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::BindGroup {
+        if self.cached_target_width != width || self.cached_target_height != height {
+            self.nv12_target_bind_groups.clear();
+            self.yuv420p_target_bind_groups.clear();
+            self.cached_target_width = width;
+            self.cached_target_height = height;
+        }
+
+        if let Some(pos) = self
+            .yuv420p_target_bind_groups
+            .iter()
+            .position(|(view, _)| view == output_view)
+        {
+            return &self.yuv420p_target_bind_groups[pos].1;
+        }
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("YUV420P Converter Bind Group (Direct Target)"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(y_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(u_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(v_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(output_view),
+                },
+            ],
+        });
+        if self.yuv420p_target_bind_groups.len() >= EXTERNAL_TARGET_BIND_GROUPS {
+            self.yuv420p_target_bind_groups.remove(0);
+        }
+        self.yuv420p_target_bind_groups
+            .push((output_view.clone(), bind_group));
+        &self.yuv420p_target_bind_groups.last().unwrap().1
     }
 }
 
@@ -715,25 +1099,28 @@ fn nv12_iosurface_bind_group(
     })
 }
 
+struct OutputBuffers {
+    textures: [wgpu::Texture; 2],
+    views: [wgpu::TextureView; 2],
+    width: u32,
+    height: u32,
+}
+
 pub struct YuvToRgbaConverter {
     pipelines: Arc<YuvConverterPipelines>,
     matrix: YuvMatrix,
     cpu_rgba_scratch: Vec<u8>,
-    y_texture: wgpu::Texture,
-    y_view: wgpu::TextureView,
-    uv_texture: wgpu::Texture,
-    uv_view: wgpu::TextureView,
-    u_texture: wgpu::Texture,
-    u_view: wgpu::TextureView,
-    v_texture: wgpu::Texture,
-    v_view: wgpu::TextureView,
-    output_textures: [wgpu::Texture; 2],
-    output_views: [wgpu::TextureView; 2],
+    y_plane: Option<(wgpu::Texture, wgpu::TextureView)>,
+    uv_plane: Option<(wgpu::Texture, wgpu::TextureView)>,
+    u_plane: Option<(wgpu::Texture, wgpu::TextureView)>,
+    v_plane: Option<(wgpu::Texture, wgpu::TextureView)>,
+    output_buffers: Option<OutputBuffers>,
     current_output: usize,
     allocated_width: u32,
     allocated_height: u32,
     gpu_max_texture_size: u32,
     bind_group_cache: BindGroupCache,
+    staging_pool: StagingBufferPool,
     #[cfg(target_os = "macos")]
     iosurface_cache: Option<IOSurfaceTextureCache>,
     #[cfg(target_os = "macos")]
@@ -776,35 +1163,21 @@ impl YuvToRgbaConverter {
             "Initializing YUV converter textures (using shared pipelines)"
         );
 
-        let initial_width = INITIAL_TEXTURE_WIDTH;
-        let initial_height = INITIAL_TEXTURE_HEIGHT;
-
-        let (y_texture, y_view) = Self::create_y_texture(device, initial_width, initial_height);
-        let (uv_texture, uv_view) = Self::create_uv_texture(device, initial_width, initial_height);
-        let (u_texture, u_view) = Self::create_u_texture(device, initial_width, initial_height);
-        let (v_texture, v_view) = Self::create_v_texture(device, initial_width, initial_height);
-        let (output_textures, output_views) =
-            Self::create_output_textures(device, initial_width, initial_height);
-
         Self {
             matrix: YuvMatrix::default(),
             cpu_rgba_scratch: Vec::new(),
             pipelines,
-            y_texture,
-            y_view,
-            uv_texture,
-            uv_view,
-            u_texture,
-            u_view,
-            v_texture,
-            v_view,
-            output_textures,
-            output_views,
+            y_plane: None,
+            uv_plane: None,
+            u_plane: None,
+            v_plane: None,
+            output_buffers: None,
             current_output: 0,
-            allocated_width: initial_width,
-            allocated_height: initial_height,
+            allocated_width: 0,
+            allocated_height: 0,
             gpu_max_texture_size,
             bind_group_cache: BindGroupCache::new(),
+            staging_pool: StagingBufferPool::new(),
             #[cfg(target_os = "macos")]
             iosurface_cache: IOSurfaceTextureCache::new(),
             #[cfg(target_os = "macos")]
@@ -854,7 +1227,8 @@ impl YuvToRgbaConverter {
         let height = frame.height;
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_nv12_planes(device, effective_width, effective_height);
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
         let pitch = u64::from(width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
@@ -899,6 +1273,10 @@ impl YuvToRgbaConverter {
             return Err(YuvConversionError::GpuInterop(error));
         }
 
+        let (y_texture, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (uv_texture, uv_view) = self.uv_plane.as_ref().expect("uv plane");
+        let output_views = &self.output_buffers.as_ref().expect("output buffers").views;
+
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("NV12 CUDA Conversion Encoder"),
         });
@@ -911,7 +1289,7 @@ impl YuvToRgbaConverter {
                     rows_per_image: Some(height),
                 },
             },
-            self.y_texture.as_image_copy(),
+            y_texture.as_image_copy(),
             wgpu::Extent3d {
                 width,
                 height,
@@ -927,7 +1305,7 @@ impl YuvToRgbaConverter {
                     rows_per_image: Some(height / 2),
                 },
             },
-            self.uv_texture.as_image_copy(),
+            uv_texture.as_image_copy(),
             wgpu::Extent3d {
                 width: width / 2,
                 height: height / 2,
@@ -939,9 +1317,9 @@ impl YuvToRgbaConverter {
         let bind_group = self.bind_group_cache.get_or_create_nv12(
             device,
             &self.pipelines.nv12_bind_group_layout,
-            &self.y_view,
-            &self.uv_view,
-            &self.output_views[output_index],
+            y_view,
+            uv_view,
+            &output_views[output_index],
             output_index,
             self.allocated_width,
             self.allocated_height,
@@ -1087,7 +1465,7 @@ impl YuvToRgbaConverter {
         ([texture_0, texture_1], [view_0, view_1])
     }
 
-    fn ensure_texture_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    fn ensure_plane_size(&mut self, width: u32, height: u32) {
         let required_width = align_dimension(width);
         let required_height = align_dimension(height);
 
@@ -1106,26 +1484,70 @@ impl YuvToRgbaConverter {
             "Reallocating YUV converter textures for larger video"
         );
 
-        let (y_texture, y_view) = Self::create_y_texture(device, new_width, new_height);
-        let (uv_texture, uv_view) = Self::create_uv_texture(device, new_width, new_height);
-        let (u_texture, u_view) = Self::create_u_texture(device, new_width, new_height);
-        let (v_texture, v_view) = Self::create_v_texture(device, new_width, new_height);
-        let (output_textures, output_views) =
-            Self::create_output_textures(device, new_width, new_height);
-
-        self.y_texture = y_texture;
-        self.y_view = y_view;
-        self.uv_texture = uv_texture;
-        self.uv_view = uv_view;
-        self.u_texture = u_texture;
-        self.u_view = u_view;
-        self.v_texture = v_texture;
-        self.v_view = v_view;
-        self.output_textures = output_textures;
-        self.output_views = output_views;
+        self.y_plane = None;
+        self.uv_plane = None;
+        self.u_plane = None;
+        self.v_plane = None;
         self.allocated_width = new_width;
         self.allocated_height = new_height;
         self.bind_group_cache.invalidate();
+    }
+
+    fn ensure_nv12_planes(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.ensure_plane_size(width, height);
+        let alloc_w = self.allocated_width;
+        let alloc_h = self.allocated_height;
+        if self.y_plane.is_none() {
+            self.y_plane = Some(Self::create_y_texture(device, alloc_w, alloc_h));
+            self.bind_group_cache.invalidate();
+        }
+        if self.uv_plane.is_none() {
+            self.uv_plane = Some(Self::create_uv_texture(device, alloc_w, alloc_h));
+            self.bind_group_cache.invalidate();
+        }
+    }
+
+    fn ensure_yuv420p_planes(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        self.ensure_plane_size(width, height);
+        let alloc_w = self.allocated_width;
+        let alloc_h = self.allocated_height;
+        if self.y_plane.is_none() {
+            self.y_plane = Some(Self::create_y_texture(device, alloc_w, alloc_h));
+            self.bind_group_cache.invalidate();
+        }
+        if self.u_plane.is_none() {
+            self.u_plane = Some(Self::create_u_texture(device, alloc_w, alloc_h));
+            self.bind_group_cache.invalidate();
+        }
+        if self.v_plane.is_none() {
+            self.v_plane = Some(Self::create_v_texture(device, alloc_w, alloc_h));
+            self.bind_group_cache.invalidate();
+        }
+    }
+
+    fn ensure_output_buffers(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let required_width = align_dimension(width);
+        let required_height = align_dimension(height);
+        if let Some(existing) = &self.output_buffers
+            && required_width <= existing.width
+            && required_height <= existing.height
+        {
+            return;
+        }
+        let (prev_w, prev_h) = self
+            .output_buffers
+            .as_ref()
+            .map_or((0, 0), |b| (b.width, b.height));
+        let new_width = required_width.max(prev_w);
+        let new_height = required_height.max(prev_h);
+        let (textures, views) = Self::create_output_textures(device, new_width, new_height);
+        self.output_buffers = Some(OutputBuffers {
+            textures,
+            views,
+            width: new_width,
+            height: new_height,
+        });
+        self.bind_group_cache.invalidate_internal();
     }
 
     pub fn gpu_max_texture_size(&self) -> u32 {
@@ -1134,13 +1556,13 @@ impl YuvToRgbaConverter {
 
     pub fn prepare_for_dimensions(
         &mut self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         width: u32,
         height: u32,
     ) -> Result<(), YuvConversionError> {
         let (effective_width, effective_height, _) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_plane_size(effective_width, effective_height);
         Ok(())
     }
 
@@ -1149,11 +1571,179 @@ impl YuvToRgbaConverter {
     }
 
     fn current_output_texture(&self) -> &wgpu::Texture {
-        &self.output_textures[self.current_output]
+        &self
+            .output_buffers
+            .as_ref()
+            .expect("output buffers initialized")
+            .textures[self.current_output]
     }
 
     fn current_output_view(&self) -> &wgpu::TextureView {
-        &self.output_views[self.current_output]
+        &self
+            .output_buffers
+            .as_ref()
+            .expect("output buffers initialized")
+            .views[self.current_output]
+    }
+
+    pub fn recall_staging(&mut self) {
+        self.staging_pool.recall();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_nv12_planes(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        uv_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Result<(u32, u32, wgpu::Buffer), YuvConversionError> {
+        let (effective_width, effective_height, downscaled) =
+            validate_dimensions(width, height, self.gpu_max_texture_size)?;
+        if downscaled {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH
+                    .min(self.gpu_max_texture_size)
+                    .max(MAX_TEXTURE_HEIGHT.min(self.gpu_max_texture_size)),
+            });
+        }
+        let half_width = width.div_ceil(2);
+        let half_height = height.div_ceil(2);
+        let uv_row_bytes =
+            half_width
+                .checked_mul(2)
+                .ok_or(YuvConversionError::DimensionExceedsLimit {
+                    dimension: "width",
+                    value: width,
+                    max: MAX_TEXTURE_WIDTH,
+                })?;
+
+        let (y_layout, off) = plan_staged_plane(0, y_data.len(), width, height, y_stride, "Y")?;
+        let (uv_layout, end) = plan_staged_plane(
+            off,
+            uv_data.len(),
+            uv_row_bytes,
+            half_height,
+            uv_stride,
+            "UV",
+        )?;
+        let staging_size = end
+            .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            .ok_or(YuvConversionError::PlaneSizeMismatch {
+                plane: "UV",
+                expected: usize::MAX,
+                actual: uv_data.len(),
+            })?
+            .max(wgpu::COPY_BUFFER_ALIGNMENT);
+        if staging_size > device.limits().max_buffer_size {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "buffer_size",
+                value: width.max(height),
+                max: self.gpu_max_texture_size,
+            });
+        }
+
+        self.ensure_nv12_planes(device, effective_width, effective_height);
+
+        let staging = self
+            .staging_pool
+            .acquire(device, staging_size, "NV12 Upload Staging Buffer");
+        self.staging_pool
+            .write_mapped(&staging, staging_size, |mapped| {
+                let y_start = y_layout.offset as usize;
+                let y_end = y_start + y_layout.stage_bytes as usize;
+                copy_plane_into_mapped(&mut mapped[y_start..y_end], y_data, y_layout);
+                let uv_start = uv_layout.offset as usize;
+                let uv_end = uv_start + uv_layout.stage_bytes as usize;
+                copy_plane_into_mapped(&mut mapped[uv_start..uv_end], uv_data, uv_layout);
+            })?;
+
+        let (y_texture, _) = self.y_plane.as_ref().expect("y plane");
+        let (uv_texture, _) = self.uv_plane.as_ref().expect("uv plane");
+        copy_staged_plane_to_texture(encoder, &staging, y_texture, y_layout, width);
+        copy_staged_plane_to_texture(encoder, &staging, uv_texture, uv_layout, half_width);
+        Ok((effective_width, effective_height, staging))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_yuv420p_planes(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        u_data: &[u8],
+        v_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Result<(u32, u32, wgpu::Buffer), YuvConversionError> {
+        let (effective_width, effective_height, downscaled) =
+            validate_dimensions(width, height, self.gpu_max_texture_size)?;
+        if downscaled {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH
+                    .min(self.gpu_max_texture_size)
+                    .max(MAX_TEXTURE_HEIGHT.min(self.gpu_max_texture_size)),
+            });
+        }
+        let half_width = width.div_ceil(2);
+        let half_height = height.div_ceil(2);
+
+        let (y_layout, off) = plan_staged_plane(0, y_data.len(), width, height, y_stride, "Y")?;
+        let (u_layout, off) =
+            plan_staged_plane(off, u_data.len(), half_width, half_height, uv_stride, "U")?;
+        let (v_layout, end) =
+            plan_staged_plane(off, v_data.len(), half_width, half_height, uv_stride, "V")?;
+        let staging_size = end
+            .checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)
+            .ok_or(YuvConversionError::PlaneSizeMismatch {
+                plane: "V",
+                expected: usize::MAX,
+                actual: v_data.len(),
+            })?
+            .max(wgpu::COPY_BUFFER_ALIGNMENT);
+        if staging_size > device.limits().max_buffer_size {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "buffer_size",
+                value: width.max(height),
+                max: self.gpu_max_texture_size,
+            });
+        }
+
+        self.ensure_yuv420p_planes(device, effective_width, effective_height);
+
+        let staging =
+            self.staging_pool
+                .acquire(device, staging_size, "YUV420P Upload Staging Buffer");
+        self.staging_pool
+            .write_mapped(&staging, staging_size, |mapped| {
+                let y_start = y_layout.offset as usize;
+                let y_end = y_start + y_layout.stage_bytes as usize;
+                copy_plane_into_mapped(&mut mapped[y_start..y_end], y_data, y_layout);
+                let u_start = u_layout.offset as usize;
+                let u_end = u_start + u_layout.stage_bytes as usize;
+                copy_plane_into_mapped(&mut mapped[u_start..u_end], u_data, u_layout);
+                let v_start = v_layout.offset as usize;
+                let v_end = v_start + v_layout.stage_bytes as usize;
+                copy_plane_into_mapped(&mut mapped[v_start..v_end], v_data, v_layout);
+            })?;
+
+        let (y_texture, _) = self.y_plane.as_ref().expect("y plane");
+        let (u_texture, _) = self.u_plane.as_ref().expect("u plane");
+        let (v_texture, _) = self.v_plane.as_ref().expect("v plane");
+        copy_staged_plane_to_texture(encoder, &staging, y_texture, y_layout, width);
+        copy_staged_plane_to_texture(encoder, &staging, u_texture, u_layout, half_width);
+        copy_staged_plane_to_texture(encoder, &staging, v_texture, v_layout, half_width);
+        Ok((effective_width, effective_height, staging))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1168,88 +1758,28 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        self.swap_output_buffer();
-
-        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
-
-        let half_height = height.div_ceil(2);
-        let uv_row_bytes = width.div_ceil(2) * 2;
-        if uv_stride < uv_row_bytes {
-            return Err(YuvConversionError::PlaneStrideTooSmall {
-                plane: "UV",
-                expected: uv_row_bytes,
-                actual: uv_stride,
-            });
-        }
-
-        let expected_uv_size = (uv_stride * half_height) as usize;
-        if uv_data.len() < expected_uv_size {
-            return Err(YuvConversionError::PlaneSizeMismatch {
-                plane: "UV",
-                expected: expected_uv_size,
-                actual: uv_data.len(),
-            });
-        }
-
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.uv_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            uv_data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(uv_stride),
-                rows_per_image: Some(half_height),
-            },
-            wgpu::Extent3d {
-                width: width.div_ceil(2),
-                height: half_height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let output_index = self.current_output;
-        let bind_group = self.bind_group_cache.get_or_create_nv12(
-            device,
-            &self.pipelines.nv12_bind_group_layout,
-            &self.y_view,
-            &self.uv_view,
-            &self.output_views[output_index],
-            output_index,
-            self.allocated_width,
-            self.allocated_height,
-        );
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("NV12 Conversion Encoder"),
         });
-
-        {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("NV12 Conversion Pass"),
-                ..Default::default()
-            });
-            compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
-            compute_pass.set_bind_group(0, bind_group, &[]);
-            compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-        }
-
+        let staging = self.convert_nv12_to_encoder_inner(
+            device,
+            &mut encoder,
+            y_data,
+            uv_data,
+            width,
+            height,
+            y_stride,
+            uv_stride,
+        )?;
         queue.submit(std::iter::once(encoder.finish()));
-
+        self.staging_pool.recall_buffer(staging);
         Ok(self.current_output_view())
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn convert_nv12_to_encoder(
+    fn convert_nv12_to_encoder_inner(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         y_data: &[u8],
         uv_data: &[u8],
@@ -1257,60 +1787,23 @@ impl YuvToRgbaConverter {
         height: u32,
         y_stride: u32,
         uv_stride: u32,
-    ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+    ) -> Result<wgpu::Buffer, YuvConversionError> {
+        let (effective_width, effective_height, staging) = self.upload_nv12_planes(
+            device, encoder, y_data, uv_data, width, height, y_stride, uv_stride,
+        )?;
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
-        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
-
-        let half_height = height.div_ceil(2);
-        let uv_row_bytes = width.div_ceil(2) * 2;
-        if uv_stride < uv_row_bytes {
-            return Err(YuvConversionError::PlaneStrideTooSmall {
-                plane: "UV",
-                expected: uv_row_bytes,
-                actual: uv_stride,
-            });
-        }
-
-        let expected_uv_size = (uv_stride * half_height) as usize;
-        if uv_data.len() < expected_uv_size {
-            return Err(YuvConversionError::PlaneSizeMismatch {
-                plane: "UV",
-                expected: expected_uv_size,
-                actual: uv_data.len(),
-            });
-        }
-
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.uv_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            uv_data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(uv_stride),
-                rows_per_image: Some(half_height),
-            },
-            wgpu::Extent3d {
-                width: width.div_ceil(2),
-                height: half_height,
-                depth_or_array_layers: 1,
-            },
-        );
-
         let output_index = self.current_output;
+        let (_, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (_, uv_view) = self.uv_plane.as_ref().expect("uv plane");
+        let output_views = &self.output_buffers.as_ref().expect("output buffers").views;
         let bind_group = self.bind_group_cache.get_or_create_nv12(
             device,
             &self.pipelines.nv12_bind_group_layout,
-            &self.y_view,
-            &self.uv_view,
-            &self.output_views[output_index],
+            y_view,
+            uv_view,
+            &output_views[output_index],
             output_index,
             self.allocated_width,
             self.allocated_height,
@@ -1326,7 +1819,70 @@ impl YuvToRgbaConverter {
             compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
 
+        Ok(staging)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_nv12_to_encoder(
+        &mut self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        uv_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Result<&wgpu::TextureView, YuvConversionError> {
+        let staging = self.convert_nv12_to_encoder_inner(
+            device, encoder, y_data, uv_data, width, height, y_stride, uv_stride,
+        )?;
+        self.staging_pool.finish_upload(staging);
         Ok(self.current_output_view())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_nv12_into(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        uv_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+        target: &wgpu::TextureView,
+    ) -> Result<(), YuvConversionError> {
+        let (_, _, staging) = self.upload_nv12_planes(
+            device, encoder, y_data, uv_data, width, height, y_stride, uv_stride,
+        )?;
+        self.staging_pool.finish_upload(staging);
+
+        let (_, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (_, uv_view) = self.uv_plane.as_ref().expect("uv plane");
+        let bind_group = self.bind_group_cache.get_or_create_nv12_for_target(
+            device,
+            &self.pipelines.nv12_bind_group_layout,
+            y_view,
+            uv_view,
+            target,
+            width,
+            height,
+        );
+
+        {
+            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("NV12 Conversion Pass (Direct Target)"),
+                ..Default::default()
+            });
+            compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
+            compute_pass.set_bind_group(0, bind_group, &[]);
+            compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -1366,7 +1922,7 @@ impl YuvToRgbaConverter {
 
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
         self.encode_nv12_from_iosurface(
@@ -1471,76 +2027,29 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
-        self.swap_output_buffer();
-
-        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
-
-        let half_width = width.div_ceil(2);
-        let half_height = height.div_ceil(2);
-
-        upload_plane_with_stride(
-            queue,
-            &self.u_texture,
-            u_data,
-            half_width,
-            half_height,
-            uv_stride,
-            "U",
-        )?;
-        upload_plane_with_stride(
-            queue,
-            &self.v_texture,
-            v_data,
-            half_width,
-            half_height,
-            uv_stride,
-            "V",
-        )?;
-
-        let output_index = self.current_output;
-        let bind_group = self.bind_group_cache.get_or_create_yuv420p(
-            device,
-            &self.pipelines.yuv420p_bind_group_layout,
-            &self.y_view,
-            &self.u_view,
-            &self.v_view,
-            &self.output_views[output_index],
-            output_index,
-            self.allocated_width,
-            self.allocated_height,
-        );
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("YUV420P Conversion Encoder"),
         });
-
-        {
-            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("YUV420P Conversion Pass"),
-                ..Default::default()
-            });
-            compute_pass.set_pipeline(self.pipelines.yuv420p.get(self.matrix));
-            compute_pass.set_bind_group(0, bind_group, &[]);
-            compute_pass.dispatch_workgroups(
-                width.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
-                height.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
-                1,
-            );
-        }
-
+        let staging = self.convert_yuv420p_to_encoder_inner(
+            device,
+            &mut encoder,
+            y_data,
+            u_data,
+            v_data,
+            width,
+            height,
+            y_stride,
+            uv_stride,
+        )?;
         queue.submit(std::iter::once(encoder.finish()));
-
+        self.staging_pool.recall_buffer(staging);
         Ok(self.current_output_view())
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn convert_yuv420p_to_encoder(
+    fn convert_yuv420p_to_encoder_inner(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         y_data: &[u8],
         u_data: &[u8],
@@ -1549,44 +2058,25 @@ impl YuvToRgbaConverter {
         height: u32,
         y_stride: u32,
         uv_stride: u32,
-    ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
-            validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+    ) -> Result<wgpu::Buffer, YuvConversionError> {
+        let (effective_width, effective_height, staging) = self.upload_yuv420p_planes(
+            device, encoder, y_data, u_data, v_data, width, height, y_stride, uv_stride,
+        )?;
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
-        upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
-
-        let half_width = width.div_ceil(2);
-        let half_height = height.div_ceil(2);
-
-        upload_plane_with_stride(
-            queue,
-            &self.u_texture,
-            u_data,
-            half_width,
-            half_height,
-            uv_stride,
-            "U",
-        )?;
-        upload_plane_with_stride(
-            queue,
-            &self.v_texture,
-            v_data,
-            half_width,
-            half_height,
-            uv_stride,
-            "V",
-        )?;
-
         let output_index = self.current_output;
+        let (_, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (_, u_view) = self.u_plane.as_ref().expect("u plane");
+        let (_, v_view) = self.v_plane.as_ref().expect("v plane");
+        let output_views = &self.output_buffers.as_ref().expect("output buffers").views;
         let bind_group = self.bind_group_cache.get_or_create_yuv420p(
             device,
             &self.pipelines.yuv420p_bind_group_layout,
-            &self.y_view,
-            &self.u_view,
-            &self.v_view,
-            &self.output_views[output_index],
+            y_view,
+            u_view,
+            v_view,
+            &output_views[output_index],
             output_index,
             self.allocated_width,
             self.allocated_height,
@@ -1606,7 +2096,78 @@ impl YuvToRgbaConverter {
             );
         }
 
+        Ok(staging)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_yuv420p_to_encoder(
+        &mut self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        u_data: &[u8],
+        v_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Result<&wgpu::TextureView, YuvConversionError> {
+        let staging = self.convert_yuv420p_to_encoder_inner(
+            device, encoder, y_data, u_data, v_data, width, height, y_stride, uv_stride,
+        )?;
+        self.staging_pool.finish_upload(staging);
         Ok(self.current_output_view())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_yuv420p_into(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        y_data: &[u8],
+        u_data: &[u8],
+        v_data: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+        target: &wgpu::TextureView,
+    ) -> Result<(), YuvConversionError> {
+        let (_, _, staging) = self.upload_yuv420p_planes(
+            device, encoder, y_data, u_data, v_data, width, height, y_stride, uv_stride,
+        )?;
+        self.staging_pool.finish_upload(staging);
+
+        let (_, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (_, u_view) = self.u_plane.as_ref().expect("u plane");
+        let (_, v_view) = self.v_plane.as_ref().expect("v plane");
+        let bind_group = self.bind_group_cache.get_or_create_yuv420p_for_target(
+            device,
+            &self.pipelines.yuv420p_bind_group_layout,
+            y_view,
+            u_view,
+            v_view,
+            target,
+            width,
+            height,
+        );
+
+        {
+            let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("YUV420P Conversion Pass (Direct Target)"),
+                ..Default::default()
+            });
+            compute_pass.set_pipeline(self.pipelines.yuv420p.get(self.matrix));
+            compute_pass.set_bind_group(0, bind_group, &[]);
+            compute_pass.dispatch_workgroups(
+                width.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                height.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                1,
+            );
+        }
+
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
@@ -1623,7 +2184,8 @@ impl YuvToRgbaConverter {
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(wgpu_device, effective_width, effective_height);
+        self.ensure_nv12_planes(wgpu_device, effective_width, effective_height);
+        self.ensure_output_buffers(wgpu_device, effective_width, effective_height);
         tracing::debug!(
             width = width,
             height = height,
@@ -1703,20 +2265,15 @@ impl YuvToRgbaConverter {
 
         self.swap_output_buffer();
 
-        upload_plane_with_stride(
-            queue,
-            &self.y_texture,
-            &y_data_vec,
-            width,
-            height,
-            y_stride,
-            "Y",
-        )?;
+        let (y_texture, y_view) = self.y_plane.as_ref().expect("y plane");
+        let (uv_texture, uv_view) = self.uv_plane.as_ref().expect("uv plane");
+
+        upload_plane_with_stride(queue, y_texture, &y_data_vec, width, height, y_stride, "Y")?;
 
         let half_height = height / 2;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.uv_texture,
+                texture: uv_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1740,11 +2297,11 @@ impl YuvToRgbaConverter {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.y_view),
+                    resource: wgpu::BindingResource::TextureView(y_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.uv_view),
+                    resource: wgpu::BindingResource::TextureView(uv_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1790,7 +2347,7 @@ impl YuvToRgbaConverter {
 
         let (effective_width, effective_height, _downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        self.ensure_output_buffers(device, effective_width, effective_height);
 
         self.swap_output_buffer();
 
@@ -1952,12 +2509,42 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
+        let (effective_width, effective_height, downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        if downscaled {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH
+                    .min(self.gpu_max_texture_size)
+                    .max(MAX_TEXTURE_HEIGHT.min(self.gpu_max_texture_size)),
+            });
+        }
+        let half_height = height.div_ceil(2);
+        let uv_row_bytes =
+            width
+                .div_ceil(2)
+                .checked_mul(2)
+                .ok_or(YuvConversionError::DimensionExceedsLimit {
+                    dimension: "width",
+                    value: width,
+                    max: MAX_TEXTURE_WIDTH,
+                })?;
+        validate_plane_slice(y_data.len(), width, height, y_stride, "Y")?;
+        validate_plane_slice(uv_data.len(), uv_row_bytes, half_height, uv_stride, "UV")?;
+
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
-        let byte_len = (width * height * 4) as usize;
+        let byte_len = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|px| px.checked_mul(4))
+            .ok_or(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH,
+            })?;
         let matrix = self.matrix;
         let mut rgba_data = self.take_cpu_rgba_scratch(byte_len);
 
@@ -2009,12 +2596,35 @@ impl YuvToRgbaConverter {
         y_stride: u32,
         uv_stride: u32,
     ) -> Result<&wgpu::TextureView, YuvConversionError> {
-        let (effective_width, effective_height, _downscaled) =
+        let (effective_width, effective_height, downscaled) =
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
-        self.ensure_texture_size(device, effective_width, effective_height);
+        if downscaled {
+            return Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH
+                    .min(self.gpu_max_texture_size)
+                    .max(MAX_TEXTURE_HEIGHT.min(self.gpu_max_texture_size)),
+            });
+        }
+        let half_width = width.div_ceil(2);
+        let half_height = height.div_ceil(2);
+        validate_plane_slice(y_data.len(), width, height, y_stride, "Y")?;
+        validate_plane_slice(u_data.len(), half_width, half_height, uv_stride, "U")?;
+        validate_plane_slice(v_data.len(), half_width, half_height, uv_stride, "V")?;
+
+        self.ensure_output_buffers(device, effective_width, effective_height);
         self.swap_output_buffer();
 
-        let byte_len = (width * height * 4) as usize;
+        let byte_len = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|px| px.checked_mul(4))
+            .ok_or(YuvConversionError::DimensionExceedsLimit {
+                dimension: "resolution",
+                value: width.max(height),
+                max: MAX_TEXTURE_WIDTH,
+            })?;
         let matrix = self.matrix;
         let mut rgba_data = self.take_cpu_rgba_scratch(byte_len);
 
@@ -2065,7 +2675,9 @@ impl YuvToRgbaConverter {
     }
 
     pub fn output_texture(&self) -> Option<&wgpu::Texture> {
-        Some(self.current_output_texture())
+        self.output_buffers
+            .as_ref()
+            .map(|out| &out.textures[self.current_output])
     }
 }
 
@@ -2450,5 +3062,799 @@ mod iosurface_import_tests {
         convert(&second, &replacement);
         assert!(second.device.pop_error_scope().await.is_none());
         assert_eq!(imports.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod upload_equivalence_tests {
+    use super::*;
+
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = crate::create_wgpu_instance_sync();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    fn create_target_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Equivalence Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }
+
+    fn read_rgba(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Equivalence Readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        rx.recv().expect("recv").expect("map");
+        let mapped = buffer.slice(..).get_mapped_range();
+        let mut out = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height as usize {
+            let start = row * padded as usize;
+            out.extend_from_slice(&mapped[start..start + width as usize * 4]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        out
+    }
+
+    fn make_pattern(
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        u_stride: u32,
+        seed: u32,
+        full_range: bool,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let half_w = width.div_ceil(2);
+        let half_h = height.div_ceil(2);
+        let mut y = vec![0xA5u8; y_stride as usize * height as usize];
+        for row in 0..height {
+            for col in 0..width {
+                let raw = ((row
+                    .wrapping_mul(37)
+                    .wrapping_add(col.wrapping_mul(17))
+                    .wrapping_add(seed.wrapping_mul(53)))
+                    & 0xFF) as u8;
+                let val = if full_range {
+                    raw
+                } else {
+                    16 + ((u16::from(raw) * 219) / 255) as u8
+                };
+                y[row as usize * y_stride as usize + col as usize] = val;
+            }
+        }
+        let mut u = vec![0x5Au8; u_stride as usize * half_h as usize];
+        let mut v = vec![0x3Cu8; u_stride as usize * half_h as usize];
+        let uv_stride = u_stride * 2;
+        let mut uv = vec![0xC3u8; uv_stride as usize * half_h as usize];
+        for row in 0..half_h {
+            for col in 0..half_w {
+                let raw_u = ((row
+                    .wrapping_mul(29)
+                    .wrapping_add(col.wrapping_mul(43))
+                    .wrapping_add(seed.wrapping_mul(11)))
+                    & 0xFF) as u8;
+                let raw_v = ((row
+                    .wrapping_mul(61)
+                    .wrapping_add(col.wrapping_mul(19))
+                    .wrapping_add(seed.wrapping_mul(71)))
+                    & 0xFF) as u8;
+                let u_val = if full_range {
+                    raw_u
+                } else {
+                    16 + ((u16::from(raw_u) * 224) / 255) as u8
+                };
+                let v_val = if full_range {
+                    raw_v
+                } else {
+                    16 + ((u16::from(raw_v) * 224) / 255) as u8
+                };
+                u[row as usize * u_stride as usize + col as usize] = u_val;
+                v[row as usize * u_stride as usize + col as usize] = v_val;
+                let uv_idx = row as usize * uv_stride as usize + col as usize * 2;
+                uv[uv_idx] = u_val;
+                uv[uv_idx + 1] = v_val;
+            }
+        }
+        (y, u, v, uv)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_write_texture_yuv420p(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipelines: &YuvConverterPipelines,
+        matrix: YuvMatrix,
+        y: &[u8],
+        u: &[u8],
+        v: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Vec<u8> {
+        let alloc_w = align_dimension(width);
+        let alloc_h = align_dimension(height);
+        let (y_tex, y_view) = YuvToRgbaConverter::create_y_texture(device, alloc_w, alloc_h);
+        let (u_tex, u_view) = YuvToRgbaConverter::create_u_texture(device, alloc_w, alloc_h);
+        let (v_tex, v_view) = YuvToRgbaConverter::create_v_texture(device, alloc_w, alloc_h);
+        let ([out_tex, _], [out_view, _]) =
+            YuvToRgbaConverter::create_output_textures(device, alloc_w, alloc_h);
+
+        let half_w = width.div_ceil(2);
+        let half_h = height.div_ceil(2);
+        for (tex, data, w, h, stride) in [
+            (&y_tex, y, width, height, y_stride),
+            (&u_tex, u, half_w, half_h, uv_stride),
+            (&v_tex, v, half_w, half_h, uv_stride),
+        ] {
+            queue.write_texture(
+                tex.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ref YUV420P BG"),
+            layout: &pipelines.yuv420p_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&y_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&u_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&v_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&out_view),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipelines.yuv420p.get(matrix));
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(
+                width.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                height.div_ceil(YUV420P_PIXELS_PER_WORKGROUP),
+                1,
+            );
+        }
+        queue.submit(std::iter::once(encoder.finish()));
+        read_rgba(device, queue, &out_tex, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_write_texture_nv12(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipelines: &YuvConverterPipelines,
+        matrix: YuvMatrix,
+        y: &[u8],
+        uv: &[u8],
+        width: u32,
+        height: u32,
+        y_stride: u32,
+        uv_stride: u32,
+    ) -> Vec<u8> {
+        let alloc_w = align_dimension(width);
+        let alloc_h = align_dimension(height);
+        let (y_tex, y_view) = YuvToRgbaConverter::create_y_texture(device, alloc_w, alloc_h);
+        let (uv_tex, uv_view) = YuvToRgbaConverter::create_uv_texture(device, alloc_w, alloc_h);
+        let ([out_tex, _], [out_view, _]) =
+            YuvToRgbaConverter::create_output_textures(device, alloc_w, alloc_h);
+
+        let half_w = width.div_ceil(2);
+        let half_h = height.div_ceil(2);
+        queue.write_texture(
+            y_tex.as_image_copy(),
+            y,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(y_stride),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.write_texture(
+            uv_tex.as_image_copy(),
+            uv,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(uv_stride),
+                rows_per_image: Some(half_h),
+            },
+            wgpu::Extent3d {
+                width: half_w,
+                height: half_h,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Ref NV12 BG"),
+            layout: &pipelines.nv12_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&y_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&uv_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&out_view),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipelines.nv12.get(matrix));
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        queue.submit(std::iter::once(encoder.finish()));
+        read_rgba(device, queue, &out_tex, width, height)
+    }
+
+    #[test]
+    fn direct_target_and_staged_upload_match_write_texture_bit_identically() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let pipelines = Arc::new(YuvConverterPipelines::new(&device));
+        let mut direct_converter =
+            YuvToRgbaConverter::new_with_shared_pipelines(&device, Arc::clone(&pipelines));
+        let mut legacy_converter =
+            YuvToRgbaConverter::new_with_shared_pipelines(&device, Arc::clone(&pipelines));
+
+        let cases: &[(u32, u32, u32, u32)] = &[
+            (13, 9, 13, 7),
+            (65, 37, 79, 45),
+            (640, 360, 768, 384),
+            (1920, 1080, 1920, 960),
+            (3774, 1912, 3840, 1920),
+        ];
+
+        for &(width, height, y_stride, u_stride) in cases {
+            let uv_stride = u_stride * 2;
+            let target = create_target_texture(&device, width, height);
+            let target_view = target.create_view(&Default::default());
+
+            for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+                direct_converter.set_matrix(matrix);
+                legacy_converter.set_matrix(matrix);
+
+                for full_range in [false, true] {
+                    let seed = width ^ height ^ u32::from(full_range) ^ (matrix as u32);
+                    let (y, u, v, uv) =
+                        make_pattern(width, height, y_stride, u_stride, seed, full_range);
+
+                    let ref_yuv420p = reference_write_texture_yuv420p(
+                        &device, &queue, &pipelines, matrix, &y, &u, &v, width, height, y_stride,
+                        u_stride,
+                    );
+                    direct_converter.recall_staging();
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    direct_converter
+                        .convert_yuv420p_into(
+                            &device,
+                            &mut encoder,
+                            &y,
+                            &u,
+                            &v,
+                            width,
+                            height,
+                            y_stride,
+                            u_stride,
+                            &target_view,
+                        )
+                        .expect("convert_yuv420p_into");
+                    queue.submit(std::iter::once(encoder.finish()));
+                    assert!(
+                        direct_converter.output_texture().is_none(),
+                        "direct target path must not allocate internal output textures"
+                    );
+                    let actual_direct = read_rgba(&device, &queue, &target, width, height);
+                    assert_eq!(
+                        actual_direct, ref_yuv420p,
+                        "YUV420P direct mismatch {width}x{height} {matrix:?} full_range={full_range}"
+                    );
+
+                    legacy_converter
+                        .convert_yuv420p(
+                            &device, &queue, &y, &u, &v, width, height, y_stride, u_stride,
+                        )
+                        .expect("convert_yuv420p");
+                    let actual_legacy = read_rgba(
+                        &device,
+                        &queue,
+                        legacy_converter.output_texture().unwrap(),
+                        width,
+                        height,
+                    );
+                    assert_eq!(
+                        actual_legacy, ref_yuv420p,
+                        "YUV420P legacy mismatch {width}x{height} {matrix:?} full_range={full_range}"
+                    );
+
+                    let ref_nv12 = reference_write_texture_nv12(
+                        &device, &queue, &pipelines, matrix, &y, &uv, width, height, y_stride,
+                        uv_stride,
+                    );
+                    direct_converter.recall_staging();
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    direct_converter
+                        .convert_nv12_into(
+                            &device,
+                            &mut encoder,
+                            &y,
+                            &uv,
+                            width,
+                            height,
+                            y_stride,
+                            uv_stride,
+                            &target_view,
+                        )
+                        .expect("convert_nv12_into");
+                    queue.submit(std::iter::once(encoder.finish()));
+                    let actual_nv12_direct = read_rgba(&device, &queue, &target, width, height);
+                    assert_eq!(
+                        actual_nv12_direct, ref_nv12,
+                        "NV12 direct mismatch {width}x{height} {matrix:?} full_range={full_range}"
+                    );
+
+                    legacy_converter
+                        .convert_nv12(&device, &queue, &y, &uv, width, height, y_stride, uv_stride)
+                        .expect("convert_nv12");
+                    let actual_nv12_legacy = read_rgba(
+                        &device,
+                        &queue,
+                        legacy_converter.output_texture().unwrap(),
+                        width,
+                        height,
+                    );
+                    assert_eq!(
+                        actual_nv12_legacy, ref_nv12,
+                        "NV12 legacy mismatch {width}x{height} {matrix:?} full_range={full_range}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn consecutive_frames_and_dynamic_resize_transitions_stay_bit_identical() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let pipelines = Arc::new(YuvConverterPipelines::new(&device));
+        let mut converter =
+            YuvToRgbaConverter::new_with_shared_pipelines(&device, Arc::clone(&pipelines));
+
+        let sequence: &[(u32, u32, u32, u32)] = &[
+            (640, 360, 640, 320),
+            (640, 360, 768, 384),
+            (1920, 1080, 1920, 960),
+            (1920, 1080, 2048, 1024),
+            (320, 180, 333, 173),
+            (320, 180, 320, 160),
+            (1920, 1080, 1952, 976),
+        ];
+
+        for (step, &(width, height, y_stride, u_stride)) in sequence.iter().enumerate() {
+            let targets = [
+                create_target_texture(&device, width, height),
+                create_target_texture(&device, width, height),
+            ];
+            let views = [
+                targets[0].create_view(&Default::default()),
+                targets[1].create_view(&Default::default()),
+            ];
+
+            for frame_idx in 0..4u32 {
+                let slot = (frame_idx as usize) % 2;
+                let seed = (step as u32) * 100 + frame_idx;
+                let (y, u, v, _uv) = make_pattern(width, height, y_stride, u_stride, seed, false);
+                let expected = reference_write_texture_yuv420p(
+                    &device,
+                    &queue,
+                    &pipelines,
+                    YuvMatrix::Bt709,
+                    &y,
+                    &u,
+                    &v,
+                    width,
+                    height,
+                    y_stride,
+                    u_stride,
+                );
+
+                converter.set_matrix(YuvMatrix::Bt709);
+                converter.recall_staging();
+                let mut encoder = device.create_command_encoder(&Default::default());
+                converter
+                    .convert_yuv420p_into(
+                        &device,
+                        &mut encoder,
+                        &y,
+                        &u,
+                        &v,
+                        width,
+                        height,
+                        y_stride,
+                        u_stride,
+                        &views[slot],
+                    )
+                    .expect("convert_yuv420p_into");
+                queue.submit(std::iter::once(encoder.finish()));
+
+                let actual = read_rgba(&device, &queue, &targets[slot], width, height);
+                assert_eq!(
+                    actual, expected,
+                    "step {step} frame {frame_idx} {width}x{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_workers_sharing_device_and_queue_are_bit_identical() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let pipelines = Arc::new(YuvConverterPipelines::new(&device));
+        let width = 320u32;
+        let height = 180u32;
+        let y_stride = 384u32;
+        let u_stride = 192u32;
+
+        let expected_per_thread: Vec<Vec<Vec<u8>>> = (0..4u32)
+            .map(|tid| {
+                (0..12u32)
+                    .map(|frame| {
+                        let (y, u, v, _) = make_pattern(
+                            width,
+                            height,
+                            y_stride,
+                            u_stride,
+                            tid * 100 + frame,
+                            false,
+                        );
+                        reference_write_texture_yuv420p(
+                            &device,
+                            &queue,
+                            &pipelines,
+                            YuvMatrix::Bt709,
+                            &y,
+                            &u,
+                            &v,
+                            width,
+                            height,
+                            y_stride,
+                            u_stride,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4u32)
+            .map(|tid| {
+                let device = device.clone();
+                let queue = queue.clone();
+                let pipelines = Arc::clone(&pipelines);
+                let expected = expected_per_thread[tid as usize].clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let mut converter =
+                        YuvToRgbaConverter::new_with_shared_pipelines(&device, pipelines);
+                    converter.set_matrix(YuvMatrix::Bt709);
+                    let targets = [
+                        create_target_texture(&device, width, height),
+                        create_target_texture(&device, width, height),
+                    ];
+                    let views = [
+                        targets[0].create_view(&Default::default()),
+                        targets[1].create_view(&Default::default()),
+                    ];
+                    barrier.wait();
+                    for (frame_idx, expected_rgba) in expected.iter().enumerate() {
+                        let slot = frame_idx % 2;
+                        let (y, u, v, _) = make_pattern(
+                            width,
+                            height,
+                            y_stride,
+                            u_stride,
+                            tid * 100 + frame_idx as u32,
+                            false,
+                        );
+                        converter.recall_staging();
+                        let mut encoder = device.create_command_encoder(&Default::default());
+                        converter
+                            .convert_yuv420p_into(
+                                &device,
+                                &mut encoder,
+                                &y,
+                                &u,
+                                &v,
+                                width,
+                                height,
+                                y_stride,
+                                u_stride,
+                                &views[slot],
+                            )
+                            .expect("concurrent convert_yuv420p_into");
+                        queue.submit(std::iter::once(encoder.finish()));
+                        let actual = read_rgba(&device, &queue, &targets[slot], width, height);
+                        assert_eq!(actual, *expected_rgba, "thread {tid} frame {frame_idx}");
+                    }
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+    }
+
+    #[test]
+    fn hostile_inputs_and_overflows_return_errors_cleanly() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let mut converter = YuvToRgbaConverter::new(&device);
+        let target = create_target_texture(&device, 16, 16);
+        let target_view = target.create_view(&Default::default());
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(matches!(
+            converter.convert_yuv420p_into(
+                &device,
+                &mut encoder,
+                &[],
+                &[],
+                &[],
+                0,
+                16,
+                16,
+                8,
+                &target_view
+            ),
+            Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "width",
+                ..
+            })
+        ));
+        assert!(matches!(
+            converter.convert_nv12_into(
+                &device,
+                &mut encoder,
+                &[],
+                &[],
+                16,
+                0,
+                16,
+                16,
+                &target_view
+            ),
+            Err(YuvConversionError::DimensionExceedsLimit {
+                dimension: "height",
+                ..
+            })
+        ));
+        assert!(matches!(
+            converter.convert_yuv420p_into(
+                &device,
+                &mut encoder,
+                &[0u8; 64],
+                &[0u8; 16],
+                &[0u8; 16],
+                16,
+                16,
+                0x1000_0000,
+                8,
+                &target_view
+            ),
+            Err(YuvConversionError::PlaneSizeMismatch { plane: "Y", .. })
+        ));
+        assert!(matches!(
+            converter.convert_nv12_into(
+                &device,
+                &mut encoder,
+                &[0u8; 256],
+                &[0u8; 128],
+                16,
+                16,
+                16,
+                0x2000_0000,
+                &target_view
+            ),
+            Err(YuvConversionError::PlaneSizeMismatch { plane: "UV", .. })
+        ));
+        assert!(matches!(
+            converter.convert_yuv420p_into(
+                &device,
+                &mut encoder,
+                &[0u8; 256],
+                &[0u8; 64],
+                &[0u8; 64],
+                16,
+                16,
+                15,
+                8,
+                &target_view
+            ),
+            Err(YuvConversionError::PlaneStrideTooSmall { plane: "Y", .. })
+        ));
+        assert!(matches!(
+            converter.convert_yuv420p_into(
+                &device,
+                &mut encoder,
+                &[0u8; 256],
+                &[0u8; 64],
+                &[0u8; 64],
+                16384,
+                8192,
+                16384,
+                8192,
+                &target_view
+            ),
+            Err(YuvConversionError::DimensionExceedsLimit { .. })
+        ));
+        assert!(matches!(
+            converter.convert_nv12(&device, &queue, &[0u8; 64], &[0u8; 32], 16, 16, 16, 16),
+            Err(YuvConversionError::PlaneSizeMismatch { plane: "Y", .. })
+        ));
+        assert!(matches!(
+            converter.convert_nv12_cpu(
+                &device, &queue, &[0u8; 64], &[0u8; 32], 16384, 8192, 16384, 16384
+            ),
+            Err(YuvConversionError::DimensionExceedsLimit { .. })
+        ));
+        assert!(matches!(
+            converter.convert_yuv420p_cpu(
+                &device, &queue, &[0u8; 64], &[0u8; 16], &[0u8; 16], 16384, 8192, 16384, 8192
+            ),
+            Err(YuvConversionError::DimensionExceedsLimit { .. })
+        ));
+    }
+
+    #[test]
+    fn destroyed_device_returns_staging_map_error_without_panicking() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        device.on_uncaptured_error(Box::new(|_| {}));
+        let mut converter = YuvToRgbaConverter::new(&device);
+        let target = create_target_texture(&device, 16, 16);
+        let target_view = target.create_view(&Default::default());
+        let (y, u, v, uv) = make_pattern(16, 16, 16, 8, 1, false);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        converter
+            .convert_yuv420p_into(
+                &device,
+                &mut encoder,
+                &y,
+                &u,
+                &v,
+                16,
+                16,
+                16,
+                8,
+                &target_view,
+            )
+            .expect("initial conversion");
+        queue.submit(std::iter::once(encoder.finish()));
+        converter.recall_staging();
+        let _ = device.poll(wgpu::PollType::Wait);
+
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::Wait);
+
+        let mut enc1 = device.create_command_encoder(&Default::default());
+        assert!(matches!(
+            converter.convert_yuv420p_into(
+                &device,
+                &mut enc1,
+                &y,
+                &u,
+                &v,
+                16,
+                16,
+                16,
+                8,
+                &target_view
+            ),
+            Err(YuvConversionError::StagingMapFailed)
+        ));
+
+        let mut enc2 = device.create_command_encoder(&Default::default());
+        assert!(matches!(
+            converter.convert_nv12_into(&device, &mut enc2, &y, &uv, 16, 16, 16, 16, &target_view),
+            Err(YuvConversionError::StagingMapFailed)
+        ));
     }
 }
