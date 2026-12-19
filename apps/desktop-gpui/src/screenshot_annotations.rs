@@ -2621,29 +2621,35 @@ impl ScreenshotEditorWindow {
 
     fn snap_band(&self, points: &[[f64; 2]]) -> Option<crate::screenshot_tools::Band> {
         let frame = self.frame.as_ref()?;
-        let bytes = frame.as_bytes(0)?;
         let (width, height) = (self.frame_size.0.max(0.) as i64, self.frame_size.1.max(0.) as i64);
-        if width <= 0 || height <= 0 || bytes.len() < (width * height * 4) as usize {
+        let shown = frame.size();
+        if width <= 0
+            || height <= 0
+            || i64::from(shown.width.0) < width
+            || i64::from(shown.height.0) < height
+        {
             return None;
         }
         let rect = self.annotation_image_rect();
-        crate::screenshot_tools::snap_highlight(points, |x, y| {
-            if x < 0
-                || y < 0
-                || x >= width
-                || y >= height
-                || (x as f64) < rect.x
-                || (y as f64) < rect.y
-                || (x as f64) >= rect.x + rect.width
-                || (y as f64) >= rect.y + rect.height
-            {
-                return None;
-            }
-            let at = ((y * width + x) * 4) as usize;
-            // The frame atlas is BGRA.
-            let (b, g, r) = (bytes[at] as u32, bytes[at + 1] as u32, bytes[at + 2] as u32);
-            Some(((r * 299 + g * 587 + b * 114) / 1000) as u8)
-        })
+        frame
+            .with_pixels(|pixel| {
+                crate::screenshot_tools::snap_highlight(points, |x, y| {
+                    if x < 0
+                        || y < 0
+                        || x >= width
+                        || y >= height
+                        || (x as f64) < rect.x
+                        || (y as f64) < rect.y
+                        || (x as f64) >= rect.x + rect.width
+                        || (y as f64) >= rect.y + rect.height
+                    {
+                        return None;
+                    }
+                    let [r, g, b] = pixel(x as usize, y as usize)?.map(u32::from);
+                    Some(((r * 299 + g * 587 + b * 114) / 1000) as u8)
+                })
+            })
+            .flatten()
     }
 
     fn pick_canvas_color(
@@ -2654,16 +2660,13 @@ impl ScreenshotEditorWindow {
     ) {
         self.annotation_state.picking = false;
         let picked = self.frame.as_ref().and_then(|frame| {
-            let bytes = frame.as_bytes(0)?;
             let width = self.frame_size.0.max(0.) as usize;
             let height = self.frame_size.1.max(0.) as usize;
             let (x, y) = (point.0.floor(), point.1.floor());
             if x < 0. || y < 0. || x as usize >= width || y as usize >= height {
                 return None;
             }
-            let at = (y as usize * width + x as usize) * 4;
-            let pixel = bytes.get(at..at + 3)?;
-            Some([pixel[2], pixel[1], pixel[0]])
+            frame.rgb(x as usize, y as usize)
         });
         if let Some(rgb) = picked {
             self.set_tool_color(crate::screenshot_tools::hex(rgb), window, cx);
@@ -3140,9 +3143,7 @@ impl ScreenshotEditorWindow {
         self.annotation_state.mask_task = Some(cx.spawn_in(window, async move |this, cx| {
             let overlays = cx
                 .background_executor()
-                .spawn(async move {
-                    build_mask_overlays(frame.as_bytes(0).unwrap_or_default(), &previous, &requests)
-                })
+                .spawn(async move { mask_overlays_from(&frame, &previous, &requests) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 let overlays = finish_mask_build(&this.annotation_state.masks, overlays);
@@ -3165,7 +3166,7 @@ impl ScreenshotEditorWindow {
         let fit = self
             .frame
             .as_ref()
-            .and_then(|frame| contained_fit(frame.size(0), self.frame_size));
+            .and_then(|frame| contained_fit(frame.size(), self.frame_size));
         let shown = self.shown_layout.map(|(_, transform)| transform);
         self.annotation_state
             .masks
@@ -5555,16 +5556,15 @@ pub(crate) fn contained_fit(
 /// `renderMaskOverlays` + `blurRegion` (`Preview.tsx:537-687`): resample the
 /// frame's own pixels inside each mask and hand back one image per region.
 /// Runs on the background executor -- the regions are small, but a 50-block
-/// pixelate over a 4K screenshot is still not main-thread work. The filter
-/// treats every channel alike, so it runs on the atlas's BGRA as-is and the
-/// overlays come out already in atlas order.
+/// pixelate over a 4K screenshot is still not main-thread work. Each overlay
+/// is filtered from the frame's RGBA and swapped into the atlas's BGRA.
 fn build_mask_overlays(
-    bgra: &[u8],
+    rgba: &[u8],
     previous: &[MaskEntry<MaskOverlay>],
     requests: &[MaskRequest],
 ) -> Vec<MaskEntry<MaskOverlay>> {
     update_masks(previous, requests, |request| {
-        let processed = request.filter(bgra)?;
+        let processed = request.filter(rgba)?;
         Some(MaskOverlay {
             rect: Rect {
                 x: request.region.0 as f64,
@@ -5572,11 +5572,20 @@ fn build_mask_overlays(
                 width: processed.width() as f64,
                 height: processed.height() as f64,
             },
-            image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
-                processed
-            )])),
+            image: crate::library::rgba_to_render_image(processed),
         })
     })
+}
+
+/// [`build_mask_overlays`] over the shown frame, whose rows the filter needs
+/// packed.
+fn mask_overlays_from(
+    frame: &crate::screenshot_editor::ShownFrame,
+    previous: &[MaskEntry<MaskOverlay>],
+    requests: &[MaskRequest],
+) -> Vec<MaskEntry<MaskOverlay>> {
+    let rgba = frame.packed_rgba();
+    build_mask_overlays(rgba.as_deref().unwrap_or_default(), previous, requests)
 }
 
 fn mask_request(mask: &Annotation, frame: MaskFrame) -> Option<MaskRequest> {
@@ -6272,7 +6281,7 @@ mod tests {
     }
 
     #[test]
-    fn mask_overlays_from_bgra_match_filtering_rgba_then_swapping() {
+    fn mask_overlays_from_padded_rows_match_filtering_packed_rgba_then_swapping() {
         let (width, height) = (37u32, 23u32);
         let stride = (width as usize * 4).next_multiple_of(256);
         let padded: Vec<u8> = (0..stride * height as usize)
@@ -6285,13 +6294,18 @@ mod tests {
             height as usize,
         )
         .unwrap();
-        let bgra = cap_gpui_kernels::frame::unpad_rgba_to_bgra(
-            &padded,
-            width as usize,
-            stride,
-            height as usize,
-        )
-        .unwrap();
+        let preview = gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8);
+        preview
+            .set_frame(
+                gpui::size(
+                    gpui::DevicePixels(width as i32),
+                    gpui::DevicePixels(height as i32),
+                ),
+                stride,
+                padded,
+            )
+            .unwrap();
+        let shown = crate::screenshot_editor::ShownFrame::Rows(preview.current().unwrap());
         let frame = MaskFrame {
             revision: 1,
             size: (width, height),
@@ -6324,7 +6338,7 @@ mod tests {
             .collect();
         assert_eq!(requests.len(), masks.len());
 
-        let overlays = build_mask_overlays(&bgra, &[], &requests);
+        let overlays = mask_overlays_from(&shown, &[], &requests);
         for (request, entry) in requests.iter().zip(&overlays) {
             let expected = crate::library::rgba_to_render_image(request.filter(&rgba).unwrap());
             let overlay = entry.value.as_ref().unwrap();
