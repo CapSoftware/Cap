@@ -418,6 +418,7 @@ pub struct EditorInstance {
     audio_output: Arc<crate::AudioOutput>,
     preview_speed: crate::PreviewSpeedHandle,
     background_cancel: Arc<AtomicBool>,
+    audio_prewarm_cancel: Arc<AtomicBool>,
     hover_analysis_started: AtomicBool,
     preview_activity_ms: Arc<AtomicU64>,
 }
@@ -882,6 +883,7 @@ impl EditorInstance {
             audio_output,
             preview_speed: crate::PreviewSpeedHandle::default(),
             background_cancel: Arc::new(AtomicBool::new(false)),
+            audio_prewarm_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
             preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
@@ -889,6 +891,7 @@ impl EditorInstance {
         this.state.lock().await.preview_task =
             Some(this.clone().spawn_preview_renderer(preview_rx));
         this.ensure_hover_analysis();
+        this.predecode_playback_audio();
 
         Ok(this)
     }
@@ -896,6 +899,63 @@ impl EditorInstance {
     #[cfg(test)]
     pub(crate) fn hover_analysis_started(&self) -> bool {
         self.hover_analysis_started.load(Ordering::Acquire)
+    }
+
+    fn cancel_audio_prewarm(&self) {
+        self.audio_prewarm_cancel.store(true, Ordering::Release);
+    }
+
+    fn predecode_playback_audio(&self) {
+        let mut project_rx = self.project_config.1.clone();
+        let project = project_rx.borrow_and_update().clone();
+        let repairs = self
+            .segment_medias
+            .iter()
+            .map(|segment| segment.audio_timing_repair)
+            .collect::<Vec<_>>();
+        let ranges = crate::segments::recording_track_ranges(&project, &repairs);
+        let jobs = self
+            .segment_medias
+            .iter()
+            .zip(&ranges)
+            .flat_map(|(segment, ranges)| {
+                [
+                    (segment.audio.clone(), ranges.mic.clone()),
+                    (segment.system_audio.clone(), ranges.system_audio.clone()),
+                ]
+            })
+            .filter(|(_, ranges)| !ranges.is_empty())
+            .collect::<Vec<_>>();
+        if jobs.is_empty() {
+            return;
+        }
+
+        let segment_medias = Arc::clone(&self.segment_medias);
+        let cancel = Arc::clone(&self.audio_prewarm_cancel);
+        let initial_ranges = ranges.clone();
+        tokio::spawn(async move {
+            let monitor_cancel = Arc::clone(&cancel);
+            let monitor = tokio::spawn(async move {
+                while project_rx.changed().await.is_ok() {
+                    let next = project_rx.borrow_and_update().clone();
+                    if crate::segments::recording_track_ranges(&next, &repairs) != initial_ranges {
+                        monitor_cancel.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            });
+            let mut decodes = Vec::with_capacity(jobs.len());
+            for (loader, ranges) in jobs {
+                decodes.push(predecode_audio_track(loader, ranges, Arc::clone(&cancel)));
+            }
+            for decode in decodes {
+                if let Err(error) = decode.await {
+                    tracing::debug!(%error, "Editor audio pre-decode worker failed");
+                }
+            }
+            monitor.abort();
+            drop(segment_medias);
+        });
     }
 
     fn ensure_hover_analysis(&self) {
@@ -1135,12 +1195,14 @@ impl EditorInstance {
             audio_output: self.audio_output.clone(),
             preview_speed: self.preview_speed.clone(),
             background_cancel: Arc::new(AtomicBool::new(false)),
+            audio_prewarm_cancel: Arc::new(AtomicBool::new(false)),
             hover_analysis_started: AtomicBool::new(false),
             preview_activity_ms: Arc::new(AtomicU64::new(0)),
         });
         next.state.lock().await.preview_task =
             Some(next.clone().spawn_preview_renderer(preview_rx));
         next.ensure_hover_analysis();
+        next.predecode_playback_audio();
         Ok(next)
     }
 
@@ -1162,6 +1224,7 @@ impl EditorInstance {
 
     async fn dispose_inner(&self, refresh_thumbnail: bool) -> bool {
         self.background_cancel.store(true, Ordering::Relaxed);
+        self.cancel_audio_prewarm();
         self.playback_epoch.fetch_add(1, Ordering::SeqCst);
         let mut state = self.state.lock().await;
 
@@ -2035,6 +2098,7 @@ impl EditorInstance {
 impl Drop for EditorInstance {
     fn drop(&mut self) {
         self.background_cancel.store(true, Ordering::Relaxed);
+        self.cancel_audio_prewarm();
         let renderer = self.renderer.clone();
         let state = self.state.clone();
         let handle = self.runtime_handle.clone();
@@ -2292,6 +2356,24 @@ fn segment_audio_timing_repair(
 enum SegmentAudioDecode {
     Eager,
     Deferred,
+}
+
+fn predecode_audio_track(
+    loader: AudioLoader,
+    ranges: Vec<(usize, usize)>,
+    cancel: Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_blocking(move || {
+        let ranges = ranges
+            .into_iter()
+            .map(|(start, end)| start..end)
+            .collect::<Vec<_>>();
+        if let Err(error) = loader.decode_ranges_with_cancel(&ranges, None, Some(cancel.as_ref()))
+            && !cancel.load(Ordering::Relaxed)
+        {
+            tracing::debug!(%error, "Editor audio pre-decode failed");
+        }
+    })
 }
 
 fn audio_loader(path: PathBuf, label: String, decode: SegmentAudioDecode) -> AudioLoader {
@@ -2701,6 +2783,87 @@ mod tests {
             SegmentAudioDecode::Eager,
         );
         assert!(loader.is_started());
+    }
+
+    fn write_mono_wav(path: &Path, frames: usize) {
+        let rate = cap_audio::AudioData::SAMPLE_RATE;
+        let data_size = frames * 2;
+        let mut bytes = Vec::with_capacity(44 + data_size);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_size as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data_size as u32).to_le_bytes());
+        bytes.resize(44 + data_size, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn predecode_project(start: f64, end: f64) -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "audio": { "improve": false },
+            "timeline": {
+                "segments": [{
+                    "recordingSegment": 0,
+                    "timescale": 1.0,
+                    "start": start,
+                    "end": end
+                }],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap()
+    }
+
+    async fn assert_prewarmed_timeline_range(start: f64, end: f64) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mic.wav");
+        let rate = cap_audio::AudioData::SAMPLE_RATE as usize;
+        write_mono_wav(&path, rate);
+        let loader = AudioLoader::deferred(path.clone(), "mic".into());
+        let project = predecode_project(start, end);
+        let ranges = crate::segments::recording_track_ranges(
+            &project,
+            &[SegmentAudioTimingRepair::default()],
+        );
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].mic.len(), 1);
+        predecode_audio_track(
+            loader.clone(),
+            ranges[0].mic.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        let requested = ranges[0]
+            .mic
+            .iter()
+            .map(|(start, end)| *start..*end)
+            .collect::<Vec<_>>();
+        let decoded = loader.decode_ranges(&requested, None).unwrap().unwrap();
+        assert_eq!(
+            decoded.sample_slices().map(<[f32]>::len).sum::<usize>(),
+            ((end - start) * rate as f64) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_prewarm_decodes_the_full_untrimmed_timeline_range() {
+        assert_prewarmed_timeline_range(0.0, 1.0).await;
+    }
+
+    #[tokio::test]
+    async fn audio_prewarm_decodes_only_the_trimmed_timeline_range() {
+        assert_prewarmed_timeline_range(0.25, 0.75).await;
     }
 
     #[test]
