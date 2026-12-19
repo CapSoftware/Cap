@@ -68,6 +68,10 @@ pub enum ExportDestination {
 impl ExportDestination {
     const ALL: &'static [Self] = &[Self::File, Self::Clipboard, Self::Link];
 
+    fn shares_quality_with(self, other: Self) -> bool {
+        (self == Self::Link) == (other == Self::Link)
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::File => tr::editor::export::destination::file(),
@@ -659,6 +663,21 @@ impl ExportUi {
         }
     }
 
+    fn can_keep_preview(&self, destination: ExportDestination) -> bool {
+        self.destination.shares_quality_with(destination)
+            && self.preview_error.is_none()
+            && !self.estimate_cancel.load(Ordering::Acquire)
+            && (self.estimate_loading || (self.preview.is_some() && self.estimate.is_some()))
+    }
+
+    fn preview_delay(&self, executor: &gpui::BackgroundExecutor) -> gpui::Task<()> {
+        if self.preview_task.as_ref().is_none_or(gpui::Task::is_ready) {
+            gpui::Task::ready(())
+        } else {
+            executor.timer(Duration::from_millis(120))
+        }
+    }
+
     fn update_preview(&mut self, request: &Arc<()>, update: impl FnOnce(&mut Self)) -> bool {
         if !Arc::ptr_eq(&self.preview_request, request) {
             return false;
@@ -693,8 +712,7 @@ impl ExportUi {
     /// Every destination change goes through here, so moving between Link
     /// and File or Clipboard brings up that side's own quality.
     pub(crate) fn set_destination(&mut self, destination: ExportDestination) {
-        let is_link = |destination| destination == ExportDestination::Link;
-        if is_link(self.destination) != is_link(destination) {
+        if !self.destination.shares_quality_with(destination) {
             let leaving = self.quality();
             let showing = std::mem::replace(&mut self.other_quality, leaving);
             self.compression = showing.compression;
@@ -1233,10 +1251,9 @@ impl EditorWindow {
         ui.preview_error = None;
         let request = Arc::new(());
         ui.preview_request = request.clone();
+        let delay = ui.preview_delay(cx.background_executor());
         ui.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(120))
-                .await;
+            delay.await;
             let started = std::time::Instant::now();
             let result = gpui_tokio::Tokio::spawn(cx, async move {
                 match instance {
@@ -3211,25 +3228,27 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ui) = self.export.as_mut() {
-            if ui.format == ExportFormatKind::Tracks && dest != ExportDestination::File {
-                return;
-            }
-            if dest == ExportDestination::Link
-                && (has_transparent_background(&self.project) || ui.cursor_only)
-            {
-                return;
-            }
-            ui.set_destination(dest);
-            if dest == ExportDestination::Link && ui.format == ExportFormatKind::Gif {
-                ui.format = ExportFormatKind::Mp4;
-            }
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
+        if ui.format == ExportFormatKind::Tracks && dest != ExportDestination::File {
+            return;
         }
-        self.normalize_loaded_export_options();
-        if let Some(ui) = self.export.as_mut() {
-            ui.persist();
+        let transparent = has_transparent_background(&self.project);
+        if dest == ExportDestination::Link && (transparent || ui.cursor_only) {
+            return;
         }
-        self.refresh_export_preview(window, cx);
+        let mut keep_preview = ui.can_keep_preview(dest);
+        ui.set_destination(dest);
+        if dest == ExportDestination::Link && ui.format == ExportFormatKind::Gif {
+            ui.format = ExportFormatKind::Mp4;
+            keep_preview = false;
+        }
+        normalize_export_options(ui, transparent);
+        ui.persist();
+        if !keep_preview {
+            self.refresh_export_preview(window, cx);
+        }
         cx.notify();
     }
 
@@ -5701,6 +5720,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn only_a_preview_replacing_unfinished_work_waits(cx: &mut gpui::TestAppContext) {
+        use std::time::Duration;
+
+        let mut ui = clipboard_export();
+        let executor = cx.executor();
+        assert!(ui.preview_delay(&executor).is_ready());
+
+        ui.preview_task = Some(executor.timer(Duration::from_secs(1)));
+        ui.preview_task = Some(ui.preview_delay(&executor));
+        executor.advance_clock(Duration::from_millis(119));
+        cx.run_until_parked();
+        assert!(!ui.preview_task.as_ref().unwrap().is_ready());
+        executor.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(ui.preview_task.as_ref().unwrap().is_ready());
+        assert!(ui.preview_delay(&executor).is_ready());
+    }
+
+    #[test]
+    fn destination_changes_keep_matching_previews_and_retry_failures() {
+        use ExportDestination::{Clipboard, File, Link};
+
+        let mut ui = clipboard_export();
+        assert!(!ui.can_keep_preview(File));
+        ui.estimate_loading = true;
+        assert!(ui.can_keep_preview(File));
+        assert!(ui.can_keep_preview(Clipboard));
+        assert!(!ui.can_keep_preview(Link));
+
+        ui.set_destination(File);
+        ui.preview = Some(Arc::new(gpui::RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )])));
+        ui.estimate_loading = false;
+        assert!(!ui.can_keep_preview(Clipboard));
+        ui.estimate = Some(super::ExportEstimates {
+            duration_seconds: 30.,
+            estimated_time_seconds: 5.,
+            estimated_size_mb: 10.,
+            time_range_seconds: [4., 6.],
+            size_range_mb: [9., 11.],
+        });
+        assert!(ui.can_keep_preview(Clipboard));
+        assert!(!ui.can_keep_preview(Link));
+        ui.preview_error = Some("Unavailable".into());
+        assert!(!ui.can_keep_preview(Clipboard));
+        ui.preview_error = None;
+        ui.estimate_cancel.store(true, Ordering::Release);
+        assert!(!ui.can_keep_preview(Clipboard));
     }
 
     #[test]
