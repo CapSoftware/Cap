@@ -17231,6 +17231,79 @@ mod tests {
             });
         }
 
+        #[gpui::test]
+        fn a_live_segment_drag_repaints_only_the_sections_that_draw_segment_times(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            use crate::editor_sidebar::SidebarTab;
+            use std::cell::Cell;
+
+            let (editor, cx) = fixture(cx);
+            let views = editor.read_with(cx, |editor, _| {
+                [
+                    editor.timeline_view.clone(),
+                    editor.transport_controls.clone(),
+                    editor.sidebar_view.clone(),
+                ]
+            });
+            let counts: Rc<[Cell<usize>; 4]> = Rc::default();
+            let _subscriptions = cx.update(|_, cx| {
+                let mut subscriptions = vec![cx.observe(&editor, {
+                    let counts = counts.clone();
+                    move |_, _| counts[0].set(counts[0].get() + 1)
+                })];
+                for (slot, view) in views.iter().enumerate() {
+                    let counts = counts.clone();
+                    subscriptions.push(cx.observe(view, move |_, _| {
+                        counts[slot + 1].set(counts[slot + 1].get() + 1)
+                    }));
+                }
+                subscriptions
+            });
+            /// Whether the editor, timeline, transport and sidebar were notified.
+            fn drag(
+                editor: &Entity<EditorWindow>,
+                counts: &[Cell<usize>; 4],
+                end: f64,
+                change_total: bool,
+                cx: &mut gpui::VisualTestContext,
+            ) -> [bool; 4] {
+                editor.update(cx, |editor, cx| {
+                    editor.edit_live(
+                        TrackKind::Zoom,
+                        1,
+                        |timeline| {
+                            if change_total {
+                                timeline.segments[0].end = 9.0;
+                            }
+                            edits::move_segment(timeline, TrackKind::Zoom, 1, end - 1.0, end)
+                        },
+                        cx,
+                    );
+                });
+                counts.each_ref().map(|count| count.take() > 0)
+            }
+            editor.update(cx, |editor, _| {
+                two_zooms(editor);
+                press_zoom(editor, 1, true);
+            });
+            counts.iter().for_each(|count| count.set(0));
+
+            assert_eq!(
+                drag(&editor, &counts, 5.0, false, cx),
+                [false, true, true, false]
+            );
+
+            editor.update(cx, |editor, _| editor.sidebar.tab = SidebarTab::ALL[1]);
+            assert_eq!(
+                drag(&editor, &counts, 4.5, false, cx),
+                [false, true, true, true]
+            );
+
+            // A changed total cannot be patched in place, so the whole editor rebuilds.
+            assert!(drag(&editor, &counts, 4.0, true, cx)[0]);
+        }
+
         fn zoom_segments(editor: &EditorWindow) -> Vec<(f64, f64)> {
             editor
                 .project
