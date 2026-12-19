@@ -2174,7 +2174,7 @@ pub async fn render_video_to_channel_nv12(
     let mut screen_skip = ScreenSkipPlan::new(
         constants,
         project,
-        frame_windows.first().unwrap_or(0)..frame_windows.end(),
+        &frame_windows,
         fps,
         render_segments
             .iter()
@@ -3088,23 +3088,21 @@ const MIN_SCREEN_SKIP_SECS: f64 = 4.0;
 
 /// Export frames whose screen need not be decoded: a settled Camera Only
 /// scene covers it at that time and one warm-up second later, so the decoder
-/// has seeked and caught up again before the screen shows. `ProjectUniforms`
-/// still decides from each frame's own uniforms whether the screen is covered.
+/// has seeked and caught up again before the screen shows. Each rendered
+/// window is planned on its own. `ProjectUniforms` still decides from each
+/// frame's own uniforms whether the screen is covered.
 struct ScreenSkipPlan {
-    first: u32,
-    frames: Vec<bool>,
+    windows: Vec<(u32, Vec<bool>)>,
 }
 
 impl ScreenSkipPlan {
     fn new(
         constants: &RenderVideoConstants,
         project: &Arc<ProjectConfiguration>,
-        rendered: std::ops::Range<u32>,
+        rendered: &FrameWindows,
         fps: u32,
         decodes_with_ffmpeg: bool,
     ) -> Self {
-        let first = rendered.start;
-        let len = rendered.end.saturating_sub(rendered.start) as usize;
         let camera_only_ranges = project
             .timeline
             .as_ref()
@@ -3123,56 +3121,74 @@ impl ScreenSkipPlan {
             || fps == 0
         {
             return Self {
-                first,
-                frames: Vec::new(),
+                windows: Vec::new(),
             };
         }
         let warmup = (SCREEN_DECODE_WARMUP_SECS * f64::from(fps)).round() as usize;
-        let covered = (0..len + warmup)
-            .map(|offset| {
-                let time = (u64::from(first) + offset as u64) as f64 / f64::from(fps);
-                camera_only_ranges.iter().any(|range| range.contains(&time))
-                    && camera_only_covers_screen(constants, project, time)
-            })
-            .collect::<Vec<_>>();
-        let mut frames = (0..len)
-            .map(|offset| covered[offset] && covered[offset + warmup])
-            .collect::<Vec<_>>();
         let min_run = (MIN_SCREEN_SKIP_SECS * f64::from(fps)).ceil() as usize;
-        let mut start = 0;
-        while start < frames.len() {
-            if !frames[start] {
-                start += 1;
-                continue;
-            }
-            let end = frames[start..]
-                .iter()
-                .position(|skip| !skip)
-                .map_or(frames.len(), |offset| start + offset);
-            if end - start < min_run {
-                frames[start..end].fill(false);
-            }
-            start = end;
-        }
-        Self { first, frames }
+        let windows = rendered
+            .windows()
+            .iter()
+            .filter(|window| window.end - window.start >= min_run as u32)
+            .map(|window| {
+                let first = window.start;
+                let len = (window.end - window.start) as usize;
+                let covered = (0..len + warmup)
+                    .map(|offset| {
+                        let time = (u64::from(first) + offset as u64) as f64 / f64::from(fps);
+                        camera_only_ranges.iter().any(|range| range.contains(&time))
+                            && camera_only_covers_screen(constants, project, time)
+                    })
+                    .collect::<Vec<_>>();
+                let mut frames = (0..len)
+                    .map(|offset| covered[offset] && covered[offset + warmup])
+                    .collect::<Vec<_>>();
+                let mut start = 0;
+                while start < frames.len() {
+                    if !frames[start] {
+                        start += 1;
+                        continue;
+                    }
+                    let end = frames[start..]
+                        .iter()
+                        .position(|skip| !skip)
+                        .map_or(frames.len(), |offset| start + offset);
+                    if end - start < min_run {
+                        frames[start..end].fill(false);
+                    }
+                    start = end;
+                }
+                (first, frames)
+            })
+            .collect();
+        Self { windows }
+    }
+
+    fn window_frames(&mut self, frame: u32) -> Option<(usize, &mut Vec<bool>)> {
+        self.windows.iter_mut().find_map(|(first, frames)| {
+            let offset = frame.checked_sub(*first)? as usize;
+            (offset < frames.len()).then_some((offset, frames))
+        })
     }
 
     fn skips(&self, frame: u32) -> bool {
-        frame
-            .checked_sub(self.first)
-            .and_then(|offset| self.frames.get(offset as usize))
-            .copied()
-            .unwrap_or(false)
+        self.windows.iter().any(|(first, frames)| {
+            frame
+                .checked_sub(*first)
+                .and_then(|offset| frames.get(offset as usize))
+                .copied()
+                .unwrap_or(false)
+        })
     }
 
     /// The uniforms found a planned frame uncovered (a 3D camera or a text
     /// takeover, say), so the rest of its run decodes the screen as usual
     /// instead of decoding every frame twice.
     fn cancel_run_from(&mut self, frame: u32) {
-        let Some(offset) = frame.checked_sub(self.first) else {
+        let Some((offset, frames)) = self.window_frames(frame) else {
             return;
         };
-        for skip in self.frames.iter_mut().skip(offset as usize) {
+        for skip in frames.iter_mut().skip(offset) {
             if !*skip {
                 break;
             }
@@ -7949,24 +7965,64 @@ mod style_image_tests {
         assert!(!skips(&hidden, 3.0));
         assert!(!skips(&padded, 3.0));
 
+        let one_window = |window| FrameWindows::new(std::iter::once(window).collect());
         let shared = Arc::new(project.clone());
-        let short_plan = ScreenSkipPlan::new(&constants, &shared, 0..360, 60, true);
+        let short_plan =
+            ScreenSkipPlan::new(&constants, &shared, &FrameWindows::all(360), 60, true);
         assert!((0..360).all(|frame| !short_plan.skips(frame)));
         let mut long = project.clone();
         long.timeline.as_mut().expect("timeline").scene_segments[0].end = 9.0;
-        let long_plan = ScreenSkipPlan::new(&constants, &Arc::new(long.clone()), 0..600, 60, true);
+        let long_plan = ScreenSkipPlan::new(
+            &constants,
+            &Arc::new(long.clone()),
+            &FrameWindows::all(600),
+            60,
+            true,
+        );
         assert!(long_plan.skips(120));
         assert!(long_plan.skips(400));
         for frame in [30, 50, 500, 599] {
             assert!(!long_plan.skips(frame), "skipped frame {frame}");
         }
         assert!(long_plan.skips(100));
-        let window_plan =
-            ScreenSkipPlan::new(&constants, &Arc::new(long.clone()), 120..600, 60, true);
+        let window_plan = ScreenSkipPlan::new(
+            &constants,
+            &Arc::new(long.clone()),
+            &one_window(120..600),
+            60,
+            true,
+        );
         assert!(window_plan.skips(400));
         assert!(!window_plan.skips(100));
-        let cut_plan = ScreenSkipPlan::new(&constants, &Arc::new(long), 300..600, 60, true);
+        let cut_plan = ScreenSkipPlan::new(
+            &constants,
+            &Arc::new(long.clone()),
+            &one_window(300..600),
+            60,
+            true,
+        );
         assert!(!cut_plan.skips(400));
+        let sampled_plan = ScreenSkipPlan::new(
+            &constants,
+            &Arc::new(long.clone()),
+            &FrameWindows::new(vec![0..60, 200..230, 420..480]),
+            60,
+            true,
+        );
+        assert!((0..600).all(|frame| !sampled_plan.skips(frame)));
+        assert!(sampled_plan.windows.is_empty());
+        let mut split_plan = ScreenSkipPlan::new(
+            &constants,
+            &Arc::new(long),
+            &FrameWindows::new(vec![0..20, 60..600]),
+            60,
+            true,
+        );
+        assert_eq!(split_plan.windows.len(), 1);
+        assert!(split_plan.skips(120) && split_plan.skips(400));
+        assert!(!split_plan.skips(10));
+        split_plan.cancel_run_from(300);
+        assert!(split_plan.skips(299) && !split_plan.skips(300) && !split_plan.skips(400));
 
         let cursor = CursorEvents::default();
         let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 6.0, size);
