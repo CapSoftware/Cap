@@ -244,7 +244,22 @@ fn set_skip_remove_confirm(skip: bool) -> bool {
     crate::store::set_store_setting(STORE_SECTION, SKIP_REMOVE_CONFIRM_KEY, Value::Bool(skip))
 }
 
-pub fn set_keep(keep: Keep) -> bool {
+pub fn set_keep(keep: Keep, cx: &mut App) -> bool {
+    if !save_keep(keep) {
+        return false;
+    }
+    if let Some(band) = band_window(cx)
+        && band
+            .update(cx, |view, _, cx| view.change_keep(keep, cx))
+            .is_ok()
+    {
+        return true;
+    }
+    retain_cached_tiles(|_| false);
+    true
+}
+
+fn save_keep(keep: Keep) -> bool {
     crate::store::set_store_setting(STORE_SECTION, KEEP_KEY, Value::from(keep.as_json()))
 }
 
@@ -1739,6 +1754,16 @@ impl HistoryView {
         .detach();
     }
 
+    fn change_keep(&mut self, keep: Keep, cx: &mut Context<Self>) {
+        self.prefs.keep = keep;
+        self.now = now_millis();
+        self.set_preview(false, cx);
+        self.preview_image = None;
+        self.preview_decode = None;
+        self.apply_prefs(cx);
+        self.rescan(cx);
+    }
+
     fn apply_prefs(&mut self, cx: &mut Context<Self>) {
         if band_window(cx).map(Into::into) != Some(self.window) {
             return;
@@ -2020,11 +2045,9 @@ impl HistoryView {
         let item = self.selected_item();
         match action {
             Action::Keep(keep) => {
-                self.prefs.keep = keep;
-                self.set_preview(false, cx);
-                self.apply_prefs(cx);
+                self.change_keep(keep, cx);
                 let save = cx.background_executor().spawn(async move {
-                    if !set_keep(keep) {
+                    if !save_keep(keep) {
                         tracing::error!("capture history: saving Keep History failed");
                     }
                 });
@@ -2034,7 +2057,6 @@ impl HistoryView {
                     cx.update(crate::tray::refresh_previous);
                 })
                 .detach();
-                self.rescan(cx);
             }
             Action::ClearHistory => self.popup = Some(Popup::ConfirmClear),
             Action::OpenEditor => {
@@ -2233,6 +2255,9 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        if band_window(cx).map(Into::into) != Some(self.window) {
+            return;
+        }
         self.prepare_preview(true, cx);
         let first = (self.scroll / CARD_STEP).floor() as usize;
         let fits = (self.row / CARD_STEP).ceil() as usize + 1;
@@ -4590,8 +4615,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cached_thumbnails_reuse_current_sources_and_evict_when_retained_out() {
+    #[gpui::test]
+    fn cached_thumbnails_validate_sources_and_respect_retention_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let load = |path: &Path| match load_thumbnail(path, tile_cache_generation()) {
             TileLoad::Ready(image) => image,
             _ => panic!("expected decoded tile"),
@@ -4622,6 +4649,25 @@ mod tests {
             load(&extra);
         }
         assert!(!Arc::ptr_eq(&reloaded, &load(&path)));
+
+        let queued = tile_cache_generation();
+        crate::store::set_test_tauri_store_path(Some(dir.path().to_owned()));
+        cx.update(|cx| assert!(!set_keep(Keep::Never, cx)));
+        assert_eq!(tile_cache_generation(), queued);
+
+        let store = dir.path().join("store.json");
+        std::fs::write(&store, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        for policy in [Keep::OneDay, Keep::Never] {
+            let tile = load(&path);
+            let queued = tile_cache_generation();
+            cx.update(|cx| assert!(set_keep(policy, cx)));
+            assert_eq!(keep(), policy);
+            assert!(TILE_CACHE.lock().unwrap().entries.is_empty());
+            assert!(matches!(load_thumbnail(&path, queued), TileLoad::Failed));
+            assert_eq!(Arc::strong_count(&tile), 1);
+        }
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]
