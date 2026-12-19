@@ -1057,27 +1057,27 @@ describe("GET /create", () => {
 		stamped: boolean;
 	}>([
 		{
-			label: "the 0.6.4 app on a free plan",
+			label: "the 0.7.0 app on a free plan",
 			headers: {
-				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Version": "0.7.0",
 				"X-Cap-Desktop-Features": APP_FEATURES,
 			},
 			limit: "free",
 			stamped: true,
 		},
 		{
-			label: "the 0.6.4 app on Pro",
+			label: "the 0.7.0 app on Pro",
 			headers: {
-				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Version": "0.7.0",
 				"X-Cap-Desktop-Features": APP_FEATURES,
 			},
 			limit: "pro",
 			stamped: true,
 		},
 		{
-			label: "the 0.6.4 app when its limit could not be read",
+			label: "the 0.7.0 app when its limit could not be read",
 			headers: {
-				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Version": "0.7.0",
 				"X-Cap-Desktop-Features": APP_FEATURES,
 			},
 			limit: "error",
@@ -1093,17 +1093,17 @@ describe("GET /create", () => {
 			stamped: false,
 		},
 		{
-			label: "a 0.6.4 nightly",
+			label: "a 0.7.0 nightly",
 			headers: {
-				"X-Cap-Desktop-Version": "0.6.4-nightly.202612060300",
+				"X-Cap-Desktop-Version": "0.7.0-nightly.202612060300",
 				"X-Cap-Desktop-Features": APP_FEATURES,
 			},
 			limit: "free",
 			stamped: false,
 		},
 		{
-			label: "a 0.6.4 client without the app feature",
-			headers: { "X-Cap-Desktop-Version": "0.6.4" },
+			label: "a 0.7.0 client without the app feature",
+			headers: { "X-Cap-Desktop-Version": "0.7.0" },
 			limit: "free",
 			stamped: false,
 		},
