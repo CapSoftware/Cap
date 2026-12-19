@@ -65,6 +65,7 @@ vi.mock("@/lib/server", async () => {
 	};
 });
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/server", () => ({ after: () => undefined }));
 vi.mock("next/navigation", () => ({ notFound: vi.fn() }));
 vi.mock("@/lib/ai/provider", () => ({ isAiConfigured: () => false }));
 vi.mock("@/lib/desktop-segments-recovery", () => ({
@@ -79,6 +80,7 @@ vi.mock("@/lib/loom-deferred-processing", () => ({
 vi.mock("@/lib/public-share-video", () => ({ getPublicShareVideo: vi.fn() }));
 vi.mock("@/lib/share-playback", () => ({
 	canStartPlaybackInHtml: () => true,
+	getCustomThumbnailUrl: async () => "https://media.example.com/poster.jpg",
 	getSharePlaybackSource: async () => ({
 		url: "https://media.example.com/result.mp4",
 		defaultStorage: true,
@@ -303,7 +305,7 @@ describe("share page database round trips", () => {
 		expect(result.header).toMatchObject({ canDownload: true, hasEdits: false });
 		expect({ roundTrips, queries: mocks.query.mock.calls.length }).toEqual({
 			roundTrips: 3,
-			queries: 11,
+			queries: 10,
 		});
 	});
 

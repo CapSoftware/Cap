@@ -68,10 +68,21 @@ export const getCustomThumbnailUrl = (
 export const getSharePlaybackUrl = (video: SharePlaybackVideo) =>
 	getSharePlaybackSource(video).then((source) => source?.url ?? null);
 
-// iOS Safari may need the player to rewrite an MP4's AVC level before it can
-// decode it, and iPadOS reports a desktop Safari user agent. Those browsers
-// keep resolving the source after hydration, where that check runs first.
-export function canStartPlaybackInHtml(userAgent: string | null): boolean {
+const AVC_LEVEL_5_2_MAX_FRAME_MACROBLOCKS = 36_864;
+
+type HtmlPlaybackVideo = {
+	width?: number | null;
+	height?: number | null;
+};
+
+// iPadOS reports a desktop Safari user agent, so dimensions are the only
+// server-side signal that a mislabelled stream is small enough for the
+// client-side AVC level patch to repair. Explicitly mobile browsers and frames
+// beyond the Level 5.2 ceiling still resolve playback after hydration.
+export function canStartPlaybackInHtml(
+	userAgent: string | null,
+	video?: HtmlPlaybackVideo,
+): boolean {
 	if (!userAgent) return false;
 	const ua = userAgent.toLowerCase();
 	if (/iphone|ipod|ipad/.test(ua)) return false;
@@ -79,5 +90,9 @@ export function canStartPlaybackInHtml(userAgent: string | null): boolean {
 		ua.includes("macintosh") &&
 		ua.includes("safari/") &&
 		!/chrome\/|chromium\/|crios\/|fxios\/|edg\/|firefox\//.test(ua);
-	return !isDesktopSafari;
+	if (!isDesktopSafari) return true;
+	if (!video?.width || !video.height) return false;
+	const macroblocks =
+		Math.ceil(video.width / 16) * Math.ceil(video.height / 16);
+	return macroblocks <= AVC_LEVEL_5_2_MAX_FRAME_MACROBLOCKS;
 }

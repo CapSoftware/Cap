@@ -31,6 +31,7 @@ const normalizeRangeDays = (rangeDays?: number) => {
 
 export interface VideoViewCountOptions {
 	rangeDays?: number;
+	orgId?: string | null;
 }
 
 export async function getVideoViewCount(
@@ -39,11 +40,15 @@ export async function getVideoViewCount(
 ) {
 	if (!videoId) throw new Error("Video ID is required");
 
-	const [{ orgId } = { orgId: null }] = await db()
-		.select({ orgId: videos.orgId })
-		.from(videos)
-		.where(eq(videos.id, Video.VideoId.make(videoId)))
-		.limit(1);
+	const orgId =
+		options && "orgId" in options
+			? options.orgId
+			: await db()
+					.select({ orgId: videos.orgId })
+					.from(videos)
+					.where(eq(videos.id, Video.VideoId.make(videoId)))
+					.limit(1)
+					.then(([row]) => row?.orgId ?? null);
 
 	return runPromise(
 		Effect.gen(function* () {
