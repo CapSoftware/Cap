@@ -429,7 +429,11 @@ impl PreparingAudioMixer {
             );
         }
         if let Some(timeline) = self.sources.project.timeline.as_ref() {
-            let joins = crate::join_fade::hard_cut_joins(timeline, AudioData::SAMPLE_RATE);
+            let joins = crate::join_fade::hard_cut_joins(
+                timeline,
+                AudioData::SAMPLE_RATE,
+                self.position..end,
+            );
             crate::join_fade::apply_join_fades(&mut samples, self.position, &joins);
         }
         self.sources.check_terminal()?;
