@@ -253,6 +253,7 @@ const googleDriveFileMatchesObjectKey = (
 
 const GOOGLE_DRIVE_ACCESS_TOKEN_EXPIRY_MARGIN_MS = 60_000;
 const GOOGLE_DRIVE_TOKEN_REFRESH_LEASE_MS = 15_000;
+const GOOGLE_DRIVE_TOKEN_REFRESH_MAX_LEASE_ATTEMPTS = 2;
 const googleDriveAccessTokenCache = new Map<
 	string,
 	GoogleDriveAccessTokenCache
@@ -417,6 +418,7 @@ const refreshPersistedGoogleDriveAccessToken = (
 	tokenStore: GoogleDriveTokenStore,
 	cacheKey: string,
 	invalidAccessToken?: string,
+	attempt = 0,
 ): Effect.Effect<GoogleDriveAccessTokenCache, Storage.StorageError> =>
 	Effect.gen(function* () {
 		const leaseId = randomUUID();
@@ -438,14 +440,18 @@ const refreshPersistedGoogleDriveAccessToken = (
 					times: 8,
 					schedule: Schedule.exponential("100 millis"),
 				}),
-				Effect.catchAll(() =>
-					refreshPersistedGoogleDriveAccessToken(
+				Effect.catchAll((error) => {
+					if (attempt + 1 >= GOOGLE_DRIVE_TOKEN_REFRESH_MAX_LEASE_ATTEMPTS) {
+						return Effect.fail(error);
+					}
+					return refreshPersistedGoogleDriveAccessToken(
 						config,
 						tokenStore,
 						cacheKey,
 						invalidAccessToken,
-					),
-				),
+						attempt + 1,
+					);
+				}),
 			);
 		}
 
