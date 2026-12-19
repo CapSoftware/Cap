@@ -143,6 +143,7 @@ mod presets;
 mod project_save;
 mod recording;
 mod recording_options;
+mod recording_size;
 mod recordings_overlay;
 mod screenshot;
 mod screenshot_annotations;
