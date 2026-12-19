@@ -1,11 +1,11 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod benchmark {
     use std::{
         path::{Path, PathBuf},
         time::{Duration, Instant},
     };
 
-    use cap_enc_ffmpeg::fragmented_audio::FragmentedAudioFile;
+    use cap_enc_ffmpeg::{aac::AACEncoder, fragmented_audio::FragmentedAudioFile};
     use cap_media_info::AudioInfo;
     use ffmpeg::{
         ChannelLayout,
@@ -17,12 +17,83 @@ mod benchmark {
     const RATE: u32 = 48_000;
     const FRAME_SAMPLES: usize = 960;
 
+    #[cfg(target_os = "macos")]
     fn cpu_secs() -> f64 {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
         unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
         let usage = unsafe { usage.assume_init() };
         let secs = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1_000_000.0;
         secs(usage.ru_utime) + secs(usage.ru_stime)
+    }
+
+    #[cfg(windows)]
+    fn cpu_secs() -> f64 {
+        use windows::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetCurrentProcess, GetProcessTimes},
+        };
+
+        let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+        unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        }
+        .unwrap();
+        let secs = |time: FILETIME| {
+            ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) as f64
+                / 10_000_000.0
+        };
+        secs(kernel) + secs(user)
+    }
+
+    fn decode_first_channel(path: &Path) -> Vec<f32> {
+        let mut input = format::input(path).unwrap();
+        let stream = input.streams().best(media::Type::Audio).unwrap();
+        let stream_index = stream.index();
+        let mut decoder = context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .audio()
+            .unwrap();
+        let mut samples = Vec::new();
+        let mut decoded = frame::Audio::empty();
+        let mut receive = |decoder: &mut ffmpeg::decoder::Audio, samples: &mut Vec<f32>| {
+            while decoder.receive_frame(&mut decoded).is_ok() {
+                assert_eq!(decoded.format(), Sample::F32(Type::Planar));
+                assert_eq!(decoded.rate(), RATE);
+                samples.extend_from_slice(&decoded.plane::<f32>(0)[..decoded.samples()]);
+            }
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() == stream_index {
+                decoder.send_packet(&packet).unwrap();
+                receive(&mut decoder, &mut samples);
+            }
+        }
+        decoder.send_eof().unwrap();
+        receive(&mut decoder, &mut samples);
+        samples
+    }
+
+    /// Signal-to-noise ratio of the decoded file against its input, in dB.
+    /// Both encoders leave FFmpeg aac's 1024 priming samples at the start.
+    fn snr_db(input: &[f32], path: &Path) -> f64 {
+        let decoded = decode_first_channel(path);
+        let decoded = &decoded[(AACEncoder::FFMPEG_AAC_PRIMING as usize).min(decoded.len())..];
+        let (signal, noise) =
+            input
+                .iter()
+                .zip(decoded)
+                .fold((0.0, 0.0), |(signal, noise), (&a, &b)| {
+                    let (a, b) = (f64::from(a), f64::from(b));
+                    (signal + a * a, noise + (a - b) * (a - b))
+                });
+        10.0 * (signal / noise).log10()
     }
 
     fn decode_to_mono(path: &Path) -> Vec<f32> {
@@ -96,7 +167,7 @@ mod benchmark {
         path: &Path,
         channels: u16,
         mono: &[f32],
-        prefer_audiotoolbox: bool,
+        prefer_platform_encoder: bool,
     ) -> (f64, f64, u64) {
         let info = AudioInfo::new_raw(Sample::F32(Type::Packed), RATE, channels);
         let cpu_started = cpu_secs();
@@ -104,14 +175,18 @@ mod benchmark {
         let mut file = FragmentedAudioFile::init_with_encoder_preference(
             path.into(),
             info,
-            prefer_audiotoolbox,
+            prefer_platform_encoder,
         )
         .unwrap();
-        let expected = if prefer_audiotoolbox { "aac_at" } else { "aac" };
+        let expected = if prefer_platform_encoder {
+            platform_codec()
+        } else {
+            "aac"
+        };
         assert_eq!(
             file.encoder().codec_name().as_deref(),
             Some(expected),
-            "requested {expected} but the encoder opened {:?} (aac_at init fell back)",
+            "requested {expected} but the encoder opened {:?} (its init fell back)",
             file.encoder().codec_name()
         );
         for (index, chunk) in mono.chunks(FRAME_SAMPLES).enumerate() {
@@ -138,6 +213,10 @@ mod benchmark {
         let cpu = cpu_secs() - cpu_started;
         let bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         (cpu, wall, bytes)
+    }
+
+    fn platform_codec() -> &'static str {
+        AACEncoder::PLATFORM_RECORDING_CODEC.expect("no platform AAC encoder on this OS")
     }
 
     fn median(values: &[f64]) -> f64 {
@@ -170,11 +249,12 @@ mod benchmark {
         let dir = std::env::temp_dir().join("cap-recording-audio-benchmark");
         std::fs::create_dir_all(&dir).unwrap();
 
+        let platform = platform_codec();
         let configs = [
             ("aac", 1u16, false),
-            ("aac_at", 1, true),
+            (platform, 1, true),
             ("aac", 2, false),
-            ("aac_at", 2, true),
+            (platform, 2, true),
         ];
         let mut runs = vec![(Vec::<f64>::new(), Vec::<f64>::new(), 0u64); configs.len()];
         for round in 0..rounds {
@@ -188,29 +268,33 @@ mod benchmark {
             }
         }
 
-        println!("encoder  ch  cpu_ms/s  wall_s  kbps");
+        println!("encoder  ch  cpu_ms/s  wall_s  kbps    snr_db");
         for (index, &(name, channels, _)) in configs.iter().enumerate() {
             let (cpus, walls, bytes) = &runs[index];
             let cpu_ms = median(cpus) * 1_000.0 / audio_secs;
             let kbps = *bytes as f64 * 8.0 / audio_secs / 1_000.0;
+            let snr = snr_db(
+                &mono,
+                &dir.join(format!("{name}-{channels}ch-{}.m4a", rounds - 1)),
+            );
             println!(
-                "{name:<8} {channels}   {cpu_ms:>8.1}  {:>6.2}  {kbps:>6.1}",
+                "{name:<8} {channels}   {cpu_ms:>8.1}  {:>6.2}  {kbps:>6.1}  {snr:>6.1}",
                 median(walls)
             );
         }
         for channels in [1usize, 2] {
             let aac = median(&runs[channels * 2 - 2].0);
-            let at = median(&runs[channels * 2 - 1].0);
-            println!("cpu ratio aac_at/aac ({channels}ch): {:.2}", at / aac);
+            let os = median(&runs[channels * 2 - 1].0);
+            println!("cpu ratio {platform}/aac ({channels}ch): {:.2}", os / aac);
         }
     }
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     benchmark::run();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     eprintln!(
-        "recording-audio-benchmark compares FFmpeg aac with AudioToolbox aac_at and only runs on macOS"
+        "recording-audio-benchmark compares FFmpeg aac with the OS encoder (aac_at, aac_mf) and only runs on macOS and Windows"
     );
 }

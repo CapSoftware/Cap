@@ -87,10 +87,10 @@ impl FragmentedAudioFile {
     pub fn init_with_encoder_preference(
         output_path: PathBuf,
         audio_config: AudioInfo,
-        prefer_audiotoolbox: bool,
+        prefer_platform_encoder: bool,
     ) -> Result<Self, InitError> {
         Self::init_inner(output_path, audio_config, |config, output| {
-            AACEncoder::init_for_recording_with(prefer_audiotoolbox, config, output)
+            AACEncoder::init_for_recording_with(prefer_platform_encoder, config, output)
         })
     }
 
@@ -442,6 +442,10 @@ mod recording_encoder_tests {
     const FRAME_SAMPLES: usize = 960;
     const CLICK_SAMPLES: usize = 1;
     const FFMPEG_AAC_PRIMING: usize = AACEncoder::FFMPEG_AAC_PRIMING as usize;
+    const PLATFORM_AAC: &str = match AACEncoder::PLATFORM_RECORDING_CODEC {
+        Some(name) => name,
+        None => "aac",
+    };
 
     fn timeline_with_clicks(total: usize, clicks: &[usize]) -> Vec<f32> {
         let mut timeline = vec![0.0_f32; total];
@@ -458,7 +462,7 @@ mod recording_encoder_tests {
     }
 
     fn encode_recording(
-        prefer_audiotoolbox: bool,
+        prefer_platform_encoder: bool,
         channels: u16,
         timeline: &[f32],
         send_ranges: &[(usize, usize)],
@@ -469,13 +473,17 @@ mod recording_encoder_tests {
         let mut file = FragmentedAudioFile::init_with_encoder_preference(
             path.clone(),
             info,
-            prefer_audiotoolbox,
+            prefer_platform_encoder,
         )
         .unwrap();
         assert_eq!(
             file.encoder().codec_name().as_deref(),
-            Some(if prefer_audiotoolbox { "aac_at" } else { "aac" }),
-            "requested AudioToolbox={prefer_audiotoolbox}, but opened {:?}",
+            Some(if prefer_platform_encoder {
+                PLATFORM_AAC
+            } else {
+                "aac"
+            }),
+            "requested the platform encoder={prefer_platform_encoder}, but opened {:?}",
             file.encoder().codec_name()
         );
 
@@ -510,9 +518,8 @@ mod recording_encoder_tests {
         (samples, track_end, bytes)
     }
 
-    #[cfg(target_os = "macos")]
     fn encode_recording_variable(
-        prefer_audiotoolbox: bool,
+        prefer_platform_encoder: bool,
         channels: u16,
         timeline: &[f32],
         frame_sizes: &[usize],
@@ -523,13 +530,17 @@ mod recording_encoder_tests {
         let mut file = FragmentedAudioFile::init_with_encoder_preference(
             path.clone(),
             info,
-            prefer_audiotoolbox,
+            prefer_platform_encoder,
         )
         .unwrap();
         assert_eq!(
             file.encoder().codec_name().as_deref(),
-            Some(if prefer_audiotoolbox { "aac_at" } else { "aac" }),
-            "requested AudioToolbox={prefer_audiotoolbox}, but opened {:?}",
+            Some(if prefer_platform_encoder {
+                PLATFORM_AAC
+            } else {
+                "aac"
+            }),
+            "requested the platform encoder={prefer_platform_encoder}, but opened {:?}",
             file.encoder().codec_name()
         );
 
@@ -610,7 +621,6 @@ mod recording_encoder_tests {
             .expect("no decoded samples")
     }
 
-    #[cfg(target_os = "macos")]
     fn click_positions(samples: &[f32]) -> Vec<usize> {
         let mut positions = Vec::new();
         let mut index = 0;
@@ -640,19 +650,15 @@ mod recording_encoder_tests {
                 "FFmpeg aac decoded the click at {ffmpeg_click} for {channels}ch"
             );
 
-            #[cfg(target_os = "macos")]
-            {
-                let (at_samples, _, _) = encode_recording(true, channels, &timeline, &ranges);
-                let at_click = click_index(&at_samples);
-                assert!(
-                    at_click.abs_diff(ffmpeg_click) <= 4,
-                    "AudioToolbox decoded the click at {at_click}, FFmpeg at {ffmpeg_click} ({channels}ch)"
-                );
-            }
+            let (platform_samples, _, _) = encode_recording(true, channels, &timeline, &ranges);
+            let platform_click = click_index(&platform_samples);
+            assert!(
+                platform_click.abs_diff(ffmpeg_click) <= 4,
+                "{PLATFORM_AAC} decoded the click at {platform_click}, FFmpeg at {ffmpeg_click} ({channels}ch)"
+            );
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_silence_filled_gap_decodes_the_same_with_both_encoders() {
         let frame_sizes = [441, 960, 1000, 512, 4800];
@@ -661,15 +667,19 @@ mod recording_encoder_tests {
 
             let (ffmpeg_samples, ffmpeg_end, _) =
                 encode_recording_variable(false, channels, &timeline, &frame_sizes);
-            let (at_samples, at_end, _) =
+            let (platform_samples, platform_end, _) =
                 encode_recording_variable(true, channels, &timeline, &frame_sizes);
 
             let ffmpeg_clicks = click_positions(&ffmpeg_samples);
-            let at_clicks = click_positions(&at_samples);
+            let platform_clicks = click_positions(&platform_samples);
             assert_eq!(ffmpeg_clicks.len(), 2, "FFmpeg clicks: {ffmpeg_clicks:?}");
-            assert_eq!(at_clicks.len(), 2, "AudioToolbox clicks: {at_clicks:?}");
-            for (index, (&ffmpeg_click, &at_click)) in
-                ffmpeg_clicks.iter().zip(&at_clicks).enumerate()
+            assert_eq!(
+                platform_clicks.len(),
+                2,
+                "{PLATFORM_AAC} clicks: {platform_clicks:?}"
+            );
+            for (index, (&ffmpeg_click, &platform_click)) in
+                ffmpeg_clicks.iter().zip(&platform_clicks).enumerate()
             {
                 let expected = [24_000usize, 120_000][index] + FFMPEG_AAC_PRIMING;
                 assert_eq!(
@@ -677,48 +687,46 @@ mod recording_encoder_tests {
                     "FFmpeg aac decoded click {index} at {ffmpeg_click}, expected {expected} ({channels}ch)"
                 );
                 assert!(
-                    at_click.abs_diff(ffmpeg_click) <= 4,
-                    "click {index}: AudioToolbox {at_click} vs FFmpeg {ffmpeg_click} ({channels}ch)"
+                    platform_click.abs_diff(ffmpeg_click) <= 4,
+                    "click {index}: {PLATFORM_AAC} {platform_click} vs FFmpeg {ffmpeg_click} ({channels}ch)"
                 );
             }
             assert!(
-                at_samples.len().abs_diff(ffmpeg_samples.len()) <= 4,
+                platform_samples.len().abs_diff(ffmpeg_samples.len()) <= 4,
                 "decoded {} vs {} samples ({channels}ch)",
-                at_samples.len(),
+                platform_samples.len(),
                 ffmpeg_samples.len()
             );
             assert!(
-                at_end.abs_diff(ffmpeg_end) <= 1,
-                "track end {at_end} vs {ffmpeg_end} ({channels}ch)"
+                platform_end.abs_diff(ffmpeg_end) <= 1,
+                "track end {platform_end} vs {ffmpeg_end} ({channels}ch)"
             );
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn recording_audio_track_ends_where_the_ffmpeg_track_ends() {
         let timeline = vec![0.0_f32; 47_123];
         let ranges = [(0usize, 47_123usize)];
 
         let (_, ffmpeg_end, _) = encode_recording(false, 1, &timeline, &ranges);
-        let (_, at_end, _) = encode_recording(true, 1, &timeline, &ranges);
+        let (_, platform_end, _) = encode_recording(true, 1, &timeline, &ranges);
 
         assert!(
-            at_end.abs_diff(ffmpeg_end) <= 1,
-            "track end {at_end} vs {ffmpeg_end}"
+            platform_end.abs_diff(ffmpeg_end) <= 1,
+            "track end {platform_end} vs {ffmpeg_end}"
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn recording_audio_uses_audiotoolbox_on_macos() {
+    fn recording_audio_uses_the_platform_encoder() {
         if std::env::var_os("CAP_RECORDING_FFMPEG_AAC").is_some_and(|v| !v.is_empty()) {
             return;
         }
         let directory = tempfile::tempdir().unwrap();
         let info = AudioInfo::new_raw(Sample::F32(Type::Packed), RATE, 1);
         let file = FragmentedAudioFile::init(directory.path().join("audio.m4a"), info).unwrap();
-        assert_eq!(file.encoder().codec_name().as_deref(), Some("aac_at"));
+        assert_eq!(file.encoder().codec_name().as_deref(), Some(PLATFORM_AAC));
     }
 
     #[cfg(target_os = "macos")]

@@ -12,8 +12,13 @@ pub struct AudioEncoderBase {
     encoder: encoder::Audio,
     resampler: BufferedResampler,
     leading_trim: usize,
+    leading_silence: usize,
+    pts_offset: i64,
     input_end: Option<i64>,
 }
+
+// AAC's frame length, for encoders that take any frame size (aac_mf reports 0).
+const VARIABLE_FRAME_SAMPLES: usize = 1_024;
 
 impl AudioEncoderBase {
     pub fn new(encoder: encoder::Audio, resampler: BufferedResampler, stream_index: usize) -> Self {
@@ -22,6 +27,8 @@ impl AudioEncoderBase {
             encoder,
             resampler,
             leading_trim: 0,
+            leading_silence: 0,
+            pts_offset: 0,
             input_end: None,
         }
     }
@@ -29,6 +36,45 @@ impl AudioEncoderBase {
     pub fn with_leading_trim(mut self, samples: usize) -> Self {
         self.leading_trim = samples;
         self
+    }
+
+    /// Encodes `samples` of silence before the first input sample and moves
+    /// every input sample that much later.
+    pub fn with_leading_silence(mut self, samples: usize) -> Self {
+        self.leading_silence = samples;
+        self
+    }
+
+    fn frame_samples(&self) -> usize {
+        match self.encoder.frame_size() {
+            0 => VARIABLE_FRAME_SAMPLES,
+            samples => samples as usize,
+        }
+    }
+
+    /// The silence to encode before `first`, the first frame for the encoder.
+    fn take_leading_silence(&mut self, first: &frame::Audio) -> Option<frame::Audio> {
+        if self.leading_silence == 0 {
+            return None;
+        }
+        let samples = std::mem::take(&mut self.leading_silence);
+        let mut silence = frame::Audio::new(first.format(), samples, first.channel_layout());
+        silence.set_rate(first.rate());
+        silence.set_pts(first.pts());
+        for plane in 0..silence.planes() {
+            silence.data_mut(plane).fill(0);
+        }
+        self.pts_offset = samples as i64;
+        Some(silence)
+    }
+
+    fn place(&mut self, mut frame: frame::Audio) -> frame::Audio {
+        if self.pts_offset != 0 {
+            let pts = frame.pts().map(|pts| pts + self.pts_offset);
+            frame.set_pts(pts);
+        }
+        self.track_input_end(&frame);
+        frame
     }
 
     pub fn codec_name(&self) -> Option<String> {
@@ -64,8 +110,11 @@ impl AudioEncoderBase {
             }
         }
 
-        while let Some(frame) = self.resampler.get_frame(self.encoder.frame_size() as usize) {
-            self.track_input_end(&frame);
+        while let Some(frame) = self.resampler.get_frame(self.frame_samples()) {
+            if let Some(silence) = self.take_leading_silence(&frame) {
+                self.inner.send_frame(&silence, output, &mut self.encoder)?;
+            }
+            let frame = self.place(frame);
             self.inner.send_frame(&frame, output, &mut self.encoder)?;
         }
 
@@ -81,9 +130,11 @@ impl AudioEncoderBase {
         }
 
         let mut frames = Vec::new();
-        while let Some(frame) = self.resampler.flush(self.encoder.frame_size() as usize) {
-            self.track_input_end(&frame);
-            frames.push(frame);
+        while let Some(frame) = self.resampler.flush(self.frame_samples()) {
+            if let Some(silence) = self.take_leading_silence(&frame) {
+                frames.push(silence);
+            }
+            frames.push(self.place(frame));
         }
 
         // Encoders that only take full frames (AudioToolbox) get the last one

@@ -20,6 +20,7 @@ cap-frame-converter = { path = "../frame-converter" }
 windows = { workspace = true, features = [
 	"Win32_Storage_FileSystem",
 	"Win32_System_Diagnostics_Debug",
+	"Win32_System_Threading",
 ] }
 
 [dev-dependencies]
