@@ -3,7 +3,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=panics.sh
 source "$here/panics.sh"
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
 
@@ -61,14 +62,15 @@ gif_frames_and_seconds() {
   python3 - "$1" <<'PY'
 import sys
 
-data = open(sys.argv[1], "rb").read()
-if data[:6] in (b"GIF87a", b"GIF89a"):
-    frames, centiseconds, at = 0, 0, data.find(b"\x21\xf9\x04")
-    while at != -1 and at + 6 <= len(data):
+from PIL import Image, ImageSequence
+
+with Image.open(sys.argv[1], formats=["GIF"]) as image:
+    frames = milliseconds = 0
+    for frame in ImageSequence.Iterator(image):
+        frame.load()
         frames += 1
-        centiseconds += data[at + 4] | data[at + 5] << 8
-        at = data.find(b"\x21\xf9\x04", at + 8)
-    print(frames, f"{centiseconds / 100:.2f}")
+        milliseconds += frame.info.get("duration", 0)
+    print(frames, f"{milliseconds / 1000:.2f}")
 PY
 }
 
