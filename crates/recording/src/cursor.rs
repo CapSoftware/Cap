@@ -299,6 +299,10 @@ impl CursorActor {
 }
 
 const CURSOR_FLUSH_INTERVAL_SECS: u64 = 5;
+/// Reading a window's bounds is a WindowServer round trip; the captured frames
+/// follow the window at their own 100 ms pace, so the cursor crop can too.
+#[cfg(target_os = "macos")]
+const WINDOW_CROP_MAX_AGE: std::time::Duration = std::time::Duration::from_millis(100);
 /// Input is polled every 16 ms, so the recorder sees a stop request within
 /// one poll of it.
 #[cfg(windows)]
@@ -829,6 +833,8 @@ pub fn spawn_cursor_recorder(
         #[cfg(any(windows, target_os = "macos"))]
         let mut last_window_crop: Option<CursorCropBounds> = None;
         #[cfg(target_os = "macos")]
+        let mut last_window_crop_query: Option<Instant> = None;
+        #[cfg(target_os = "macos")]
         let window_frame_aspect = target
             .frame_size
             .filter(|(width, height)| *width > 0 && *height > 0)
@@ -963,10 +969,13 @@ pub fn spawn_cursor_recorder(
                 .as_ref()
                 .and_then(|window| windows_window_crop(window, &display));
             #[cfg(target_os = "macos")]
-            let window_crop = target
-                .window
-                .as_ref()
-                .and_then(|window| macos_window_crop(window, &display, window_frame_aspect));
+            let window_crop = target.window.as_ref().and_then(|window| {
+                if last_window_crop_query.is_some_and(|last| last.elapsed() < WINDOW_CROP_MAX_AGE) {
+                    return last_window_crop;
+                }
+                last_window_crop_query = Some(Instant::now());
+                macos_window_crop(window, &display, window_frame_aspect)
+            });
             #[cfg(any(windows, target_os = "macos"))]
             let position_changed =
                 position_changed || (window_crop.is_some() && window_crop != last_window_crop);
