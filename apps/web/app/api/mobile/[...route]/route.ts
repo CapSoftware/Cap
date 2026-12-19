@@ -3831,9 +3831,15 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 										return yield* Effect.fail(new HttpApiError.BadRequest());
 									}
 
-									redirectUrl.searchParams.set("api_key", session.apiKey);
-									redirectUrl.searchParams.set("user_id", user.value.id);
-									return HttpServerResponse.redirect(redirectUrl.toString());
+									const callbackUrl = Mobile.createMobileAuthCallbackUrl(
+										redirectUrl,
+										{
+											apiKey: session.apiKey,
+											userId: user.value.id,
+											state: urlParams.state,
+										},
+									);
+									return HttpServerResponse.redirect(callbackUrl.toString());
 								}
 
 								return session;
