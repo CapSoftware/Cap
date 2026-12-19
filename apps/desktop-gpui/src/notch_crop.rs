@@ -140,10 +140,27 @@ pub fn rows_to_crop(image: &image::DynamicImage, band: Option<Band>) -> u32 {
 }
 
 pub fn crop(image: image::DynamicImage, rows: u32) -> image::DynamicImage {
+    use image::DynamicImage;
+
     if rows == 0 || rows >= image.height() {
         return image;
     }
-    image.crop_imm(0, rows, image.width(), image.height() - rows)
+    match image {
+        DynamicImage::ImageRgb8(image) => DynamicImage::ImageRgb8(drop_top_rows(image, rows)),
+        DynamicImage::ImageRgba8(image) => DynamicImage::ImageRgba8(drop_top_rows(image, rows)),
+        image => image.crop_imm(0, rows, image.width(), image.height() - rows),
+    }
+}
+
+fn drop_top_rows<P: image::Pixel>(
+    image: image::ImageBuffer<P, Vec<P::Subpixel>>,
+    rows: u32,
+) -> image::ImageBuffer<P, Vec<P::Subpixel>> {
+    let (width, height) = image.dimensions();
+    let mut samples = image.into_raw();
+    samples.drain(..rows as usize * width as usize * usize::from(P::CHANNEL_COUNT));
+    image::ImageBuffer::from_raw(width, height - rows, samples)
+        .expect("the rows below the strip fill the image")
 }
 
 #[cfg(test)]
@@ -193,6 +210,86 @@ mod tests {
         };
         assert_eq!(rows_to_crop(&image, Some(flat)), 0);
         assert_eq!(crop(image, 0).height(), 1964);
+    }
+
+    fn patterned(width: u32, height: u32) -> [DynamicImage; 3] {
+        let value = |x: u32, y: u32, channel: u32| ((x * 7 + y * 13 + channel * 29) % 251) as u8;
+        [
+            DynamicImage::ImageRgb8(RgbImage::from_fn(width, height, |x, y| {
+                Rgb([value(x, y, 0), value(x, y, 1), value(x, y, 2)])
+            })),
+            DynamicImage::ImageRgba8(image::RgbaImage::from_fn(width, height, |x, y| {
+                image::Rgba([
+                    value(x, y, 0),
+                    value(x, y, 1),
+                    value(x, y, 2),
+                    value(x, y, 3),
+                ])
+            })),
+            DynamicImage::ImageLuma8(image::GrayImage::from_fn(width, height, |x, y| {
+                image::Luma([value(x, y, 0)])
+            })),
+        ]
+    }
+
+    #[test]
+    fn crops_match_crop_imm_for_every_strip_height() {
+        for (width, height) in [(1, 2), (3, 5), (17, 9), (64, 33)] {
+            for image in patterned(width, height) {
+                for rows in 0..=height + 1 {
+                    let expected = if rows == 0 || rows >= height {
+                        image.clone()
+                    } else {
+                        image.crop_imm(0, rows, width, height - rows)
+                    };
+                    let cropped = crop(image.clone(), rows);
+                    assert_eq!(cropped.color(), expected.color());
+                    assert_eq!(
+                        (cropped.width(), cropped.height()),
+                        (expected.width(), expected.height())
+                    );
+                    assert_eq!(
+                        cropped.as_bytes(),
+                        expected.as_bytes(),
+                        "{width}x{height} rows {rows}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing benchmark; run with --ignored --nocapture"]
+    fn benchmark_notch_crop() {
+        use std::time::Instant;
+
+        for (width, height, rows) in [(3024, 1964, 74), (3456, 2234, 76)] {
+            for image in patterned(width, height).into_iter().take(2) {
+                let mut old = Vec::new();
+                let mut new = Vec::new();
+                for _ in 0..21 {
+                    let input = image.clone();
+                    let start = Instant::now();
+                    let expected = input.crop_imm(0, rows, width, height - rows);
+                    old.push(start.elapsed().as_secs_f64() * 1000.);
+                    drop(input);
+
+                    let input = image.clone();
+                    let start = Instant::now();
+                    let cropped = crop(input, rows);
+                    new.push(start.elapsed().as_secs_f64() * 1000.);
+                    assert_eq!(cropped.as_bytes(), expected.as_bytes());
+                }
+                old.sort_by(f64::total_cmp);
+                new.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{width}x{height} {:?} minus {rows} rows: crop_imm {:.2} ms, row drop {:.2} ms",
+                    image.color(),
+                    old[10],
+                    new[10]
+                );
+            }
+        }
     }
 
     #[test]
