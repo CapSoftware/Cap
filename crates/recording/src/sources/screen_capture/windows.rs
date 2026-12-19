@@ -1,3 +1,4 @@
+use super::box_downscale::{ScalePath, covers, scale_exact_box, scale_path};
 use crate::{
     AudioFrame, SetupCtx, output_pipeline,
     screen_capture::{
@@ -179,12 +180,22 @@ struct FrameScalerState {
 
 unsafe impl Send for FrameScalerState {}
 
+fn scaled_upload_pitch(pixel_len: usize, width: u32, height: u32) -> Option<u32> {
+    let row = usize::try_from(width).ok()?.checked_mul(4)?;
+    let need = row.checked_mul(usize::try_from(height).ok()?)?;
+    if pixel_len < need {
+        return None;
+    }
+    u32::try_from(row).ok()
+}
+
 struct WindowsFrameScaler {
     target_width: u32,
     target_height: u32,
     pixel_format: scap_direct3d::PixelFormat,
     d3d_device: ID3D11Device,
     state: Option<FrameScalerState>,
+    scratch: Vec<u16>,
 }
 
 impl WindowsFrameScaler {
@@ -200,6 +211,7 @@ impl WindowsFrameScaler {
             pixel_format,
             d3d_device,
             state: None,
+            scratch: Vec::new(),
         }
     }
 
@@ -209,9 +221,50 @@ impl WindowsFrameScaler {
     }
 
     fn scale_frame(&mut self, frame: &scap_direct3d::Frame) -> Option<ScreenFrame> {
-        let src_width = frame.width();
-        let src_height = frame.height();
+        let buffer = frame.as_buffer().ok()?;
+        let pixel_data = self.scale_buffer(
+            buffer.data(),
+            buffer.stride() as usize,
+            frame.width(),
+            frame.height(),
+        )?;
+        drop(buffer);
+        self.finish_scaled(pixel_data)
+    }
 
+    fn scale_buffer(
+        &mut self,
+        src: &[u8],
+        src_stride: usize,
+        src_width: u32,
+        src_height: u32,
+    ) -> Option<Vec<u8>> {
+        let row_bytes = usize::try_from(src_width).ok()?.checked_mul(4)?;
+        let src_rows = usize::try_from(src_height).ok()?;
+        if !covers(src_stride, row_bytes, src_rows, src.len()) {
+            return None;
+        }
+        match scale_path(src_width, src_height, self.target_width, self.target_height) {
+            ScalePath::Box(kind) => scale_exact_box(
+                kind,
+                src,
+                src_stride,
+                src_width,
+                src_height,
+                (self.target_width, self.target_height),
+                &mut self.scratch,
+            ),
+            ScalePath::Bilinear => self.scale_bilinear(src, src_stride, src_width, src_height),
+        }
+    }
+
+    fn scale_bilinear(
+        &mut self,
+        src_data: &[u8],
+        src_stride: usize,
+        src_width: u32,
+        src_height: u32,
+    ) -> Option<Vec<u8>> {
         let needs_reinit = self
             .state
             .as_ref()
@@ -241,9 +294,6 @@ impl WindowsFrameScaler {
             });
         }
 
-        let buffer = frame.as_buffer().ok()?;
-        let src_data = buffer.data();
-        let src_stride = buffer.stride() as usize;
         let row_length = (src_width * 4) as usize;
 
         let src_pixel = match self.pixel_format {
@@ -269,8 +319,6 @@ impl WindowsFrameScaler {
                     .copy_from_slice(&src_data[s_start..s_start + copy_len]);
             }
         }
-
-        drop(buffer);
 
         let state = self.state.as_mut()?;
         let mut dst_frame =
@@ -299,7 +347,12 @@ impl WindowsFrameScaler {
                     .copy_from_slice(&dst_data[s_start..s_start + copy_len]);
             }
         }
+        Some(pixel_data)
+    }
 
+    fn finish_scaled(&self, pixel_data: Vec<u8>) -> Option<ScreenFrame> {
+        let dst_row_length =
+            scaled_upload_pitch(pixel_data.len(), self.target_width, self.target_height)?;
         let dxgi_format = match self.pixel_format {
             scap_direct3d::PixelFormat::R8G8B8A8Unorm => {
                 ::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM
@@ -327,7 +380,7 @@ impl WindowsFrameScaler {
 
         let subresource_data = D3D11_SUBRESOURCE_DATA {
             pSysMem: pixel_data.as_ptr() as *const _,
-            SysMemPitch: dst_row_length as u32,
+            SysMemPitch: dst_row_length,
             SysMemSlicePitch: 0,
         };
 
@@ -2523,6 +2576,7 @@ mod capture_target_tests {
 
 #[cfg(test)]
 mod frame_scaler_tests {
+    use super::super::box_downscale::{ExactBox, scale_exact_box};
     use super::*;
     use ::windows::{
         Win32::{
@@ -2610,5 +2664,170 @@ mod frame_scaler_tests {
                 .unwrap(),
             recreated.cast::<IUnknown>().unwrap()
         );
+    }
+
+    fn pitched_step(width: usize, height: usize, stride: usize) -> Vec<u8> {
+        assert!(stride > width * 4);
+        let mut buf = vec![0xA5u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = if x >= 2 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 0, 255]
+                };
+                let i = y * stride + x * 4;
+                buf[i..i + 4].copy_from_slice(&pixel);
+            }
+        }
+        buf
+    }
+
+    fn box2x_mean(src: &[u8], stride: usize, dst_w: usize, dst_h: usize) -> Vec<u8> {
+        let mut out = vec![0u8; dst_w * dst_h * 4];
+        for y in 0..dst_h {
+            for x in 0..dst_w {
+                for c in 0..4 {
+                    let mut sum = 0u16;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let i = (y * 2 + dy) * stride + (x * 2 + dx) * 4 + c;
+                            sum += u16::from(src[i]);
+                        }
+                    }
+                    out[(y * dst_w + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    fn bilinear_bgra(
+        src: &[u8],
+        src_stride: usize,
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Vec<u8> {
+        let mut context = ffmpeg::software::scaling::Context::get(
+            ffmpeg::format::Pixel::BGRA,
+            src_w,
+            src_h,
+            ffmpeg::format::Pixel::BGRA,
+            dst_w,
+            dst_h,
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
+        .expect("bilinear context");
+        let row_length = (src_w * 4) as usize;
+        let mut src_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, src_w, src_h);
+        let ff_stride = src_frame.stride(0);
+        let ff_data = src_frame.data_mut(0);
+        for row in 0..src_h as usize {
+            let start = row * src_stride;
+            let copy_len = row_length.min(ff_data.len().saturating_sub(row * ff_stride));
+            ff_data[row * ff_stride..row * ff_stride + copy_len]
+                .copy_from_slice(&src[start..start + copy_len]);
+        }
+        let mut dst_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, dst_w, dst_h);
+        context
+            .run(&src_frame, &mut dst_frame)
+            .expect("bilinear scale");
+        let dst_stride = dst_frame.stride(0);
+        let dst_row = (dst_w * 4) as usize;
+        let mut packed = vec![0u8; dst_row * dst_h as usize];
+        let dst_data = dst_frame.data(0);
+        for row in 0..dst_h as usize {
+            packed[row * dst_row..row * dst_row + dst_row]
+                .copy_from_slice(&dst_data[row * dst_stride..row * dst_stride + dst_row]);
+        }
+        packed
+    }
+
+    #[test]
+    fn scale_buffer_box_matches_the_kernel_and_not_bilinear() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let (src_w, src_h, dst_w, dst_h) = (8u32, 4, 4, 2);
+        let stride = (src_w as usize) * 4 + 16;
+        let src = pitched_step(src_w as usize, src_h as usize, stride);
+        let mut scaler = WindowsFrameScaler::new(
+            dst_w,
+            dst_h,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
+        let scaled = scaler
+            .scale_buffer(&src, stride, src_w, src_h)
+            .expect("exact 2x");
+        let hand = box2x_mean(&src, stride, dst_w as usize, dst_h as usize);
+        assert_eq!(&hand[..4], &[0, 0, 0, 255][..]);
+        assert_eq!(&hand[4..8], &[255, 0, 0, 255][..]);
+        assert_eq!(scaled, hand, "exact 2x is the 2x2 mean");
+        let kernel = scale_exact_box(
+            ExactBox::Box2x,
+            &src,
+            stride,
+            src_w,
+            src_h,
+            (dst_w, dst_h),
+            &mut Vec::new(),
+        )
+        .expect("box kernel");
+        assert_eq!(scaled, kernel);
+        let bilinear = bilinear_bgra(&src, stride, src_w, src_h, dst_w, dst_h);
+        assert!(
+            scaled.iter().zip(bilinear.iter()).any(|(a, b)| a != b),
+            "box path matched bilinear"
+        );
+
+        let mut other = WindowsFrameScaler::new(
+            6,
+            2,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
+        let bilinear_scaled = other
+            .scale_buffer(&src, stride, src_w, src_h)
+            .expect("non-exact ratio stays on bilinear");
+        let bilinear_direct = bilinear_bgra(&src, stride, src_w, src_h, 6, 2);
+        assert_eq!(bilinear_scaled.len(), 6 * 2 * 4);
+        assert_eq!(
+            bilinear_scaled, bilinear_direct,
+            "non-exact ratio must match swscale bilinear"
+        );
+    }
+
+    #[test]
+    fn scale_buffer_drops_a_short_exact_2x_frame() {
+        let (src_w, src_h) = (8u32, 4);
+        let mut scaler = WindowsFrameScaler::new(
+            4,
+            2,
+            scap_direct3d::PixelFormat::B8G8R8A8Unorm,
+            warp_device(),
+        );
+        let short_pitch = vec![0u8; src_h as usize * 16];
+        assert!(
+            scaler
+                .scale_buffer(&short_pitch, 16, src_w, src_h)
+                .is_none()
+        );
+        let short_len = vec![0u8; 8];
+        assert!(
+            scaler
+                .scale_buffer(&short_len, (src_w as usize) * 4, src_w, src_h)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn scaled_upload_pitch_rejects_a_short_buffer() {
+        assert_eq!(scaled_upload_pitch(32, 4, 2), Some(16));
+        assert!(scaled_upload_pitch(31, 4, 2).is_none());
+        assert_eq!(scaled_upload_pitch(1920 * 1080 * 4, 1920, 1080), Some(7680));
+        assert!(scaled_upload_pitch(1920 * 1080 * 4 - 1, 1920, 1080).is_none());
+        assert!(scaled_upload_pitch(8, u32::MAX, 2).is_none());
+        assert!(scaled_upload_pitch(usize::MAX, u32::MAX / 2, u32::MAX).is_none());
     }
 }
