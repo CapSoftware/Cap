@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_close">Close settings</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_recording_defaults">Recording defaults</string>
+    <string name="settings_quality">Video quality</string>
+    <string name="settings_frames_a_second">Frames per second</string>
+    <string name="settings_countdown_off">Off</string>
+    <string name="settings_countdown_seconds">%1$d s</string>
+    <string name="settings_microphone_on">Microphone</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_appearance_system">System</string>
+    <string name="settings_appearance_light">Light</string>
+    <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_share_usage_analytics">Share usage analytics</string>
+    <string name="settings_share_usage_analytics_detail">Saved on this device. This version doesn\'t send usage analytics.</string>
+    <string name="settings_version_footer">Cap for Android · Version %1$s (%2$d)</string>
+    <string name="settings_workspace">Workspace</string>
+    <string name="settings_preferences">Preferences</string>
+    <string name="settings_support">Support</string>
+    <string name="settings_account">Account</string>
+    <string name="settings_account_unavailable">Can\'t load your account</string>
+    <string name="settings_android_unavailable">Android settings aren\'t available.</string>
+    <string name="settings_saving">Saving…</string>
+    <string name="settings_try_again">Try again</string>
+    <string name="settings_signing_out">Signing out</string>
+    <string name="settings_stay">Stay signed in</string>
+    <string name="settings_sign_out_detail">You\'ll need to sign in again to open your library.</string>
+    <string name="settings_plan_unavailable">Unavailable</string>
+    <string name="settings_plan_error">Couldn\'t check your plan.</string>
+    <string name="settings_folders">New folder</string>
+    <string name="settings_folders_action">create a folder in your library</string>
+    <string name="settings_import_loom">Import from Loom</string>
+    <string name="settings_import_loom_action">import a Loom video into your library</string>
+
+    <string name="recording_defaults_title">Recording defaults</string>
+    <string name="recording_defaults_countdown_label">Countdown</string>
+    <string name="recording_defaults_start">Start recordings with</string>
+    <string name="recording_defaults_resolution">%1$dp</string>
+
+    <string name="organisation_title">Organisation</string>
+    <string name="organisation_choose">Choose a workspace</string>
+    <string name="organisation_subtitle">Your library and settings follow the organisation you select.</string>
+    <string name="organisation_footer">Create or join an organisation at cap.so.</string>
+    <string name="organisation_manage">Manage %1$s</string>
+    <string name="organisation_view">View %1$s settings</string>
+    <string name="organisation_empty">You haven\'t joined an organisation.</string>
+    <string name="organisation_settings_title">Organisation settings</string>
+    <string name="organisation_switch_title">Switch organisation?</string>
+    <string name="organisation_switch_detail">Open the %1$s library and its settings?</string>
+    <string name="organisation_switch">Switch to %1$s</string>
+    <string name="organisation_stay">Stay in %1$s</string>
+    <string name="organisation_unrestricted">No email restriction</string>
+    <string name="organisation_change_icon">Change icon</string>
+    <string name="profile_change_photo">Change photo</string>
+    <string name="image_picker_replace">Replace photo</string>
+    <string name="image_picker_hint">Android will let you choose an image.</string>
+    <string name="notifications_heading">Notify me about</string>
+    <string name="notifications_android">Android notification settings</string>
+    <string name="delete_account_keep">Keep account</string>
+    <string name="delete_account_error">Couldn\'t confirm your request</string>
+    <string name="delete_account_requesting">Requesting account deletion</string>
+</resources>
