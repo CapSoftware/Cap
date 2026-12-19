@@ -230,6 +230,8 @@ export const MobileEvent = Schema.Struct({
 	),
 });
 
+export const MobilePlatform = Schema.Literal("ios", "android");
+
 export const MobileEventsInput = Schema.Struct({
 	sentAt: Schema.Number.pipe(Schema.finite()),
 	app: Schema.Struct({
@@ -237,6 +239,7 @@ export const MobileEventsInput = Schema.Struct({
 		build: Schema.String.pipe(Schema.pattern(/^\d{1,20}$/)),
 		os: MobileAppVersion,
 		device: Schema.Literal("phone", "tablet"),
+		platform: Schema.optional(MobilePlatform),
 	}),
 	events: Schema.Array(MobileEvent).pipe(
 		Schema.minItems(1),
@@ -395,6 +398,7 @@ export const MobileCapUnlockResponse = Schema.Struct({
 
 export const MobileCapViewInput = Schema.Struct({
 	sessionId: Schema.String,
+	platform: Schema.optional(MobilePlatform),
 });
 
 export const MobileCapsListParams = Schema.Struct({
@@ -1143,7 +1147,7 @@ export class MobileApiContract extends HttpApi.make("cap-mobile-api")
 	.annotateContext(
 		OpenApi.annotations({
 			title: "Cap Mobile API",
-			description: "Authenticated API used by the Cap iOS app",
+			description: "Authenticated API used by the Cap mobile apps",
 		}),
 	)
 	.prefix("/api/mobile") {}
