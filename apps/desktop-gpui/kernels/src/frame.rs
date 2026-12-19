@@ -197,9 +197,21 @@ fn swap_red_blue_row(source: &[u8], target: &mut [u8]) {
     output_tail.copy_from_slice(tail);
 }
 
+fn append_swapped_row(source: &[u8], target: &mut Vec<u8>) {
+    let (pixels, tail) = source.as_chunks::<4>();
+    target.extend(pixels.iter().copied().flat_map(swap_red_blue_pixel));
+    target.extend_from_slice(tail);
+}
+
 pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
-    target.resize(source.len(), 0);
-    swap_red_blue_row(source, target);
+    if target.len() >= source.len() {
+        target.truncate(source.len());
+        swap_red_blue_row(source, target);
+        return;
+    }
+    target.clear();
+    target.reserve(source.len());
+    append_swapped_row(source, target);
 }
 
 pub fn crop_bgra_to_rgb(
@@ -264,16 +276,14 @@ pub fn camera_upload_pixels<'a>(
         return Some(bgra);
     }
 
-    staging.resize(row_bytes * height, 0);
-    for (row, dest) in bgra
-        .chunks_exact(stride)
-        .zip(staging.chunks_exact_mut(row_bytes))
-    {
+    staging.clear();
+    staging.reserve(row_bytes * height);
+    for row in bgra.chunks_exact(stride) {
         let row = &row[..row_bytes];
         if swap_channels {
-            swap_red_blue_row(row, dest);
+            append_swapped_row(row, staging);
         } else {
-            dest.copy_from_slice(row);
+            staging.extend_from_slice(row);
         }
     }
     Some(staging)
@@ -851,6 +861,21 @@ mod tests {
         let mut bytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         swap_red_blue(&mut bytes[1..]);
         assert_eq!(bytes, [0, 3, 2, 1, 4, 7, 6, 5, 8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn swapped_buffer_handles_growth_reuse_and_shrinking() {
+        let mut target = Vec::new();
+        swap_red_blue_into(&[1, 2, 3, 4, 5, 6, 7], &mut target);
+        assert_eq!(target, [3, 2, 1, 4, 5, 6, 7]);
+        let storage = target.as_ptr();
+        swap_red_blue_into(&[8, 9, 10, 11, 12, 13, 14], &mut target);
+        assert_eq!(target, [10, 9, 8, 11, 12, 13, 14]);
+        swap_red_blue_into(&[15, 16], &mut target);
+        assert_eq!(target, [15, 16]);
+        swap_red_blue_into(&[17, 18, 19, 20, 21], &mut target);
+        assert_eq!(target, [19, 18, 17, 20, 21]);
+        assert_eq!(target.as_ptr(), storage);
     }
 
     #[test]
