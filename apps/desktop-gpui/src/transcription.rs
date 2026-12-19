@@ -2463,11 +2463,19 @@ fn finish_words_tuned(
         })
         .filter(|group| !group.is_empty())
         .collect();
-    let groups: Vec<Vec<CaptionWord>> = if options.split_stutters {
+    let mut groups: Vec<Vec<CaptionWord>> = if options.split_stutters {
         groups.into_iter().map(verbatim::split_stutters).collect()
     } else {
         groups
     };
+    if !options.align_words && !options.snap_to_pauses {
+        groups.shrink_to_fit();
+        for group in &mut groups {
+            group.shrink_to_fit();
+        }
+        return groups;
+    }
+
     let lengths: Vec<usize> = groups.iter().map(Vec::len).collect();
     let mut words: Vec<CaptionWord> = groups.into_iter().flatten().collect();
     if let Some(acoustic) = aligner.filter(|_| options.align_words)
@@ -2485,9 +2493,7 @@ fn finish_words_tuned(
         );
         verbatim::snap_to_pauses(&mut words, &loudness, tuning.snap);
     }
-    if options.snap_to_pauses || options.align_words {
-        align::keep_order(&mut words);
-    }
+    align::keep_order(&mut words);
     let mut words = words.into_iter();
     lengths
         .into_iter()
@@ -4010,6 +4016,46 @@ mod tests {
             text: text.to_string(),
             start: index as f32,
             end: index as f32 + 0.5,
+        }
+    }
+
+    #[test]
+    fn first_pass_keeps_group_boundaries_and_engine_times_after_splitting_stutters() {
+        let groups = finish_words(
+            vec![
+                vec![word(" I-I ", 1), word(",", 1)],
+                vec![word(" ", 1)],
+                vec![word("think", 1)],
+            ],
+            &[],
+            &VerbatimOptions::default().first_pass(),
+            None,
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].len(), 2);
+        assert_eq!(groups[0][0].text, "I");
+        assert_eq!(groups[0][0].end, 1.25);
+        assert_eq!(groups[0][1].text, "I,");
+        assert_eq!(groups[0][1].start, 1.25);
+        assert_eq!(groups[1].len(), 1);
+        assert_eq!(groups[1][0].start, 1.0);
+    }
+
+    #[test]
+    fn either_timing_option_orders_words_across_groups_even_without_an_aligner() {
+        for (align_words, snap_to_pauses) in [(true, false), (false, true), (true, true)] {
+            let options = VerbatimOptions {
+                align_words,
+                snap_to_pauses,
+                ..VerbatimOptions::BASELINE
+            };
+            let groups = finish_words(
+                vec![vec![word("one", 0)], vec![word("two", 0)]],
+                &[],
+                &options,
+                None,
+            );
+            assert_eq!(groups[1][0].start, 0.5);
         }
     }
 
