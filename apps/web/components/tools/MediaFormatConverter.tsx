@@ -283,9 +283,7 @@ export const MediaFormatConverter = ({
 
 		setError(null);
 		setFile(null);
-		if (outputUrl) {
-			URL.revokeObjectURL(outputUrl);
-		}
+		revokeOutputUrl();
 		setOutputUrl(null);
 		recordedChunksRef.current = [];
 
@@ -521,8 +519,8 @@ export const MediaFormatConverter = ({
 
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
-				fileSize: file?.size,
-				fileName: file?.name,
+				fileSize: inputFile.size,
+				fileName: inputFile.name,
 				outputSize: blob.size,
 			});
 		} catch (error) {
@@ -538,7 +536,7 @@ export const MediaFormatConverter = ({
 		const videoElement = document.createElement("video");
 		let videoUrl: string | undefined;
 		const waitVideo = async (
-			event: "loadedmetadata" | "seeked",
+			event: "loadedmetadata" | "loadeddata" | "seeked",
 			trigger: () => void,
 		) => {
 			if (run.isStale()) throw abortError();
@@ -610,8 +608,8 @@ export const MediaFormatConverter = ({
 			const originalHeight = metadata.dimensions?.height || 1080;
 			const maxWidth = gifMaxWidth;
 			const scale = originalWidth > maxWidth ? maxWidth / originalWidth : 1;
-			const targetWidth = Math.floor(originalWidth * scale);
-			const targetHeight = Math.floor(originalHeight * scale);
+			const targetWidth = Math.max(1, Math.floor(originalWidth * scale));
+			const targetHeight = Math.max(1, Math.floor(originalHeight * scale));
 
 			const GifModule = await import("gif.js");
 			if (run.isStale()) throw abortError();
@@ -619,6 +617,7 @@ export const MediaFormatConverter = ({
 
 			videoElement.muted = true;
 			videoElement.playsInline = true;
+			videoElement.preload = "auto";
 			videoUrl = URL.createObjectURL(inputFile);
 			const sourceUrl = videoUrl;
 			await waitVideo("loadedmetadata", () => {
@@ -661,9 +660,33 @@ export const MediaFormatConverter = ({
 				(gifEncoder as { abort?: () => void }).abort?.();
 			});
 
-			const captureFrame = async (time: number): Promise<void> => {
-				// Browsers often skip firing "seeked" if currentTime is already at t=0.
-				if (Math.abs(videoElement.currentTime - time) > 1e-6) {
+			const captureFrame = async (
+				time: number,
+				isFirstFrame: boolean,
+			): Promise<void> => {
+				if (isFirstFrame) {
+					if (videoElement.readyState < 2) {
+						await waitVideo("loadeddata", () => {});
+					}
+					if (run.isStale()) throw abortError();
+					// Ensure frame 0 is actually painted instead of skipping a no-op seek at t=0.
+					if (Math.abs(videoElement.currentTime - time) <= 1e-6) {
+						const primeTime = Math.min(1e-3, videoDuration * 0.5);
+						if (primeTime > 1e-6) {
+							await waitVideo("seeked", () => {
+								videoElement.currentTime = primeTime;
+							});
+							if (run.isStale()) throw abortError();
+							await waitVideo("seeked", () => {
+								videoElement.currentTime = time;
+							});
+						}
+					} else {
+						await waitVideo("seeked", () => {
+							videoElement.currentTime = time;
+						});
+					}
+				} else if (Math.abs(videoElement.currentTime - time) > 1e-6) {
 					await waitVideo("seeked", () => {
 						videoElement.currentTime = time;
 					});
@@ -689,7 +712,7 @@ export const MediaFormatConverter = ({
 			for (let i = 0; i < frameCount; i++) {
 				if (run.isStale()) throw abortError();
 				const frameTime = i * frameInterval;
-				await captureFrame(frameTime);
+				await captureFrame(frameTime, i === 0);
 				if (run.isStale()) throw abortError();
 
 				const captureProgress = ((i + 1) / frameCount) * 45;
@@ -706,7 +729,6 @@ export const MediaFormatConverter = ({
 					cb();
 				};
 				run.onAbort(() => {
-					(gifEncoder as { abort?: () => void }).abort?.();
 					finishWith(() => reject(abortError()));
 				});
 				gifEncoder.on("finished", (blob: Blob) => {
@@ -730,8 +752,8 @@ export const MediaFormatConverter = ({
 
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
-				fileSize: file?.size,
-				fileName: file?.name,
+				fileSize: inputFile.size,
+				fileName: inputFile.name,
 				outputSize: gifBlob.size,
 			});
 		} catch (error) {
@@ -848,8 +870,8 @@ export const MediaFormatConverter = ({
 
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
-				fileSize: file?.size,
-				fileName: file?.name,
+				fileSize: inputFile.size,
+				fileName: inputFile.name,
 				outputSize: blob.size,
 			});
 		} catch (error) {

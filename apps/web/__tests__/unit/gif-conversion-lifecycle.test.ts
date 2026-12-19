@@ -102,7 +102,9 @@ let mounted: boolean;
 let container: HTMLDivElement;
 let videoDuration: number;
 let currentTime: number;
+let readyState: number;
 let noOpSeekAtZero: boolean;
+let eventLog: string[];
 let revokedUrls: string[];
 let originalCreateUrl: typeof URL.createObjectURL;
 let originalRevokeUrl: typeof URL.revokeObjectURL;
@@ -121,7 +123,9 @@ beforeEach(() => {
 
 	videoDuration = 1;
 	currentTime = 0;
+	readyState = 0;
 	noOpSeekAtZero = false;
+	eventLog = [];
 	revokedUrls = [];
 	addedResizeShim = false;
 
@@ -136,8 +140,10 @@ beforeEach(() => {
 	originalRevokeUrl = URL.revokeObjectURL;
 	let urlIndex = 0;
 	URL.createObjectURL = (blob: Blob | MediaSource) => {
-		const isGif = blob instanceof Blob && blob.type === "image/gif";
-		return isGif ? `blob:output-${++urlIndex}` : `blob:input-${++urlIndex}`;
+		const isOutput =
+			blob instanceof Blob &&
+			(blob.type === "image/gif" || blob.type === "video/webm");
+		return isOutput ? `blob:output-${++urlIndex}` : `blob:input-${++urlIndex}`;
 	};
 	URL.revokeObjectURL = (url: string) => {
 		revokedUrls.push(url);
@@ -163,15 +169,25 @@ beforeEach(() => {
 				configurable: true,
 				get: () => videoDuration,
 			});
+			Object.defineProperty(element, "readyState", {
+				configurable: true,
+				get: () => readyState,
+			});
 			Object.defineProperty(element, "src", {
 				configurable: true,
 				get: () => element.getAttribute("src") ?? "",
 				set: (val: string) => {
 					element.setAttribute("src", val);
 					if (val) {
-						queueMicrotask(() =>
-							element.dispatchEvent(new Event("loadedmetadata")),
-						);
+						queueMicrotask(() => {
+							readyState = 1;
+							element.dispatchEvent(new Event("loadedmetadata"));
+							queueMicrotask(() => {
+								readyState = 2;
+								eventLog.push("loadeddata");
+								element.dispatchEvent(new Event("loadeddata"));
+							});
+						});
 					}
 				},
 			});
@@ -185,7 +201,10 @@ beforeEach(() => {
 						return;
 					}
 					if (!Number.isNaN(val)) {
-						queueMicrotask(() => element.dispatchEvent(new Event("seeked")));
+						queueMicrotask(() => {
+							eventLog.push(`seeked:${val}`);
+							element.dispatchEvent(new Event("seeked"));
+						});
 					}
 				},
 			});
@@ -197,7 +216,9 @@ beforeEach(() => {
 	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 	vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-		drawImage: vi.fn(),
+		drawImage: vi.fn(() => {
+			eventLog.push(`draw:${currentTime}`);
+		}),
 	} as unknown as CanvasRenderingContext2D);
 
 	container = document.createElement("div");
@@ -252,7 +273,7 @@ function findButton(label: string) {
 }
 
 describe("MediaFormatConverter", () => {
-	it("starts GIF export when frame 0 needs no seek", async () => {
+	it("paints frame 0 before the first draw when t=0 seek is a no-op", async () => {
 		noOpSeekAtZero = true;
 		const finished = Promise.withResolvers<void>();
 		mocks.renderCompleted = () => finished.resolve();
@@ -269,6 +290,12 @@ describe("MediaFormatConverter", () => {
 		});
 
 		expect(findButton("Download GIF")).toBeDefined();
+		const firstDraw = eventLog.findIndex((entry) => entry.startsWith("draw:"));
+		expect(firstDraw).toBeGreaterThan(-1);
+		expect(eventLog[firstDraw]).toBe("draw:0");
+		const beforeDraw = eventLog.slice(0, firstDraw);
+		expect(beforeDraw).toContain("loadeddata");
+		expect(beforeDraw).toContain("seeked:0");
 	});
 
 	it("handles clips shorter than one frame interval", async () => {
@@ -390,7 +417,7 @@ describe("MediaFormatConverter", () => {
 			root.unmount();
 			mounted = false;
 		});
-		expect(revokedUrls).toEqual(["blob:input-1"]);
+		expect(revokedUrls).toEqual(["blob:output-1"]);
 
 		root = createRoot(container);
 		const secondStarted = Promise.withResolvers<void>();

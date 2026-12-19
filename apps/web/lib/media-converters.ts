@@ -56,10 +56,12 @@ export const convertGifToMp4 = async (
 		const width = evenDimension(firstFrame.image.displayWidth);
 		const height = evenDimension(firstFrame.image.displayHeight);
 		firstFrame.image.close();
+		signal.throwIfAborted();
 
 		if (!(await mediabunny.canEncodeVideo("avc", { width, height }))) {
 			throw new Error(GIF_TO_MP4_UNSUPPORTED_MESSAGE);
 		}
+		signal.throwIfAborted();
 
 		const canvas = new OffscreenCanvas(width, height);
 		const context = canvas.getContext("2d");
@@ -79,6 +81,7 @@ export const convertGifToMp4 = async (
 
 		try {
 			await output.start();
+			signal.throwIfAborted();
 
 			let timestampUs = 0;
 			for (let frameIndex = 0; frameIndex < frameCount; frameIndex++) {
