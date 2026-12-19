@@ -502,6 +502,7 @@ pub struct SegmentedVideoMuxer {
     bpp: f32,
     output_size: Option<(u32, u32)>,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
+    offload_segment_bookkeeping: bool,
     state: Option<SegmentedEncoderState>,
     pause: SharedPauseState,
     frame_drops: FrameDropTracker,
@@ -517,6 +518,7 @@ pub struct SegmentedVideoMuxerConfig {
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
+    pub offload_segment_bookkeeping: bool,
 }
 
 impl Default for SegmentedVideoMuxerConfig {
@@ -529,6 +531,7 @@ impl Default for SegmentedVideoMuxerConfig {
             output_size: None,
             shared_pause_state: None,
             segment_tx: None,
+            offload_segment_bookkeeping: false,
         }
     }
 }
@@ -573,6 +576,7 @@ impl Muxer for SegmentedVideoMuxer {
             ),
             output_size: config.output_size,
             segment_tx: config.segment_tx,
+            offload_segment_bookkeeping: config.offload_segment_bookkeeping,
             state: None,
             pause,
             frame_drops: FrameDropTracker::new(),
@@ -737,6 +741,11 @@ impl SegmentedVideoMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
+        if self.offload_segment_bookkeeping
+            && let Err(error) = encoder.offload_segment_bookkeeping()
+        {
+            warn!(%error, "Segment bookkeeping thread unavailable, keeping it on the encoder thread");
+        }
         if let Some(tx) = &self.segment_tx {
             encoder.set_segment_callback(tx.clone());
         }
