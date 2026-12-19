@@ -1,7 +1,9 @@
-//! Runs the real cursor recorder on the primary display and reports the CPU
-//! the process spent while it polled. Leave the mouse alone while it runs.
+//! Runs the real cursor recorder on the primary display, or on a visible
+//! window with `--window`, and reports the CPU the process spent while it
+//! polled. Leave the mouse alone while it runs.
 //!
 //! cargo run -p cap-recording --release --example cursor-poll-benchmark -- --keyboard off --seconds 30
+//! cargo run -p cap-recording --release --example cursor-poll-benchmark -- --keyboard off --seconds 30 --window
 
 use cap_recording::{
     cursor::{CursorCaptureTarget, IncrementalCaptureOutputs, spawn_cursor_recorder},
@@ -9,6 +11,29 @@ use cap_recording::{
 };
 use scap_targets::Display;
 use std::time::{Duration, Instant};
+
+fn pick_window() -> anyhow::Result<scap_targets::WindowId> {
+    let area = |bounds: scap_targets::bounds::LogicalBounds| {
+        bounds.size().width() * bounds.size().height()
+    };
+    let (window, name, bounds) = scap_targets::Window::list()
+        .into_iter()
+        .filter_map(|window| {
+            let bounds = window.raw_handle().logical_bounds()?;
+            let name = window.owner_name()?;
+            (bounds.size().width() >= 200.0 && bounds.size().height() >= 150.0)
+                .then_some((window, name, bounds))
+        })
+        .max_by(|a, b| area(a.2).total_cmp(&area(b.2)))
+        .ok_or_else(|| anyhow::anyhow!("No visible window with bounds"))?;
+    println!(
+        "window {} {name:?} {}x{}",
+        window.id(),
+        bounds.size().width(),
+        bounds.size().height()
+    );
+    Ok(window.id())
+}
 
 #[cfg(unix)]
 fn process_cpu() -> Option<Duration> {
@@ -39,11 +64,32 @@ fn main() -> anyhow::Result<()> {
     };
     let keyboard = arg("--keyboard").as_deref() != Some("off");
     let seconds: u64 = arg("--seconds").and_then(|s| s.parse().ok()).unwrap_or(30);
+    let window = if args.iter().any(|a| a == "--window") {
+        Some(match arg("--window") {
+            Some(id) if !id.starts_with("--") => id.parse().map_err(anyhow::Error::msg)?,
+            _ => pick_window()?,
+        })
+    } else {
+        None
+    };
 
-    let display = Display::primary();
-    let crop_bounds = ScreenCaptureTarget::Display { id: display.id() }
+    let window_label = window.as_ref().map(ToString::to_string);
+    let capture_target = match &window {
+        Some(id) => ScreenCaptureTarget::Window { id: id.clone() },
+        None => ScreenCaptureTarget::Display {
+            id: Display::primary().id(),
+        },
+    };
+    let display = capture_target
+        .display()
+        .ok_or_else(|| anyhow::anyhow!("No display for the capture target"))?;
+    let crop_bounds = capture_target
         .cursor_crop()
-        .ok_or_else(|| anyhow::anyhow!("No crop bounds for the primary display"))?;
+        .ok_or_else(|| anyhow::anyhow!("No crop bounds for the capture target"))?;
+    let frame_size = display
+        .raw_handle()
+        .physical_size()
+        .map(|size| (size.width() as u32, size.height() as u32));
     let dir = tempfile::tempdir()?;
 
     let started_cpu = process_cpu();
@@ -53,8 +99,8 @@ fn main() -> anyhow::Result<()> {
             crop_bounds,
             limit_to_target: false,
             display,
-            window: None,
-            frame_size: None,
+            window,
+            frame_size,
         },
         dir.path().join("cursors"),
         Default::default(),
@@ -98,6 +144,7 @@ fn main() -> anyhow::Result<()> {
     println!(
         "{}",
         serde_json::json!({
+            "window": window_label,
             "keyboard": keyboard,
             "wallSecs": wall.as_secs_f64(),
             "cpuMs": cpu.map(|cpu| cpu * 1000.0),
