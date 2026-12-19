@@ -3456,6 +3456,12 @@ fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
     {
         return image::imageops::resize(&*rgba.view(x, y, w, h), width, height, filter);
     }
+    if let image::DynamicImage::ImageRgb8(rgb) = image
+        && rgb.color_space() == image::metadata::Cicp::SRGB
+    {
+        let tile = image::imageops::resize(&*rgb.view(x, y, w, h), width, height, filter);
+        return image::DynamicImage::ImageRgb8(tile).into_rgba8();
+    }
     image::imageops::resize(&*image.view(x, y, w, h), width, height, filter)
 }
 
@@ -4462,6 +4468,22 @@ mod tests {
                 "{width}x{height}"
             );
         }
+    }
+
+    #[test]
+    fn odd_rgb_history_cards_match_the_dynamic_view() {
+        use image::GenericImageView as _;
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(519, 973, |x, y| {
+            image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+        }));
+        let (x, y, w, h) = tile_rect(image.width(), image.height());
+        let expected = image::imageops::resize(
+            &*image.view(x, y, w, h),
+            (CARD_W * 2.) as u32,
+            (CARD_H * 2.) as u32,
+            image::imageops::FilterType::Triangle,
+        );
+        assert!(card_tile(&image) == expected);
     }
 
     #[test]
