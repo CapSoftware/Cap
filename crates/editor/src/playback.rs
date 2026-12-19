@@ -185,6 +185,21 @@ fn raise_playback_thread_priority() {
     }
 }
 
+/// Without a time constraint, the frame wake timers on this thread are
+/// coalesced: every wake landed 0-4 ms late (2.6 ms on average), with or
+/// without user-interactive QoS. As a periodic real-time thread it wakes within
+/// tens of microseconds and uses no more CPU.
+#[cfg(target_os = "macos")]
+fn raise_playback_thread_priority(frame_duration: Duration) {
+    let result = cap_utils::macos_qos::set_current_thread_time_constraint(
+        frame_duration,
+        Duration::from_millis(2),
+    );
+    if result != 0 {
+        tracing::warn!(result, "thread_policy_set for the playback thread failed");
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct WindowsWaitableTimer(windows::Win32::Foundation::HANDLE);
 
@@ -1701,6 +1716,8 @@ impl Playback {
             let _timer_guard = WindowsTimerResolution::set_high_precision();
             #[cfg(target_os = "windows")]
             raise_playback_thread_priority();
+            #[cfg(target_os = "macos")]
+            raise_playback_thread_priority(frame_duration);
 
             // Attach this playback's audio to the session's persistent output
             // stream. The first callback queues the start of the clip. The
