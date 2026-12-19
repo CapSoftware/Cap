@@ -299,15 +299,6 @@ impl Presets {
     }
 }
 
-#[allow(dead_code)]
-pub fn preset_names() -> Vec<String> {
-    Presets::load()
-        .presets
-        .into_iter()
-        .map(|preset| preset.name)
-        .collect()
-}
-
 /// A new screenshot starts with the default preset the user picked under
 /// Presets… > Default Preset, when there is one.
 pub fn apply_default_preset(config: &mut ProjectConfiguration, image: (u32, u32)) -> bool {
@@ -340,17 +331,6 @@ pub fn apply_preset_to_capture(preset: &BackgroundPreset, config: &mut ProjectCo
     config.background.display_position = preset
         .alignment
         .display_position((f64::from(output.0), f64::from(output.1)), (offset.x, offset.y));
-}
-
-#[allow(dead_code)]
-pub fn apply_named_preset(name: &str, config: &mut ProjectConfiguration) -> bool {
-    match Presets::load().find(name) {
-        Some(preset) => {
-            preset.apply(config);
-            true
-        }
-        None => false,
-    }
 }
 
 #[cfg(test)]

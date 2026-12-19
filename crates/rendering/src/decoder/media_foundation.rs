@@ -94,21 +94,6 @@ impl DecoderHealthMonitor {
 
         should_warn
     }
-
-    #[allow(dead_code)]
-    fn average_decode_time(&self) -> Duration {
-        let sum: Duration = self.frame_decode_times.iter().sum();
-        sum / 32
-    }
-
-    #[allow(dead_code)]
-    fn get_health_summary(&self) -> (u64, u64, u32) {
-        (
-            self.total_frames_decoded,
-            self.total_errors,
-            self.slow_frame_count,
-        )
-    }
 }
 
 pub struct MFDecoder;

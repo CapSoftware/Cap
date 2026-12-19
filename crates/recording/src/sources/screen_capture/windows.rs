@@ -29,9 +29,6 @@ use std::{
 use tokio_util::{future::FutureExt as _, sync::CancellationToken};
 use tracing::*;
 
-// const WINDOW_DURATION: Duration = Duration::from_secs(3);
-// const LOG_INTERVAL: Duration = Duration::from_secs(5);
-
 #[derive(Debug)]
 pub struct Direct3DCapture;
 

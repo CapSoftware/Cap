@@ -826,35 +826,6 @@ struct SinkInputPin {
     callback: RefCell<SinkCallback>,
 }
 
-// impl SinkInputPin {
-//     unsafe fn get_valid_media_type(&self, index: i32, media_type: &mut AM_MEDIA_TYPE) -> bool {
-//         unsafe {
-//             let video_info_header = &mut *(media_type.pbFormat as *mut KS_VIDEOINFOHEADER);
-
-//             video_info_header.bmiHeader.biSize = size_of::<KS_BITMAPINFOHEADER>() as u32;
-//             video_info_header.bmiHeader.biPlanes = 1;
-//             video_info_header.bmiHeader.biClrImportant = 0;
-//             video_info_header.bmiHeader.biClrUsed = 0;
-
-//             media_type.majortype = MEDIATYPE_Video;
-//             media_type.formattype = FORMAT_VideoInfo;
-//             media_type.bTemporalCompression = false.into();
-
-//             if index == 0 {
-//                 video_info_header.bmiHeader.biCompression =
-//                     u32::from_ne_bytes(*"yuy2".as_bytes().first_chunk::<4>().unwrap());
-//                 video_info_header.bmiHeader.biBitCount = 16;
-//                 video_info_header.bmiHeader.biWidth = 640;
-//                 video_info_header.bmiHeader.biHeight = 480;
-//                 media_type.subtype = MEDIASUBTYPE_YUY2;
-//                 true
-//             } else {
-//                 false
-//             }
-//         }
-//     }
-// }
-
 impl IPin_Impl for SinkInputPin_Impl {
     fn Connect(
         &self,

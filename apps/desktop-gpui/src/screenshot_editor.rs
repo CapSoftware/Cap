@@ -603,22 +603,6 @@ fn export_resolution(base: (u32, u32), export_scale: f64, limit: u32) -> (u32, u
     )
 }
 
-/// The Phase 1/2 export shape -- the styled frame straight to PNG, no
-/// annotation composite. Nothing in the shipping window calls it any more
-/// (every destination composites first), but the seam stays callable for
-/// probes that want the renderer's own output, hence the allow.
-#[allow(dead_code)]
-async fn render_export_png(
-    constants: &RenderVideoConstants,
-    frame_renderer: &mut FrameRenderer<'_>,
-    layers: &mut RendererLayers,
-    source: &DecodedFrame,
-    config: &ProjectConfiguration,
-) -> Result<Vec<u8>, String> {
-    let raw = render_export_rgba(constants, frame_renderer, layers, source, config).await?;
-    crate::screenshot_export::encode_rgba_png(&raw.rgba, raw.width, raw.height)
-}
-
 // ---------------------------------------------------------------------------
 // The window
 // ---------------------------------------------------------------------------
@@ -4550,68 +4534,6 @@ impl ScreenshotEditorWindow {
             )
     }
 
-    /// `Preview.tsx:476-500` -- `absolute left-4 bottom-4`. Replaced by the
-    /// bottom bar's zoom menu; kept for the zoom slider it drew.
-    #[allow(dead_code)]
-    fn render_zoom_hud(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        div()
-            .id("screenshot-zoom-hud")
-            .absolute()
-            .left(px(16.))
-            .bottom(px(16.))
-            // The pan surface is a *sibling* of the HUD over there
-            // (`absolute inset-0 z-0`, `Preview.tsx:693-699`), so a press on
-            // the HUD never starts a drag. Here the pan listener is on the
-            // area itself, so the HUD has to stop the press reaching it.
-            .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .p(px(4.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.gray_4)
-            .bg(if theme.is_dark() {
-                theme.gray_3
-            } else {
-                theme.gray_1
-            })
-            .shadow(vec![gpui::BoxShadow {
-                color: Theme::with_alpha(gpui::rgb(0x000000), 0.05),
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .child(kbd_tooltip(
-                &theme,
-                tr::screenshot_editor::zoom_out(),
-                &["meta", "-"],
-                ui::EditorButton::plain(&theme, "screenshot-zoom-out")
-                    .left_icon("icons/zoom-out.svg")
-                    .icon_size(px(16.))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        cx.stop_propagation();
-                        this.nudge_zoom(-0.1, cx);
-                    })),
-            ))
-            .child(self.slider(StyleSlider::Zoom, Some(px(80.)), cx))
-            .child(kbd_tooltip(
-                &theme,
-                tr::screenshot_editor::zoom_in(),
-                &["meta", "+"],
-                ui::EditorButton::plain(&theme, "screenshot-zoom-in")
-                    .left_icon("icons/zoom-in.svg")
-                    .icon_size(px(16.))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        cx.stop_propagation();
-                        this.nudge_zoom(0.1, cx);
-                    })),
-            ))
-    }
-
     // -- Toasts -----------------------------------------------------------------
 
     fn render_toasts(&self) -> Option<AnyElement> {
@@ -4939,27 +4861,6 @@ fn divider(theme: &Theme, height: f32) -> impl IntoElement {
         .flex_shrink_0()
         .bg(theme.gray_4)
 }
-
-/// `Tooltip`'s `kbd` prop (`components/Tooltip.tsx`). `ui::EditorButton`'s own
-/// `tooltip` builder carries a label only, so a trigger that needs key chips
-/// wears the tooltip on a wrapper instead.
-fn kbd_tooltip(
-    theme: &Theme,
-    label: &'static str,
-    keys: &'static [&'static str],
-    child: impl IntoElement,
-) -> impl IntoElement {
-    let theme = *theme;
-    div()
-        // gpui hangs tooltips off `StatefulInteractiveElement`, so the wrapper
-        // needs an id of its own; the label is unique across the chrome.
-        .id(gpui::SharedString::from(format!("{label}-tooltip")))
-        .flex_shrink_0()
-        .child(child)
-        .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_window, cx| ui::Tooltip::new(&theme, label).keys(keys).view(cx))
-}
-
 
 /// The transparent swatch's mini checkerboard -- four 16px quarters, which is
 /// what the CSS pattern reduces to at `size-8`.

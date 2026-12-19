@@ -2410,34 +2410,6 @@ impl RenderSession {
     }
 }
 
-// pub struct FramePipelineState<'a> {
-//     pub constants: &'a RenderVideoConstants,
-//     pub uniforms: &'a ProjectUniforms,
-//     pub texture: &'a wgpu::Texture,
-//     pub texture_view: wgpu::TextureView,
-// }
-
-// impl<'a> FramePipelineState<'a> {
-//     pub fn new(
-//         constants: &'a RenderVideoConstants,
-//         uniforms: &'a ProjectUniforms,
-//         texture: &'a wgpu::Texture,
-//     ) -> Self {
-//         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-//         Self {
-//             constants,
-//             uniforms,
-//             texture,
-//             texture_view,
-//         }
-//     }
-// }
-
-// pub struct FramePipelineEncoder {
-//     pub encoder: wgpu::CommandEncoder,
-// }
-
 #[derive(Clone)]
 pub struct RenderedFrame {
     pub data: Arc<Vec<u8>>,
@@ -2447,18 +2419,6 @@ pub struct RenderedFrame {
     pub frame_number: u32,
     pub target_time_ns: u64,
 }
-
-// impl FramePipelineEncoder {
-//     pub fn new(state: &FramePipelineState) -> Self {
-//         Self {
-//             encoder: state.constants.device.create_command_encoder(
-//                 &(wgpu::CommandEncoderDescriptor {
-//                     label: Some("Render Encoder"),
-//                 }),
-//             ),
-//         }
-//     }
-// }
 
 pub fn padded_bytes_per_row(output_size: (u32, u32)) -> u32 {
     // Calculate the aligned bytes per row

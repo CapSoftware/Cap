@@ -11,17 +11,6 @@ const POLL_INTERVAL_MS = 5000;
 export const ENHANCED_AUDIO_EXTENSION = "mp3";
 export const ENHANCED_AUDIO_CONTENT_TYPE = "audio/mpeg";
 
-export function isAudioEnhancementConfigured(): boolean {
-	const hasReplicateToken = !!serverEnv().REPLICATE_API_TOKEN;
-	const hasMediaServer = isMediaServerConfigured();
-
-	console.log(
-		`[audio-enhance] Config check: REPLICATE_API_TOKEN=${hasReplicateToken}, MEDIA_SERVER_URL=${hasMediaServer}`,
-	);
-
-	return hasReplicateToken && hasMediaServer;
-}
-
 export async function enhanceAudioFromUrl(audioUrl: string): Promise<Buffer> {
 	console.log("[audio-enhance] Starting audio enhancement");
 
