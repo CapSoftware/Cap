@@ -10,21 +10,20 @@ You can upload videos to it from the dashboard or from Cap Desktop.
 
 <CapEmbed src="https://cap.so/embed/k310v2vf41d6ffp" />
 
-## Quick Start (One Command)
+## Quick Start
 
-The fastest way to self-host Cap is with Docker Compose. This single command will start everything you need:
+Clone Cap, use OpenSSL to generate per-installation credentials, then start Docker Compose.
 
 ```bash
 git clone https://github.com/CapSoftware/Cap.git
 cd Cap
+sh scripts/setup-self-hosting.sh
 docker compose up -d
 ```
 
-That's it! Cap will be available at `http://localhost:3000`.
+Cap will be available at `http://localhost:3000`. The web and bundled storage ports bind to loopback.
 
-<Warning title="Security Notice for Production Deployments">
-The default `docker-compose.yml` includes placeholder secrets for quick local testing. **If you're deploying to a public server or production environment**, you must change these values. See the [Production Checklist](#production-checklist) below.
-</Warning>
+The setup script creates `.env` if the file is absent. For an existing installation or `.env` file, see the [configuration and upgrade steps](#compose-configuration-and-upgrades) below.
 
 Login codes will appear in the logs until email is configured, and the verify screen says "Email (Resend) is not configured":
 ```bash
@@ -45,14 +44,15 @@ Best for VPS, home servers, or any Docker-capable host.
 
 **Steps:**
 1. Clone the repository
-2. Run `docker compose up -d`
-3. Access Cap at `http://localhost:3000`
+2. Run `sh scripts/setup-self-hosting.sh`
+3. Run `docker compose up -d`
+4. Access Cap at `http://localhost:3000`
 
 > **Note:** The main `docker-compose.yml` builds the media server from source, so a full clone of the repository is required. The Coolify compose file uses a pre-built image from `ghcr.io` instead.
 
 **Custom configuration:**
 
-Create a `.env` file to customize your deployment:
+Add your overrides to `.env`:
 
 ```bash
 # Public URL (required for production)
@@ -61,14 +61,12 @@ CAP_URL=https://cap.yourdomain.com
 # S3 public URL (for video playback)
 S3_PUBLIC_URL=https://s3.yourdomain.com
 
-# Optional: Custom ports
+# Optional: Custom loopback ports
 CAP_PORT=3000
 MINIO_PORT=9000
-
-# Optional: Custom passwords (auto-generated if not set)
-MYSQL_PASSWORD=your-secure-password
-MINIO_ROOT_PASSWORD=your-minio-password
 ```
+
+Use a reverse proxy for public Web and MinIO API traffic. If the proxy is outside the host or requires a Docker-reachable host IP, set `CAP_BIND_ADDRESS` and `MINIO_BIND_ADDRESS` to the interface it can reach and restrict access to those ports with a firewall. The MinIO console stays on loopback.
 
 Browsers upload recordings straight to the storage bucket. If you point Cap at your own S3-compatible bucket instead of the bundled MinIO, configure the bucket's CORS for your Cap URL and expose the `ETag` response header (see the CORS sections for [AWS S3](/docs/s3-config/aws-s3#configure-cors) and [Cloudflare R2](/docs/s3-config/cloudflare-r2#prepare-r2)). Without `ETag`, recordings from the web recorder and the Chrome extension fail to upload.
 
@@ -238,37 +236,33 @@ APPLE_CLIENT_SECRET=your-client-secret-jwt
 Apple client-secret JWTs expire, so rotate the secret before its configured
 expiration date.
 
+## Compose Configuration and Upgrades
+
+Set these six values in `.env` or the Compose environment when configuring the stack manually. Generate each new value separately with `openssl rand -hex 32`.
+
+- `DATABASE_ENCRYPTION_KEY`
+- `NEXTAUTH_SECRET`
+- `MEDIA_SERVER_WEBHOOK_SECRET`
+- `MYSQL_PASSWORD`
+- `MYSQL_ROOT_PASSWORD`
+- `MINIO_ROOT_PASSWORD`
+
+The setup script generates credentials for fresh volumes. For an upgrade, back up your MySQL and MinIO volumes and create or edit `.env` manually. Use the existing `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, and `DATABASE_ENCRYPTION_KEY`, even if the old installation ran without an `.env` file. Find the effective values in the previous Compose configuration. To rotate a MySQL password, update the MySQL account while the old database is running, then put the matching value in your new configuration.
+
+Stop the old stack before switching Compose files. If the deployment used the former defaults, generate replacement values for `NEXTAUTH_SECRET`, `MEDIA_SERVER_WEBHOOK_SECRET`, and `MINIO_ROOT_PASSWORD` before starting the new stack. Changing `NEXTAUTH_SECRET` signs users out and requires replacing developer API keys that depend on it. Retain any `DATABASE_ENCRYPTION_KEY` used for stored integration settings until you migrate or reconfigure those settings with a new key.
+
+Before making an existing MinIO instance reachable again, inspect the `cap` bucket's access policy and remove anonymous read grants covering Cap recordings. Keep any policy rules needed for unrelated objects in a shared bucket. Cap uses signed object URLs, so check that videos still play through an authorized Cap share after updating the policy.
+
 ## Production Checklist
 
-<Warning title="Critical: Change Default Secrets Before Going Public">
-The default `docker-compose.yml` contains **hardcoded placeholder secrets** that are visible in the public repository. Anyone who knows you're using Cap with defaults could potentially:
-
-- **Forge authentication sessions** (via `NEXTAUTH_SECRET`)
-- **Decrypt sensitive database fields** (via `DATABASE_ENCRYPTION_KEY`)
-- **Spoof webhook requests** (via `MEDIA_SERVER_WEBHOOK_SECRET`)
-
-This is fine for local development or testing on a private network, but **you must generate unique secrets before exposing Cap to the internet**.
-</Warning>
-
-**Generate secure secrets:**
-```bash
-openssl rand -hex 32
-```
-
-Run this command three times to generate values for:
-- `NEXTAUTH_SECRET`
-- `DATABASE_ENCRYPTION_KEY`
-- `MEDIA_SERVER_WEBHOOK_SECRET`
-
-**Full production checklist:**
-
-- [ ] Set secure passwords: `MYSQL_PASSWORD`, `MINIO_ROOT_PASSWORD`
+- [ ] Set secure passwords: `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `MINIO_ROOT_PASSWORD`
 - [ ] Set secure secrets: `DATABASE_ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `MEDIA_SERVER_WEBHOOK_SECRET`
 - [ ] Media server status endpoints (`/video/status`, `/audio/status`, `/live-transcribe/status`, `/video/process/:jobId/status`) require `MEDIA_SERVER_WEBHOOK_SECRET` by default. Set `MEDIA_SERVER_PUBLIC_STATUS=true` only if an external monitor needs them without the secret; anonymous callers then see counts and job phase/progress, never video ids or errors.
 - [ ] HLS/DASH sources are only accepted from `MEDIA_SERVER_STREAMING_HOSTS` (default `loom.com`).
 - [ ] The media server reads storage on a private or loopback address only from hosts named in `MEDIA_SERVER_INTERNAL_MEDIA_HOSTS`. The self-hosting image sets it to `*` (any private host) so the bundled MinIO works. Set it to your storage host, for example `minio`, to narrow it. Link-local addresses are never read.
 - [ ] Set `CAP_URL` to your public URL
 - [ ] Set `S3_PUBLIC_URL` to your MinIO/S3 public URL
+- [ ] Keep the bucket private and serve media through Cap's signed storage URLs
 - [ ] Configure a reverse proxy (nginx, Caddy, Traefik) with SSL
 - [ ] Set up email with Resend
 - [ ] Configure backups for MySQL and MinIO volumes
