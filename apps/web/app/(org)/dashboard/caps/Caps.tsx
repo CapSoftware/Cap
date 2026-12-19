@@ -137,6 +137,7 @@ export const Caps = ({
 		[isArchivedView],
 	);
 	const selection = useCapSelection({
+		page,
 		pageIds,
 		totalCount: count,
 		view: selectAllView,

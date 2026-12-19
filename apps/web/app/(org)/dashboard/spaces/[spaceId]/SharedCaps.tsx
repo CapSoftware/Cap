@@ -217,6 +217,7 @@ export const SharedCaps = ({
 		[spaceData, spaceId, organizationData?.id],
 	);
 	const selection = useCapSelection({
+		page,
 		pageIds,
 		enabled: canManageCurrentSharedCollection,
 		totalCount: count,
