@@ -12,7 +12,6 @@ use crate::{
     segment_timing::segment_frame_times,
 };
 
-/// How far the camera is read ahead of the frame being rendered.
 const FRAMES_AHEAD: usize = 6;
 const WORKERS: usize = 3;
 const MODEL_SIZE: usize = 256;
@@ -24,7 +23,6 @@ struct CameraRequest {
     clip_end: f64,
 }
 
-/// Reads the camera ahead of an export and has its masks made meanwhile.
 pub(crate) struct CameraAhead {
     masks: Arc<CameraMasks>,
     requests: tokio::sync::mpsc::UnboundedSender<CameraRequest>,
@@ -80,7 +78,14 @@ impl CameraAhead {
         segments: &[RenderSegment],
         fps: u32,
     ) {
-        for (frame, time, clip) in frames_ahead(next_frame, windows, project, fps) {
+        let read_ahead_secs = |clip: &TimelineSegment| {
+            segments
+                .get(clip.recording_clip as usize)
+                .and_then(|segment| segment.decoders.camera.as_ref())
+                .map_or(0.0, |camera| camera.clip_read_ahead_secs())
+        };
+        for (frame, time, clip) in frames_ahead(next_frame, windows, project, fps, read_ahead_secs)
+        {
             if self.last_requested.is_some_and(|last| frame <= last) {
                 continue;
             }
@@ -117,22 +122,25 @@ impl CameraAhead {
     }
 }
 
-/// Stops at a cut: reading both sides of one at once would have the decoder
-/// seek back and forth between them.
+/// Stops at a cut, and before the decoder would drop `next_frame`: the renderer
+/// asks for that one too, and the decoder would seek back and forth.
 fn frames_ahead<'a>(
     next_frame: Option<u32>,
     windows: &'a FrameWindows,
     project: &'a ProjectConfiguration,
     fps: u32,
+    read_ahead_secs: impl Fn(&TimelineSegment) -> f64 + 'a,
 ) -> impl Iterator<Item = (u32, f64, &'a TimelineSegment)> {
-    let mut current = None;
+    let mut first = None;
     std::iter::successors(next_frame, |&frame| {
         windows.next_after(frame).filter(|&next| next == frame + 1)
     })
     .take(FRAMES_AHEAD)
     .map_while(move |frame| {
         let (time, clip) = project.get_segment_time(f64::from(frame) / f64::from(fps))?;
-        std::ptr::eq(*current.get_or_insert(clip), clip).then_some((frame, time, clip))
+        let (first_time, first_clip) = *first.get_or_insert((time, clip));
+        (std::ptr::eq(first_clip, clip) && (time - first_time).abs() <= read_ahead_secs(clip))
+            .then_some((frame, time, clip))
     })
 }
 
@@ -142,8 +150,6 @@ enum Mask {
     Failed,
 }
 
-/// Camera masks made while earlier frames of an export are still rendering.
-/// A picture without one is segmented when it is rendered.
 pub(crate) struct CameraMasks {
     preparer: MaskPreparer,
     masks: Mutex<VecDeque<(DecodedFrameStorageIdentity, Arc<Mutex<Mask>>)>>,
@@ -177,7 +183,6 @@ impl CameraMasks {
         }
     }
 
-    /// Waits for the mask if it is still being made.
     pub(crate) fn get(
         &self,
         picture: &DecodedFrameStorageIdentity,
@@ -201,7 +206,6 @@ impl CameraMasks {
     }
 }
 
-/// Decodes the requested camera frames, in order, and starts their masks.
 fn spawn(masks: Arc<CameraMasks>) -> tokio::sync::mpsc::UnboundedSender<CameraRequest> {
     let (requests, mut queue) = tokio::sync::mpsc::unbounded_channel::<CameraRequest>();
     tokio::spawn(async move {
@@ -221,7 +225,6 @@ fn spawn(masks: Arc<CameraMasks>) -> tokio::sync::mpsc::UnboundedSender<CameraRe
     requests
 }
 
-/// A decoded picture whose planes are in memory.
 struct CpuPicture<'a> {
     luma: &'a [u8],
     luma_stride: usize,
@@ -442,7 +445,7 @@ mod tests {
         }))
         .unwrap();
         let ahead = |next, windows: &FrameWindows| {
-            frames_ahead(next, windows, &project, 30)
+            frames_ahead(next, windows, &project, 30, |_| 1.0)
                 .map(|(frame, ..)| frame)
                 .collect::<Vec<_>>()
         };
@@ -455,6 +458,33 @@ mod tests {
         assert!(ahead(None, &all).is_empty());
         let sampled = FrameWindows::new(vec![0..3, 20..25]);
         assert_eq!(ahead(Some(1), &sampled), [1, 2]);
+    }
+
+    #[test]
+    fn reading_ahead_stays_within_what_the_decoder_keeps() {
+        let ahead = |timescale: f64, read_ahead_secs: f64| {
+            let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+                "timeline": {
+                    "segments": [{
+                        "recordingSegment": 0,
+                        "timescale": timescale,
+                        "start": 0.0,
+                        "end": 60.0,
+                    }],
+                    "zoomSegments": [],
+                },
+            }))
+            .unwrap();
+            frames_ahead(Some(10), &FrameWindows::all(60), &project, 30, |_| {
+                read_ahead_secs
+            })
+            .count()
+        };
+
+        assert_eq!(ahead(1.0, 0.5), FRAMES_AHEAD);
+        assert_eq!(ahead(8.0, 0.5), 2);
+        assert_eq!(ahead(1.0, 0.05), 2);
+        assert_eq!(ahead(1.0, 0.0), 1);
     }
 
     fn masks(entries: Vec<(&DecodedFrame, Mask)>) -> CameraMasks {
