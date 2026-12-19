@@ -743,6 +743,7 @@ impl EditorInstance {
                     &studio_meta,
                     force_ffmpeg_for_editor,
                     true,
+                    SegmentAudioDecode::Deferred,
                     completed_audio,
                     Some(&project),
                 )
@@ -2287,11 +2288,16 @@ fn segment_audio_timing_repair(
     }
 }
 
-fn audio_loader(path: PathBuf, label: String, eager: bool) -> AudioLoader {
-    if eager {
-        AudioLoader::spawn(path, label)
-    } else {
-        AudioLoader::deferred(path, label)
+#[derive(Clone, Copy)]
+enum SegmentAudioDecode {
+    Eager,
+    Deferred,
+}
+
+fn audio_loader(path: PathBuf, label: String, decode: SegmentAudioDecode) -> AudioLoader {
+    match decode {
+        SegmentAudioDecode::Eager => AudioLoader::spawn(path, label),
+        SegmentAudioDecode::Deferred => AudioLoader::deferred(path, label),
     }
 }
 
@@ -2300,7 +2306,7 @@ fn audio_loader_with_completed(
     label: String,
     completed: Option<Arc<cap_audio::DecodedAudio>>,
     ranges: Option<&[(usize, usize)]>,
-    eager: bool,
+    decode: SegmentAudioDecode,
 ) -> AudioLoader {
     if let (Some(audio), Some(ranges)) = (completed, ranges) {
         let ranges = ranges
@@ -2315,7 +2321,7 @@ fn audio_loader_with_completed(
             }
         }
     }
-    audio_loader(path, label, eager)
+    audio_loader(path, label, decode)
 }
 
 pub async fn create_segments(
@@ -2323,7 +2329,16 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, None).await
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        true,
+        SegmentAudioDecode::Eager,
+        None,
+        None,
+    )
+    .await
 }
 
 pub async fn create_segments_without_audio(
@@ -2331,7 +2346,16 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, None).await
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        false,
+        SegmentAudioDecode::Eager,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn create_segments_with_audio(
@@ -2339,6 +2363,7 @@ async fn create_segments_with_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
     load_audio: bool,
+    audio_decode: SegmentAudioDecode,
     completed_audio: Option<Vec<crate::completed_audio::CompletedAudioSegment>>,
     project: Option<&ProjectConfiguration>,
 ) -> Result<Vec<SegmentMedia>, String> {
@@ -2354,7 +2379,6 @@ async fn create_segments_with_audio(
         .collect::<Vec<_>>();
     let recording_ranges =
         project.map(|project| crate::segments::recording_track_ranges(project, &repairs));
-    let eager_audio = project.is_none();
 
     match &meta {
         cap_project::StudioRecordingMeta::SingleSegment { segment: s } => {
@@ -2375,7 +2399,7 @@ async fn create_segments_with_audio(
                             .as_ref()
                             .and_then(|ranges| ranges.first())
                             .map(|ranges| ranges.mic.as_slice()),
-                        eager_audio,
+                        audio_decode,
                     )
                 })
                 .unwrap_or_else(AudioLoader::none);
@@ -2456,7 +2480,7 @@ async fn create_segments_with_audio(
                                     .as_ref()
                                     .and_then(|segment| segment.mic.clone()),
                                 segment_ranges.as_ref().map(|ranges| ranges.mic.as_slice()),
-                                eager_audio,
+                                audio_decode,
                             )
                         })
                         .unwrap_or_else(AudioLoader::none);
@@ -2474,7 +2498,7 @@ async fn create_segments_with_audio(
                                 segment_ranges
                                     .as_ref()
                                     .map(|ranges| ranges.system_audio.as_slice()),
-                                eager_audio,
+                                audio_decode,
                             )
                         })
                         .unwrap_or_else(AudioLoader::none);
@@ -2659,7 +2683,11 @@ mod tests {
 
     #[tokio::test]
     async fn audio_loader_defers_decode_until_requested() {
-        let loader = audio_loader("not-created/audio.m4a".into(), "ordinary".into(), false);
+        let loader = audio_loader(
+            "not-created/audio.m4a".into(),
+            "ordinary".into(),
+            SegmentAudioDecode::Deferred,
+        );
         assert!(!loader.is_started());
         assert!(loader.get().await.is_err());
         assert!(loader.is_started());
@@ -2667,7 +2695,11 @@ mod tests {
 
     #[tokio::test]
     async fn export_audio_loader_starts_decoding_immediately() {
-        let loader = audio_loader("not-created/audio.m4a".into(), "export".into(), true);
+        let loader = audio_loader(
+            "not-created/audio.m4a".into(),
+            "export".into(),
+            SegmentAudioDecode::Eager,
+        );
         assert!(loader.is_started());
     }
 
