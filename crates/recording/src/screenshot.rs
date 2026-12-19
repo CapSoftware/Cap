@@ -58,13 +58,13 @@ fn unsupported_error() -> anyhow::Error {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ChannelOrder {
+pub(crate) enum ChannelOrder {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Rgba,
     Bgra,
 }
 
-fn rgb_from_rgba(
+pub(crate) fn rgb_from_rgba(
     data: &[u8],
     width: usize,
     height: usize,
