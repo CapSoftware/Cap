@@ -1076,6 +1076,28 @@ impl SegmentedVideoEncoder {
         frame: frame::Video,
         timestamp: Duration,
     ) -> Result<(), QueueFrameError> {
+        self.queue_with(timestamp, |encoder, sink| {
+            encoder
+                .queue_frame_to(frame, timestamp, sink)
+                .map(|()| true)
+        })
+        .map(|_| ())
+    }
+
+    pub fn queue_repeat(&mut self, timestamp: Duration) -> Result<bool, QueueFrameError> {
+        self.queue_with(timestamp, |encoder, sink| {
+            encoder.queue_repeat_to(timestamp, sink)
+        })
+    }
+
+    fn queue_with(
+        &mut self,
+        timestamp: Duration,
+        queue: impl FnOnce(
+            &mut H264Encoder,
+            &mut SinkProbe<'_, MuxSink<SegmentMux>>,
+        ) -> Result<bool, EncodeError>,
+    ) -> Result<bool, QueueFrameError> {
         // Encode with the frame's real capture-derived timestamp. The encoder
         // anchors pts at the first frame, so capture gaps (static content,
         // stream restarts, dropped frames) stay in the timeline instead of
@@ -1085,14 +1107,15 @@ impl SegmentedVideoEncoder {
         }
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
-        let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
+        let result = queue(&mut self.encoder, &mut sink);
         let sink_failed = sink.failed;
         if inline {
             self.packets_written
                 .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
         }
         match result {
-            Ok(()) => self.codec_failures.record(false),
+            Ok(false) => return Ok(false),
+            Ok(true) => self.codec_failures.record(false),
             Err(EncodeError::Encode(error)) if !sink_failed => {
                 if !self.recover_from_codec_failure(error) {
                     return Err(EncodeError::Encode(error).into());
@@ -1103,7 +1126,7 @@ impl SegmentedVideoEncoder {
 
         self.mux.frame_queued();
 
-        Ok(())
+        Ok(true)
     }
 
     fn recover_from_codec_failure(&mut self, error: ffmpeg::Error) -> bool {
@@ -3716,6 +3739,68 @@ mod tests {
         let baseline = 66;
         assert!(decoded.in_band_sps_profiles.first() != Some(&baseline));
         assert_eq!(decoded.in_band_sps_profiles.last(), Some(&baseline));
+    }
+
+    fn bgra_test_frame(seed: u8) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 320, 240);
+        for (index, byte) in frame.data_mut(0).iter_mut().enumerate() {
+            *byte = (index as u8).wrapping_mul(seed | 1).wrapping_add(seed);
+        }
+        frame
+    }
+
+    #[test]
+    fn repeats_fall_back_at_the_software_switch_and_keep_every_frame() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            VideoInfo {
+                pixel_format: cap_media_info::Pixel::BGRA,
+                ..test_video_info()
+            },
+            SegmentedVideoEncoderConfig {
+                preset: H264Preset::Medium,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!encoder.queue_repeat(Duration::ZERO).unwrap());
+        assert_eq!(encoder.packets_written(), 0);
+        encoder.force_runtime_fallback(true);
+        encoder.pretend_past_ceiling_hardware(Some(H264Preset::Ultrafast));
+
+        let total_frames = 300;
+        let step = Duration::from_micros(33_333);
+        let new_frame_every = 50;
+        let mut fallbacks = Vec::new();
+        let switches =
+            record_with_switch_request(&mut encoder, total_frames, 100, step, |encoder, at| {
+                let index = at.as_micros() / step.as_micros();
+                let frame = || bgra_test_frame((index / new_frame_every) as u8);
+                if index % new_frame_every == 0 {
+                    encoder.queue_frame(frame(), at).unwrap();
+                } else if !encoder.queue_repeat(at).unwrap() {
+                    fallbacks.push(index as usize);
+                    encoder.queue_frame(frame(), at).unwrap();
+                }
+            });
+        encoder.finish().unwrap();
+
+        let [(at, SoftwareSwitch::Switched { to, .. })] = switches.as_slice() else {
+            panic!("one switch expected, got {switches:?}");
+        };
+        assert_eq!(to, "libx264");
+        let expected: Vec<usize> = if at % new_frame_every as usize == 0 {
+            vec![]
+        } else {
+            vec![*at]
+        };
+        assert_eq!(fallbacks, expected);
+        assert_eq!(encoder.packets_written(), total_frames);
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_continuous(&decoded, total_frames as usize, 0.033_333);
     }
 
     fn pretend_past_ceiling_libx264(base_path: &Path) -> SegmentedVideoEncoder {
