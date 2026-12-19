@@ -5013,7 +5013,9 @@ fn checkerboard_tile() -> Arc<RenderImage> {
     for (y, line) in tile
         .as_chunks_mut::<4>()
         .0
-        .chunks_exact_mut(CHECKER_TILE as usize)
+        .as_chunks_mut::<{ CHECKER_TILE as usize }>()
+        .0
+        .iter_mut()
         .enumerate()
     {
         line.copy_from_slice(&rows[(y / CHECKER_CELL as usize) % 2]);
