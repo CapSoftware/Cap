@@ -320,15 +320,69 @@ pub fn unique_path(dir: &Path, name: &str, extension: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+#[inline(always)]
+fn pack_opaque_4(src: &[u8], dst: &mut [u8]) {
+    let p0 = u32::from_le_bytes(src[0..4].try_into().unwrap());
+    let p1 = u32::from_le_bytes(src[4..8].try_into().unwrap());
+    let p2 = u32::from_le_bytes(src[8..12].try_into().unwrap());
+    let p3 = u32::from_le_bytes(src[12..16].try_into().unwrap());
+    let w0 = (p0 & 0x00ff_ffff) | (p1 << 24);
+    let w1 = ((p1 >> 8) & 0x0000_ffff) | ((p2 & 0x00ff_ffff) << 16);
+    let w2 = ((p2 >> 16) & 0x0000_00ff) | (p3 << 8);
+    dst[0..4].copy_from_slice(&w0.to_le_bytes());
+    dst[4..8].copy_from_slice(&w1.to_le_bytes());
+    dst[8..12].copy_from_slice(&w2.to_le_bytes());
+}
+
+#[inline(always)]
+fn blend_over_white_trunc(channel: u8, alpha: u32, white_term: u32) -> u8 {
+    // 0x8081 / 2^23 matches truncating division by 255 for all 0..=65535.
+    (((u32::from(channel) * alpha + white_term) * 0x8081) >> 23) as u8
+}
+
 fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
-    let mut rgb = image::RgbImage::new(image.width(), image.height());
-    for (src, dst) in image.pixels().zip(rgb.pixels_mut()) {
-        let [r, g, b, a] = src.0;
-        let a = u16::from(a);
-        let over = |c: u8| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8;
-        *dst = image::Rgb([over(r), over(g), over(b)]);
+    const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
+    let (width, height) = image.dimensions();
+    let src = image.as_raw();
+    let mut dst = vec![0u8; (width as usize) * (height as usize) * 3];
+
+    let mut src_blocks = src.chunks_exact(64);
+    let mut dst_blocks = dst.chunks_exact_mut(48);
+    for (sb, db) in src_blocks.by_ref().zip(dst_blocks.by_ref()) {
+        let w0 = u128::from_le_bytes(sb[0..16].try_into().unwrap());
+        let w1 = u128::from_le_bytes(sb[16..32].try_into().unwrap());
+        let w2 = u128::from_le_bytes(sb[32..48].try_into().unwrap());
+        let w3 = u128::from_le_bytes(sb[48..64].try_into().unwrap());
+        if (w0 & w1 & w2 & w3) & ALPHA_MASK == ALPHA_MASK {
+            pack_opaque_4(&sb[0..16], &mut db[0..12]);
+            pack_opaque_4(&sb[16..32], &mut db[12..24]);
+            pack_opaque_4(&sb[32..48], &mut db[24..36]);
+            pack_opaque_4(&sb[48..64], &mut db[36..48]);
+        } else if (w0 | w1 | w2 | w3) & ALPHA_MASK == 0 {
+            db.fill(255);
+        } else {
+            for (px, out) in sb.chunks_exact(4).zip(db.chunks_exact_mut(3)) {
+                let alpha = u32::from(px[3]);
+                let white_term = 255 * (255 - alpha);
+                out[0] = blend_over_white_trunc(px[0], alpha, white_term);
+                out[1] = blend_over_white_trunc(px[1], alpha, white_term);
+                out[2] = blend_over_white_trunc(px[2], alpha, white_term);
+            }
+        }
     }
-    rgb
+    for (px, out) in src_blocks
+        .remainder()
+        .chunks_exact(4)
+        .zip(dst_blocks.into_remainder().chunks_exact_mut(3))
+    {
+        let alpha = u32::from(px[3]);
+        let white_term = 255 * (255 - alpha);
+        out[0] = blend_over_white_trunc(px[0], alpha, white_term);
+        out[1] = blend_over_white_trunc(px[1], alpha, white_term);
+        out[2] = blend_over_white_trunc(px[2], alpha, white_term);
+    }
+
+    image::RgbImage::from_raw(width, height, dst).expect("RGB buffer matches image dimensions")
 }
 
 /// The resolution and colour profile of the capture in `bundle`, for a file
@@ -4662,6 +4716,52 @@ mod tests {
         let after = dest.metadata().unwrap();
         assert_eq!(after.ino(), inode);
         assert_eq!(after.mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn blend_over_white_trunc_matches_exact_division_for_every_pair() {
+        for alpha in 0u32..=255 {
+            let white_term = 255 * (255 - alpha);
+            for channel in 0u8..=255 {
+                let expected = ((u32::from(channel) * alpha + white_term) / 255) as u8;
+                assert_eq!(
+                    blend_over_white_trunc(channel, alpha, white_term),
+                    expected,
+                    "mismatch for channel={channel}, alpha={alpha}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flatten_onto_white_matches_per_pixel_formula_across_blocks_and_tail() {
+        // 55 x 1 = 3 full 16-pixel blocks (opaque, transparent, mixed) + 7-pixel tail.
+        let image = RgbaImage::from_fn(55, 1, |x, _| {
+            let r = (x * 37 + 11) as u8;
+            let g = (x * 73 + 59) as u8;
+            let b = (x * 131 + 193) as u8;
+            let a = match x {
+                0..=15 => 255,
+                16..=31 => 0,
+                32..=47 => match x {
+                    32 => 0,
+                    33 => 255,
+                    _ => ((x - 32) * 17) as u8,
+                },
+                48 => 255,
+                49 => 0,
+                _ => ((x - 49) * 41) as u8,
+            };
+            image::Rgba([r, g, b, a])
+        });
+        let expected: Vec<u8> = image
+            .pixels()
+            .flat_map(|px| {
+                let a = u32::from(px[3]);
+                [px[0], px[1], px[2]].map(|v| ((u32::from(v) * a + 255 * (255 - a)) / 255) as u8)
+            })
+            .collect();
+        assert_eq!(flatten_onto_white(&image).into_raw(), expected);
     }
 
     #[test]
