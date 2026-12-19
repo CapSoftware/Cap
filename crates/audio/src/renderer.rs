@@ -97,6 +97,11 @@ pub fn render_audio<T: AudioSampleSource>(
     {
         return samples;
     }
+    if let [first, second] = tracks
+        && try_render_two_tracks(first, second, offset, out)
+    {
+        return samples;
+    }
     out.fill(0.0);
 
     for track in tracks {
@@ -194,6 +199,134 @@ fn try_render_single_mono<T: AudioSampleSource>(
         frame.fill(sample);
     }
     true
+}
+
+fn full_track_slice<'a, T: AudioSampleSource>(
+    track: &AudioRendererTrack<'a, T>,
+    offset: usize,
+    frames: usize,
+) -> Option<&'a [f32]> {
+    let channels = usize::from(track.data.channels());
+    let first = usize::try_from(offset as i128 + track.offset as i128).ok()?;
+    let start = first.checked_mul(channels)?;
+    let len = frames.checked_mul(channels)?;
+    let end = start.checked_add(len)?;
+    let slice = track.data.sample_slice(start..end)?;
+    (slice.len() == len).then_some(slice)
+}
+
+fn try_render_single_track<T: AudioSampleSource>(
+    track: &AudioRendererTrack<'_, T>,
+    offset: usize,
+    out: &mut [f32],
+) -> bool {
+    let gain = gain_for_db(track.gain);
+    if gain == f32::NEG_INFINITY {
+        out.fill(0.0);
+        return true;
+    }
+    match track.data.channels() {
+        1 => try_render_single_mono(track, offset, out),
+        2 if matches!(track.stereo_mode, StereoMode::Stereo) => {
+            let Some(input) = full_track_slice(track, offset, out.len() / 2) else {
+                return false;
+            };
+            for (dst, &src) in out.iter_mut().zip(input) {
+                *dst = (0.0 + src * gain).clamp(-1.0, 1.0);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn try_render_two_tracks<T: AudioSampleSource>(
+    first: &AudioRendererTrack<'_, T>,
+    second: &AudioRendererTrack<'_, T>,
+    offset: usize,
+    out: &mut [f32],
+) -> bool {
+    let g0 = gain_for_db(first.gain);
+    let g1 = gain_for_db(second.gain);
+    if g0 == f32::NEG_INFINITY && g1 == f32::NEG_INFINITY {
+        out.fill(0.0);
+        return true;
+    }
+    if g0 == f32::NEG_INFINITY {
+        return try_render_single_track(second, offset, out);
+    }
+    if g1 == f32::NEG_INFINITY {
+        return try_render_single_track(first, offset, out);
+    }
+    let frames = out.len() / 2;
+    match (first.data.channels(), second.data.channels()) {
+        (2, 2)
+            if matches!(first.stereo_mode, StereoMode::Stereo)
+                && matches!(second.stereo_mode, StereoMode::Stereo) =>
+        {
+            let (Some(a), Some(b)) = (
+                full_track_slice(first, offset, frames),
+                full_track_slice(second, offset, frames),
+            ) else {
+                return false;
+            };
+            for ((dst, &sa), &sb) in out.iter_mut().zip(a).zip(b) {
+                *dst = ((0.0 + sa * g0) + sb * g1).clamp(-1.0, 1.0);
+            }
+            true
+        }
+        (1, 2) if matches!(second.stereo_mode, StereoMode::Stereo) => {
+            let (Some(mono), Some(stereo)) = (
+                full_track_slice(first, offset, frames),
+                full_track_slice(second, offset, frames),
+            ) else {
+                return false;
+            };
+            for ((&m, s_frame), o_frame) in mono
+                .iter()
+                .zip(stereo.chunks_exact(2))
+                .zip(out.chunks_exact_mut(2))
+            {
+                let mv = 0.0 + m * 0.707 * g0;
+                o_frame[0] = (mv + s_frame[0] * g1).clamp(-1.0, 1.0);
+                o_frame[1] = (mv + s_frame[1] * g1).clamp(-1.0, 1.0);
+            }
+            true
+        }
+        (2, 1) if matches!(first.stereo_mode, StereoMode::Stereo) => {
+            let (Some(stereo), Some(mono)) = (
+                full_track_slice(first, offset, frames),
+                full_track_slice(second, offset, frames),
+            ) else {
+                return false;
+            };
+            for ((s_frame, &m), o_frame) in stereo
+                .chunks_exact(2)
+                .zip(mono)
+                .zip(out.chunks_exact_mut(2))
+            {
+                let mv = m * 0.707 * g1;
+                o_frame[0] = ((0.0 + s_frame[0] * g0) + mv).clamp(-1.0, 1.0);
+                o_frame[1] = ((0.0 + s_frame[1] * g0) + mv).clamp(-1.0, 1.0);
+            }
+            true
+        }
+        (1, 1) => {
+            let (Some(a), Some(b)) = (
+                full_track_slice(first, offset, frames),
+                full_track_slice(second, offset, frames),
+            ) else {
+                return false;
+            };
+            for ((&sa, &sb), frame) in a.iter().zip(b).zip(out.chunks_exact_mut(2)) {
+                let sample = ((0.0 + sa * 0.707 * g0) + sb * 0.707 * g1).clamp(-1.0, 1.0);
+                frame[0] = sample;
+                frame[1] = sample;
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 #[inline(always)]
@@ -636,5 +769,109 @@ mod tests {
         // Frames 4..10: short track exhausted -> contributes silence, long track remains.
         assert!((out[4 * 2] - 0.5).abs() < 1e-6);
         assert!((out[9 * 2] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn two_track_fused_mixing_matches_indexed_samples_bit_for_bit() {
+        let edge_values = [
+            0.0,
+            -0.0,
+            -2.0,
+            2.0,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::from_bits(0x7fc0_1234),
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.25,
+            -0.25,
+            1.0,
+            -1.0,
+            0.5,
+            -0.75,
+            0.625,
+            0.125,
+            -0.875,
+            0.33,
+            -0.44,
+        ];
+        let mono_a = AudioData::from_raw_f32(edge_values.to_vec(), 1);
+        let mono_b = AudioData::from_raw_f32(edge_values.iter().rev().copied().collect(), 1);
+        let stereo_a = AudioData::from_raw_f32(
+            edge_values
+                .iter()
+                .chain(edge_values.iter().rev())
+                .copied()
+                .collect(),
+            2,
+        );
+        let stereo_b = AudioData::from_raw_f32(
+            edge_values
+                .iter()
+                .rev()
+                .chain(edge_values.iter())
+                .copied()
+                .collect(),
+            2,
+        );
+
+        let pairs: [(&AudioData, &AudioData); 4] = [
+            (&stereo_a, &stereo_b),
+            (&mono_a, &stereo_b),
+            (&stereo_a, &mono_b),
+            (&mono_a, &mono_b),
+        ];
+        let gains = [
+            f32::NEG_INFINITY,
+            -31.0,
+            -30.0,
+            -6.0,
+            0.0,
+            6.0,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+
+        for (a, b) in pairs {
+            for &g0 in &gains {
+                for &g1 in &gains {
+                    for &offset in &[-2isize, 0, 1] {
+                        for &count in &[0usize, 1, 3, 4, 5, 8, 9, 13, 17] {
+                            let render = |slices| {
+                                let s0 = Source { data: a, slices };
+                                let s1 = Source { data: b, slices };
+                                let tracks = [
+                                    AudioRendererTrack {
+                                        data: &s0,
+                                        gain: g0,
+                                        offset,
+                                        stereo_mode: StereoMode::Stereo,
+                                    },
+                                    AudioRendererTrack {
+                                        data: &s1,
+                                        gain: g1,
+                                        offset: 0,
+                                        stereo_mode: StereoMode::Stereo,
+                                    },
+                                ];
+                                let mut output = [13.0_f32; 40];
+                                let rendered = render_audio(&tracks, 1, count, 2, &mut output);
+                                (rendered, output)
+                            };
+                            let (expected_count, expected) = render(false);
+                            let (actual_count, actual) = render(true);
+                            assert_eq!(actual_count, expected_count);
+                            for (actual, expected) in actual.into_iter().zip(expected) {
+                                if expected.is_nan() {
+                                    assert!(actual.is_nan());
+                                } else {
+                                    assert_eq!(actual.to_bits(), expected.to_bits());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
