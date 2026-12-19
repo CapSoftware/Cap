@@ -979,6 +979,7 @@ fn cursor_events_across_cut(
     segment: &ZoomSegment,
     recording_clip: Option<u32>,
     cursor_events: &CursorEvents,
+    moves_time_ordered: bool,
 ) -> Option<(CursorEvents, f64, f64)> {
     // A zoom ending exactly at a cut maps its end into the incoming range, so
     // the span starting there still counts as a cut even though it adds no time.
@@ -1018,20 +1019,37 @@ fn cursor_events_across_cut(
     if ranges.is_empty() {
         return None;
     }
-    let recording_start = ranges
+    let start_ms = ranges
         .iter()
         .map(|range| range.0)
-        .fold(f64::INFINITY, f64::min)
-        / 1000.0;
-    let recording_end = ranges
+        .fold(f64::INFINITY, f64::min);
+    let end_ms = ranges
         .iter()
         .map(|range| range.1)
-        .fold(f64::NEG_INFINITY, f64::max)
-        / 1000.0;
-    let finite_moves = cursor_events
-        .moves
-        .iter()
-        .filter(|event| event.x.is_finite() && event.y.is_finite() && event.time_ms.is_finite());
+        .fold(f64::NEG_INFINITY, f64::max);
+    let moves = cursor_events.moves.as_slice();
+    let finite = |event: &&cap_project::CursorMoveEvent| {
+        event.x.is_finite() && event.y.is_finite() && event.time_ms.is_finite()
+    };
+    let moves =
+        if moves_time_ordered
+            && ranges
+                .iter()
+                .all(|&(start, end, _)| start.is_finite() && end.is_finite() && start <= end)
+        {
+            let through_start = moves.partition_point(|event| event.time_ms <= start_ms);
+            let through_end = moves.partition_point(|event| event.time_ms <= end_ms);
+            let first = moves[..through_start].iter().rev().find(finite).map_or(
+                through_start,
+                |previous| {
+                    moves[..through_start].partition_point(|event| event.time_ms < previous.time_ms)
+                },
+            );
+            &moves[first..through_end]
+        } else {
+            moves
+        };
+    let finite_moves = moves.iter().filter(finite);
     // The cursor shown when a kept range starts is the last position at or
     // before it, even if that move was cut out.
     let carried = ranges.iter().filter_map(|&(start_ms, ..)| {
@@ -1061,8 +1079,8 @@ fn cursor_events_across_cut(
             moves,
             clicks: Vec::new(),
         },
-        recording_start,
-        recording_end,
+        start_ms / 1000.0,
+        end_ms / 1000.0,
     ))
 }
 
@@ -1517,8 +1535,13 @@ impl ZoomTransformTimeline {
                         prefer_outgoing,
                     )
                     .max(recording_start);
-                    let cut =
-                        cursor_events_across_cut(&time_map, segment, recording_clip, cursor_events);
+                    let cut = cursor_events_across_cut(
+                        &time_map,
+                        segment,
+                        recording_clip,
+                        cursor_events,
+                        moves_time_ordered,
+                    );
                     let (events, recording_start, recording_end) = match &cut {
                         Some((events, start, end)) => (events, *start, *end),
                         None => (cursor_events, recording_start, recording_end),
@@ -4650,6 +4673,25 @@ mod tests {
         );
         timeline.precompute();
         timeline
+    }
+
+    #[test]
+    fn cut_zoom_matches_the_full_scan_with_gaps_and_equal_timestamps() {
+        let kept = [(10.0, 14.0), (20.0, 24.0)];
+        let mut moves = vec![
+            move_event(1000.0, 0.1, 0.1),
+            move_event(8000.0, 0.3, 0.2),
+            move_event(8000.0, 0.6, 0.4),
+            move_event(9000.0, f64::NAN, 0.7),
+            move_event(14000.0, 0.9, 0.7),
+            move_event(19000.0, 0.2, 0.8),
+            move_event(23500.0, 0.4, 0.6),
+            move_event(26000.0, 0.9, 0.1),
+        ];
+        let zoom = auto_segment(0.5, 7.5, 2.0);
+        let ordered = cut_zoom_timeline(zoom.clone(), &kept, moves.clone());
+        moves.rotate_right(1);
+        assert_samples_identical(&ordered, &cut_zoom_timeline(zoom, &kept, moves));
     }
 
     #[test]
