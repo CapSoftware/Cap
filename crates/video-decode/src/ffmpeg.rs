@@ -267,19 +267,50 @@ fn use_vaapi_device(
     result
 }
 
-fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
+fn software_decode_threads(width: u32, height: u32, cpu_count: usize) -> i32 {
     let pixel_count = (width as u64) * (height as u64);
-    let cpu_count = num_cpus::get();
 
     // Frame threads refill their pipeline after every seek, so each extra
     // thread adds seek latency. Measured on a 3024x1964 recording, export
-    // throughput stops improving at 4 threads while editor seeks keep slowing;
-    // only 3840x2160 and larger sources still gain random-access speed up to 8.
-    let thread_count = if pixel_count >= 3840 * 2160 {
+    // throughput stops improving at 4 threads on 8 logical CPUs while editor
+    // seeks keep slowing; with 12 or more available to the process, 6 threads
+    // export faster and seek no slower. Only 3840x2160 and larger sources
+    // still gain random-access speed up to 8.
+    if pixel_count >= 3840 * 2160 {
         cpu_count.clamp(2, 8) as i32
+    } else if cpu_count >= 12 {
+        6
     } else {
         cpu_count.clamp(2, 4) as i32
-    };
+    }
+}
+
+// num_cpus counts every logical CPU on Windows, even when the process affinity
+// mask allows fewer.
+#[cfg(target_os = "windows")]
+fn available_cpus() -> usize {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+
+    let mut process_mask = 0usize;
+    let mut system_mask = 0usize;
+    let read =
+        unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask) };
+
+    if read.is_ok() && process_mask != 0 {
+        process_mask.count_ones() as usize
+    } else {
+        num_cpus::get()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn available_cpus() -> usize {
+    num_cpus::get()
+}
+
+fn configure_software_threading(decoder: &mut avcodec::decoder::Decoder, width: u32, height: u32) {
+    let cpu_count = available_cpus();
+    let thread_count = software_decode_threads(width, height, cpu_count);
 
     let thread_type = ffmpeg::sys::FF_THREAD_FRAME | ffmpeg::sys::FF_THREAD_SLICE;
 
@@ -1095,6 +1126,24 @@ mod tests {
             let context = unsafe { &*decoder.decoder.as_ptr() };
             assert!(context.thread_count >= 2);
             assert_ne!(context.active_thread_type & ffmpeg::sys::FF_THREAD_FRAME, 0);
+        }
+    }
+
+    #[test]
+    fn software_decode_threads_grow_only_on_many_core_machines() {
+        for (cpus, expected) in [(2, 2), (4, 4), (8, 4), (11, 4), (12, 6), (16, 6), (64, 6)] {
+            assert_eq!(
+                software_decode_threads(3024, 1964, cpus),
+                expected,
+                "{cpus} CPUs"
+            );
+        }
+        for (cpus, expected) in [(4, 4), (8, 8), (16, 8)] {
+            assert_eq!(
+                software_decode_threads(3840, 2160, cpus),
+                expected,
+                "{cpus} CPUs"
+            );
         }
     }
 
