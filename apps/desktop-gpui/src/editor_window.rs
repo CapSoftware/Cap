@@ -146,6 +146,23 @@ pub fn preview_resolution(quality: crate::store::EditorPreviewQuality) -> XY<u32
     XY::new(width, height)
 }
 
+pub fn canvas_capped_preview_resolution(
+    quality: crate::store::EditorPreviewQuality,
+    canvas_px: Option<[u32; 2]>,
+) -> XY<u32> {
+    let size = preview_resolution(quality);
+    match canvas_px {
+        Some([width, height])
+            if width > 0
+                && height > 0
+                && quality != crate::store::EditorPreviewQuality::Quarter =>
+        {
+            XY::new(size.x.min(width), size.y.min(height))
+        }
+        _ => size,
+    }
+}
+
 pub fn default_preview_resolution() -> XY<u32> {
     preview_resolution(crate::store::EditorPreviewQuality::Half)
 }
@@ -1296,6 +1313,9 @@ impl Render for PreviewFrameView {
                     let editor = editor.clone();
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
+                            if let Some(transport) = &editor.transport {
+                                transport.set_resolution(editor.preview_resolution());
+                            }
                             editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
                         });
                     });
@@ -2347,7 +2367,7 @@ pub struct EditorWindow {
     pub(crate) last_shape_kind: cap_project::ShapeKind,
     pub(crate) shape_clipboard: Vec<cap_project::ShapeSegment>,
 
-    preview_quality: crate::store::EditorPreviewQuality,
+    pub(crate) preview_quality: crate::store::EditorPreviewQuality,
     preview_speed: cap_editor::PreviewSpeed,
     /// The transport's Enhance toggle: the paused preview shows the enhanced
     /// frame. Never saved with the project.
@@ -3184,7 +3204,7 @@ impl EditorWindow {
     }
 
     pub(crate) fn preview_resolution(&self) -> XY<u32> {
-        preview_resolution(self.preview_quality)
+        canvas_capped_preview_resolution(self.preview_quality, self.preview_canvas_px.get())
     }
 
     /// The transport's own play toggle, reachable from the crop dialog's open
@@ -20782,6 +20802,31 @@ mod tests {
         assert_eq!(
             preview_resolution(crate::store::EditorPreviewQuality::Quarter),
             XY::new(480, 270)
+        );
+    }
+
+    #[test]
+    fn the_playback_preview_is_capped_at_the_canvas_except_for_quarter() {
+        use crate::store::EditorPreviewQuality::{Full, Half, Quarter};
+        assert_eq!(
+            canvas_capped_preview_resolution(Full, Some([800, 450])),
+            XY::new(800, 450)
+        );
+        assert_eq!(
+            canvas_capped_preview_resolution(Half, Some([3000, 500])),
+            XY::new(1248, 500)
+        );
+        assert_eq!(
+            canvas_capped_preview_resolution(Quarter, Some([200, 100])),
+            XY::new(480, 270)
+        );
+        assert_eq!(
+            canvas_capped_preview_resolution(Full, None),
+            XY::new(1920, 1080)
+        );
+        assert_eq!(
+            canvas_capped_preview_resolution(Full, Some([0, 0])),
+            XY::new(1920, 1080)
         );
     }
 
