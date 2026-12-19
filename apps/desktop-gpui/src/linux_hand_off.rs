@@ -287,17 +287,23 @@ impl Page {
 /// print as white paper. The pixels go in losslessly, as the PNG encoder's
 /// compressed rows, which PDF reads with the same predictor.
 pub fn image_pdf(image: &image::DynamicImage, page: Page) -> Result<Vec<u8>, String> {
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut rgb = image::RgbImage::new(width, height);
-    for (out, pixel) in rgb.pixels_mut().zip(rgba.pixels()) {
-        let alpha = u32::from(pixel[3]);
-        for channel in 0..3 {
-            out[channel] =
-                ((u32::from(pixel[channel]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
-        }
-    }
-    let rows = png_rows(&rgb)?;
+    let (width, height) = (image.width(), image.height());
+    let rows = if let Some(rgb) = image.as_rgb8() {
+        png_rows(rgb)?
+    } else {
+        let converted;
+        let rgba = if let Some(rgba) = image.as_rgba8() {
+            rgba
+        } else {
+            converted = image.to_rgba8();
+            &converted
+        };
+        let pixels = &rgba.as_raw()[..width as usize * height as usize * 4];
+        let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(pixels);
+        let rgb =
+            image::RgbImage::from_raw(width, height, rgb).ok_or("Invalid print image size")?;
+        png_rows(&rgb)?
+    };
     let (x, y, drawn_width, drawn_height) = page.place(width, height);
     let contents = format!("q {drawn_width:.3} 0 0 {drawn_height:.3} {x:.3} {y:.3} cm /Im0 Do Q");
 
@@ -357,7 +363,7 @@ fn png_rows(image: &image::RgbImage) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
     image::ImageEncoder::write_image(
         image::codecs::png::PngEncoder::new(&mut png),
-        image.as_raw(),
+        &image.as_raw()[..image.width() as usize * image.height() as usize * 3],
         image.width(),
         image.height(),
         image::ExtendedColorType::Rgb8,
@@ -532,6 +538,40 @@ mod tests {
                 index + 1
             );
         }
+    }
+
+    #[test]
+    fn printing_rgb_and_opaque_rgba_produces_the_same_pdf() {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(13, 7, |x, y| {
+            image::Rgb([x as u8, y as u8, 203])
+        }));
+        let rgba = image::DynamicImage::ImageRgba8(image.to_rgba8());
+        assert_eq!(
+            image_pdf(&image, a4()).unwrap(),
+            image_pdf(&rgba, a4()).unwrap()
+        );
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_print_rgb() {
+        let input = image::DynamicImage::ImageRgb8(
+            image::open(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("docs/main-window-expanded.png"),
+            )
+            .unwrap()
+            .into_rgb8(),
+        );
+        let expected = image_pdf(&input, a4()).unwrap();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(image_pdf(&input, a4()).unwrap());
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("print_rgb {} us", samples[10]);
     }
 
     #[test]
