@@ -414,7 +414,6 @@ unsafe impl Send for Nv12SurfaceRing {}
 
 #[cfg(target_os = "macos")]
 impl Nv12SurfaceRing {
-    const SLOTS: usize = 8;
     const MAX_BUFFERS: usize = 32;
 
     fn new(plane_writes: bool) -> Result<Self, RenderingError> {
@@ -555,13 +554,13 @@ impl Nv12SurfaceRing {
                 uv_texture,
                 plane_bind_groups: Vec::new(),
             };
-            if self.slots.len() < Self::SLOTS {
+            if self.slots.len() < Self::MAX_BUFFERS {
                 self.slots.push(slot);
                 self.slots.len() - 1
             } else {
                 let index = self.next;
                 self.slots[index] = slot;
-                self.next = (index + 1) % Self::SLOTS;
+                self.next = (index + 1) % Self::MAX_BUFFERS;
                 index
             }
         };
@@ -3756,7 +3755,7 @@ mod surface_output_tests {
         }
         assert_eq!(
             converter.surface_ring.as_ref().unwrap().slots.len(),
-            Nv12SurfaceRing::SLOTS
+            Nv12SurfaceRing::MAX_BUFFERS
         );
         let mut encoder = device.create_command_encoder(&Default::default());
         assert!(
