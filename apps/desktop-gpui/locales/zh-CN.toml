@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "上传测试失败。如问题持续，请联系 Cap 支持。"
+unknown = "上传未测试"
+failed = "上传测试失败"
+probe_description = "到 Cap API 的上传速度；尚未验证存储目的地的健康状态。"
+
 [common]
 add = "添加"
 back = "返回"

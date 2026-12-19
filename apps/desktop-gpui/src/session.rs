@@ -464,6 +464,8 @@ fn log_storage(storage: RecordingStorage, event: &'static str) {
 }
 
 pub struct RecordingSession {
+    pub(crate) upload_health: Arc<crate::upload_health::controller::ProbeController>,
+    pub(crate) upload_health_service: Arc<crate::upload_health::service::ProbeService>,
     pub phase: Phase,
     active: Option<ActiveRecording>,
     /// Why the last start attempt failed, for the main window to surface.
@@ -575,7 +577,13 @@ pub(crate) fn saving_percent(progress: f32) -> u8 {
 
 impl RecordingSession {
     pub fn init(cx: &mut App) -> Entity<Self> {
+        let upload_health = Arc::new(crate::upload_health::controller::ProbeController::default());
+        let upload_health_service = Arc::new(crate::upload_health::service::ProbeService::new(
+            upload_health.clone(),
+        ));
         let session = cx.new(|_| Self {
+            upload_health,
+            upload_health_service,
             phase: Phase::Idle,
             active: None,
             error: None,
@@ -637,6 +645,13 @@ impl RecordingSession {
             show_controls_after_pause: false,
         });
         cx.set_global(SessionGlobal(session.clone()));
+        cx.observe(&session, |session, cx| {
+            let session = session.read(cx);
+            if session.phase == Phase::Idle {
+                session.upload_health.allow_probes();
+            }
+        })
+        .detach();
         session
     }
 
@@ -957,6 +972,7 @@ impl RecordingSession {
             cx.notify();
             return;
         }
+        self.upload_health.block_probes();
         self.storage_monitor = None;
         self.limit_monitor = None;
         self.failure_monitor = None;
@@ -974,8 +990,13 @@ impl RecordingSession {
             countdown
         };
         let start_gate = cap_recording::RecordingStartGate::new();
+        let upload_resolution_cap = crate::upload_health::current_scope()
+            .and_then(|scope| self.upload_health_service.snapshot(&scope, Instant::now()))
+            .and_then(Result::ok)
+            .and_then(|speed| crate::upload_health::quality::resolution_cap(Some(speed)));
         let config = StartConfig {
             start_gate: Some(start_gate.clone()),
+            upload_resolution_cap,
             ..config
         };
         self.start_gate = Some(start_gate);
@@ -1318,7 +1339,9 @@ impl RecordingSession {
         #[cfg(not(target_os = "linux"))]
         let start = recording::start(config);
         let discarding = self.discarding.take();
+        let upload_health = self.upload_health.clone();
         let task = gpui_tokio::Tokio::spawn(cx, async move {
+            upload_health.quiesce().await;
             if let Some(discarding) = discarding
                 && tokio::time::timeout(Duration::from_secs(5), discarding)
                     .await
