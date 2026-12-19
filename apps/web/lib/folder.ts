@@ -240,7 +240,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 				duration: videos.duration,
 				settings: videos.settings,
 				orgId: videos.orgId,
-				totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'text')`,
+				totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} <> 'emoji')`,
 				totalReactions: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'emoji')`,
 				sharedOrganizations: sql<
 					{
