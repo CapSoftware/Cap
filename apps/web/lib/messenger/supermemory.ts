@@ -169,6 +169,7 @@ export const syncCapKnowledgeBase = async (requestedByEmail: string) => {
 
 		"https://cap.so/tools",
 		"https://cap.so/tools/loom-downloader",
+		"https://cap.so/tools/video-compressor",
 		"https://cap.so/tools/video-speed-controller",
 		"https://cap.so/tools/trim",
 		"https://cap.so/tools/convert",
@@ -177,6 +178,8 @@ export const syncCapKnowledgeBase = async (requestedByEmail: string) => {
 		"https://cap.so/tools/convert/avi-to-mp4",
 		"https://cap.so/tools/convert/mkv-to-mp4",
 		"https://cap.so/tools/convert/mp4-to-gif",
+		"https://cap.so/tools/convert/gif-to-mp4",
+		"https://cap.so/tools/convert/mp4-to-mov",
 		"https://cap.so/tools/convert/mp4-to-mp3",
 		"https://cap.so/tools/convert/mp4-to-webm",
 

@@ -5,6 +5,18 @@ struct GradientUniforms {
 	texture: vec4<f32>,
 	motion: vec4<f32>,
 	output: vec4<f32>,
+	// 1 for an ordered dither of the palette, then the cell in output pixels.
+	dither: vec4<f32>,
+	// (cos(flow.x), sin(flow.x), 1 / projection_span, aspect)
+	flow_basis: vec4<f32>,
+	// (scale, exp2(exposure), max(grain_size, 0.5), ripple_inv_size)
+	surface_extra: vec4<f32>,
+	// (seed ^ (time_cell * 0xc2b2ae35u), detail, stop_count, 0)
+	grain_hash: vec4<u32>,
+	// 0..6 = guide, 6..12 = flowing: (TAU * wave_a.xy, TAU * wave_b.xy)
+	wave_ab: array<vec4<f32>, 12>,
+	// 0..6 = guide, 6..12 = flowing: (phase_a_t, phase_b_t, amp_a_norm, amp_b_norm)
+	phase_amp: array<vec4<f32>, 12>,
 }
 
 struct VertexOutput {
@@ -22,6 +34,7 @@ struct HarmonicField {
 @group(0) @binding(2) var surface_sampler: sampler;
 
 const TAU: f32 = 6.283185307179586;
+const LIGHT_DIRECTION: vec3<f32> = vec3<f32>(-0.41244664, -0.53274357, 0.73896689);
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
@@ -39,42 +52,27 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 
 fn harmonic_field(
 	coordinate: vec2<f32>,
-	time: f32,
-	seed_offset: f32,
+	base: u32,
 	detail: u32,
 ) -> HarmonicField {
 	var value = 0.0;
 	var gradient = vec2<f32>(0.0);
-	var amplitude = 1.0;
-	var frequency = 0.36;
-	var weight = 0.0;
 	for (var level = 0u; level < 6u; level = level + 1u) {
 		if (level >= detail) {
 			break;
 		}
-		let index = f32(level);
-		let seed = u.motion.z * 0.7548777 + u.motion.w * 0.5698403 + seed_offset;
-		let angle = TAU * fract(seed * 0.1732051 + index * 0.3819660);
-		let direction = vec2<f32>(cos(angle), sin(angle));
-		let wave_a = direction * frequency;
-		let wave_b = vec2<f32>(-direction.y, direction.x) * frequency * 1.17;
-		let phase_a = TAU * fract(seed * 0.6180340 + index * 0.4142136);
-		let phase_b = TAU * fract(seed * 0.2718282 + index * 0.7320508 + 0.37);
-		let theta_a = TAU * dot(coordinate, wave_a) + phase_a + time * (0.82 + index * 0.11);
-		let theta_b = TAU * dot(coordinate, wave_b) + phase_b - time * (0.57 + index * 0.08);
-		value += amplitude * (sin(theta_a) * 0.62 + cos(theta_b) * 0.38);
-		gradient += amplitude * TAU * (
-			cos(theta_a) * wave_a * 0.62 - sin(theta_b) * wave_b * 0.38
-		);
-		weight += amplitude;
-		amplitude *= 0.52;
-		frequency *= 1.86;
+		let w = u.wave_ab[base + level];
+		let p = u.phase_amp[base + level];
+		let theta_a = dot(coordinate, w.xy) + p.x;
+		let theta_b = dot(coordinate, w.zw) + p.y;
+		value += sin(theta_a) * p.z + cos(theta_b) * p.w;
+		gradient += cos(theta_a) * w.xy * p.z - sin(theta_b) * w.zw * p.w;
 	}
-	return HarmonicField(value / weight, gradient / weight);
+	return HarmonicField(value, gradient);
 }
 
 fn palette(position: f32) -> vec3<f32> {
-	let count = u32(clamp(round(u.output.z), 2.0, 5.0));
+	let count = u.grain_hash.z;
 	let first = u.stops[0];
 	if (position <= first.w) {
 		return first.rgb;
@@ -104,16 +102,13 @@ fn edge_aligned_uv(uv: vec2<f32>) -> vec2<f32> {
 @fragment
 fn fs_surface(input: VertexOutput) -> @location(0) vec4<f32> {
 	let uv = edge_aligned_uv(input.uv);
-	let direction = vec2<f32>(cos(u.flow.x), sin(u.flow.x));
+	let direction = u.flow_basis.xy;
 	let perpendicular = vec2<f32>(-direction.y, direction.x);
-	let projection_span = max(abs(direction.x) + abs(direction.y), 0.00001);
-	let base_position = dot(uv - vec2<f32>(0.5), direction) / projection_span + 0.5;
-	let aspect = max(u.output.x, 1.0) / max(u.output.y, 1.0);
-	let canvas = vec2<f32>((uv.x - 0.5) * aspect, uv.y - 0.5);
-	let scale = max(u.flow.y, 0.2);
-	let coordinate = vec2<f32>(dot(canvas, direction), dot(canvas, perpendicular)) * scale;
-	let detail = u32(clamp(round(u.output.w), 1.0, 6.0));
-	let guide = harmonic_field(coordinate, u.motion.x, 0.137, detail);
+	let base_position = dot(uv - vec2<f32>(0.5), direction) * u.flow_basis.z + 0.5;
+	let canvas = vec2<f32>((uv.x - 0.5) * u.flow_basis.w, uv.y - 0.5);
+	let coordinate = vec2<f32>(dot(canvas, direction), dot(canvas, perpendicular)) * u.surface_extra.x;
+	let detail = u.grain_hash.y;
+	let guide = harmonic_field(coordinate, 0u, detail);
 	let bend = vec2<f32>(
 		guide.value * 0.58 - guide.gradient.y * 0.10,
 		-guide.value * 0.31 + guide.gradient.x * 0.10,
@@ -121,33 +116,75 @@ fn fs_surface(input: VertexOutput) -> @location(0) vec4<f32> {
 	let curved_coordinate = coordinate + bend * u.flow.w;
 	let flowing = harmonic_field(
 		curved_coordinate + vec2<f32>(2.73, -1.91),
-		u.motion.x * 0.79,
-		0.713,
+		6u,
 		detail,
 	);
 	let displacement = guide.value * 0.57 + flowing.value * 0.43;
 	let gradient_position = clamp(base_position + displacement * u.flow.z * 0.60, 0.0, 1.0);
 	var color = palette(gradient_position);
 
-	let ripple_size = max(u.lighting.w, 0.05);
+	let inv_ripple_size = u.surface_extra.w;
 	let ripple_phase = TAU * (
-		(flowing.value * 0.56 + guide.value * 0.22) / ripple_size +
+		(flowing.value * 0.56 + guide.value * 0.22) * inv_ripple_size +
 		dot(coordinate, vec2<f32>(0.08, -0.05))
 	);
 	let ripple_enabled = select(0.0, 1.0, u.lighting.w > 0.0);
 	let base_slope = flowing.gradient * 0.64 + guide.gradient * 0.36;
-	let ripple_slope = cos(ripple_phase) * TAU / ripple_size * (
+	let ripple_slope = cos(ripple_phase) * TAU * inv_ripple_size * (
 		flowing.gradient * 0.56 + guide.gradient * 0.22 + vec2<f32>(0.08, -0.05)
 	);
 	let slope = base_slope + ripple_slope * ripple_enabled * 0.18;
 	let relief = u.lighting.x;
 	let normal = normalize(vec3<f32>(-slope * relief * 0.42, 1.0));
-	let light_direction = normalize(vec3<f32>(-0.48, -0.62, 0.86));
-	let illumination = dot(normal, light_direction);
-	let highlight = pow(max(illumination, 0.0), 4.0) * u.lighting.y * relief * 0.32;
+	let illumination = dot(normal, LIGHT_DIRECTION);
+	let illum_pos = max(illumination, 0.0);
+	let illum2 = illum_pos * illum_pos;
+	let highlight = illum2 * illum2 * u.lighting.y * relief * 0.32;
 	let shadow = (1.0 - smoothstep(0.12, 0.82, illumination)) * u.lighting.z * relief * 0.28;
 	color = color * (1.0 - shadow) + vec3<f32>(highlight);
-	return vec4<f32>(color, 1.0);
+	// The palette position rides along in alpha, so the composite can dither
+	// it at full resolution.
+	return vec4<f32>(color, gradient_position);
+}
+
+// The 8x8 Bayer threshold for a cell, in (0, 1).
+fn bayer8(cell: vec2<u32>) -> f32 {
+	let x = cell.x & 7u;
+	let xy = (cell.x ^ cell.y) & 7u;
+	let index = ((xy & 1u) << 5u) | ((x & 1u) << 4u) | ((xy & 2u) << 2u)
+		| ((x & 2u) << 1u) | ((xy & 4u) >> 1u) | ((x & 4u) >> 2u);
+	return (f32(index) + 0.5) / 64.0;
+}
+
+// The palette at `position`, as a dither: between two stops, each cell takes
+// one stop or the other, more of the nearer one, so only the palette's own
+// colours are ever drawn.
+fn dithered_palette(position: f32, threshold: f32) -> vec3<f32> {
+	let first = u.stops[0];
+	if (position <= first.w) {
+		return first.rgb;
+	}
+	let count = u.grain_hash.z;
+	var previous = first;
+	var current = u.stops[1];
+	if (position > current.w && count > 2u) {
+		previous = current;
+		current = u.stops[2];
+		if (position > current.w && count > 3u) {
+			previous = current;
+			current = u.stops[3];
+			if (position > current.w && count > 4u) {
+				previous = current;
+				current = u.stops[4];
+			}
+		}
+	}
+	if (position > current.w) {
+		return current.rgb;
+	}
+	let interval = max(current.w - previous.w, 0.00001);
+	let progress = clamp((position - previous.w) / interval, 0.0, 1.0);
+	return select(previous.rgb, current.rgb, progress > threshold);
 }
 
 fn hash_u32(input: u32) -> u32 {
@@ -158,22 +195,23 @@ fn hash_u32(input: u32) -> u32 {
 }
 
 fn grain_value(uv: vec2<f32>) -> f32 {
-	let grain_size = max(u.texture.y, 0.5);
-	let pixel = vec2<u32>(floor(uv * max(u.output.xy, vec2<f32>(1.0)) / grain_size));
-	let seed_low = u32(round(max(u.motion.z, 0.0) * 1024.0));
-	let seed_high = u32(round(max(u.motion.w, 0.0) * 1024.0));
-	let seed = seed_low | (seed_high << 16u);
-	let time_cell = u32(max(floor(abs(u.motion.x) * 24.0), 0.0));
+	let pixel = vec2<u32>(floor(uv * max(u.output.xy, vec2<f32>(1.0)) / u.surface_extra.z));
 	let hash = hash_u32(
-		pixel.x * 0x9e3779b9u ^ pixel.y * 0x85ebca6bu ^ seed ^ time_cell * 0xc2b2ae35u,
+		pixel.x * 0x9e3779b9u ^ pixel.y * 0x85ebca6bu ^ u.grain_hash.x,
 	);
 	return f32(hash & 0x00ffffffu) / 16777215.0;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-	var color = textureSample(surface, surface_sampler, input.uv).rgb;
-	color *= exp2(u.texture.z);
+	let surface_sample = textureSample(surface, surface_sampler, input.uv);
+	var color = surface_sample.rgb;
+	let dither = u.dither.x > 0.5;
+	if (dither) {
+		let cell = vec2<u32>(floor(input.position.xy / max(u.dither.y, 1.0)));
+		color = dithered_palette(surface_sample.a, bayer8(cell));
+	}
+	color *= u.surface_extra.y;
 	color = (color - vec3<f32>(0.5)) * u.texture.w + vec3<f32>(0.5);
 	let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
 	let neutral = vec3<f32>(luminance);
@@ -184,7 +222,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 		let vibrance = 1.0 + (u.motion.y - 1.0) * (1.0 - clamp(saturation, 0.0, 1.0));
 		color = neutral + (color - neutral) * vibrance;
 	}
-	let grain = (grain_value(input.uv) - 0.5) * u.texture.x * 0.18;
-	color += vec3<f32>(grain);
+	// A dither is its own texture: grain would only blur its cells.
+	if (!dither && u.texture.x > 0.0) {
+		let grain = (grain_value(input.uv) - 0.5) * u.texture.x * 0.18;
+		color += vec3<f32>(grain);
+	}
 	return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
