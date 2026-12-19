@@ -1465,6 +1465,52 @@ pub fn delete_clip_segments(timeline: &mut TimelineConfiguration, indices: &[usi
     deleted
 }
 
+pub fn clip_paste_index(timeline: &TimelineConfiguration, output_time: f64) -> usize {
+    let holds = timeline.hold_windows();
+    let time = output_time - held_time_before(&holds, output_time);
+    let offsets = editor_timeline::clip_timeline_offsets(timeline);
+    timeline
+        .segments
+        .iter()
+        .enumerate()
+        .find_map(|(index, segment)| {
+            let local = time - offsets.get(index).copied().unwrap_or(0.0);
+            if local < MIN_CLIP_PIECE {
+                Some(index)
+            } else {
+                (local < segment.duration() - MIN_CLIP_PIECE).then_some(index + 1)
+            }
+        })
+        .unwrap_or(timeline.segments.len())
+}
+
+pub fn insert_clip_segments(
+    timeline: &mut TimelineConfiguration,
+    insertion: usize,
+    segments: &[TimelineSegment],
+) -> Option<std::ops::Range<usize>> {
+    if segments.is_empty() || insertion > timeline.segments.len() {
+        return None;
+    }
+    crate::editor_clips::drop_clip_transition(timeline, insertion);
+    let effective = editor_timeline::clip_timeline_offsets(timeline)
+        .get(insertion)
+        .copied()
+        .unwrap_or_else(|| clip_timeline_duration(timeline));
+    let boundary = effective_to_output(&timeline.hold_windows(), effective);
+    timeline
+        .segments
+        .splice(insertion..insertion, segments.iter().cloned());
+    for transition in timeline.transitions.iter_mut() {
+        if transition.segment_index as usize >= insertion {
+            transition.segment_index += segments.len() as u32;
+        }
+    }
+    let played = segments.iter().map(TimelineSegment::duration).sum();
+    ripple_insert_output_tracks(timeline, boundary, played);
+    Some(insertion..insertion + segments.len())
+}
+
 pub(crate) fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
     let mut output = effective;
     for (start, finish) in holds {
@@ -2046,6 +2092,28 @@ pub fn trim_clip_to_playhead(
     (outcome, playhead)
 }
 
+fn ripple_insert_audio_track(segments: &mut Vec<AudioTrackSegment>, boundary: f64, shift: f64) {
+    let mut next = Vec::with_capacity(segments.len() + 1);
+    for mut segment in std::mem::take(segments) {
+        if segment.start >= boundary {
+            segment.start += shift;
+            segment.end += shift;
+            next.push(segment);
+        } else if segment.end > boundary {
+            let mut tail = segment.split_tail(boundary - segment.start);
+            tail.start += shift;
+            tail.end += shift;
+            segment.end = boundary;
+            segment.split_head();
+            next.push(segment);
+            next.push(tail);
+        } else {
+            next.push(segment);
+        }
+    }
+    *segments = next;
+}
+
 pub fn ripple_insert_output_tracks(
     timeline: &mut TimelineConfiguration,
     boundary: f64,
@@ -2060,7 +2128,7 @@ pub fn ripple_insert_output_tracks(
     ripple_track(&mut timeline.shape_segments, boundary, shift);
     ripple_track(&mut timeline.caption_segments, boundary, shift);
     ripple_keyboard_track(&mut timeline.keyboard_segments, boundary, shift);
-    ripple_track(&mut timeline.audio_segments, boundary, shift);
+    ripple_insert_audio_track(&mut timeline.audio_segments, boundary, shift);
     for segment in &mut timeline.mask_segments {
         if segment.start >= boundary {
             segment.start += shift;
@@ -5683,6 +5751,117 @@ mod tests {
         assert_eq!(keyboard.keys.len(), 2);
         assert_eq!(keyboard.keys[0].time_offset, 0.0);
         assert_eq!(keyboard.keys[1].time_offset, 1500.0);
+    }
+
+    #[test]
+    fn inserted_clip_copies_keep_their_settings_and_push_later_effects_right() {
+        let mut timeline = two_clips();
+        let copy = TimelineSegment {
+            timescale: 2.0,
+            volume: Some(0.5),
+            ..timeline.segments[0].clone()
+        };
+
+        assert_eq!(
+            insert_clip_segments(&mut timeline, 1, std::slice::from_ref(&copy)),
+            Some(1..2)
+        );
+
+        assert_eq!(
+            clip_edges(&timeline),
+            [(0.0, 10.0), (0.0, 10.0), (10.0, 20.0)]
+        );
+        assert_eq!(
+            (timeline.segments[1].timescale, timeline.segments[1].volume),
+            (2.0, Some(0.5))
+        );
+        assert_eq!(
+            (
+                timeline.zoom_segments[0].start,
+                timeline.zoom_segments[0].end
+            ),
+            (20.0, 23.0)
+        );
+    }
+
+    #[test]
+    fn inserted_clips_split_audio_across_the_boundary_and_push_its_tail_right() {
+        let mut timeline = two_clips();
+        let mut audio =
+            default_audio_segment(8., 14., 0, "music.wav".into(), "Music".into(), Some(20.));
+        audio.trim_start = 1.;
+        audio.fade_in = 0.5;
+        audio.fade_out = 0.5;
+        timeline.audio_segments.push(audio);
+        let copy = timeline.segments[0].clone();
+
+        insert_clip_segments(&mut timeline, 1, &[copy]);
+
+        let pieces = timeline
+            .audio_segments
+            .iter()
+            .map(|piece| {
+                (
+                    piece.start,
+                    piece.end,
+                    piece.trim_start,
+                    piece.fade_in,
+                    piece.fade_out,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pieces, [(8., 10., 1., 0.5, 0.), (20., 24., 3., 0., 0.5)]);
+    }
+
+    #[test]
+    fn inserting_clips_drops_the_transition_they_split_and_keeps_later_ones() {
+        let mut timeline = config(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+                    { "recordingSegment": 2, "timescale": 1.0, "start": 0.0, "end": 10.0 }
+                ],
+                "transitions": [
+                    { "segmentIndex": 1, "type": "cross-fade", "duration": 1.0 },
+                    { "segmentIndex": 2, "type": "cross-fade", "duration": 1.0 }
+                ],
+                "zoomSegments": []
+            }
+        }))
+        .timeline
+        .expect("timeline");
+        let copy = timeline.segments[2].clone();
+
+        assert_eq!(insert_clip_segments(&mut timeline, 1, &[copy]), Some(1..2));
+
+        assert_eq!(
+            timeline
+                .segments
+                .iter()
+                .map(|segment| segment.recording_clip)
+                .collect::<Vec<_>>(),
+            [0, 2, 1, 2]
+        );
+        assert_eq!(
+            timeline
+                .transitions
+                .iter()
+                .map(|transition| transition.segment_index)
+                .collect::<Vec<_>>(),
+            [3]
+        );
+    }
+
+    #[test]
+    fn pasted_clips_land_on_the_clip_boundary_at_or_after_the_playhead() {
+        let timeline = two_clips();
+
+        assert_eq!(clip_paste_index(&timeline, 0.0), 0);
+        assert_eq!(clip_paste_index(&timeline, 4.0), 1);
+        assert_eq!(clip_paste_index(&timeline, 10.0), 1);
+        assert_eq!(clip_paste_index(&timeline, 15.0), 2);
+        assert_eq!(clip_paste_index(&timeline, 40.0), 2);
     }
 
     #[test]
