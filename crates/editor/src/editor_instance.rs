@@ -33,11 +33,8 @@ const PREVIEW_SCRUB_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 /// video is shown again from that file. Playback and scrubbing stay on
 /// `display.mp4`, so they decode exactly what they always did.
 const PREVIEW_STILL_SETTLE: Duration = Duration::from_millis(150);
-/// How long a paused frame has to stay on screen before the frames after it
-/// are prefetched. A slider drag re-renders the same frame for every move, and
-/// a prefetch started after each one keeps the decoder busy (and on Windows'
-/// software decoder evicts the paused frame) right when the next move asks
-/// for that frame again.
+/// A drag re-renders the paused frame on every move. Prefetching after each one
+/// keeps the decoder busy, and on Windows evicts that frame from FFmpeg's cache.
 const PREVIEW_PREFETCH_SETTLE: Duration = Duration::from_millis(100);
 
 type PreviewRequest = Option<PreviewFrameInstruction>;

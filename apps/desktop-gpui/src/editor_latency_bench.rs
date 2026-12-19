@@ -30,8 +30,6 @@ const PLAYBACK_WARMUP: Duration = Duration::from_secs(1);
 const DRAG: Duration = Duration::from_secs(4);
 const PRESET_CLICKS: usize = 40;
 const PRESET_GAP: Duration = Duration::from_millis(150);
-// Long enough for the paused preview's prefetch to finish between edits, as it
-// does when someone looks at the frame before changing a setting.
 const PRESET_IDLE_CLICKS: usize = 12;
 const PRESET_IDLE_GAP: Duration = Duration::from_secs(1);
 const RESIZE_STEPS: usize = 120;
