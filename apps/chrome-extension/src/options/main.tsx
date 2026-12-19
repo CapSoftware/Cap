@@ -292,6 +292,59 @@ function RecoveredRecordingsSection() {
 	);
 }
 
+const KEYBOARD_SHORTCUTS = [
+	{
+		name: "toggle-recording",
+		label: "Start or stop recording",
+	},
+	{
+		name: "toggle-pause",
+		label: "Pause or resume the current recording",
+	},
+	{
+		name: "toggle-microphone-mute",
+		label: "Mute or unmute the microphone",
+	},
+];
+
+function KeyboardShortcutsSection() {
+	const [commands, setCommands] = useState<chrome.commands.Command[]>([]);
+
+	useEffect(() => {
+		let disposed = false;
+		chrome.commands.getAll((items) => {
+			if (!disposed) setCommands(items);
+		});
+		return () => {
+			disposed = true;
+		};
+	}, []);
+
+	const shortcuts = new Map(
+		commands.map((command) => [command.name, command.shortcut]),
+	);
+
+	return (
+		<section className="card card-3">
+			<h2>Keyboard shortcuts</h2>
+			<p className="shortcut-lede">
+				Control Cap without opening the recorder first.
+			</p>
+			<ul className="shortcut-list">
+				{KEYBOARD_SHORTCUTS.map((command) => (
+					<li key={command.name} className="shortcut-item">
+						<span>{command.label}</span>
+						<strong>{shortcuts.get(command.name) || "Not assigned"}</strong>
+					</li>
+				))}
+			</ul>
+			<p className="shortcut-help">
+				Change keys at <code>chrome://extensions/shortcuts</code>.
+			</p>
+		</section>
+	);
+}
+
 const DoodleCheckbox = ({
 	label,
 	checked,
@@ -620,6 +673,8 @@ function App() {
 							/>
 						</div>
 					</section>
+
+					<KeyboardShortcutsSection />
 
 					<RecoveredRecordingsSection />
 

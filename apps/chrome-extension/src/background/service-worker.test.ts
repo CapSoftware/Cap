@@ -25,6 +25,7 @@ let tabOpened: ReturnType<typeof deferred<void>>;
 let offscreenPresent: boolean;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
+let onCommand: (command: string, tab?: chrome.tabs.Tab) => void;
 let tabsApi: Record<string, ReturnType<typeof vi.fn>>;
 
 const liveStatus: RecordingStatus = {
@@ -96,6 +97,15 @@ beforeEach(async () => {
 			onClicked: {
 				addListener: (listener: (tab: chrome.tabs.Tab) => void) => {
 					onActionClicked = listener;
+				},
+			},
+		},
+		commands: {
+			onCommand: {
+				addListener: (
+					listener: (command: string, tab?: chrome.tabs.Tab) => void,
+				) => {
+					onCommand = listener;
 				},
 			},
 		},
@@ -485,6 +495,230 @@ describe("offscreen messaging", () => {
 		retryReply({ ok: true, status: pausedStatus });
 
 		expect(await response).toMatchObject({ ok: true, status: pausedStatus });
+	});
+});
+
+describe("recording keyboard commands", () => {
+	it("starts the saved recording mode from an idle state", async () => {
+		offscreenPresent = true;
+		const auth: ExtensionAuth = {
+			authApiKey: "fixture-key",
+			userId: "account-test",
+		};
+		const bootstrap: BootstrapData = {
+			user: {
+				id: "account-test" as BootstrapData["user"]["id"],
+				email: "account@example.invalid",
+			},
+			organization: {
+				id: "organization-test" as BootstrapData["organization"]["id"],
+				name: "Test organization",
+			},
+			plan: { isPro: true, maxRecordingSeconds: null },
+		};
+		stored[AUTH_KEY] = auth;
+		stored[cacheKey] = { bootstrap, cachedAt: Date.now() };
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphoneWarning: { enabled: false },
+		};
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json(bootstrap)),
+		);
+		Object.assign(chrome.tabs, {
+			sendMessage: vi.fn((_id, _message, callback) => callback()),
+		});
+		const startRequest = deferred<void>();
+		sendRuntimeMessage.mockImplementation((message, reply) => {
+			const type = (message as { type?: string }).type;
+			if (type === "get-recording-status") {
+				reply({ ok: true, status: { phase: "idle" } });
+			} else if (type === "start-recording") {
+				startRequest.resolve();
+				reply({ ok: true, status: liveStatus });
+			} else {
+				reply({ ok: true, status: { phase: "idle" } });
+			}
+		});
+		const tab = {
+			id: 7,
+			index: 0,
+			windowId: 1,
+			url: "https://example.test/",
+		} as chrome.tabs.Tab;
+
+		onCommand("toggle-recording", tab);
+
+		await startRequest.promise;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "start-recording",
+				mode: "fullscreen",
+				tabId: 7,
+			}),
+			expect.any(Function),
+		);
+	});
+
+	const answerStatus = (
+		currentStatus: RecordingStatus,
+		commandType: string,
+		commandStatus: RecordingStatus,
+	) => {
+		const commandRequest = deferred<void>();
+		sendRuntimeMessage.mockImplementation((message, reply) => {
+			const type = (message as { type?: string }).type;
+			if (type === "get-recording-status") {
+				reply({ ok: true, status: currentStatus });
+			} else if (type === commandType) {
+				commandRequest.resolve();
+				reply({ ok: true, status: commandStatus });
+			}
+		});
+		return commandRequest.promise;
+	};
+
+	it("stops an active recording", async () => {
+		offscreenPresent = true;
+		broadcast(liveStatus);
+		const stopRequest = answerStatus(liveStatus, "stop-recording", {
+			phase: "idle",
+		});
+
+		onCommand("toggle-recording", {
+			id: 7,
+			index: 0,
+			windowId: 1,
+			url: "https://example.test/",
+		} as chrome.tabs.Tab);
+
+		await stopRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "stop-recording" }),
+			expect.any(Function),
+		);
+	});
+
+	it("cancels a recording that is still being created", async () => {
+		vi.useFakeTimers();
+		offscreenPresent = true;
+		const creatingStatus = {
+			phase: "creating",
+			capturePending: true,
+		} satisfies RecordingStatus;
+		broadcast(creatingStatus);
+		let replies = 0;
+		sendRuntimeMessage.mockImplementation((_message, reply) => {
+			replies += 1;
+			reply({
+				ok: true,
+				status: replies <= 4 ? creatingStatus : { phase: "idle" },
+			});
+		});
+
+		onCommand("toggle-recording", {
+			id: 7,
+			index: 0,
+			windowId: 1,
+			url: "https://example.test/",
+		} as chrome.tabs.Tab);
+		await vi.runAllTimersAsync();
+
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			{ target: "offscreen", type: "stop-recording" },
+			expect.any(Function),
+		);
+	});
+
+	it.each([
+		{
+			currentPhase: "recording" as const,
+			commandType: "pause-recording",
+			nextPhase: "paused" as const,
+		},
+		{
+			currentPhase: "paused" as const,
+			commandType: "resume-recording",
+			nextPhase: "recording" as const,
+		},
+	])(
+		"forwards toggle-pause from $currentPhase as $commandType",
+		async ({ currentPhase, commandType, nextPhase }) => {
+			offscreenPresent = true;
+			const currentStatus = { ...liveStatus, phase: currentPhase };
+			const nextStatus = { ...liveStatus, phase: nextPhase };
+			broadcast(currentStatus);
+			const commandRequest = answerStatus(
+				currentStatus,
+				commandType,
+				nextStatus,
+			);
+
+			onCommand("toggle-pause");
+
+			await commandRequest;
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({ type: commandType }),
+				expect.any(Function),
+			);
+		},
+	);
+
+	it("forwards a microphone toggle while live", async () => {
+		offscreenPresent = true;
+		const currentStatus = {
+			...liveStatus,
+			microphone: "live" as const,
+		};
+		const nextStatus = {
+			...liveStatus,
+			microphone: "muted" as const,
+		};
+		broadcast(currentStatus);
+		const toggleRequest = answerStatus(
+			currentStatus,
+			"toggle-microphone-mute",
+			nextStatus,
+		);
+
+		onCommand("toggle-microphone-mute");
+
+		await toggleRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "toggle-microphone-mute",
+			}),
+			expect.any(Function),
+		);
+	});
+
+	it("forwards a microphone toggle while muted", async () => {
+		offscreenPresent = true;
+		const currentStatus = {
+			...liveStatus,
+			microphone: "muted" as const,
+		};
+		const nextStatus = {
+			...liveStatus,
+			microphone: "live" as const,
+		};
+		broadcast(currentStatus);
+		const toggleRequest = answerStatus(
+			currentStatus,
+			"toggle-microphone-mute",
+			nextStatus,
+		);
+
+		onCommand("toggle-microphone-mute");
+
+		await toggleRequest;
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: "toggle-microphone-mute",
+			}),
+			expect.any(Function),
+		);
 	});
 });
 
