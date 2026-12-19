@@ -519,7 +519,8 @@ mod tests {
     #[ignore = "manual release benchmark"]
     fn benchmark_png_up() {
         let data = image::open(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/main-window-expanded.png"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../docs/main-window-expanded.png"),
         )
         .unwrap()
         .into_rgba8();
@@ -820,6 +821,25 @@ mod tests {
         };
 
         for bpp in [3usize, 4] {
+            let previous = vec![10; 3 * 256 + bpp];
+            let mut current = previous.clone();
+            let second_paeth_chunk = bpp + 256;
+            current[second_paeth_chunk - bpp] = 42;
+
+            let mut expected = vec![0; current.len()];
+            let mut actual = vec![0xaa; current.len()];
+            ref_apply(2, bpp, &previous, &current, &mut expected);
+            let cost = filter_up(&previous, &current, &mut actual);
+            assert_eq!(actual, expected, "Up bpp={bpp}");
+            assert_eq!(cost, sum_abs(&expected));
+
+            actual.fill(0xaa);
+            ref_apply(4, bpp, &previous, &current, &mut expected);
+            assert_ne!(expected[second_paeth_chunk], 0);
+            let cost = filter_paeth(bpp, &previous, &current, &mut actual, u64::MAX);
+            assert_eq!(actual, expected, "Paeth bpp={bpp}");
+            assert_eq!(cost, Some(sum_abs(&expected)));
+
             for width in [1usize, 3, 17, 64, 257] {
                 let stride = width * bpp;
                 let cases: Vec<(Vec<u8>, Vec<u8>)> = vec![
