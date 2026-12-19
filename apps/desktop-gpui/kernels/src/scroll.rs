@@ -197,6 +197,16 @@ mod tests {
         line[128 * 4] = 13;
         assert!(line_has_detail(&line));
     }
+
+    #[test]
+    fn finds_detail_in_a_complete_group_with_a_flat_tail() {
+        let mut pixels = [[10, 20, 30, 255]; 33];
+        pixels[23][1] += FLAT_SPAN;
+        assert!(!line_has_detail(pixels.as_flattened()));
+        pixels[23][1] += 1;
+        assert!(line_has_detail(pixels.as_flattened()));
+    }
+
     #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_scroll_detail() {
