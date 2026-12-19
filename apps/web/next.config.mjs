@@ -141,6 +141,10 @@ const nextConfig = {
 					},
 				],
 			},
+			{
+				source: "/embed/:slug((?:[^/]*-)?[0-9a-f]{32})",
+				destination: "/share/:slug/embed",
+			},
 		];
 	},
 	async redirects() {
