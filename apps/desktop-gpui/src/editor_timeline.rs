@@ -2660,6 +2660,19 @@ pub fn render_row(
         .into_any_element()
 }
 
+fn row_can_glow(
+    row: TrackRow,
+    hovered: Option<(TrackKind, u32, usize)>,
+    selection: Option<&Selection>,
+    group: &[Selection],
+) -> bool {
+    hovered.is_some_and(|(kind, lane, _)| kind == row.kind && lane == row.lane)
+        || selection
+            .into_iter()
+            .chain(group)
+            .any(|selection| selection.track == row.kind)
+}
+
 /// The glow under every hovered or selected segment, as one layer the lane
 /// area draws beneath all of its rows. Lit there rather than on the segment,
 /// the glow spreads past its own lane, across the gaps and up over the ruler
@@ -2683,6 +2696,9 @@ pub fn render_segment_glows(
     let dark = theme.is_dark();
     let mut glows = Vec::new();
     for (row_index, row) in model.rows.iter().enumerate() {
+        if !row_can_glow(*row, ui.hovered, ui.selection, ui.group) {
+            continue;
+        }
         let segments = model.segments_for(*row);
         let visible_ends = if row.kind == TrackKind::Keyboard {
             keyboard_visible_ends(segments, secs_per_pixel)
@@ -5846,6 +5862,33 @@ mod tests {
         // A gap still produces the rows below it -- lane 1 exists because
         // lane 2 is used.
         assert_eq!(lane_count(&[segment(0), segment(2)]), 3);
+    }
+
+    #[test]
+    fn glow_candidates_match_hover_by_lane_and_selections_by_track() {
+        let row = TrackRow {
+            kind: TrackKind::Text,
+            lane: 2,
+        };
+        let hovered = Some((TrackKind::Text, 1, 0));
+        let clip = Selection::single(TrackKind::Clip, 0);
+        let text = Selection::single(TrackKind::Text, 3);
+        assert!(!row_can_glow(row, hovered, Some(&clip), &[]));
+        assert!(!row_can_glow(
+            row,
+            Some((TrackKind::Clip, 2, 0)),
+            None,
+            std::slice::from_ref(&clip)
+        ));
+        assert!(row_can_glow(row, Some((TrackKind::Text, 2, 0)), None, &[]));
+        assert!(row_can_glow(row, hovered, Some(&text), &[]));
+        let keyboard = TrackRow {
+            kind: TrackKind::Keyboard,
+            lane: 0,
+        };
+        let clip_hover = Some((TrackKind::Clip, 0, 0));
+        assert!(!row_can_glow(keyboard, clip_hover, Some(&clip), &[]));
+        assert!(row_can_glow(row, None, None, &[clip, text]));
     }
 
     #[test]
