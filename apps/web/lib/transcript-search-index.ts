@@ -14,6 +14,9 @@ import {
 } from "@/lib/transcript-search-crypto";
 
 type TranscriptSearchVideo = { id: Video.VideoId };
+type Transaction = Parameters<
+	Parameters<ReturnType<typeof db>["transaction"]>[0]
+>[0];
 
 export async function removeTranscriptFromSearch(videoId: Video.VideoId) {
 	await db()
@@ -25,8 +28,9 @@ export async function storeTranscriptSearchDocument(
 	{ id }: TranscriptSearchVideo,
 	document: TranscriptSearchDocument,
 	mode: "replace" | "backfill" = "replace",
+	transaction?: Transaction,
 ) {
-	await db().transaction(async (tx) => {
+	const write = async (tx: Transaction) => {
 		const [video] = await tx
 			.select({
 				orgId: videos.orgId,
@@ -74,18 +78,23 @@ export async function storeTranscriptSearchDocument(
 					ne(videoTranscriptSearch.organizationId, video.orgId),
 				),
 			);
-	});
+	};
+
+	if (transaction) await write(transaction);
+	else await db().transaction(write);
 }
 
 export async function indexTranscriptForSearch(
 	video: TranscriptSearchVideo,
 	vtt: string,
 	mode: "replace" | "backfill" = "replace",
+	transaction?: Transaction,
 ) {
 	await storeTranscriptSearchDocument(
 		video,
 		buildTranscriptSearchDocument(vtt),
 		mode,
+		transaction,
 	);
 }
 

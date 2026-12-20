@@ -449,6 +449,42 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await searchRow(videoId)).toBeUndefined();
 		});
 
+		it("indexes inside a caller's transaction that already holds the video lock", async () => {
+			const { indexTranscriptForSearch } = await import(
+				"@/lib/transcript-search-index"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			const lockAndIndex = (transcript: string, fail: boolean) =>
+				database().transaction(async (tx) => {
+					await tx
+						.select({ id: Db.videos.id })
+						.from(Db.videos)
+						.where(eq(Db.videos.id, videoId))
+						.for("update");
+					await indexTranscriptForSearch(
+						{ id: videoId },
+						transcript,
+						"replace",
+						tx,
+					);
+					if (fail) throw new Error("caller failed");
+				});
+
+			await lockAndIndex(webhookTranscript, false);
+			expect(
+				(await search(ownerId, "stripe webhook")).map((result) => result.id),
+			).toEqual([videoId]);
+
+			await expect(
+				lockAndIndex(vtt(["00:00:01.000", "Paddle webhook"]), true),
+			).rejects.toThrow("caller failed");
+			expect(await search(ownerId, "paddle webhook")).toEqual([]);
+			expect(
+				(await search(ownerId, "stripe webhook")).map((result) => result.id),
+			).toEqual([videoId]);
+		});
+
 		it("leaves no search row when a delete races indexing", async () => {
 			const { VideosRepo } = await import("@cap/web-backend");
 			const { indexTranscriptForSearch } = await import(
