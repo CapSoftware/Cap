@@ -22,8 +22,10 @@ use cap_project::ProjectConfiguration;
 use cap_verify::{
     catalog,
     fixture::Rng,
+    media,
     model::ReferenceModel,
     report::{self, Case, Tier},
+    video_code::PixelSource,
 };
 use common::{Decoder, ExportRun, Format};
 use edits::{Mapping, Op, OpMix, TimeModel};
@@ -43,7 +45,7 @@ fn probe_times(model: &TimeModel, rng: &mut Rng) -> Vec<f64> {
         .map(|i| i as f64 / 60.0)
         .collect();
     times.extend((0..64).map(|_| rng.f64() * duration));
-    let mut edges = Vec::new();
+    let mut edges = vec![model.video_duration(), duration];
     for (k, s) in model.segments.iter().enumerate() {
         let next_in = model.segments.get(k + 1).map_or(0.0, |n| n.transition_in);
         for e in [
@@ -54,7 +56,7 @@ fn probe_times(model: &TimeModel, rng: &mut Rng) -> Vec<f64> {
             edges.push(model.to_output(e));
         }
     }
-    for &(a, b) in &model.holds {
+    for &(a, b) in model.holds.iter().chain(&model.track_windows) {
         edges.extend([a, b]);
     }
     for edge in edges {
@@ -68,7 +70,7 @@ fn probe_times(model: &TimeModel, rng: &mut Rng) -> Vec<f64> {
 enum Check {
     /// Engine mapping against the models.
     Mapping,
-    /// Every output time inside `duration()` has a source frame.
+    /// Every project frame uses a recording or a blank canvas after the video.
     Coverage,
 }
 
@@ -91,24 +93,33 @@ fn check_config(
     let timeline = edits::timeline(config);
     let model = TimeModel::new(config);
     let mut problems = Vec::new();
+    let video_end = model.video_duration();
+    for (name, actual, expected) in [
+        ("video duration", timeline.video_duration(), video_end),
+        ("project duration", timeline.duration(), model.duration()),
+    ] {
+        if !actual.is_finite() || (actual - expected).abs() > TOLERANCE {
+            problems.push(format!(
+                "{name} {actual:.9}, the model expects {expected:.9}"
+            ));
+        }
+    }
     if check == Check::Coverage {
         let mut rng = Rng::new(seed);
         for t in probe_times(&model, &mut rng) {
-            if !model.near_edge(t, EDGE_EPSILON) && timeline.get_frame_mapping(t).is_none() {
-                problems.push(format!(
-                    "t={t:.6}: no source frame inside the {:.6}s timeline",
-                    timeline.duration()
-                ));
+            if model.near_edge(t, EDGE_EPSILON) {
+                continue;
+            }
+            let mapped = timeline.get_frame_mapping(t).is_some();
+            let source = cap_rendering::timeline_frame_source(config, t);
+            match (t < video_end, mapped, source) {
+                (true, true, Some((Some(_), _))) | (false, false, Some((None, _))) => {}
+                _ => problems.push(format!(
+                    "t={t:.6}, video ends at {video_end:.6}: mapped={mapped}, renderer={source:?}"
+                )),
             }
         }
         return problems;
-    }
-    if (timeline.duration() - model.duration()).abs() > TOLERANCE {
-        problems.push(format!(
-            "duration {:.9}, the model expects {:.9}",
-            timeline.duration(),
-            model.duration()
-        ));
     }
     // The core reference model leaves projects with text unchecked, holds
     // past the end of the clips included.
@@ -297,10 +308,8 @@ fn mapping_all() {
     );
 }
 
-/// Every output time inside `duration()` maps to a source frame, including
-/// after edits that leave a fullscreen text hold past the end of the clips
-/// (place a text card, then trim or delete clips): such a hold is never
-/// reached, so it must not count towards the duration.
+/// Trimming or deleting clips can leave a title beyond the video. The
+/// renderer must still cover the entire project, including gaps.
 #[test]
 fn mapping_duration_covered() {
     mapping_case(
@@ -312,6 +321,60 @@ fn mapping_duration_covered() {
         seeds(1000, 20000),
         Check::Coverage,
     );
+}
+
+#[test]
+fn mapping_independent_tracks_after_closing_title() {
+    use serde_json::json;
+
+    let durations = [2.0];
+    let mut config = edits::base_config(&durations);
+    let base = serde_json::to_value(edits::timeline(&config)).unwrap();
+    for (track, mut segment) in [
+        ("audioSegments", json!({"path": "voice.wav"})),
+        ("imageSegments", json!({"path": "image.png"})),
+        ("styleSegments", json!({})),
+        ("shapeSegments", json!({})),
+        (
+            "maskSegments",
+            json!({
+                "maskType": "sensitive", "center": {"x": 0.5, "y": 0.5}, "size": {"x": 0.3, "y": 0.3}
+            }),
+        ),
+        (
+            "textSegments",
+            json!({"content": "outro", "layout": "fullscreen"}),
+        ),
+    ] {
+        let mut timeline = base.clone();
+        segment["start"] = json!(4.0);
+        segment["end"] = json!(6.0);
+        timeline[track] = json!([segment]);
+        config.timeline = Some(serde_json::from_value(timeline).unwrap());
+        config
+            .timeline
+            .as_mut()
+            .unwrap()
+            .text_segments
+            .push(edits::fullscreen_text(2.0, 3.0));
+        let model = TimeModel::new(&config);
+        assert_eq!(model.video_duration(), 3.0, "{track}");
+        assert_eq!(model.duration(), 6.0, "{track}");
+        for check in [Check::Mapping, Check::Coverage] {
+            let problems = check_config(&config, &durations, 0, check);
+            assert!(problems.is_empty(), "{track}: {problems:?}");
+        }
+        assert_eq!(
+            cap_rendering::timeline_frame_source(&config, 3.0),
+            Some((None, 0)),
+            "{track}"
+        );
+        assert_eq!(
+            cap_rendering::timeline_frame_source(&config, 6.0),
+            None,
+            "{track}"
+        );
+    }
 }
 
 /// Random edits of a real fixture exported and checked frame by frame.
@@ -445,9 +508,8 @@ fn same_clip_transition_export() {
 }
 
 /// Deterministic repro for `editing/mapping/duration-covered`: a 1 s
-/// fullscreen text card at 5.4 s, then the clip trimmed to 3.2 s. The card
-/// is past the end, so the timeline is 3.2 s and the export must have as
-/// many frames.
+/// fullscreen text card at 5.4 s, then the clip trimmed to 3.2 s. Export
+/// must cover the gap and the title through 6.4 s.
 #[test]
 fn hold_past_end_export() {
     let id = "editing/export/hold-past-end";
@@ -461,9 +523,19 @@ fn hold_past_end_export() {
         .text_segments
         .push(edits::fullscreen_text(5.4, 6.4));
     timeline.segments[0].end = 3.2;
-    let duration = timeline.duration();
+    let duration = 6.4;
     let fps = 30;
     let mut case = Case::new(id);
+    if timeline.video_duration() != 3.2 || timeline.duration() != duration {
+        case.problem(
+            "duration",
+            format!(
+                "expected 3.2 s of video and a 6.4 s project, got {} and {}",
+                timeline.video_duration(),
+                timeline.duration()
+            ),
+        );
+    }
     let dir = common::scratch_dir(id);
     let run = ExportRun {
         custom_bpp: Some(MARKER_EXPORT_BPP),
@@ -480,10 +552,38 @@ fn hold_past_end_export() {
     )) {
         Err(e) => case.problem("error", format!("export failed: {e}")),
         Ok(out) => {
-            let frames = common::read_output(&out, None).len();
+            let mut frames = 0usize;
+            let mut gap_peak = 0.0_f64;
+            let mut title_peak = 0.0_f64;
+            media::decode_video(&out, |picture| {
+                let time = frames as f64 / f64::from(fps);
+                frames += 1;
+                let peak = if (3.3..5.3).contains(&time) {
+                    &mut gap_peak
+                } else if (5.8..6.0).contains(&time) {
+                    &mut title_peak
+                } else {
+                    return;
+                };
+                let view = picture.view();
+                for y in view.height() / 4..3 * view.height() / 4 {
+                    for x in view.width() / 4..3 * view.width() / 4 {
+                        *peak = peak.max(view.luma(x, y));
+                    }
+                }
+            })
+            .expect("decode title export");
+            if gap_peak > 24.0 || title_peak < 150.0 {
+                case.problem(
+                    "tail",
+                    format!("expected a black gap followed by white text, peak luma {gap_peak} then {title_peak}"),
+                );
+            }
             let expected = (duration * f64::from(fps)).ceil() as usize;
             if frames == expected {
-                case.note(format!("{frames} frames for the {duration:.3}s timeline"));
+                case.note(format!(
+                    "{frames} frames for the {duration:.3}s timeline, peak luma {gap_peak} in the gap and {title_peak} on the title"
+                ));
             } else {
                 case.measure("frame-count", "missing", expected as f64 - frames as f64);
                 case.problem(

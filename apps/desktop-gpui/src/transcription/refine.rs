@@ -387,7 +387,11 @@ pub fn refine_blocking(
     if stop.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let options = VerbatimOptions::default();
+    let options = VerbatimOptions {
+        align_words: model != super::NANO_MODEL,
+        recover_speech: is_parakeet_model(model),
+        ..VerbatimOptions::default()
+    };
     let segments = with_transcription_audio(
         project_path,
         &ranges,
@@ -445,8 +449,13 @@ pub fn refine_blocking(
                 tuning: &TUNING,
                 stop,
             };
-            Ok(refine_groups(&pass, groups, recover, aligner)
-                .map(|groups| keep_caption_identities(input, groups, &request.language, offsets)))
+            let corrector = super::caption_corrector();
+            Ok(
+                refine_groups(&pass, groups, recover, aligner).map(|mut groups| {
+                    super::spell_caption_groups(&corrector, &mut groups);
+                    keep_caption_identities(input, groups, &request.language, offsets)
+                }),
+            )
         },
     )?;
     Ok(segments

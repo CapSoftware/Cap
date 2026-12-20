@@ -197,7 +197,6 @@ interface ShareProps {
 	customDomain: string | null;
 	domainVerified: boolean;
 	videoSettings?: OrganizationSettings | null;
-	userOrganizations?: { id: string; name: string }[];
 	viewerId?: string | null;
 	isEditProcessing: boolean;
 	recordingStopped?: boolean;
@@ -627,7 +626,8 @@ export const Share = ({
 	const timelineAvailable =
 		!isScreenshot &&
 		!areCommentStampsDisabled &&
-		data.ownerIsOverShareLimit !== true;
+		data.ownerIsOverShareLimit !== true &&
+		data.ownerIsOverDurationLimit !== true;
 
 	// Where the timeline's filmstrip frames come from. Mirrors the source split
 	// in `ShareVideo`: instant recordings have a result.mp4 a bare <video> can

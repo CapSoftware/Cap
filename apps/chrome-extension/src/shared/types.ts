@@ -102,9 +102,7 @@ export type MicrophoneWarningSettings = {
 	enabled: boolean;
 };
 
-// "no-mic" — recording with the microphone disabled; "no-sound" — a mic is
-// selected but the offscreen probe heard nothing from it.
-export type MicrophoneWarningVariant = "no-mic" | "no-sound";
+export type MicrophoneWarningVariant = "no-mic" | "no-sound" | "unavailable";
 
 export type ExtensionSettings = {
 	apiBaseUrl: string;
@@ -483,6 +481,7 @@ export type ServiceWorkerRequest =
 			tabId?: number;
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			target: "service-worker";
@@ -534,6 +533,7 @@ export type OverlayMessage =
 			type: "overlay-countdown";
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			// Floating confirm prompt shown in the middle of the recorded/active

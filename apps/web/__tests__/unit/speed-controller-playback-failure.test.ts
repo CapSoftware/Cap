@@ -111,6 +111,7 @@ afterEach(() => {
 	} else {
 		Reflect.deleteProperty(HTMLCanvasElement.prototype, "captureStream");
 	}
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
@@ -127,6 +128,13 @@ const startProcessing = async () => {
 	await vi.waitFor(() => expect(container.textContent).toContain("clip.mp4"));
 	processVideo();
 	processingVideo.dispatchEvent(new Event("canplay"));
+};
+
+const endPlayback = () => {
+	vi.useFakeTimers({ toFake: ["setTimeout"] });
+	processingVideo.dispatchEvent(new Event("ended"));
+	vi.runOnlyPendingTimers();
+	vi.useRealTimers();
 };
 
 const processVideo = () => {
@@ -154,7 +162,7 @@ it("discards a recording when playback fails and allows a retry", async () => {
 	await vi.waitFor(() =>
 		expect(Recorder.instances[1]?.state).toBe("recording"),
 	);
-	processingVideo.dispatchEvent(new Event("ended"));
+	endPlayback();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
@@ -178,7 +186,7 @@ it("discards a recording when video playback reports an error", async () => {
 it("keeps the completed recording downloadable after a video error", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	await startProcessing();
-	processingVideo.dispatchEvent(new Event("ended"));
+	endPlayback();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
