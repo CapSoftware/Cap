@@ -8,10 +8,25 @@
 set -euo pipefail
 work=$(realpath -m "${1:?work dir}")
 base=https://launchpad.net/ubuntu/+archive/primary/+files
-packages=(
-	"libpipewire-0.3-dev_1.0.5-1ubuntu3.3_amd64.deb 1a0267989f02a8729cdb4df36d9acf3a5ac1a525200d428baffe8961ccb0e0ba"
-	"libspa-0.2-dev_1.0.5-1ubuntu3.3_amd64.deb 93a60e7656fb35c97a78159fd0556842c62c2d8b9aff096009f9a20c64c1f272"
-)
+architecture=$(dpkg-architecture -qDEB_HOST_ARCH)
+case "$architecture" in
+amd64)
+	packages=(
+		"libpipewire-0.3-dev_1.0.5-1ubuntu3.3_amd64.deb 1a0267989f02a8729cdb4df36d9acf3a5ac1a525200d428baffe8961ccb0e0ba"
+		"libspa-0.2-dev_1.0.5-1ubuntu3.3_amd64.deb 93a60e7656fb35c97a78159fd0556842c62c2d8b9aff096009f9a20c64c1f272"
+	)
+	;;
+arm64)
+	packages=(
+		"libpipewire-0.3-dev_1.0.5-1ubuntu3.3_arm64.deb 64b0265107acac5d7dda408754f21f7532d02c20dc38ef67cf9a0ce9158965ac"
+		"libspa-0.2-dev_1.0.5-1ubuntu3.3_arm64.deb 9621299a86017a44d8d4af7e64aa40b19288d6efe24ded25be5325486d5b2b7f"
+	)
+	;;
+*)
+	echo "No pinned PipeWire headers for $architecture" >&2
+	exit 1
+	;;
+esac
 multiarch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 system_libdir=/usr/lib/$multiarch
 test -e "$system_libdir/libpipewire-0.3.so"
