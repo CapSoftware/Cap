@@ -62,6 +62,15 @@ filter = '(binary_id(cap-verify::playback) and not test(=realtime_loop)) or bina
 threads-required = "num-test-threads"
 priority = 90
 
+# These marker tests use VideoToolbox for HEVC. Alongside the chaos tests
+# on macOS VMs, the encoder has failed at flush (-19092) and produced
+# unreadable markers. Both tests passed in isolation.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'binary_id(cap-verify::codec) and test(/^video_code_survives_/)'
+threads-required = "num-test-threads"
+priority = 80
+
 # The FULL-tier seek storms (3000 seeks per decoder) are the slowest tests:
 # on the macos-15 runner one storm fixture takes 240 to 570 s per decoder,
 # up to about 900 s for both decoders on one shard. Twice that, so a real

@@ -179,6 +179,38 @@ fn write_concat_list(fragments: &[PathBuf], concat_list: &Path) -> Result<(), Re
     Ok(())
 }
 
+/// FFmpeg resolves the concat list's relative entries against the list's path
+/// as a URL, and in a Windows verbatim path (`\\?\C:\...`) the `?` starts a
+/// query, so every entry resolves to a file that does not exist. The list is
+/// opened by its ordinary form instead; FFmpeg adds its own long-path prefix
+/// when it opens files.
+fn concat_list_url_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let root = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => Some(format!("{}:\\", drive as char)),
+                Prefix::VerbatimUNC(server, share) => Some(format!(
+                    "\\\\{}\\{}\\",
+                    server.to_string_lossy(),
+                    share.to_string_lossy()
+                )),
+                _ => None,
+            };
+            if let Some(root) = root {
+                let mut plain = PathBuf::from(root);
+                plain.extend(
+                    components.filter(|component| !matches!(component, Component::RootDir)),
+                );
+                return plain;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn open_input_with_format(
     path: &Path,
     format_name: &str,
@@ -192,6 +224,7 @@ fn open_input_with_format(
             return Err(RemuxError::ConcatDemuxerNotFound);
         }
 
+        let path = concat_list_url_path(path);
         let path_text = path.to_str().ok_or_else(|| {
             RemuxError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -231,6 +264,7 @@ struct StreamRemuxer {
     stream_mapping: Vec<Option<usize>>,
     last_dts: Vec<i64>,
     dts_offset: Vec<i64>,
+    video_frame_rate: Vec<Option<ffmpeg::Rational>>,
 }
 
 impl StreamRemuxer {
@@ -239,6 +273,7 @@ impl StreamRemuxer {
         octx: &mut avformat::context::Output,
     ) -> Result<Self, RemuxError> {
         let mut stream_mapping = Vec::new();
+        let mut video_frame_rate = Vec::new();
         let mut output_stream_index = 0usize;
 
         for input_stream in ictx.streams() {
@@ -248,6 +283,11 @@ impl StreamRemuxer {
             if medium == ffmpeg::media::Type::Video || medium == ffmpeg::media::Type::Audio {
                 stream_mapping.push(Some(output_stream_index));
                 output_stream_index += 1;
+                video_frame_rate.push(
+                    (medium == ffmpeg::media::Type::Video)
+                        .then(|| input_stream.avg_frame_rate())
+                        .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0),
+                );
 
                 let mut output_stream = octx.add_stream(None)?;
                 output_stream.set_parameters(codec_params);
@@ -265,6 +305,7 @@ impl StreamRemuxer {
             stream_mapping,
             last_dts: vec![i64::MIN; output_stream_index],
             dts_offset: vec![0; output_stream_index],
+            video_frame_rate,
         })
     }
 
@@ -279,6 +320,20 @@ impl StreamRemuxer {
             let output_time_base = octx.stream(output_index).unwrap().time_base();
 
             packet.rescale_ts(input_time_base, output_time_base);
+
+            // Fragmented recordings carry no sample durations. The muxer
+            // derives every duration from the next sample, except the last
+            // one; a lone frame would end up with a zero-length track whose
+            // only sample readers discard. Give a first video packet without
+            // a duration one frame.
+            if self.last_dts[output_index] == i64::MIN
+                && packet.duration() <= 0
+                && let Some(rate) = self.video_frame_rate[output_index]
+            {
+                packet.set_duration(
+                    ffmpeg::Rescale::rescale(&1i64, rate.invert(), output_time_base).max(1),
+                );
+            }
 
             let current_dts = packet.dts().unwrap_or(0);
 
@@ -500,6 +555,22 @@ pub fn probe_media_valid(path: &Path) -> bool {
     result
 }
 
+/// Opens a file for probes that read its duration or decode packets themselves.
+///
+/// When a video's first 100 timestamps fit no standard rate (common for
+/// variable-rate screen captures), `avformat_find_stream_info` reads 20 more
+/// packets and decodes 7 of them on every open to guess `r_frame_rate`, and
+/// finalize opens the display file about a dozen times. Skipping that guess
+/// leaves duration, streams and codec parameters unchanged, so only readers of
+/// the frame rate keep the default open.
+pub fn open_input_without_rate_analysis(
+    path: &Path,
+) -> Result<avformat::context::Input, ffmpeg::Error> {
+    let mut options = ffmpeg::Dictionary::new();
+    options.set("fpsprobesize", "0");
+    avformat::input_with_dictionary(path, options)
+}
+
 pub fn probe_video_can_decode(path: &Path) -> Result<bool, String> {
     suppress_ffmpeg_logs();
     let result = probe_video_can_decode_inner(path);
@@ -515,7 +586,8 @@ pub fn probe_video_seek_points(path: &Path, sample_count: usize) -> Result<(), S
 }
 
 fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
-    let mut input = avformat::input(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let mut input =
+        open_input_without_rate_analysis(path).map_err(|e| format!("Failed to open file: {e}"))?;
 
     let input_stream = input
         .streams()
@@ -586,7 +658,7 @@ fn probe_video_can_decode_inner(path: &Path) -> Result<bool, String> {
 }
 
 fn probe_video_seek_points_inner(path: &Path, sample_count: usize) -> Result<(), String> {
-    let duration_us = avformat::input(path)
+    let duration_us = open_input_without_rate_analysis(path)
         .map_err(|e| format!("Failed to open file: {e}"))?
         .duration();
     let probe_points = build_seek_probe_positions(duration_us, sample_count);
@@ -659,7 +731,8 @@ fn seek_probe_worker_count(probes: usize) -> usize {
 }
 
 fn probe_video_seek_point_batch(path: &Path, probe_points: &[i64]) -> Result<(), String> {
-    let mut input = avformat::input(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let mut input =
+        open_input_without_rate_analysis(path).map_err(|e| format!("Failed to open file: {e}"))?;
 
     let (stream_index, decoder_ctx) = {
         let input_stream = input
@@ -804,6 +877,69 @@ fn build_seek_probe_positions(duration_us: i64, sample_count: usize) -> Vec<i64>
     positions
 }
 
+/// Opens an MP4 without `avformat_find_stream_info`, which reads and decodes
+/// packets. The MP4 header already holds every stream's duration and average
+/// rate, so probes that only need those skip the stream analysis.
+fn open_mp4_headers(path: &Path) -> Option<avformat::context::Input> {
+    let path = CString::new(path.to_str()?).ok()?;
+    let mut context = ptr::null_mut();
+    let result = unsafe {
+        ffmpeg::ffi::avformat_open_input(&mut context, path.as_ptr(), ptr::null(), ptr::null_mut())
+    };
+    if result < 0 {
+        return None;
+    }
+    let input = unsafe { avformat::context::Input::wrap(context) };
+    input.format().name().starts_with("mov,").then_some(input)
+}
+
+/// The container duration `avformat_find_stream_info` derives from the
+/// stream timings: the longer of the widest start-to-end span and the longest
+/// stream. Files with other tracks, or a stream missing its start or duration,
+/// are left to the full probe, whose estimate can run longer.
+fn header_media_duration(path: &Path) -> Option<Duration> {
+    let input = open_mp4_headers(path)?;
+    let mut start = i64::MAX;
+    let mut end = i64::MIN;
+    let mut longest = 0_i64;
+    for stream in input.streams() {
+        if !matches!(
+            stream.parameters().medium(),
+            ffmpeg::media::Type::Audio | ffmpeg::media::Type::Video
+        ) || stream.start_time() == ffmpeg::ffi::AV_NOPTS_VALUE
+            || stream.duration() == ffmpeg::ffi::AV_NOPTS_VALUE
+        {
+            return None;
+        }
+        let time_base = stream.time_base();
+        let duration = unsafe {
+            ffmpeg::ffi::av_rescale_q_rnd(
+                stream.duration(),
+                time_base.into(),
+                ffmpeg::ffi::AV_TIME_BASE_Q,
+                ffmpeg::ffi::AVRounding::AV_ROUND_NEAR_INF,
+            )
+        };
+        let stream_start =
+            ffmpeg::Rescale::rescale(&stream.start_time(), time_base, ffmpeg::rescale::TIME_BASE);
+        longest = longest.max(duration);
+        start = start.min(stream_start);
+        end = end.max(stream_start + duration);
+    }
+    let duration = end.saturating_sub(start).max(longest);
+    (duration > 0).then(|| Duration::from_micros(duration as u64))
+}
+
+fn header_video_fps(path: &Path) -> Option<u32> {
+    let input = open_mp4_headers(path)?;
+    let rate = input
+        .streams()
+        .best(ffmpeg::media::Type::Video)?
+        .avg_frame_rate();
+    (rate.numerator() > 0 && rate.denominator() > 0)
+        .then(|| (rate.numerator() as f64 / rate.denominator() as f64).round() as u32)
+}
+
 pub fn get_media_duration(path: &Path) -> Option<Duration> {
     suppress_ffmpeg_logs();
     let result = get_media_duration_inner(path);
@@ -812,7 +948,10 @@ pub fn get_media_duration(path: &Path) -> Option<Duration> {
 }
 
 fn get_media_duration_inner(path: &Path) -> Option<Duration> {
-    let input = avformat::input(path).ok()?;
+    if let Some(duration) = header_media_duration(path) {
+        return Some(duration);
+    }
+    let input = open_input_without_rate_analysis(path).ok()?;
     let duration_ts = input.duration();
     if duration_ts <= 0 {
         return None;
@@ -847,6 +986,9 @@ pub fn get_video_fps(path: &Path) -> Option<u32> {
 }
 
 fn get_video_fps_inner(path: &Path) -> Option<u32> {
+    if let Some(fps) = header_video_fps(path) {
+        return Some(fps);
+    }
     let input = avformat::input(path).ok()?;
     let stream = input.streams().best(ffmpeg::media::Type::Video)?;
     let rate = stream.avg_frame_rate();
@@ -1124,9 +1266,11 @@ pub fn concatenate_m4s_segments_with_init(
         let mut combined_file = std::fs::File::create(&combined_path)?;
         combined_file.write_all(&init_data)?;
 
+        let progress = crate::read_progress::counter_for(init_path);
         for segment in segments {
             let segment_data = std::fs::read(segment)?;
             combined_file.write_all(&segment_data)?;
+            crate::read_progress::add(progress.as_ref(), segment_data.len() as u64);
         }
         combined_file.sync_all()?;
     }
@@ -1142,6 +1286,23 @@ pub fn concatenate_m4s_segments_with_init(
     }
 
     result
+}
+
+pub fn concatenate_reserved_video(
+    init: &Path,
+    segments: &[PathBuf],
+    reserved: &Path,
+) -> Result<(), RemuxError> {
+    if segments.is_empty() {
+        return Err(RemuxError::NoFragments);
+    }
+    crate::segmented_input::with_input(
+        std::iter::once(init).chain(segments.iter().map(PathBuf::as_path)),
+        |input| {
+            let mut output = avformat::output_as(reserved, "mp4")?;
+            remux_streams_validated_with_reader(input, &mut output, ffmpeg::Packet::read)
+        },
+    )
 }
 
 pub fn concatenate_m4s_segments_with_init_validated(
@@ -1453,6 +1614,12 @@ mod tests {
     };
 
     fn encode_test_segments(directory: &Path) -> (PathBuf, Vec<PathBuf>) {
+        let (init, segments) = encode_test_frames(directory, 320);
+        assert!(segments.len() >= 2);
+        (init, segments)
+    }
+
+    fn encode_test_frames(directory: &Path, frames: u64) -> (PathBuf, Vec<PathBuf>) {
         use crate::segmented_stream::{SegmentedVideoEncoder, SegmentedVideoEncoderConfig};
 
         ffmpeg::init().unwrap();
@@ -1468,7 +1635,7 @@ mod tests {
             SegmentedVideoEncoderConfig::default(),
         )
         .unwrap();
-        for index in 0..320 {
+        for index in 0..frames {
             let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
             frame.data_mut(0).fill(32 + (index % 192) as u8);
             frame.data_mut(1).fill(128);
@@ -1482,7 +1649,6 @@ mod tests {
             .iter()
             .map(|segment| segment.path.clone())
             .collect();
-        assert!(segments.len() >= 2);
         (encoder.init_segment_path(), segments)
     }
 
@@ -1572,6 +1738,109 @@ mod tests {
                     .contains(".validated-combined-")
             );
         }
+    }
+
+    #[test]
+    fn concat_lists_open_without_the_windows_verbatim_prefix() {
+        #[cfg(windows)]
+        {
+            use std::path::{Path, PathBuf};
+            for (verbatim, plain) in [
+                (
+                    r"\\?\C:\Users\a b\Café 録画\display.concat.txt",
+                    r"C:\Users\a b\Café 録画\display.concat.txt",
+                ),
+                (
+                    r"\\?\UNC\server\share\x\list.txt",
+                    r"\\server\share\x\list.txt",
+                ),
+                (r"C:\plain\list.txt", r"C:\plain\list.txt"),
+            ] {
+                assert_eq!(
+                    super::concat_list_url_path(Path::new(verbatim)),
+                    PathBuf::from(plain)
+                );
+            }
+        }
+        let plain = std::path::Path::new("/recordings/Cap Café/display.concat.txt");
+        #[cfg(not(windows))]
+        assert_eq!(super::concat_list_url_path(plain), plain);
+        let _ = plain;
+    }
+
+    /// A Studio segment paused right after it resumed can hold one frame.
+    /// Its fragment has no sample durations, so the progressive file used to
+    /// get a zero-length track whose only frame readers discard, and
+    /// finalizing failed the whole recording.
+    #[test]
+    fn remux_of_a_single_durationless_frame_stays_playable() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(&directory.path().join("source"), 1);
+        let single = directory.path().join("single.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &single).unwrap();
+        // The macOS Studio fragments carry no sample durations.
+        let output = directory.path().join("output.mp4");
+        {
+            let mut ictx = ffmpeg::format::input(&single).unwrap();
+            let mut octx = ffmpeg::format::output(&output).unwrap();
+            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx).unwrap();
+            for (stream, mut packet) in ictx.packets() {
+                packet.set_duration(0);
+                remuxer
+                    .write_packet(packet, stream.time_base(), &mut octx)
+                    .unwrap();
+            }
+            octx.write_trailer().unwrap();
+        }
+        assert_eq!(decoded_video_frame_count(&output), 1);
+        assert!(super::probe_video_can_decode(&output).unwrap());
+        super::probe_video_seek_points(&output, 8).unwrap();
+        let (time_base, packets) = video_packet_contents(&output);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(
+            packets[0].duration,
+            i64::from(time_base.denominator()) / (30 * i64::from(time_base.numerator()))
+        );
+    }
+
+    /// The fallback only lengthens a lone frame: with more frames, a long
+    /// gap after the first (a static screen right after Resume) keeps every
+    /// timestamp where it was.
+    #[test]
+    fn remux_of_durationless_frames_keeps_their_timestamps() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(&directory.path().join("source"), 3);
+        let source = directory.path().join("source.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &source).unwrap();
+        let (source_time_base, source_packets) = video_packet_contents(&source);
+        let frame = i64::from(source_time_base.denominator())
+            / (30 * i64::from(source_time_base.numerator()));
+        let stamps = [0, 24 * frame, 25 * frame];
+        assert!(source_packets.iter().all(|packet| packet.pts == packet.dts));
+
+        let output = directory.path().join("output.mp4");
+        {
+            let mut ictx = ffmpeg::format::input(&source).unwrap();
+            let mut octx = ffmpeg::format::output(&output).unwrap();
+            let mut remuxer = super::StreamRemuxer::new(&ictx, &mut octx).unwrap();
+            for (index, (stream, mut packet)) in ictx.packets().enumerate() {
+                packet.set_pts(Some(stamps[index]));
+                packet.set_dts(Some(stamps[index]));
+                packet.set_duration(0);
+                remuxer
+                    .write_packet(packet, stream.time_base(), &mut octx)
+                    .unwrap();
+            }
+            octx.write_trailer().unwrap();
+        }
+        let (time_base, packets) = video_packet_contents(&output);
+        assert_eq!(time_base, source_time_base);
+        assert_eq!(
+            packets.iter().map(|packet| packet.pts).collect::<Vec<_>>(),
+            stamps.map(Some)
+        );
+        assert_eq!(packets[0].duration, 24 * frame);
+        assert_eq!(decoded_video_frame_count(&output), 3);
     }
 
     #[test]
@@ -1983,6 +2252,162 @@ mod tests {
         assert_concat_roundtrip("recording\n");
     }
 
+    fn test_audio_frame(pts: i64) -> ffmpeg::frame::Audio {
+        let mut frame = ffmpeg::frame::Audio::new(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            1024,
+            ffmpeg::ChannelLayout::MONO,
+        );
+        frame.set_rate(48_000);
+        frame.set_pts(Some(pts));
+        for (index, sample) in frame.plane_mut::<f32>(0).iter_mut().enumerate() {
+            *sample = 0.25 * (index as f32 / 8.0).sin();
+        }
+        frame
+    }
+
+    fn test_audio_info() -> cap_media_info::AudioInfo {
+        cap_media_info::AudioInfo::new_raw(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
+            48_000,
+            1,
+        )
+    }
+
+    /// An AAC track of `frames` 1024-sample frames alone in an m4a, like a
+    /// recorded mic track.
+    fn encode_test_m4a(path: &Path, frames: i64) {
+        ffmpeg::init().ok();
+        let mut output = ffmpeg::format::output(path).unwrap();
+        let mut encoder = crate::aac::AACEncoder::init(test_audio_info(), &mut output).unwrap();
+        output.write_header().unwrap();
+        for index in 0..frames {
+            encoder
+                .send_frame(test_audio_frame(index * 1024), Duration::MAX, &mut output)
+                .unwrap();
+        }
+        encoder.flush(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    /// Copies `source` with the packets of `shifted` stream delayed by
+    /// `delay_us`, so the streams start at different times.
+    fn remux_with_delayed_stream(source: &Path, destination: &Path, shifted: usize, delay_us: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            let out_base = output.stream(index).unwrap().time_base();
+            packet.rescale_ts(time_bases[index], out_base);
+            if index == shifted {
+                let delay = ffmpeg::Rescale::rescale(&delay_us, (1, 1_000_000), out_base);
+                packet.set_pts(packet.pts().map(|pts| pts + delay));
+                packet.set_dts(packet.dts().map(|dts| dts + delay));
+            }
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    /// Copies `source` and adds a text track that runs five seconds, past
+    /// the end of its audio and video.
+    fn remux_with_long_text_track(source: &Path, destination: &Path) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        let time_bases: Vec<_> = input.streams().map(|stream| stream.time_base()).collect();
+        for stream in input.streams() {
+            let mut out = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            out.set_parameters(stream.parameters());
+            unsafe {
+                (*out.parameters().as_mut_ptr()).codec_tag = 0;
+            }
+        }
+        let text_index = {
+            let mut text = output
+                .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                .unwrap();
+            text.set_time_base((1, 1000));
+            unsafe {
+                let parameters = &mut *text.parameters().as_mut_ptr();
+                parameters.codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_SUBTITLE;
+                parameters.codec_id = ffmpeg::ffi::AVCodecID::AV_CODEC_ID_MOV_TEXT;
+            }
+            text.index()
+        };
+        output.write_header().unwrap();
+        for (stream, mut packet) in input.packets() {
+            let index = stream.index();
+            packet.rescale_ts(time_bases[index], output.stream(index).unwrap().time_base());
+            packet.set_position(-1);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        let text_base = output.stream(text_index).unwrap().time_base();
+        let mut cue = ffmpeg::Packet::copy(b"\x00\x04text");
+        cue.set_stream(text_index);
+        cue.set_pts(Some(0));
+        cue.set_dts(Some(0));
+        cue.set_duration(ffmpeg::Rescale::rescale(&5_000_i64, (1, 1000), text_base));
+        cue.write_interleaved(&mut output).unwrap();
+        output.write_trailer().unwrap();
+    }
+
+    /// Two seconds of 30 fps video with an AAC track.
+    fn encode_test_av_mp4(path: &Path) {
+        use crate::h264::H264Encoder;
+        use crate::mp4::MP4File;
+
+        ffmpeg::init().ok();
+        let video_info = cap_media_info::VideoInfo {
+            pixel_format: cap_media_info::Pixel::NV12,
+            width: 320,
+            height: 240,
+            time_base: ffmpeg::Rational(1, 1_000_000),
+            frame_rate: ffmpeg::Rational(30, 1),
+        };
+        let mut file = MP4File::init(
+            "header-probe-test",
+            path.to_path_buf(),
+            false,
+            |o| H264Encoder::builder(video_info).build(o),
+            |o| {
+                Some(
+                    crate::aac::AACEncoder::init(test_audio_info(), o)
+                        .map(|encoder| {
+                            Box::new(encoder) as Box<dyn crate::audio::AudioEncoder + Send>
+                        })
+                        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>),
+                )
+            },
+        )
+        .unwrap();
+        for index in 0..60u64 {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            for plane in 0..frame.planes() {
+                frame.data_mut(plane).fill(128);
+            }
+            file.queue_video_frame(frame, Duration::from_secs_f64(index as f64 / 30.0))
+                .unwrap();
+        }
+        for index in 0..60 {
+            file.queue_audio_frame(test_audio_frame(index * 1024));
+        }
+        file.finish().unwrap();
+    }
+
     /// Encodes a small mp4 whose frames are stamped with the given
     /// timestamps, mirroring how recordings reach disk.
     fn encode_test_mp4(dir: &std::path::Path, timestamps: &[Duration]) -> std::path::PathBuf {
@@ -2138,6 +2563,106 @@ mod tests {
         assert_eq!(
             capture_fps_from_timestamps((0..5).map(|i| f64::from(i) / 60.0).collect()),
             None
+        );
+    }
+
+    #[test]
+    fn opening_without_rate_analysis_keeps_duration_and_stream_parameters() {
+        let dir = tempfile::tempdir().unwrap();
+        let timestamps: Vec<Duration> = (0..240u64)
+            .map(|i| {
+                let gap = if i % 37 == 3 { 0.012 } else { 0.0 };
+                Duration::from_secs_f64(i as f64 / 60.0 + gap + jitter(i, 0.003).abs())
+            })
+            .collect();
+        let path = encode_test_mp4(dir.path(), &timestamps);
+
+        let default = ffmpeg::format::input(&path).unwrap();
+        let fast = super::open_input_without_rate_analysis(&path).unwrap();
+        assert_eq!(fast.duration(), default.duration());
+        assert_eq!(fast.nb_streams(), default.nb_streams());
+        let (a, b) = (
+            default.streams().best(ffmpeg::media::Type::Video).unwrap(),
+            fast.streams().best(ffmpeg::media::Type::Video).unwrap(),
+        );
+        assert_eq!(b.duration(), a.duration());
+        assert_eq!(b.frames(), a.frames());
+        assert_eq!(b.avg_frame_rate(), a.avg_frame_rate());
+        let (pa, pb) = (a.parameters(), b.parameters());
+        assert_eq!(pb.id(), pa.id());
+        assert_eq!(
+            super::get_media_duration(&path),
+            Some(Duration::from_micros(default.duration() as u64))
+        );
+    }
+
+    #[test]
+    fn header_probes_match_the_full_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let timestamps: Vec<Duration> = (0..240u64)
+            .map(|i| {
+                let gap = if i % 37 == 3 { 0.012 } else { 0.0 };
+                Duration::from_secs_f64(i as f64 / 60.0 + gap + jitter(i, 0.003).abs())
+            })
+            .collect();
+        let variable_rate = encode_test_mp4(dir.path(), &timestamps);
+        let bursty_dir = dir.path().join("bursty");
+        std::fs::create_dir(&bursty_dir).unwrap();
+        let bursty = encode_test_mp4(&bursty_dir, &bursty_timestamps(20, 6, 30));
+        let (init, segments) = encode_test_segments(&dir.path().join("source"));
+        let concatenated = dir.path().join("concatenated.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &concatenated).unwrap();
+
+        for path in [&variable_rate, &bursty, &concatenated] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let rate = full
+                .streams()
+                .best(ffmpeg::media::Type::Video)
+                .unwrap()
+                .avg_frame_rate();
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
+                "{path:?}"
+            );
+            assert_eq!(
+                super::header_video_fps(path),
+                Some((rate.numerator() as f64 / rate.denominator() as f64).round() as u32),
+                "{path:?}"
+            );
+        }
+
+        let mic = dir.path().join("mic.m4a");
+        encode_test_m4a(&mic, 90);
+        let av = dir.path().join("av.mp4");
+        encode_test_av_mp4(&av);
+        let late_video = dir.path().join("late-video.mp4");
+        remux_with_delayed_stream(&av, &late_video, 0, 700_000);
+        let late_audio = dir.path().join("late-audio.mp4");
+        remux_with_delayed_stream(&av, &late_audio, 1, 700_000);
+        let long_text = dir.path().join("long-text.mp4");
+        remux_with_long_text_track(&av, &long_text);
+
+        for path in [&mic, &av, &late_video, &late_audio] {
+            let full = ffmpeg::format::input(path).unwrap();
+            let starts: Vec<_> = full.streams().map(|stream| stream.start_time()).collect();
+            assert_eq!(
+                starts.windows(2).all(|pair| pair[0] == pair[1]),
+                path != &late_video && path != &late_audio,
+                "{path:?} {starts:?}"
+            );
+            assert_eq!(
+                super::header_media_duration(path),
+                Some(Duration::from_micros(full.duration() as u64)),
+                "{path:?}"
+            );
+        }
+
+        let full = ffmpeg::format::input(&long_text).unwrap();
+        assert_eq!(super::header_media_duration(&long_text), None);
+        assert_eq!(
+            super::get_media_duration(&long_text),
+            Some(Duration::from_micros(full.duration() as u64))
         );
     }
 

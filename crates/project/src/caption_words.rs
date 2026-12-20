@@ -2,6 +2,9 @@ use std::borrow::Cow;
 
 use crate::{CaptionTrackSegment, CaptionWord, disfluency::is_hesitation_filler};
 
+#[cfg(test)]
+mod normalization_tests;
+
 /// Whisper/Parakeet sometimes stretch a trailing word's end across a following
 /// silence (e.g. a 16s "seconds."), which leaves the rendered caption stuck on
 /// screen and duplicates the word across timeline cuts once projected. Real
@@ -44,71 +47,57 @@ fn caption_token_attaches_to_previous(text: &str) -> bool {
 }
 
 /// A caption segment should not end on a one letter word or a short connector
-/// when more words follow, since that reads badly on screen. Comparing
-/// `chars().count()` matters: a byte length check counts non-ASCII letters like
-/// "à" as two and treats them as strong boundary words.
+/// when more words follow, since that reads badly on screen.
 pub fn caption_boundary_word_is_weak(word: &CaptionWord) -> bool {
-    let normalized = word
+    let mut letters = word
         .text
-        .trim()
         .chars()
         .filter(|c| c.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
+        .flat_map(char::to_lowercase);
+    let (Some(first), Some(second)) = (letters.next(), letters.next()) else {
+        return true;
+    };
 
-    normalized.chars().count() <= 1
-        || matches!(
-            normalized.as_str(),
-            "an" | "as"
-                | "at"
-                | "be"
-                | "by"
-                | "do"
-                | "he"
-                | "if"
-                | "in"
-                | "is"
-                | "it"
-                | "me"
-                | "my"
-                | "of"
-                | "on"
-                | "or"
-                | "so"
-                | "to"
-                | "up"
-                | "we"
+    letters.next().is_none()
+        && matches!(
+            (first, second),
+            ('a', 'n' | 's' | 't')
+                | ('b' | 'm', 'e' | 'y')
+                | ('d' | 's' | 't', 'o')
+                | ('h' | 'w', 'e')
+                | ('i', 'f' | 'n' | 's' | 't')
+                | ('o', 'f' | 'n' | 'r')
+                | ('u', 'p')
         )
 }
 
-pub fn normalize_caption_words(words: Vec<CaptionWord>) -> Vec<CaptionWord> {
-    let mut normalized: Vec<CaptionWord> = Vec::with_capacity(words.len());
-
-    for word in words {
-        let text = word.text.trim();
-        if text.is_empty() {
-            continue;
+pub fn normalize_caption_words(mut words: Vec<CaptionWord>) -> Vec<CaptionWord> {
+    words.retain_mut(|word| {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            return false;
         }
-
-        if caption_token_attaches_to_previous(text)
-            && let Some(previous) = normalized.last_mut()
-        {
-            previous.text.push_str(text);
+        let start = word.text.len() - word.text.trim_start().len();
+        let end = start + trimmed.len();
+        word.text.truncate(end);
+        drop(word.text.drain(..start));
+        true
+    });
+    words.dedup_by(|word, previous| {
+        if caption_token_attaches_to_previous(&word.text) {
+            previous.text.push_str(&word.text);
             previous.end = word.end;
+            true
         } else {
-            normalized.push(CaptionWord {
-                text: text.to_string(),
-                start: word.start,
-                end: word.end,
-            });
+            false
         }
-    }
+    });
 
-    for word in &mut normalized {
+    for word in &mut words {
         word.end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
     }
 
-    normalized
+    words
 }
 
 pub fn caption_text_from_words<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) -> String {
@@ -180,7 +169,7 @@ pub fn caption_word_chunks_skipping_fillers(words: &[CaptionWord]) -> Vec<&[Capt
 }
 
 fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<usize>> {
-    let mut chunks = Vec::new();
+    let mut chunks = Vec::with_capacity(len.div_ceil(TARGET_CAPTION_WORDS_PER_SEGMENT));
     let mut start = 0;
 
     while start < len {
@@ -191,7 +180,7 @@ fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<
         }
 
         let mut end = (start + TARGET_CAPTION_WORDS_PER_SEGMENT).min(len);
-        while end < len && weak(end - 1) && end - start < MAX_CAPTION_WORDS_PER_SEGMENT {
+        while end < len && end - start < MAX_CAPTION_WORDS_PER_SEGMENT && weak(end - 1) {
             end += 1;
         }
 
@@ -350,6 +339,16 @@ mod tests {
 
         assert_eq!(words.len(), 1);
         assert!((words[0].end - 1.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn boundary_words_ignore_punctuation_and_count_lowercase_expansions() {
+        for text in ["", "!", "à", "日", "I-N.", "A’s", "We…", "a\u{300}"] {
+            assert!(caption_boundary_word_is_weak(&word(text, 0)), "{text}");
+        }
+        for text in ["İ", "İn", "日語", "ßa", "on2", "you", "OK", "wë"] {
+            assert!(!caption_boundary_word_is_weak(&word(text, 0)), "{text}");
+        }
     }
 
     #[test]

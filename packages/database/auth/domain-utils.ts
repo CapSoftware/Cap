@@ -1,5 +1,16 @@
+import { domainToASCII } from "node:url";
 import { serverEnv } from "@cap/env";
 import { z } from "zod";
+
+const PRINTABLE_ASCII_EMAIL = /^[!-~]+$/;
+
+export function isEmailShape(value: string): boolean {
+	if (/\s/.test(value)) return false;
+	const at = value.indexOf("@");
+	if (at < 1 || at !== value.lastIndexOf("@")) return false;
+	const dot = value.indexOf(".", at + 2);
+	return dot !== -1 && dot < value.length - 1;
+}
 
 export function normalizeEmailAddress(email: string): string {
 	return email.normalize("NFKC").trim().toLowerCase();
@@ -16,7 +27,10 @@ export function normalizeSignInEmail(value: unknown): string | null {
 	const [local, domain] = trimmed.toLowerCase().split("@");
 	const host = domain?.split(",")[0];
 	if (!local || !host || !host.includes(".")) return null;
-	return `${local}@${host}`;
+	const asciiHost = domainToASCII(host);
+	const email = `${local}@${asciiHost}`;
+	if (!asciiHost || !PRINTABLE_ASCII_EMAIL.test(email)) return null;
+	return email;
 }
 
 export function isEmailAllowedForSignup(

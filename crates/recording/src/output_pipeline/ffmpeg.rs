@@ -240,6 +240,7 @@ impl Muxer for FragmentedAudioMuxer {
             Ok(result) => Ok(result.map_err(Into::into)),
             Err(FragmentedAudioFinishError::AlreadyFinished) => Ok(Ok(())),
             Err(FragmentedAudioFinishError::WriteTrailerFailed(error)) => Ok(Err(anyhow!(error))),
+            Err(error @ FragmentedAudioFinishError::StorageStalled(_)) => Ok(Err(error.into())),
         }
     }
 }
@@ -450,7 +451,31 @@ fn send_segmented_frame_with_timeout<T>(
     frame_drops: &mut FrameDropTracker,
     timeout: Duration,
 ) -> anyhow::Result<()> {
-    match sender.send_timeout(frame, timeout) {
+    #[cfg(target_os = "linux")]
+    let result = {
+        let deadline = std::time::Instant::now() + timeout;
+        match sender.try_send(frame) {
+            Ok(()) => Ok(()),
+            Err(flume::TrySendError::Disconnected(frame)) => {
+                Err(flume::SendTimeoutError::Disconnected(frame))
+            }
+            Err(flume::TrySendError::Full(frame)) => {
+                // A saturated encoder can occupy a runtime worker for many consecutive
+                // frames, delaying both Stop and the delivery of held system audio.
+                let wait = || sender.send_deadline(frame, deadline);
+                if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+                    handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                }) {
+                    tokio::task::block_in_place(wait)
+                } else {
+                    wait()
+                }
+            }
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = sender.send_timeout(frame, timeout);
+    match result {
         Ok(()) => frame_drops.record_frame(),
         Err(flume::SendTimeoutError::Timeout(_)) => frame_drops.record_drop(),
         Err(flume::SendTimeoutError::Disconnected(_)) => {
@@ -467,11 +492,14 @@ struct SegmentedEncoderState {
 }
 
 pub struct SegmentedVideoMuxer {
+    #[cfg(any(windows, target_os = "macos"))]
+    instant_origin: Option<Arc<super::core::InstantScreenOrigin>>,
     timed_fragments: bool,
     base_path: PathBuf,
     video_config: VideoInfo,
     segment_duration: Duration,
     preset: H264Preset,
+    bpp: f32,
     output_size: Option<(u32, u32)>,
     segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     state: Option<SegmentedEncoderState>,
@@ -485,6 +513,7 @@ pub struct SegmentedVideoMuxerConfig {
     pub timed_fragments: bool,
     pub segment_duration: Duration,
     pub preset: H264Preset,
+    pub video_bitrate: Option<u32>,
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
@@ -496,6 +525,7 @@ impl Default for SegmentedVideoMuxerConfig {
             timed_fragments: false,
             segment_duration: Duration::from_secs(3),
             preset: H264Preset::Ultrafast,
+            video_bitrate: None,
             output_size: None,
             shared_pause_state: None,
             segment_tx: None,
@@ -528,11 +558,19 @@ impl Muxer for SegmentedVideoMuxer {
             .unwrap_or_else(|| SharedPauseState::new(pause_flag));
 
         Ok(Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            instant_origin: super::core::InstantScreenOrigin::current(),
             timed_fragments: config.timed_fragments,
             base_path: output_path,
             video_config,
             segment_duration: config.segment_duration,
             preset: config.preset,
+            bpp: H264EncoderBuilder::bpp_for_video_bitrate(
+                H264EncoderBuilder::QUALITY_BPP,
+                config.video_bitrate,
+                &video_config,
+                config.output_size,
+            ),
             output_size: config.output_size,
             segment_tx: config.segment_tx,
             state: None,
@@ -686,9 +724,10 @@ impl SegmentedVideoMuxer {
         let encoder_config = SegmentedVideoEncoderConfig {
             segment_duration: self.segment_duration,
             preset: self.preset,
-            bpp: H264EncoderBuilder::QUALITY_BPP,
+            bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            ..Default::default()
         };
 
         let slow_threshold_ms = frame_timing_log_threshold_ms(&self.video_config);
@@ -818,6 +857,12 @@ impl VideoMuxer for SegmentedVideoMuxer {
         };
 
         if !self.started {
+            // FFmpeg receives an already converted picture. Cold encoder startup can
+            // outlast the audio wait, even when this first frame arrived on time.
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(origin) = self.instant_origin.take() {
+                origin.converted(adjusted_timestamp);
+            }
             self.start_encoder()?;
         }
 
@@ -890,6 +935,11 @@ impl Muxer for DashSegmentedAudioMuxer {
         .map_err(|e| anyhow!("Failed to initialize DASH audio segment encoder: {e}"))?;
         if config.write_behind {
             warn_inline_fallback(encoder.enable_write_behind());
+            if cfg!(target_os = "macos")
+                && let Some(content) = encoder.base_path().parent().map(std::path::Path::to_owned)
+            {
+                encoder.on_packet_loss(move || crate::instant_audio::report_incomplete(&content));
+            }
         }
 
         if let Some(tx) = config.segment_tx {
@@ -903,10 +953,12 @@ impl Muxer for DashSegmentedAudioMuxer {
     }
 
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
-        self.encoder
-            .finish_with_timestamp(timestamp)
-            .map_err(Into::into)
-            .map(|_| Ok(()))
+        let result = if cfg!(target_os = "macos") {
+            self.encoder.finish_instant()
+        } else {
+            self.encoder.finish_with_timestamp(timestamp)
+        };
+        result.map_err(Into::into).map(|_| Ok(()))
     }
 }
 
@@ -1030,6 +1082,52 @@ mod tests {
         assert_eq!(consumer.join().unwrap().unwrap(), 2);
         assert_eq!(drops.total_frames, 1);
         assert_eq!(drops.total_drops, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_full_segmented_queue_leaves_the_runtime_available_for_stop() {
+        let (sender, receiver) = flume::bounded(1);
+        sender.send(1).unwrap();
+        let (first, second, accepted, dropped) = tokio::spawn(async move {
+            let consumer = tokio::spawn(async move {
+                let first = receiver.recv_async().await.unwrap();
+                (first, receiver)
+            });
+            let mut drops = FrameDropTracker::new();
+            send_segmented_frame_with_timeout(
+                &sender,
+                2,
+                &mut drops,
+                std::time::Duration::from_secs(5),
+            )
+            .unwrap();
+            let (first, receiver) = consumer.await.unwrap();
+            (
+                first,
+                receiver.try_recv(),
+                drops.total_frames,
+                drops.total_drops,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, 1);
+        assert_eq!(second.unwrap(), 2);
+        assert_eq!((accepted, dropped), (1, 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_segmented_queue_on_a_current_thread_runtime_still_times_out() {
+        let (sender, receiver) = flume::bounded(1);
+        sender.send(1).unwrap();
+        let mut drops = FrameDropTracker::new();
+        send_segmented_frame_with_timeout(&sender, 2, &mut drops, std::time::Duration::ZERO)
+            .unwrap();
+        assert_eq!(receiver.try_recv().unwrap(), 1);
+        assert!(receiver.is_empty());
+        assert_eq!((drops.total_frames, drops.total_drops), (0, 1));
     }
 
     #[test]

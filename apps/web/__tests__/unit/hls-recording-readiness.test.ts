@@ -12,12 +12,16 @@ const mocks = vi.hoisted(() => ({
 	pause: vi.fn(),
 	stopLoad: vi.fn(),
 	refresh: vi.fn(),
+	router: { refresh: (): void => mocks.refresh() },
 	loadSource: vi.fn(),
 	hlsConfig: {} as { startPosition?: number },
+	player: null as { readonly liveSyncPosition: number | null } | null,
+	hlsSupported: true,
+	startLoad: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
-	useRouter: () => ({ refresh: mocks.refresh }),
+	useRouter: () => mocks.router,
 }));
 vi.mock("@tanstack/react-query", () => ({
 	useQueryClient: () => ({ invalidateQueries: vi.fn() }),
@@ -70,26 +74,39 @@ vi.mock("motion/react", async () => {
 });
 vi.mock("hls.js", () => ({
 	default: class {
-		static isSupported = () => true;
+		static isSupported = () => mocks.hlsSupported;
 		static Events = {
 			ERROR: "error",
 			MANIFEST_LOADED: "manifestLoaded",
 			MANIFEST_PARSED: "manifestParsed",
 			FRAG_LOADED: "fragLoaded",
+			MEDIA_ATTACHING: "mediaAttaching",
 		};
 		static ErrorTypes = { NETWORK_ERROR: "network", MEDIA_ERROR: "media" };
 		static ErrorDetails = {
 			FRAG_LOAD_ERROR: "fragLoadError",
 			KEY_LOAD_ERROR: "keyLoadError",
 		};
-		config = mocks.hlsConfig;
+		config: { startPosition?: number };
 		loadSource = mocks.loadSource;
-		attachMedia() {}
-		startLoad() {}
+		constructor(config: { startPosition?: number }) {
+			mocks.hlsConfig = config;
+			this.config = config;
+		}
+		get liveSyncPosition() {
+			return 12;
+		}
+		attachMedia() {
+			mocks.player = this;
+		}
+		startLoad = mocks.startLoad;
 		stopLoad = mocks.stopLoad;
 		destroy() {}
 		on(event: string, callback: (...args: unknown[]) => void) {
 			mocks.handlers.set(event, callback);
+		}
+		off(event: string) {
+			mocks.handlers.delete(event);
 		}
 	},
 }));
@@ -125,6 +142,7 @@ vi.mock("@/app/s/[videoId]/_components/video/media-player", async () => {
 });
 
 import { HLSVideoPlayer } from "@/app/s/[videoId]/_components/HLSVideoPlayer";
+import { displayedMediaTime } from "@/app/s/[videoId]/_components/media-source-refresh";
 
 describe("Instant player readiness and failure UX", () => {
 	let container: HTMLDivElement;
@@ -149,6 +167,9 @@ describe("Instant player readiness and failure UX", () => {
 		mocks.handlers.clear();
 		mocks.loadSource.mockReset();
 		mocks.hlsConfig = {};
+		mocks.player = null;
+		mocks.hlsSupported = true;
+		mocks.startLoad.mockReset();
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
@@ -159,7 +180,7 @@ describe("Instant player readiness and failure UX", () => {
 		container.remove();
 		vi.unstubAllGlobals();
 	});
-	const render = () =>
+	const render = (previewMode?: "background") =>
 		act(async () => {
 			root.render(
 				createElement(HLSVideoPlayer, {
@@ -172,6 +193,7 @@ describe("Instant player readiness and failure UX", () => {
 					chaptersSrc: "",
 					captionsSrc: "",
 					isLiveSegments: true,
+					previewMode,
 					hasActiveUpload: true,
 					allowSegmentProbeDuringUpload: true,
 				}),
@@ -181,6 +203,17 @@ describe("Instant player readiness and failure UX", () => {
 		act(async () => {
 			videoRef.current?.dispatchEvent(new Event("loadeddata"));
 		});
+
+	it("plays a growing recording from zero without live seeks on playlist reload", async () => {
+		await render();
+		expect(mocks.hlsConfig.startPosition).toBe(0);
+		expect(mocks.player?.liveSyncPosition).toBeNull();
+	});
+
+	it("keeps the background preview synced to the live recording", async () => {
+		await render("background");
+		expect(mocks.player?.liveSyncPosition).toBe(12);
+	});
 
 	it("waits for a decoded frame, not just a parsed playlist", async () => {
 		await render();
@@ -216,11 +249,12 @@ describe("Instant player readiness and failure UX", () => {
 
 	describe("expired segment URLs", () => {
 		const videoSrc = "/api/playlist?videoId=recording&videoType=video";
-		const failFragment = (sn: number, code = 403) =>
+		const failFragment = (sn: number, code = 403, fatal = false) =>
 			act(async () =>
 				mocks.handlers.get("error")?.("hlsError", {
 					details: "fragLoadError",
-					fatal: false,
+					fatal,
+					type: "network",
 					frag: { type: "main", sn },
 					response: { code },
 				}),
@@ -289,6 +323,35 @@ describe("Instant player readiness and failure UX", () => {
 			expect(play).toHaveBeenCalledTimes(1);
 		});
 
+		it("shows the viewer's time while hls.js rebuilds the media", async () => {
+			const { video } = await renderPlaying({
+				currentTime: 754.5,
+				playbackRate: 1,
+			});
+			mocks.loadSource.mockImplementation(() => {
+				mocks.handlers.get("mediaAttaching")?.();
+				video.currentTime = 0;
+			});
+
+			await failFragment(251);
+
+			expect(displayedMediaTime(video)).toBe(754.5);
+			expect(mocks.handlers.has("mediaAttaching")).toBe(false);
+		});
+
+		it("lets the shown time go when hls.js keeps the media", async () => {
+			const { video } = await renderPlaying({
+				currentTime: 0,
+				playbackRate: 1,
+			});
+			mocks.loadSource.mockImplementation(() => undefined);
+
+			await failFragment(0);
+			video.currentTime = 4;
+
+			expect(displayedMediaTime(video)).toBe(4);
+		});
+
 		it("stays paused when the viewer had paused", async () => {
 			const { play } = await renderPlaying({
 				currentTime: 30,
@@ -347,6 +410,40 @@ describe("Instant player readiness and failure UX", () => {
 			expect(mocks.loadSource).toHaveBeenCalledTimes(1);
 		});
 
+		it("reloads when hls.js reports the refused fragment as fatal", async () => {
+			const { video, play } = await renderPlaying({
+				currentTime: 300.25,
+				playbackRate: 2,
+			});
+
+			await failFragment(100, 403, true);
+
+			expect(mocks.loadSource).toHaveBeenCalledExactlyOnceWith(videoSrc);
+			expect(mocks.hlsConfig.startPosition).toBe(300.25);
+			expect(video.playbackRate).toBe(2);
+			expect(play).toHaveBeenCalledTimes(1);
+			expect(mocks.startLoad).not.toHaveBeenCalled();
+			expect(container.textContent).not.toContain("Retry");
+		});
+
+		it("falls back to the network retries when a fatal fragment fails again", async () => {
+			vi.useFakeTimers();
+			try {
+				await renderPlaying({ currentTime: 12, playbackRate: 1 });
+
+				await failFragment(4, 403, true);
+				await failFragment(4, 403, true);
+				await act(async () => {
+					vi.advanceTimersByTime(1000);
+				});
+
+				expect(mocks.loadSource).toHaveBeenCalledTimes(1);
+				expect(mocks.startLoad).toHaveBeenCalledTimes(1);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it("does not treat other fragment failures as expiry", async () => {
 			await renderPlaying({ currentTime: 12, playbackRate: 1 });
 
@@ -384,6 +481,7 @@ describe("Instant player readiness and failure UX", () => {
 			const probe = String(vi.mocked(fetch).mock.calls[0]?.[0]);
 			expect(probe).toContain("videoType=segments-status");
 			expect(probe).toContain(expected);
+			expect(mocks.player?.liveSyncPosition).toBeNull();
 		},
 	);
 
@@ -400,5 +498,130 @@ describe("Instant player readiness and failure UX", () => {
 		expect(container.textContent).toContain("Ready to play");
 		expect(container.textContent).not.toContain("worker unavailable");
 		expect(mocks.pause).not.toHaveBeenCalled();
+	});
+
+	describe("native HLS", () => {
+		const videoSrc = "/api/playlist?videoId=recording&videoType=master";
+		const MINUTE = 60 * 1000;
+
+		const renderNative = async () => {
+			mocks.hlsSupported = false;
+			vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue(
+				"maybe",
+			);
+			vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(
+				() => undefined,
+			);
+			await act(async () => {
+				root.render(
+					createElement(HLSVideoPlayer, {
+						videoId: "recording" as Parameters<
+							typeof HLSVideoPlayer
+						>[0]["videoId"],
+						videoSrc,
+						videoRef,
+						chaptersSrc: "",
+						captionsSrc: "",
+					}),
+				);
+			});
+			const video = videoRef.current as HTMLVideoElement;
+			const state = {
+				currentTime: 0,
+				paused: true,
+				error: null as { code: number } | null,
+			};
+			const play = vi.fn(async () => {
+				state.paused = false;
+			});
+			Object.defineProperties(video, {
+				currentTime: {
+					configurable: true,
+					get: () => state.currentTime,
+					set: (time: number) => {
+						state.currentTime = time;
+					},
+				},
+				duration: { configurable: true, get: () => 3600 },
+				paused: { configurable: true, get: () => state.paused },
+				ended: { configurable: true, get: () => false },
+				error: { configurable: true, get: () => state.error },
+				play: { configurable: true, value: play },
+			});
+			await act(async () => {
+				video.dispatchEvent(new Event("loadeddata"));
+			});
+			return { video, state, play };
+		};
+
+		const fail = (
+			video: HTMLVideoElement,
+			state: { error: { code: number } | null },
+			code = 2,
+		) =>
+			act(async () => {
+				state.error = { code };
+				video.dispatchEvent(new Event("error"));
+			});
+
+		it("loads the playlist again and resumes after its segment URLs expire", async () => {
+			const now = vi.spyOn(Date, "now");
+			const start = Date.UTC(2026, 10, 23, 12);
+			now.mockReturnValue(start);
+			try {
+				const { video, state, play } = await renderNative();
+				expect(video.getAttribute("src")).toBe(videoSrc);
+				state.currentTime = 905;
+				state.paused = false;
+				video.playbackRate = 1.25;
+				now.mockReturnValue(start + 13 * 60 * MINUTE);
+
+				await fail(video, state);
+
+				expect(video.getAttribute("src")).toBe(`${videoSrc}&_r=1`);
+				expect(container.textContent).not.toContain("Retry");
+				await act(async () => {
+					state.currentTime = 0;
+					state.paused = true;
+					state.error = null;
+					video.playbackRate = 1;
+					video.dispatchEvent(new Event("loadedmetadata"));
+				});
+				expect(state.currentTime).toBe(905);
+				await act(async () => {
+					video.dispatchEvent(new Event("seeked"));
+				});
+				expect(video.playbackRate).toBe(1.25);
+				expect(play).toHaveBeenCalledOnce();
+			} finally {
+				now.mockRestore();
+			}
+		});
+
+		it("leaves an early failure to the normal error handling", async () => {
+			const { video, state } = await renderNative();
+
+			await fail(video, state);
+
+			expect(video.getAttribute("src")).toBe(videoSrc);
+		});
+
+		it("does not reload again until the reloaded playlist has played", async () => {
+			const now = vi.spyOn(Date, "now");
+			const start = Date.UTC(2026, 10, 23, 12);
+			now.mockReturnValue(start);
+			try {
+				const { video, state } = await renderNative();
+				now.mockReturnValue(start + 13 * 60 * MINUTE);
+				await fail(video, state);
+				expect(video.getAttribute("src")).toBe(`${videoSrc}&_r=1`);
+
+				now.mockReturnValue(start + 26 * 60 * MINUTE);
+				await fail(video, state);
+				expect(video.getAttribute("src")).toBe(`${videoSrc}&_r=1`);
+			} finally {
+				now.mockRestore();
+			}
+		});
 	});
 });

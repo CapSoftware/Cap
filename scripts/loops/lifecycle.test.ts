@@ -6,7 +6,12 @@ import {
 	freeOnboardingVariant,
 } from "../../packages/database/loops/experiment";
 import {
+	identityConflictLimit,
+	queueHealth,
+} from "../../packages/database/loops/health";
+import {
 	activationFollowUps,
+	deferDelay,
 	enrollmentWindow,
 	type LifecycleContact,
 	type LoopsRuntimeConfig,
@@ -524,5 +529,45 @@ describe("delivery boundaries", () => {
 		).toBe(false);
 		expect(retryDelay(0)).toBe(30_000);
 		expect(retryDelay(100)).toBe(3_600_000);
+	});
+	test("contacts owned by another account are rechecked daily, not on the retry schedule", () => {
+		expect(deferDelay("identity_conflict", 0)).toBe(24 * 60 * 60_000);
+		expect(deferDelay("identity_conflict", 1000)).toBe(24 * 60 * 60_000);
+		expect(deferDelay("identity_change_held", 0)).toBe(30 * 24 * 60 * 60_000);
+		expect(deferDelay("loops_http_429", 0)).toBe(retryDelay(0));
+		expect(deferDelay("sync_failed", 100)).toBe(retryDelay(100));
+	});
+});
+
+describe("queue health", () => {
+	const counts = {
+		totalJobs: 100,
+		overdueJobs: 0,
+		failingJobs: 0,
+		identityConflicts: 0,
+	};
+	test("a few identity conflicts are reported without failing health", () => {
+		expect(
+			queueHealth({ ...counts, identityConflicts: identityConflictLimit }),
+		).toMatchObject({
+			healthy: true,
+			identityConflicts: identityConflictLimit,
+		});
+	});
+	test("many identity conflicts, overdue work, or repeated failures fail health", () => {
+		expect(
+			queueHealth({ ...counts, identityConflicts: identityConflictLimit + 1 })
+				.healthy,
+		).toBe(false);
+		expect(queueHealth({ ...counts, overdueJobs: 1 }).healthy).toBe(false);
+		expect(queueHealth({ ...counts, failingJobs: 1 }).healthy).toBe(false);
+		expect(queueHealth({ ...counts, totalJobs: 0 }).healthy).toBe(false);
+	});
+	test("missing or malformed counts are rejected", () => {
+		expect(() => queueHealth({})).toThrow("invalid_queue_health");
+		expect(() => queueHealth({ ...counts, identityConflicts: -1 })).toThrow(
+			"invalid_queue_health",
+		);
+		expect(queueHealth({ ...counts, totalJobs: "100" }).totalJobs).toBe(100);
 	});
 });
