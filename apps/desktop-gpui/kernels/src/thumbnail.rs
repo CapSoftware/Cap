@@ -771,9 +771,10 @@ mod tests {
         ] {
             let rgba = noise(w, h);
             for src in [rgb(&rgba), DynamicImage::ImageRgba8(rgba)] {
-                assert_eq!(
-                    box_thumbnail(&src, tw, th),
-                    src.thumbnail_exact(tw, th).into_rgba8()
+                assert!(
+                    box_thumbnail(&src, tw, th) == src.thumbnail_exact(tw, th).into_rgba8(),
+                    "{w}x{h} to {tw}x{th} {:?}",
+                    src.color()
                 );
             }
         }
@@ -798,7 +799,7 @@ mod tests {
                         image.thumbnail_exact(398, 224).into_rgba8()
                     }
                 };
-                assert_eq!(fit(true), fit(false));
+                assert!(fit(true) == fit(false), "{w}x{h} {:?}", src.color());
                 let mut times = [Vec::with_capacity(15), Vec::with_capacity(15)];
                 for i in 0..15 {
                     for j in [i % 2, 1 - i % 2] {
