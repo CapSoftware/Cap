@@ -3,7 +3,11 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
@@ -12,6 +16,8 @@ use tracing::{info, warn};
 use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage};
 
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const SEQUENTIAL_CACHE_FRAMES: usize = 8;
+const SEQUENTIAL_READAHEAD: u32 = 4;
 
 struct DecoderHealthMonitor {
     consecutive_errors: u32,
@@ -120,6 +126,7 @@ impl MFDecoder {
         fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
+        sequential_access: Arc<AtomicBool>,
     ) -> Result<(), String> {
         std::thread::spawn(move || {
             let (matrix, chroma_is_420) = super::probe_yuv_layout(&path);
@@ -233,6 +240,9 @@ impl MFDecoder {
                     }
 
                     let frame = super::request_frame(time, fps);
+                    if requests.previous_request.is_none() {
+                        requests.sequential = sequential_access.load(Ordering::Relaxed);
+                    }
                     match requests.request(frame, sender) {
                         Some((sender, cached)) => answer(sender, cached),
                         None => {
@@ -338,6 +348,8 @@ struct FrameRequests<T, R> {
     seeked_to: Option<u32>,
     readahead_frames: u32,
     latest_request: Option<u32>,
+    previous_request: Option<u32>,
+    sequential: bool,
 }
 
 impl<T: Clone, R> FrameRequests<T, R> {
@@ -350,6 +362,8 @@ impl<T: Clone, R> FrameRequests<T, R> {
             seeked_to: None,
             readahead_frames,
             latest_request: None,
+            previous_request: None,
+            sequential: false,
         }
     }
 
@@ -370,6 +384,13 @@ impl<T: Clone, R> FrameRequests<T, R> {
     }
 
     fn request(&mut self, frame: u32, reply: R) -> Option<Answer<T, R>> {
+        if self
+            .previous_request
+            .is_some_and(|previous| frame < previous)
+        {
+            self.sequential = false;
+        }
+        self.previous_request = Some(frame);
         self.latest_request = Some(frame);
         if self.newest().is_some_and(|newest| newest > frame)
             && let Some(sample) = self.newest_at(frame)
@@ -405,6 +426,15 @@ impl<T: Clone, R> FrameRequests<T, R> {
         }
     }
 
+    fn cache_full(&self, bytes: usize) -> bool {
+        let frames = if self.sequential {
+            SEQUENTIAL_CACHE_FRAMES
+        } else {
+            FRAME_CACHE_SIZE
+        };
+        self.cache.len() >= frames || self.cache_bytes.saturating_add(bytes) > MAX_FRAME_CACHE_BYTES
+    }
+
     // Readahead stops before the next sample would evict the one answering the latest
     // request: with frames too big for the cache budget, that would send every request back
     // to a seek.
@@ -412,11 +442,17 @@ impl<T: Clone, R> FrameRequests<T, R> {
         let (Some(position), Some(latest)) = (self.position(), self.latest_request) else {
             return false;
         };
-        let full = self.cache.last_key_value().is_some_and(|(_, (_, bytes))| {
-            self.cache.len() >= FRAME_CACHE_SIZE || self.cache_bytes + bytes > MAX_FRAME_CACHE_BYTES
-        });
+        let full = self
+            .cache
+            .last_key_value()
+            .is_some_and(|(_, (_, bytes))| self.cache_full(*bytes));
         let evicts_shown = full && self.cache.range(..=latest).nth(1).is_none();
-        position < latest.saturating_add(self.readahead_frames) && !evicts_shown
+        let ahead = if self.sequential {
+            self.readahead_frames.min(SEQUENTIAL_READAHEAD)
+        } else {
+            self.readahead_frames
+        };
+        position < latest.saturating_add(ahead) && !evicts_shown
     }
 
     fn seeked(&mut self, frame: u32) {
@@ -452,10 +488,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
             self.retired.push(replaced);
             self.cache_bytes -= bytes;
         }
-        while !self.cache.is_empty()
-            && (self.cache.len() >= FRAME_CACHE_SIZE
-                || self.cache_bytes + bytes > MAX_FRAME_CACHE_BYTES)
-        {
+        while !self.cache.is_empty() && self.cache_full(bytes) {
             if let Some((_, (evicted, bytes))) = self.cache.pop_first() {
                 self.retired.push(evicted);
                 self.cache_bytes -= bytes;
@@ -611,6 +644,47 @@ mod tests {
             stream.run(&mut requests),
             [(0, Some(0)), (1, Some(0)), (2, Some(0))]
         );
+    }
+
+    #[test]
+    fn cached_backward_request_restores_playback_readahead() {
+        let mut requests = FrameRequests::new(30);
+        requests.sequential = true;
+        let mut stream = FakeStream::new(0..100, 1);
+        assert!(requests.request(0, 0).is_none());
+        assert_eq!(stream.run(&mut requests), [(0, Some(0))]);
+        assert_eq!(requests.position(), Some(4));
+        assert_eq!(requests.request(2, 1), Some((1, Some(2))));
+        assert!(stream.run(&mut requests).is_empty());
+        assert_eq!(requests.position(), Some(6));
+        assert_eq!(requests.request(1, 2), Some((2, Some(1))));
+        assert!(stream.run(&mut requests).is_empty());
+        assert_eq!(requests.position(), Some(31));
+        assert_eq!(stream.seeks, 1);
+    }
+
+    #[test]
+    fn sequential_cache_keeps_holds_and_returns_to_playback_after_a_reverse_request() {
+        let frames: Vec<_> = (0..30).chain([30, 30, 30]).chain(70..210).collect();
+        let mut requests = FrameRequests::new(30);
+        requests.sequential = true;
+        let mut stream = FakeStream::new(frames.clone(), 24);
+        for frame in (0..=212).flat_map(|frame| [frame, frame]) {
+            let mut answers: Vec<_> = requests.request(frame, 0).into_iter().collect();
+            answers.extend(stream.run(&mut requests));
+            assert_eq!(answers, [(0, frames.iter().rposition(|&f| f <= frame))]);
+            assert!(requests.cache.len() <= SEQUENTIAL_CACHE_FRAMES);
+            assert!(requests.sequential);
+        }
+        assert_eq!(stream.seeks, 1);
+        assert!(requests.request(30, 1).is_none());
+        assert!(!requests.sequential);
+        assert_eq!(stream.run(&mut requests), [(1, Some(32))]);
+        assert!(requests.request(70, 2).is_none());
+        assert_eq!(stream.run(&mut requests), [(2, Some(33))]);
+        assert_eq!(requests.position(), Some(100));
+        assert_eq!(stream.seeks, 2);
+        assert!(requests.cache.len() > SEQUENTIAL_CACHE_FRAMES);
     }
 
     #[test]
