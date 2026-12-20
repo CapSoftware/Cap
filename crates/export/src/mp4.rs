@@ -519,12 +519,15 @@ impl Mp4ExportSettings {
             let _temporary_output_guard = encoder_temporary_output;
             trace!("Creating MP4File encoder (NV12 path)");
 
-            // The encoder's input mode has to match what the renderer actually
-            // produces, so the first frame decides: IOSurface frames open
-            // VideoToolbox for zero-copy hardware input (falling back to
-            // software frames if that fails), CPU frames keep today's path.
+            let cancelled = || {
+                encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                    || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            };
+            // Only VideoToolbox needs the first frame to choose between IOSurface
+            // and CPU input. Other encoders can open while the renderer starts.
+            #[cfg(target_os = "macos")]
             let first_frame = frame_rx.recv().ok();
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
             #[cfg(target_os = "macos")]
@@ -617,6 +620,12 @@ impl Mp4ExportSettings {
                 "Created MP4File encoder (NV12, export settings)"
             );
 
+            #[cfg(not(target_os = "macos"))]
+            let first_frame = frame_rx.recv().ok();
+            if cancelled() {
+                return Err(Mp4PipelineError::Interrupted);
+            }
+
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
                     let source = match streaming_audio.take() {
@@ -663,7 +672,7 @@ impl Mp4ExportSettings {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
                 }
-                if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                if cancelled() {
                     return Err(Mp4PipelineError::Interrupted);
                 }
                 if let Some(worker) = &mut audio_worker {
@@ -766,7 +775,7 @@ impl Mp4ExportSettings {
             if let Some(audio) = &mut streaming_audio {
                 audio.validate_to_end().map_err(Mp4PipelineError::from)?;
             }
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
 
