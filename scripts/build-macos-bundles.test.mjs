@@ -84,8 +84,18 @@ test("the bundle version comes from the GPUI crate", () => {
 		plistVersion('[package]\nname = "cap-gpui"\nversion = "0.6.1"\n'),
 		"0.6.1",
 	);
+	assert.equal(
+		plistVersion(
+			'[package]\nname = "cap-gpui"\nversion = "0.7.1-nightly.202612200300"\n',
+		),
+		"0.7.1",
+	);
 	assert.throws(
 		() => plistVersion('[package]\nname = "x"\n'),
 		/package.version/,
+	);
+	assert.throws(
+		() => plistVersion('[package]\nname = "x"\nversion = "nightly"\n'),
+		/Invalid package.version/,
 	);
 });

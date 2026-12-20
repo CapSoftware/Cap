@@ -14,8 +14,13 @@ public enum CapProject {
 	}
 
 	public static func exportedVideo(in bundle: URL) -> URL? {
-		let video = bundle.appendingPathComponent("output/result.mp4")
-		return isReadableFile(video) ? video : nil
+		for relativePath in ["output/result.mp4", "content/output.mp4"] {
+			let video = bundle.appendingPathComponent(relativePath)
+			if isReadableFile(video) {
+				return video
+			}
+		}
+		return nil
 	}
 
 	private static func recordingDisplayPath(in bundle: URL) -> String? {

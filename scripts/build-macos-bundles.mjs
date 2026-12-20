@@ -64,7 +64,11 @@ export function plistVersion(source) {
 	);
 	const match = /^version\s*=\s*"([^"]+)"$/m.exec(section);
 	if (!match) throw new Error("package.version not found");
-	return match[1];
+	const core = /^(\d+(?:\.\d+){0,2})(?:[-+].*)?$/.exec(match[1]);
+	if (!core) {
+		throw new Error(`Invalid package.version for macOS bundle: ${match[1]}`);
+	}
+	return core[1];
 }
 
 function run(command, args, options = {}) {
