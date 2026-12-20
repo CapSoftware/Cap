@@ -2336,15 +2336,47 @@ fn unused_export_recordings<'a>(
     let Some(timeline) = &project.timeline else {
         return Vec::new();
     };
-    if recordings.len() < 2 || timeline.segments.is_empty() {
+    unused_recordings(
+        recordings,
+        timeline
+            .segments
+            .iter()
+            .map(|segment| segment.recording_clip),
+    )
+}
+
+pub async fn create_video_segments_for_clips(
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    recordings: &ProjectRecordingsMeta,
+    clips: impl Iterator<Item = u32>,
+) -> Result<Vec<SegmentMedia>, String> {
+    let unused = unused_recordings(&recordings.segments, clips);
+    create_segments_with_audio(recording_meta, meta, false, false, None, &unused).await
+}
+
+fn unused_recordings(
+    recordings: &[SegmentRecordings],
+    clips: impl Iterator<Item = u32>,
+) -> Vec<Option<&SegmentRecordings>> {
+    if recordings.len() < 2 {
         return Vec::new();
     }
     let mut unused = recordings.iter().map(Some).collect::<Vec<_>>();
-    for segment in &timeline.segments {
-        let Some(slot) = unused.get_mut(segment.recording_clip as usize) else {
+    let mut remaining = recordings.len();
+    for clip in clips {
+        let Some(slot) = unused.get_mut(clip as usize) else {
             return Vec::new();
         };
-        *slot = None;
+        if slot.take().is_some() {
+            remaining -= 1;
+            if remaining == 0 {
+                return Vec::new();
+            }
+        }
+    }
+    if remaining == recordings.len() {
+        return Vec::new();
     }
     unused
 }
