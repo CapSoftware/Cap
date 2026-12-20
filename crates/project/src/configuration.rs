@@ -4311,6 +4311,20 @@ impl ProjectConfiguration {
         .clamp(0.0, 40.0)
     }
 
+    pub fn can_show_cursor(&self) -> bool {
+        !self.cursor.hide
+            || self.timeline.as_ref().is_some_and(|timeline| {
+                timeline.style_segments.iter().any(|segment| {
+                    segment.enabled
+                        && segment
+                            .overrides
+                            .cursor
+                            .as_ref()
+                            .is_some_and(|cursor| !cursor.hide)
+                })
+            })
+    }
+
     pub fn requires_camera(&self) -> bool {
         !self.camera.hide
             || self.timeline.as_ref().is_some_and(|timeline| {

@@ -456,18 +456,7 @@ pub fn key_sounds_enabled(project: &ProjectConfiguration) -> bool {
 /// Click sounds are on, and the cursor shows somewhere: globally, or in a
 /// style segment that shows it over a hidden global cursor.
 pub fn click_sounds_enabled(project: &ProjectConfiguration) -> bool {
-    project.cursor.click_sounds
-        && (!project.cursor.hide
-            || project.timeline.as_ref().is_some_and(|timeline| {
-                timeline.style_segments.iter().any(|segment| {
-                    segment.enabled
-                        && segment
-                            .overrides
-                            .cursor
-                            .as_ref()
-                            .is_some_and(|cursor| !cursor.hide)
-                })
-            }))
+    project.cursor.click_sounds && project.can_show_cursor()
 }
 
 /// How long a key added by hand is held down before it springs back.
