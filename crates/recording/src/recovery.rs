@@ -4696,9 +4696,7 @@ pub(crate) fn unix_file_is_private(directory: &Path, metadata: &std::fs::Metadat
     use std::os::unix::fs::MetadataExt;
 
     unix_file_is_consistently_owned(directory, metadata)
-        && (metadata.mode() & 0o077 == 0
-            || unix_file_has_uniform_foreign_owner(directory, metadata)
-            || unix_volume_ignores_permissions(directory))
+        && (metadata.mode() & 0o077 == 0 || unix_volume_ignores_permissions(directory))
 }
 
 struct RecoveryLock {
@@ -11924,6 +11922,35 @@ mod transactional_recovery_tests {
 
     #[cfg(unix)]
     #[test]
+    fn private_files_require_owner_only_modes_on_regular_filesystems() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        if unix_volume_ignores_permissions(directory.path()) {
+            return;
+        }
+        let path = directory.path().join("receipt");
+        std::fs::write(&path, b"{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(unix_file_is_private(
+            directory.path(),
+            &path.symlink_metadata().unwrap()
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(!unix_file_is_private(
+            directory.path(),
+            &path.symlink_metadata().unwrap()
+        ));
+        assert!(
+            std::fs::read_dir(directory.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .all(|name| !name.to_string_lossy().starts_with(".permission-probe-"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn foreign_volume_lock_child() {
         let Some(path) = std::env::var_os("CAP_RECOVERY_FOREIGN_VOLUME_CHILD") else {
             return;
@@ -11974,13 +12001,13 @@ mod transactional_recovery_tests {
         std::fs::create_dir(&recordings).unwrap();
         std::fs::set_permissions(&recordings, std::fs::Permissions::from_mode(0o777)).unwrap();
         let project = needs_remux_tests::needs_remux_project(&recordings, "foreign.cap", 2);
-        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700)).unwrap();
         let recovery_lock = project.join(".recovery.lock");
         std::fs::write(&recovery_lock, []).unwrap();
-        std::fs::set_permissions(&recovery_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(&recovery_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
         let recording_locks = recordings.join(".recording-locks");
         std::fs::create_dir(&recording_locks).unwrap();
-        std::fs::set_permissions(&recording_locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::set_permissions(&recording_locks, std::fs::Permissions::from_mode(0o700)).unwrap();
         let lock_name = format!(
             "{}.lock",
             blake3::hash(
@@ -11994,21 +12021,27 @@ mod transactional_recovery_tests {
         );
         let recording_lock = recording_locks.join(&lock_name);
         std::fs::write(&recording_lock, []).unwrap();
-        std::fs::set_permissions(&recording_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(&recording_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
         let upload_locks = recordings.join(".upload-locks");
         std::fs::create_dir(&upload_locks).unwrap();
-        std::fs::set_permissions(&upload_locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::set_permissions(&upload_locks, std::fs::Permissions::from_mode(0o700)).unwrap();
         let upload_lock = upload_locks.join(lock_name);
         std::fs::write(&upload_lock, []).unwrap();
-        std::fs::set_permissions(&upload_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(&upload_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
         let publication_workspace = project.join(".recovery-00000000-0000-0000-0000-000000000000");
         std::fs::create_dir(&publication_workspace).unwrap();
-        std::fs::write(
-            publication_workspace.join(RECOVERY_PUBLICATION_RECEIPT),
-            b"{}",
+        std::fs::set_permissions(
+            &publication_workspace,
+            std::fs::Permissions::from_mode(0o700),
         )
         .unwrap();
-        std::fs::write(project.join("foreign-receipt"), b"{}").unwrap();
+        let workspace_receipt = publication_workspace.join(RECOVERY_PUBLICATION_RECEIPT);
+        std::fs::write(&workspace_receipt, b"{}").unwrap();
+        std::fs::set_permissions(&workspace_receipt, std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let foreign_receipt = project.join("foreign-receipt");
+        std::fs::write(&foreign_receipt, b"{}").unwrap();
+        std::fs::set_permissions(&foreign_receipt, std::fs::Permissions::from_mode(0o600)).unwrap();
         fn chown_tree(path: &Path) {
             std::os::unix::fs::chown(path, Some(FOREIGN_UID), Some(FOREIGN_UID)).unwrap();
             if path.is_dir() {
