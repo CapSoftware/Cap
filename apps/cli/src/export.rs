@@ -61,7 +61,7 @@ pub struct Export {
     /// One or more '.cap' project directories (as produced by `cap record`)
     #[arg(required = true, num_args = 1..)]
     project_paths: Vec<PathBuf>,
-    /// Output file for a single project, or directory for several
+    /// Output file for a single project, or a directory to export into (named after each project)
     #[arg(long, short = 'o')]
     output: Option<PathBuf>,
     /// Container to export: mp4 (default), gif, or mov. NOT the output mode — use --json for JSON
@@ -506,6 +506,24 @@ fn batch_output_name(project: &Path, extension: &str) -> String {
     format!("{stem}.{extension}")
 }
 
+/// `--output` for one project: a file path is used as given, but an existing directory, or a path ending in a
+/// separator, receives `<project>.<extension>` inside it as a batch export would, instead of a file named after
+/// the directory beside it.
+fn single_output_path(project: &Path, output: Option<PathBuf>, extension: &str) -> Option<PathBuf> {
+    output.map(|output| {
+        let names_directory = output.is_dir()
+            || output
+                .as_os_str()
+                .to_string_lossy()
+                .ends_with(std::path::is_separator);
+        if names_directory {
+            output.join(batch_output_name(project, extension))
+        } else {
+            output
+        }
+    })
+}
+
 fn plan_batch_outputs(
     projects: Vec<PathBuf>,
     dir: &Path,
@@ -594,6 +612,7 @@ impl Export {
         let (projects, output) = split_projects_and_output(self.project_paths, self.output)?;
 
         if projects.len() == 1 {
+            let output = single_output_path(&projects[0], output, settings.extension());
             return Self::export_project(
                 &projects[0],
                 output,
@@ -1561,6 +1580,34 @@ fn emit_export_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_export_into_a_directory_is_named_after_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = dir.path().join("Videos");
+        std::fs::create_dir(&videos).unwrap();
+        let project = Path::new("/recordings/Demo Day.cap");
+        for output in [
+            videos.clone(),
+            PathBuf::from(format!("{}/", videos.display())),
+        ] {
+            assert_eq!(
+                single_output_path(project, Some(output), "mp4"),
+                Some(videos.join("Demo Day.mp4"))
+            );
+        }
+        let missing = dir.path().join("new-folder/");
+        assert_eq!(
+            single_output_path(project, Some(missing.clone()), "gif"),
+            Some(missing.join("Demo Day.gif"))
+        );
+        let file = dir.path().join("talk.mp4");
+        assert_eq!(
+            single_output_path(project, Some(file.clone()), "mp4"),
+            Some(file)
+        );
+        assert_eq!(single_output_path(project, None, "mp4"), None);
+    }
 
     #[test]
     fn only_affected_exports_include_a_warning() {
