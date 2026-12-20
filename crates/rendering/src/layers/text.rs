@@ -22,6 +22,43 @@ struct ShapeKey {
     colors: Option<Vec<Color>>,
 }
 
+impl ShapeKey {
+    fn new(
+        content: &str,
+        attrs: &Attrs<'_>,
+        align: Align,
+        metrics: Metrics,
+        wrap_width: f32,
+        colors: Option<&[Color]>,
+    ) -> Self {
+        Self {
+            content: content.to_owned(),
+            attrs: AttrsOwned::new(attrs),
+            align,
+            metrics,
+            wrap_width: wrap_width.to_bits(),
+            colors: colors.map(<[Color]>::to_vec),
+        }
+    }
+
+    fn matches(
+        &self,
+        content: &str,
+        attrs: &Attrs<'_>,
+        align: Align,
+        metrics: Metrics,
+        wrap_width: f32,
+        colors: Option<&[Color]>,
+    ) -> bool {
+        self.wrap_width == wrap_width.to_bits()
+            && self.align == align
+            && self.metrics == metrics
+            && self.content == content
+            && self.colors.as_deref() == colors
+            && self.attrs.as_attrs() == *attrs
+    }
+}
+
 pub struct TextLayer {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -424,19 +461,9 @@ impl TextLayer {
         wrap_width: f32,
         colors: Option<&[Color]>,
     ) -> usize {
-        let key = ShapeKey {
-            content: content.to_owned(),
-            attrs: AttrsOwned::new(attrs),
-            align,
-            metrics,
-            wrap_width: wrap_width.to_bits(),
-            colors: colors.map(<[Color]>::to_vec),
-        };
-        if let Some(index) = self
-            .previous_buffers
-            .iter()
-            .position(|(previous, _)| *previous == key)
-        {
+        if let Some(index) = self.previous_buffers.iter().position(|(previous, _)| {
+            previous.matches(content, attrs, align, metrics, wrap_width, colors)
+        }) {
             let (key, buffer) = self.previous_buffers.swap_remove(index);
             self.buffers.push(buffer);
             self.buffer_keys.push(key);
@@ -472,7 +499,9 @@ impl TextLayer {
         }
         buffer.shape_until_scroll(&mut self.font_system, false);
         self.buffers.push(buffer);
-        self.buffer_keys.push(key);
+        self.buffer_keys.push(ShapeKey::new(
+            content, attrs, align, metrics, wrap_width, colors,
+        ));
         self.buffers.len() - 1
     }
 
@@ -571,7 +600,10 @@ impl TextLayer {
 
             let staggered = text.stagger_in.is_some_and(|edge| edge.progress < 1.0)
                 || text.stagger_out.is_some_and(|edge| edge.progress < 1.0);
-            let mut unit_alpha = vec![1.0f32; content.len()];
+            let mut unit_alpha = Vec::new();
+            if staggered || text.gradient_color.is_some() {
+                unit_alpha.resize(content.len(), 1.0f32);
+            }
             if staggered {
                 stagger_alpha_by_byte(content, text.stagger_in, &mut unit_alpha);
                 stagger_alpha_by_byte(content, text.stagger_out, &mut unit_alpha);
@@ -892,6 +924,235 @@ mod tests {
     #[test]
     fn line_starts_follow_newlines() {
         assert_eq!(line_starts("a\nbc\n"), [0, 2, 5]);
+    }
+
+    type ShapeInputs<'a> = (&'a str, Attrs<'a>, Align, Metrics, f32, Option<Vec<Color>>);
+
+    fn shape_input_variants() -> Vec<ShapeInputs<'static>> {
+        let base = Attrs::new().family(Family::SansSerif).weight(Weight(400));
+        let red = Color::rgba(255, 0, 0, 255);
+        let clear = Color::rgba(255, 0, 0, 0);
+        let attrs = [
+            base.clone(),
+            base.clone().family(Family::Name("Inter")),
+            base.clone().family(Family::Name("inter")),
+            base.clone().family(Family::Serif),
+            base.clone().weight(Weight(700)),
+            base.clone().style(Style::Italic),
+            base.clone().letter_spacing(0.0),
+            base.clone().letter_spacing(-0.0),
+            base.clone().letter_spacing(0.05),
+            base.clone().letter_spacing(f32::NAN),
+            base.clone().letter_spacing(f32::MIN_POSITIVE / 2.0),
+            base.clone().color(red),
+            base.clone().color(clear),
+        ];
+        let contents = ["", "Hello", "Hello!", "héllo 👋", "a\nb"];
+        let metrics = [
+            Metrics::new(32.0, 38.4),
+            Metrics::new(32.0, 40.0),
+            Metrics::new(-0.0, 0.0),
+            Metrics::new(f32::NAN, f32::NAN),
+        ];
+        let wrap_widths = [
+            480.0,
+            480.5,
+            0.0,
+            -0.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE / 2.0,
+        ];
+        let colors = [
+            None,
+            Some(Vec::new()),
+            Some(vec![red; 5]),
+            Some(vec![clear; 5]),
+            Some(vec![red, red, clear, red, red]),
+        ];
+
+        let mut variants = Vec::new();
+        for content in contents {
+            variants.push((content, base.clone(), Align::Left, metrics[0], 480.0, None));
+        }
+        for attrs in &attrs {
+            variants.push(("Hello", attrs.clone(), Align::Left, metrics[0], 480.0, None));
+        }
+        for align in [Align::Left, Align::Center, Align::Right, Align::Justified] {
+            variants.push(("Hello", base.clone(), align, metrics[0], 480.0, None));
+        }
+        for metrics in metrics {
+            variants.push(("Hello", base.clone(), Align::Left, metrics, 480.0, None));
+        }
+        for wrap_width in wrap_widths {
+            variants.push((
+                "Hello",
+                base.clone(),
+                Align::Left,
+                metrics[0],
+                wrap_width,
+                None,
+            ));
+        }
+        for colors in colors {
+            variants.push((
+                "Hello",
+                base.clone(),
+                Align::Left,
+                metrics[0],
+                480.0,
+                colors,
+            ));
+        }
+        variants
+    }
+
+    #[test]
+    fn shape_key_matches_exactly_when_an_owned_key_would_be_equal() {
+        let variants = shape_input_variants();
+        let mut equal_pairs = 0;
+        for (content, attrs, align, metrics, wrap_width, colors) in &variants {
+            let cached = ShapeKey::new(
+                content,
+                attrs,
+                *align,
+                *metrics,
+                *wrap_width,
+                colors.as_deref(),
+            );
+            for (
+                query_content,
+                query_attrs,
+                query_align,
+                query_metrics,
+                query_wrap,
+                query_colors,
+            ) in &variants
+            {
+                let owned = ShapeKey::new(
+                    query_content,
+                    query_attrs,
+                    *query_align,
+                    *query_metrics,
+                    *query_wrap,
+                    query_colors.as_deref(),
+                );
+                let borrowed = cached.matches(
+                    query_content,
+                    query_attrs,
+                    *query_align,
+                    *query_metrics,
+                    *query_wrap,
+                    query_colors.as_deref(),
+                );
+                assert_eq!(
+                    borrowed,
+                    cached == owned,
+                    "{content:?} {attrs:?} {align:?} {wrap_width:?} {colors:?} against {query_content:?} {query_attrs:?} {query_align:?} {query_wrap:?} {query_colors:?}"
+                );
+                equal_pairs += usize::from(borrowed);
+            }
+        }
+        assert!(equal_pairs > variants.len());
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+    fn benchmark_shape_cache_hits() {
+        use std::{hint::black_box, time::Instant};
+
+        let content = "Ship faster with Cap — record, edit and share in seconds";
+        let attrs = Attrs::new()
+            .family(Family::Name("Inter"))
+            .weight(Weight(600))
+            .letter_spacing(0.02);
+        let metrics = Metrics::new(48.0, 57.6);
+        let pass_colors: Vec<Option<Vec<Color>>> = std::iter::once(None)
+            .chain((0..5u8).map(|pass| {
+                Some(
+                    (0..content.len())
+                        .map(|byte| Color::rgba(byte as u8, pass, 200, 255))
+                        .collect(),
+                )
+            }))
+            .collect();
+        let cached: Vec<ShapeKey> = pass_colors
+            .iter()
+            .map(|colors| {
+                ShapeKey::new(
+                    content,
+                    &attrs,
+                    Align::Center,
+                    metrics,
+                    960.0,
+                    colors.as_deref(),
+                )
+            })
+            .collect();
+
+        let owned_lookups = |cached: &[ShapeKey]| {
+            let mut found = 0;
+            for colors in &pass_colors {
+                let key = ShapeKey::new(
+                    black_box(content),
+                    black_box(&attrs),
+                    Align::Center,
+                    metrics,
+                    black_box(960.0),
+                    colors.as_deref(),
+                );
+                found += cached.iter().position(|previous| *previous == key).unwrap();
+            }
+            found
+        };
+        let borrowed_lookups = |cached: &[ShapeKey]| {
+            let mut found = 0;
+            for colors in &pass_colors {
+                found += cached
+                    .iter()
+                    .position(|previous| {
+                        previous.matches(
+                            black_box(content),
+                            black_box(&attrs),
+                            Align::Center,
+                            metrics,
+                            black_box(960.0),
+                            colors.as_deref(),
+                        )
+                    })
+                    .unwrap();
+            }
+            found
+        };
+        assert_eq!(owned_lookups(&cached), borrowed_lookups(&cached));
+
+        const FRAMES: usize = 20_000;
+        let time = |lookups: &dyn Fn(&[ShapeKey]) -> usize| {
+            let start = Instant::now();
+            for _ in 0..FRAMES {
+                black_box(lookups(black_box(&cached)));
+            }
+            start.elapsed().as_secs_f64() * 1e9 / FRAMES as f64
+        };
+        for _ in 0..3 {
+            time(&owned_lookups);
+            time(&borrowed_lookups);
+        }
+        let mut owned_runs = Vec::new();
+        let mut borrowed_runs = Vec::new();
+        for _ in 0..15 {
+            owned_runs.push(time(&owned_lookups));
+            borrowed_runs.push(time(&borrowed_lookups));
+        }
+        owned_runs.sort_by(f64::total_cmp);
+        borrowed_runs.sort_by(f64::total_cmp);
+        let owned = owned_runs[owned_runs.len() / 2];
+        let borrowed = borrowed_runs[borrowed_runs.len() / 2];
+        println!(
+            "shape cache hits for one text with 6 passes: owned key {owned:.0} ns/frame, borrowed match {borrowed:.0} ns/frame, {:.2}x",
+            owned / borrowed
+        );
     }
 }
 
