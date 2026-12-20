@@ -1,4 +1,7 @@
-import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
+import {
+	isCrossSiteCookieWrite,
+	isCrossSiteRequest,
+} from "@cap/database/auth/request-site";
 import {
 	Database,
 	getCurrentUser,
@@ -51,7 +54,10 @@ const mocks = vi.hoisted(() => {
 		cookieUser,
 		keyUser,
 		client,
-		getServerSession: vi.fn(async () => ({ user: { id: cookieUser.id } })),
+		getSessionAndUser: vi.fn(async () => ({
+			session: { user: { id: cookieUser.id } },
+			user: cookieUser,
+		})),
 		getSessionUser: vi.fn(async () => cookieUser),
 	};
 });
@@ -70,11 +76,11 @@ vi.mock("@cap/database", () => ({ db: () => mocks.client }));
 
 vi.mock("@cap/database/auth/auth-options", () => ({
 	authOptions: () => ({}),
-	getServerSession: mocks.getServerSession,
 }));
 
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: mocks.getSessionUser,
+	getSessionUser: mocks.getSessionAndUser,
 }));
 
 import { POST as updateUserName } from "@/app/api/settings/user/name/route";
@@ -111,8 +117,23 @@ const mediaHost = {
 
 beforeEach(() => {
 	mocks.webUrl = "https://cap.so";
-	mocks.getServerSession.mockClear();
+	mocks.getSessionAndUser.mockClear();
 	mocks.getSessionUser.mockClear();
+});
+
+describe("isCrossSiteRequest", () => {
+	it("flags a cross-site GET that the write check lets through", () => {
+		expect(isCrossSiteCookieWrite(request("GET", crossSite))).toBe(false);
+		expect(isCrossSiteRequest(request("GET", crossSite))).toBe(true);
+	});
+
+	it.each([
+		["same-origin", sameOrigin],
+		["user-initiated", { "sec-fetch-site": "none" }],
+		["a native client", {}],
+	])("allows a GET from %s", (_label, headers) => {
+		expect(isCrossSiteRequest(request("GET", headers))).toBe(false);
+	});
 });
 
 describe("isCrossSiteCookieWrite", () => {
@@ -437,7 +458,7 @@ describe("Effect getCurrentUser", () => {
 		],
 	])("returns no user for a %s", async (_label, web) => {
 		expect(await run(web)).toEqual(Option.none());
-		expect(mocks.getServerSession).not.toHaveBeenCalled();
+		expect(mocks.getSessionAndUser).not.toHaveBeenCalled();
 	});
 
 	it.each([

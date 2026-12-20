@@ -38,7 +38,9 @@
 			"assets/backgrounds/dark/*": "assets/backgrounds/dark/",
 			"assets/backgrounds/orange/*": "assets/backgrounds/orange/",
 			"assets/backgrounds/purple/*": "assets/backgrounds/purple/",
-			"assets/music/*.mp3": "assets/music/"
+			"assets/music/*.mp3": "assets/music/",
+			"licenses/nemotron-3-diarization/*": "licenses/nemotron-3-diarization/",
+			"licenses/wespeaker-campplus/*": "licenses/wespeaker-campplus/"
 		},
 		"fileAssociations": [
 			{
@@ -59,7 +61,14 @@
 				"Resources/fr.lproj/InfoPlist.strings": "macos/fr.lproj/InfoPlist.strings",
 				"Resources/es.lproj/InfoPlist.strings": "macos/es.lproj/InfoPlist.strings",
 				"Resources/de.lproj/InfoPlist.strings": "macos/de.lproj/InfoPlist.strings",
-				"Resources/hi.lproj/InfoPlist.strings": "macos/hi.lproj/InfoPlist.strings"
+				"Resources/hi.lproj/InfoPlist.strings": "macos/hi.lproj/InfoPlist.strings",
+				"Resources/en.lproj/ServicesMenu.strings": "macos/en.lproj/ServicesMenu.strings",
+				"Resources/zh-Hans.lproj/ServicesMenu.strings": "macos/zh-Hans.lproj/ServicesMenu.strings",
+				"Resources/ja.lproj/ServicesMenu.strings": "macos/ja.lproj/ServicesMenu.strings",
+				"Resources/fr.lproj/ServicesMenu.strings": "macos/fr.lproj/ServicesMenu.strings",
+				"Resources/es.lproj/ServicesMenu.strings": "macos/es.lproj/ServicesMenu.strings",
+				"Resources/de.lproj/ServicesMenu.strings": "macos/de.lproj/ServicesMenu.strings",
+				"Resources/hi.lproj/ServicesMenu.strings": "macos/hi.lproj/ServicesMenu.strings"
 			},
 			"dmg": {
 				"background": "packaging/macos/dmg-background.png",
@@ -88,7 +97,7 @@
 		"linux": {
 			"deb": {
 				"depends": [
-					"libc6 (>= 2.39)",
+					"libc6 (>= 2.35)",
 					"libva2",
 					"libva-drm2",
 					"pulseaudio-utils",

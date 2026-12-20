@@ -10,7 +10,7 @@ tags: "Agents"
 
 Pasting Cap's official setup prompt is explicit approval for the agent to install the official Cap CLI and add or update the Cap skill and local MCP entry for the current agent only. The agent should perform that local bootstrap itself after checking the dry-run output. It must not ask the user to run the installer manually, request the same setup approval again, install into other detected agents, or replace unrelated agent configuration.
 
-That one-time setup approval does not authorize changes to Cap data or account state. After setup, an agent should begin with `cap guide --json`, current state, and the narrowest relevant read command. Reads and waits do not need confirmation. Everything that changes Cap content, processing, recording, uploads, sharing, library state, organizations, billing, storage, developer resources, credentials, or account state does.
+That one-time setup approval does not grant local device access or authorize changes to Cap data or account state. After setup, list the available MCP tools or run `cap guide --json` for the CLI. Start with the narrowest relevant read. Reads and waits do not need confirmation. Everything that changes Cap content, processing, recording, uploads, sharing, library state, organizations, billing, storage, developer resources, credentials, or account state does.
 
 Before a mutation, the agent must show:
 
@@ -36,6 +36,12 @@ Only after explicit approval may it pass `--yes` to the CLI or `confirmed=true` 
 | Account | Change profile data or sign out all devices and agent sessions |
 
 Confirmation applies even when a command does not have a `--yes` flag. The agent obtains approval before running it.
+
+## Check what the agent can see
+
+Local MCP sends screenshots and frame previews directly to the agent as PNGs. Only capture authorized targets. The `source=true` option on `studio_frame` can reveal footage removed by cuts or hidden by redactions. Use it only with permission to see the original.
+
+Local MCP skips keyboard capture and desktop automations. For CLI screen recordings, use `--no-keyboard --no-automations`. Desktop rules can run commands or upload recordings when capture stops.
 
 ## Keep secrets out of chat and MCP
 
@@ -87,7 +93,13 @@ Commands such as `cap caps process`, Loom import, duplication, and some develope
 
 An accepted, pending, processing, or queued response is not completion. Preserve the returned operation ID, run `cap jobs wait <operation-id> --json`, and inspect the terminal result. Re-read the affected resource when practical.
 
-For recording, require the stopped event to report `recordingMetaExists: true`, then run `cap project validate` before export or upload.
+For recording, require the stopped event to report `recordingMetaExists: true`, then use `studio_validate` or `cap project validate` before export or upload. For a running Studio export, poll `studio_export_status` on the same MCP connection. Only `Completed` means the file is ready.
+
+## Save Studio exports safely
+
+Give `studio_export` a new absolute path. For the CLI, use a new name unless the user has approved replacing that video. If Cap cannot preserve permissions or file metadata, save to a new name in a private folder.
+
+If another app changes the destination during a save, keep both files. Show the user the recovery path from the error before retrying. After an interrupted Windows replacement, look for a `.cap-original-*.bak` file beside the video. On macOS and Linux, a displaced file can remain inside a hidden `.cap-export-*` folder. Inspect the files before moving or deleting anything.
 
 ## Treat JSON and exit codes correctly
 
@@ -111,6 +123,8 @@ CLI login, Stripe checkout and billing portal flows, Google Drive authorization,
 
 ### `cap` is not found
 
+If you connected through **Settings → MCP & CLI**, the agent can use the bundled MCP server without a terminal command. Ask it to list the Cap tools and check for `studio_doctor`.
+
 When running the official setup prompt, the agent should select and run the platform installer from [Set Up Your Agent](/docs/agents/setup#install-the-cap-cli), refresh the shell environment, and run `cap version --json`. It should not switch to browser automation or ask the user to copy the installer command. Outside the setup flow, show the user the official installer and obtain approval before changing the local machine.
 
 ### Authentication fails
@@ -130,7 +144,7 @@ The installed binary is the source of truth.
 
 ### MCP is unavailable
 
-Verify that the client launches the local command `cap mcp serve`, that `cap` is on the client's PATH, and that stdout is not wrapped or logged by another process. Use direct CLI commands as the fallback, not browser automation or computer-use tools. A newly installed MCP server may require an agent restart before it appears in the current process.
+In Cap 0.7, check **Settings → MCP & CLI** for your agent and restart it after any change. For a manual setup, check that the client can find `cap` and runs `cap mcp serve` over stdio. Only add `--studio` if you want local capture and editing. Keep logs off stdout. Use direct CLI commands as the fallback, not browser automation or computer-use tools. A newly installed MCP server may require an agent restart before it appears in the current process.
 
 ### A Cap is password protected
 

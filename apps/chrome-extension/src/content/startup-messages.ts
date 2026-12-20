@@ -1,3 +1,6 @@
+import { isOverlayMessage } from "../shared/messages";
+import type { OverlayMessage } from "../shared/types";
+
 // Messages the bootstrap content script acknowledged while the overlay module
 // was still being fetched. Each message-handling component replays them once on
 // mount so the signal that triggered the lazy load (a panel toggle, a webcam
@@ -6,6 +9,27 @@ let startupMessages: readonly unknown[] = [];
 
 export const setStartupMessages = (messages: readonly unknown[]) => {
 	startupMessages = messages;
+};
+
+type Countdown = Extract<OverlayMessage, { type: "overlay-countdown" }>;
+
+export const remainingCountdown = (message: Countdown) => {
+	const durationMs = Math.min(message.durationMs, message.endsAt - Date.now());
+	if (!(durationMs > 0)) return null;
+	return {
+		durationMs,
+		seconds: Math.ceil((durationMs * message.seconds) / message.durationMs),
+	};
+};
+
+export const getStartupCountdown = () => {
+	for (let index = startupMessages.length - 1; index >= 0; index--) {
+		const message = startupMessages[index];
+		if (!isOverlayMessage(message)) continue;
+		if (message.type === "overlay-hide") return null;
+		if (message.type === "overlay-countdown") return message;
+	}
+	return null;
 };
 
 export const replayStartupMessages = (
