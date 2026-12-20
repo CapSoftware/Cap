@@ -9,8 +9,8 @@ use cap_project::{
 use cap_rendering::{
     CursorEventOrder, HoverChanges, PrecomputedCursorTimeline, ProjectRecordingsMeta,
     ProjectUniforms, RecordingSegmentDecoders, RenderQuality, RenderVideoConstants, RendererLayers,
-    SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline, get_duration,
-    spring_mass_damper::SpringMassDamperSimulationConfig,
+    SegmentRecordings, SegmentVideoPaths, SharedWgpuDevice, Video, ZoomTransformTimeline,
+    get_duration, spring_mass_damper::SpringMassDamperSimulationConfig,
 };
 use std::{
     collections::HashMap,
@@ -743,6 +743,7 @@ impl EditorInstance {
                     force_ffmpeg_for_editor,
                     true,
                     completed_audio.as_deref(),
+                    &[],
                 )
                 .await
             }
@@ -2297,7 +2298,7 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, &[]).await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,7 +2306,47 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, &[]).await
+}
+
+pub async fn create_export_segments(
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    project: &ProjectConfiguration,
+    recordings: &ProjectRecordingsMeta,
+    force_ffmpeg: bool,
+    load_audio: bool,
+) -> Result<Vec<SegmentMedia>, String> {
+    let unused = unused_export_recordings(project, &recordings.segments);
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        load_audio,
+        None,
+        &unused,
+    )
+    .await
+}
+
+fn unused_export_recordings<'a>(
+    project: &ProjectConfiguration,
+    recordings: &'a [SegmentRecordings],
+) -> Vec<Option<&'a SegmentRecordings>> {
+    let Some(timeline) = &project.timeline else {
+        return Vec::new();
+    };
+    if recordings.len() < 2 || timeline.segments.is_empty() {
+        return Vec::new();
+    }
+    let mut unused = recordings.iter().map(Some).collect::<Vec<_>>();
+    for segment in &timeline.segments {
+        let Some(slot) = unused.get_mut(segment.recording_clip as usize) else {
+            return Vec::new();
+        };
+        *slot = None;
+    }
+    unused
 }
 
 async fn create_segments_with_audio(
@@ -2314,6 +2355,7 @@ async fn create_segments_with_audio(
     force_ffmpeg: bool,
     load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
+    unused: &[Option<&SegmentRecordings>],
 ) -> Result<Vec<SegmentMedia>, String> {
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
@@ -2422,18 +2464,22 @@ async fn create_segments_with_audio(
 
                 let cursor = Arc::new(s.cursor_events(recording_meta));
 
-                let decoders = RecordingSegmentDecoders::new(
-                    recording_meta,
-                    meta,
-                    SegmentVideoPaths {
-                        display: recording_meta.path(&s.display.path),
-                        camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
-                    },
-                    i,
-                    force_ffmpeg,
-                )
-                .await
-                .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
+                let decoders = if let Some(Some(recording)) = unused.get(i) {
+                    RecordingSegmentDecoders::unused(recording, meta, i)
+                } else {
+                    RecordingSegmentDecoders::new(
+                        recording_meta,
+                        meta,
+                        SegmentVideoPaths {
+                            display: recording_meta.path(&s.display.path),
+                            camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
+                        },
+                        i,
+                        force_ffmpeg,
+                    )
+                    .await
+                    .map_err(|e| format!("MultipleSegments {i} / {e}"))?
+                };
 
                 let keyboard = Arc::new(s.keyboard_events(recording_meta));
                 let hover_changes = Arc::new(HoverChanges::new(
@@ -2530,6 +2576,76 @@ fn get_calibration_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn export_opens_video_only_for_clips_on_the_timeline() {
+        use cap_rendering::DecoderType;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../video-decode/tests/fixtures/h264-no-reordering.mp4"),
+            root.join("source.mp4"),
+        )
+        .unwrap();
+        let video = serde_json::json!({"path":"source.mp4","fps":30});
+        let mut recording: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name":"Trimmed",
+            "segments":[
+                {"display":video,"camera":video},
+                {"display":video},
+                {"display":video},
+                {"display":video,"camera":video}
+            ]
+        }))
+        .unwrap();
+        recording.project_path = root;
+        let studio = recording.studio_meta().unwrap();
+        let recordings = ProjectRecordingsMeta::new(&recording.project_path, studio).unwrap();
+        let cut = |index| serde_json::json!({"recordingSegment":index,"start":0.0,"end":0.1,"timescale":1.0});
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline":{"segments":[cut(3),cut(1),cut(3)],"zoomSegments":[]}
+        }))
+        .unwrap();
+        let segments =
+            create_export_segments(&recording, studio, &project, &recordings, true, false)
+                .await
+                .unwrap();
+        let opened = segments
+            .iter()
+            .map(|s| s.decoders.screen_decoder_status().decoder_type != DecoderType::Unopened)
+            .collect::<Vec<_>>();
+        assert_eq!(opened, [false, true, false, true]);
+        let first = &segments[0].decoders;
+        let last = &segments[3].decoders;
+        assert_eq!(
+            first.camera_decoder_status().unwrap().decoder_type,
+            DecoderType::Unopened
+        );
+        assert_ne!(
+            last.camera_decoder_status().unwrap().decoder_type,
+            DecoderType::Unopened
+        );
+        assert_eq!(
+            first.screen_video_dimensions(),
+            last.screen_video_dimensions()
+        );
+        assert_eq!(
+            first.camera_video_dimensions(),
+            last.camera_video_dimensions()
+        );
+        assert!(
+            first
+                .decode_for_export(0.0..0.1, true, true, Default::default(), 0, true, 30)
+                .await
+                .is_err()
+        );
+        project.timeline.as_mut().unwrap().segments[0].recording_clip = 4;
+        assert!(unused_export_recordings(&project, &recordings.segments).is_empty());
+        project.timeline.as_mut().unwrap().segments.clear();
+        assert!(unused_export_recordings(&project, &recordings.segments).is_empty());
+    }
 
     #[test]
     fn changing_how_the_cursor_follows_rebuilds_its_timeline() {

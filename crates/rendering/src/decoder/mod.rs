@@ -30,6 +30,7 @@ pub mod multi_position;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderType {
+    Unopened,
     #[cfg(target_os = "macos")]
     AVAssetReader,
     #[cfg(target_os = "windows")]
@@ -46,7 +47,7 @@ impl DecoderType {
             #[cfg(target_os = "windows")]
             DecoderType::MediaFoundation => true,
             DecoderType::FFmpegHardware => true,
-            DecoderType::FFmpegSoftware => false,
+            DecoderType::Unopened | DecoderType::FFmpegSoftware => false,
         }
     }
 }
@@ -54,6 +55,7 @@ impl DecoderType {
 impl fmt::Display for DecoderType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            DecoderType::Unopened => write!(f, "Unopened"),
             #[cfg(target_os = "macos")]
             DecoderType::AVAssetReader => write!(f, "AVAssetReader (hardware)"),
             #[cfg(target_os = "windows")]

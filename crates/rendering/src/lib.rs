@@ -640,12 +640,50 @@ impl FrameFetch {
 }
 
 #[derive(Clone)]
+enum SegmentReader {
+    Open(AsyncVideoDecoderHandle),
+    Unused(decoder::DecoderStatus),
+}
+
+impl SegmentReader {
+    fn unused(video: &Video) -> Self {
+        Self::Unused(decoder::DecoderStatus {
+            decoder_type: decoder::DecoderType::Unopened,
+            video_width: video.width,
+            video_height: video.height,
+            fallback_reason: None,
+        })
+    }
+
+    fn handle(&self) -> Option<&AsyncVideoDecoderHandle> {
+        match self {
+            Self::Open(handle) => Some(handle),
+            Self::Unused(_) => None,
+        }
+    }
+
+    fn status(&self) -> &decoder::DecoderStatus {
+        match self {
+            Self::Open(handle) => handle.decoder_status(),
+            Self::Unused(status) => status,
+        }
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Open(handle) => handle.video_dimensions(),
+            Self::Unused(status) => (status.video_width, status.video_height),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct RecordingSegmentDecoders {
-    screen: AsyncVideoDecoderHandle,
+    screen: SegmentReader,
     /// This clip's screen is the stand-in a blank project starts from, so it
     /// is never drawn; clips imported later show as usual.
     display_placeholder: bool,
-    camera: Option<AsyncVideoDecoderHandle>,
+    camera: Option<SegmentReader>,
     source_video: Option<Arc<SourceVideo>>,
     pub segment_offset: f64,
     transition_readers: Option<Arc<TransitionSideDecoders>>,
@@ -777,6 +815,19 @@ pub struct SegmentVideoPaths {
 }
 
 impl RecordingSegmentDecoders {
+    pub fn unused(recording: &SegmentRecordings, meta: &StudioRecordingMeta, index: usize) -> Self {
+        Self {
+            screen: SegmentReader::unused(&recording.display),
+            display_placeholder: meta.segment_hides_display(index),
+            camera: recording.camera.as_ref().map(SegmentReader::unused),
+            source_video: None,
+            segment_offset: segment_timing::segment_video_timing(meta, index)
+                .latest_start_time
+                .unwrap_or(0.0),
+            transition_readers: None,
+        }
+    }
+
     pub fn has_camera(&self) -> bool {
         self.camera.is_some()
     }
@@ -832,9 +883,9 @@ impl RecordingSegmentDecoders {
         )?;
 
         Ok(Self {
-            screen,
+            screen: SegmentReader::Open(screen),
             display_placeholder: meta.segment_hides_display(segment_i),
-            camera,
+            camera: camera.map(SegmentReader::Open),
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
             transition_readers: Some(Arc::new(TransitionSideDecoders {
@@ -850,11 +901,12 @@ impl RecordingSegmentDecoders {
     /// side is read from this clip too. Opens the second readers on first
     /// use; falls back to these decoders if they cannot open.
     pub async fn transition_side(&self) -> &RecordingSegmentDecoders {
-        let Some(side) = &self.transition_readers else {
+        let (Some(side), Some(screen)) = (&self.transition_readers, self.screen.handle()) else {
             return self;
         };
-        let screen_shared = serves_two_positions(&self.screen);
-        let camera_shared = self.camera.as_ref().is_none_or(serves_two_positions);
+        let camera = self.camera.as_ref().and_then(SegmentReader::handle);
+        let screen_shared = serves_two_positions(screen);
+        let camera_shared = camera.is_none_or(serves_two_positions);
         if screen_shared && camera_shared && self.source_video.is_none() {
             return self;
         }
@@ -863,26 +915,26 @@ impl RecordingSegmentDecoders {
             .get_or_init(|| async {
                 let screen = async {
                     if screen_shared {
-                        Ok(self.screen.clone())
+                        Ok(screen.clone())
                     } else {
                         spawn_screen_decoder(side.screen.clone(), side.force_ffmpeg).await
                     }
                 };
                 let camera = async {
-                    match (&self.camera, &side.camera) {
+                    match (camera, &side.camera) {
                         (Some(_), Some(source)) if !camera_shared => {
                             spawn_camera_decoder(source.clone(), side.force_ffmpeg)
                                 .await
                                 .map(Some)
                         }
-                        (camera, _) => Ok(camera.clone()),
+                        (camera, _) => Ok(camera.cloned()),
                     }
                 };
                 match tokio::try_join!(screen, camera) {
                     Ok((screen, camera)) => Some(RecordingSegmentDecoders {
-                        screen,
+                        screen: SegmentReader::Open(screen),
                         display_placeholder: self.display_placeholder,
-                        camera,
+                        camera: camera.map(SegmentReader::Open),
                         source_video: self.source_video.as_ref().map(|video| video.reopened()),
                         segment_offset: self.segment_offset,
                         transition_readers: None,
@@ -1030,6 +1082,10 @@ impl RecordingSegmentDecoders {
         offsets: ClipOffsets,
         fetch: FrameFetch,
     ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
+        let screen = self
+            .screen
+            .handle()
+            .ok_or(decoder::ExportDecodeError::Failed)?;
         let (camera_request_time, recording_time) =
             segment_timing::segment_frame_times(segment_time, self.segment_offset, offsets);
         let (screen_width, screen_height) = self.screen_video_dimensions();
@@ -1037,14 +1093,15 @@ impl RecordingSegmentDecoders {
         let camera = self
             .camera
             .as_ref()
+            .and_then(SegmentReader::handle)
             .filter(|decoder| decoder.get_time(camera_request_time) >= 0.0);
         let segment_has_camera = camera.is_some();
         let camera = camera.filter(|_| needs_camera);
 
         if needs_display {
             let screen_decoder = match (&self.source_video, fetch) {
-                (Some(video), FrameFetch::Still) => video.decoder().await.unwrap_or(&self.screen),
-                _ => &self.screen,
+                (Some(video), FrameFetch::Still) => video.decoder().await.unwrap_or(screen),
+                _ => screen,
             };
             let (screen, camera) = tokio::join!(
                 fetch.frame(screen_decoder, segment_time, 0.0),
@@ -1102,28 +1159,28 @@ impl RecordingSegmentDecoders {
     }
 
     pub fn screen_decoder_status(&self) -> &decoder::DecoderStatus {
-        self.screen.decoder_status()
+        self.screen.status()
     }
 
     pub fn camera_decoder_status(&self) -> Option<&decoder::DecoderStatus> {
-        self.camera
-            .as_ref()
-            .map(AsyncVideoDecoderHandle::decoder_status)
+        self.camera.as_ref().map(SegmentReader::status)
     }
 
     pub fn prefer_sequential_access(&self) {
-        self.screen.prefer_sequential_access();
-        if let Some(camera) = &self.camera {
+        if let Some(screen) = self.screen.handle() {
+            screen.prefer_sequential_access();
+        }
+        if let Some(camera) = self.camera.as_ref().and_then(SegmentReader::handle) {
             camera.prefer_sequential_access();
         }
     }
 
     pub fn screen_video_dimensions(&self) -> (u32, u32) {
-        self.screen.video_dimensions()
+        self.screen.dimensions()
     }
 
     pub fn camera_video_dimensions(&self) -> Option<(u32, u32)> {
-        self.camera.as_ref().map(|c| c.video_dimensions())
+        self.camera.as_ref().map(SegmentReader::dimensions)
     }
 }
 
@@ -8194,7 +8251,9 @@ mod next_index_tests {
             }
         });
         RecordingSegmentDecoders {
-            screen: AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS),
+            screen: SegmentReader::Open(
+                AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS),
+            ),
             display_placeholder: false,
             camera: None,
             source_video: None,
@@ -8243,9 +8302,9 @@ mod next_index_tests {
                 let reader = AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS);
                 let mut decoders = decoder(&[]);
                 if camera {
-                    decoders.camera = Some(reader);
+                    decoders.camera = Some(SegmentReader::Open(reader));
                 } else {
-                    decoders.screen = reader;
+                    decoders.screen = SegmentReader::Open(reader);
                 }
                 let worker = tokio::spawn(async move {
                     let mut requests = Vec::new();
@@ -8319,7 +8378,9 @@ mod next_index_tests {
             }
         });
         let decoders = RecordingSegmentDecoders {
-            screen: AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS),
+            screen: SegmentReader::Open(
+                AsyncVideoDecoderHandle::for_test(sender, 16, 16).with_test_fps(FPS),
+            ),
             camera: None,
             display_placeholder: false,
             source_video: None,
@@ -8610,7 +8671,7 @@ mod export_order_tests {
             hover_changes: Arc::default(),
             keyboard: Arc::new(Default::default()),
             decoders: RecordingSegmentDecoders {
-                screen,
+                screen: SegmentReader::Open(screen),
                 display_placeholder: false,
                 camera: None,
                 source_video: None,
@@ -14590,7 +14651,7 @@ mod source_video_tests {
 
     fn segment(kept_source: bool) -> RecordingSegmentDecoders {
         RecordingSegmentDecoders {
-            screen: constant_decoder(10),
+            screen: SegmentReader::Open(constant_decoder(10)),
             display_placeholder: false,
             camera: None,
             source_video: kept_source.then(|| {
