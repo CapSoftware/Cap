@@ -12272,7 +12272,14 @@ mod project_uniforms_tests {
         };
         let full = XY::new(936, 702);
         let half = XY::new(468, 351);
-        let steps: [(&str, XY<u32>, u32, fn(&mut ProjectConfiguration), bool); 8] = [
+        type PreviewStep = (
+            &'static str,
+            XY<u32>,
+            u32,
+            fn(&mut ProjectConfiguration),
+            bool,
+        );
+        let steps: [PreviewStep; 8] = [
             ("full quality", full, 6, |_| {}, false),
             (
                 "crop",

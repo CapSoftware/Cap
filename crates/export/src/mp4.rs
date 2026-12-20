@@ -2758,10 +2758,11 @@ mod tests {
         };
 
         let result = nv12_from_rendered_frame(frame);
-        let ExportFramePayload::Cpu(nv12_data) = &result.payload else {
-            panic!("CPU frame must stay a CPU payload");
-        };
-        assert_eq!(&**nv12_data, data.as_slice());
+        match &result.payload {
+            ExportFramePayload::Cpu(nv12_data) => assert_eq!(&**nv12_data, data.as_slice()),
+            #[cfg(target_os = "macos")]
+            ExportFramePayload::Surface(_) => panic!("CPU frame must stay a CPU payload"),
+        }
     }
 
     #[test]
