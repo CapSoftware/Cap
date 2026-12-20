@@ -1394,12 +1394,16 @@ impl ZoomSegmentIndex {
     }
 
     fn snaps_at(&self, timeline_secs: f64) -> bool {
-        let first_reaching = self
-            .instant_windows
-            .partition_point(|&(_, end)| end < timeline_secs);
-        self.instant_windows
-            .get(first_reaching)
-            .is_some_and(|&(start, _)| start <= timeline_secs)
+        match self.instant_windows.as_slice() {
+            [] => false,
+            &[(start, end)] => start <= timeline_secs && timeline_secs <= end,
+            windows => {
+                let first_reaching = windows.partition_point(|&(_, end)| end < timeline_secs);
+                windows
+                    .get(first_reaching)
+                    .is_some_and(|&(start, _)| start <= timeline_secs)
+            }
+        }
     }
 
     fn starting_within(&self, timeline_secs: f64, lead_secs: f64) -> Option<usize> {
