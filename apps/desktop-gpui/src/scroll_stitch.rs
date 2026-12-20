@@ -96,7 +96,6 @@ pub enum Step {
     Full,
 }
 
-#[derive(Clone)]
 struct Signature {
     hashes: Vec<u64>,
     profiles: Vec<Profile>,
@@ -927,7 +926,7 @@ pub struct Stitcher {
     fixed_sides: FixedSides,
     axis: Axis,
     max_bytes: usize,
-    prev: Option<(std::sync::Arc<Frame>, Signature)>,
+    prev: Option<(std::sync::Arc<Frame>, std::sync::Arc<Signature>)>,
     position: i64,
     bands: Option<(usize, usize)>,
     moving_edges: MovingEdges,
@@ -948,7 +947,7 @@ pub struct Stitcher {
     /// Set by [`Stitcher::trace`]: why the last lost frame found no shift.
     trace: Option<Option<String>>,
     /// The last frame pushed, whatever became of it.
-    latest: Option<Signature>,
+    latest: Option<std::sync::Arc<Signature>>,
     too_fast: bool,
 }
 
@@ -1066,7 +1065,7 @@ impl Stitcher {
             self.identical = self.identical.saturating_add(1);
             return Step::Still;
         }
-        let signature = Signature::of(&frame);
+        let signature = std::sync::Arc::new(Signature::of(&frame));
         let frame = std::sync::Arc::new(frame);
 
         let Some((prev, prev_signature)) = &self.prev else {
@@ -1116,7 +1115,10 @@ impl Stitcher {
             // the content stops or slows down, it can, even before it is
             // back within reach of the capture.
             self.too_fast = latest.is_none_or(|latest| {
-                if latest.len() != signature.len() {
+                // When the last frame was placed, this is the search that just failed.
+                if std::sync::Arc::ptr_eq(&latest, prev_signature)
+                    || latest.len() != signature.len()
+                {
                     return true;
                 }
                 let (top, bottom) = fixed_bands(&latest, &signature);
