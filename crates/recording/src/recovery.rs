@@ -12017,10 +12017,22 @@ mod transactional_recovery_tests {
                 }
             }
         }
-        if !unix_volume_ignores_permissions(&recordings)
-            && recordings.symlink_metadata().unwrap().uid() != FOREIGN_UID
-        {
+        let fixed_permissions = unix_volume_ignores_permissions(&recordings);
+        if !fixed_permissions && recordings.symlink_metadata().unwrap().uid() != FOREIGN_UID {
             chown_tree(&recordings);
+        }
+        if !fixed_permissions {
+            let mixed = recordings.join("mixed.cap");
+            std::fs::create_dir(&mixed).unwrap();
+            let mixed_lock = mixed.join(".recovery.lock");
+            std::fs::write(&mixed_lock, []).unwrap();
+            std::os::unix::fs::chown(&mixed, Some(FOREIGN_UID), Some(FOREIGN_UID)).unwrap();
+            std::os::unix::fs::chown(&mixed_lock, Some(FOREIGN_UID - 1), Some(FOREIGN_UID - 1))
+                .unwrap();
+            assert!(!unix_file_is_consistently_owned(
+                &mixed,
+                &mixed_lock.symlink_metadata().unwrap()
+            ));
         }
 
         let status = std::process::Command::new(std::env::current_exe().unwrap())
