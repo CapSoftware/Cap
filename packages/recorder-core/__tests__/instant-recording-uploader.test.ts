@@ -1165,6 +1165,119 @@ describe("InstantRecordingUploader", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
+	it.each(["s3", "googleDrive"] as const)(
+		"restarts %s without a network request until a part has been queued",
+		async (provider) => {
+			const fetchMock = vi.fn();
+			vi.stubGlobal("fetch", fetchMock);
+			const uploader = new InstantRecordingUploader({
+				videoId,
+				provider,
+				uploadId: "empty-session",
+				mimeType: "video/webm",
+				subpath: "raw-upload.webm",
+				setUploadStatus: vi.fn(),
+				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+			});
+			uploader.handleChunk(new Blob(["discard"]), 7);
+			expect(await uploader.restartSession()).toEqual({
+				uploadId: "empty-session",
+				provider,
+			});
+			await expect(
+				uploader.finalize({ durationSeconds: 1, subpath: "raw-upload.webm" }),
+			).rejects.toThrow(/cancelled/);
+			expect(fetchMock).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["s3", "googleDrive"] as const)(
+		"aborts an active %s upload before restarting on the same video",
+		async (provider) => {
+			let finishAbort = () => {};
+			const abort = new Promise<void>((resolve) => {
+				finishAbort = resolve;
+			});
+			const fetchMock = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = input.toString();
+					const body = JSON.parse(String(init?.body));
+					expect(body.videoId).toBe(videoId);
+					expect(body.subpath).toBe("raw-upload.webm");
+					if (url.endsWith("/presign-part"))
+						return makeJsonResponse({
+							presignedUrl: "https://uploads.example/part",
+							provider,
+						});
+					if (url.endsWith("/abort")) {
+						expect(body.uploadId).toBe("old");
+						await abort;
+						return makeJsonResponse({ success: true });
+					}
+					if (url.endsWith("/initiate"))
+						return makeJsonResponse({ uploadId: "new", provider });
+					throw new Error(`Unexpected request to ${url}`);
+				},
+			);
+			vi.stubGlobal("fetch", fetchMock);
+			MockXMLHttpRequest.setOutcomes([{ type: "pending" }]);
+			const uploader = new InstantRecordingUploader({
+				videoId,
+				provider,
+				uploadId: "old",
+				mimeType: "video/webm",
+				subpath: "raw-upload.webm",
+				setUploadStatus: vi.fn(),
+				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+			});
+			const chunk = makeBlob(
+				provider === "s3" ? STREAMED_PART_BYTES : DRIVE_PART_BYTES + 1,
+				"video/webm",
+			);
+			uploader.handleChunk(chunk, chunk.size);
+			await vi.waitFor(() =>
+				expect(MockXMLHttpRequest.recordedParts).toHaveLength(1),
+			);
+			const next = uploader.restartSession();
+			expect(MockXMLHttpRequest.abortedCount).toBe(1);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+				"/api/upload/multipart/presign-part",
+				"/api/upload/multipart/abort",
+			]);
+			finishAbort();
+			expect(await next).toEqual({ uploadId: "new", provider });
+		},
+	);
+
+	it("does not open a competing upload if aborting the old take times out", async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			if (input.toString().endsWith("/abort"))
+				throw new Error("Abort timed out");
+			return makeJsonResponse({ presignedUrl: "https://uploads.example/part" });
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		MockXMLHttpRequest.setOutcomes([{ type: "pending" }]);
+		const uploader = new InstantRecordingUploader({
+			videoId,
+			uploadId: "old",
+			mimeType: "video/webm",
+			subpath: "raw-upload.webm",
+			setUploadStatus: vi.fn(),
+			sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+		});
+		const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
+		uploader.handleChunk(chunk, chunk.size);
+		await vi.waitFor(() =>
+			expect(MockXMLHttpRequest.recordedParts).toHaveLength(1),
+		);
+		await expect(uploader.restartSession()).rejects.toThrow("Abort timed out");
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+			"/api/upload/multipart/presign-part",
+			"/api/upload/multipart/abort",
+		]);
+	});
+
 	it("aborts in-flight part uploads immediately on cancel", async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 			const url = input.toString();
