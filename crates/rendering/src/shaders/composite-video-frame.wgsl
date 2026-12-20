@@ -549,6 +549,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         );
     }
 
+    // layer filters: begin legacy_zoom_motion
     let zoom_center = uniforms.motion_blur_zoom_center;
     let dir = zoom_center - target_uv;
     let center_dist = length(dir);
@@ -610,6 +611,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         apply_color_grade(smeared, target_uv, p),
         shadow_color
     );
+    // layer filters: end legacy_zoom_motion
     // layer filters: end preview_motion
 }
 

@@ -259,18 +259,19 @@ mod plain_pipeline_gate_tests {
     }
 
     #[test]
-    fn the_plain_shader_leaves_the_path_kernel_out() {
+    fn the_plain_shader_leaves_path_and_radial_blur_out() {
         let plain = super::plain_composite_shader();
-        for path_code in [
+        let full = include_str!("shaders/composite-video-frame.wgsl");
+        for blur_code in [
             "PATH_SHADOW_TAPS",
             "i < PATH_MOVE_TAPS",
             "i < PATH_ZOOM_TAPS",
+            "let zoom_center = uniforms.motion_blur_zoom_center;",
         ] {
-            assert!(!plain.contains(path_code), "plain shader keeps {path_code}");
+            assert!(full.contains(blur_code), "full shader omits {blur_code}");
+            assert!(!plain.contains(blur_code), "plain shader keeps {blur_code}");
         }
         assert!(plain.contains("fn path_kernel_on(blur_active: bool) -> bool {"));
-        let full = include_str!("shaders/composite-video-frame.wgsl");
-        assert!(full.contains("i < PATH_MOVE_TAPS"));
     }
 
     #[test]
