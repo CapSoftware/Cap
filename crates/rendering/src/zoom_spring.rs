@@ -1344,6 +1344,7 @@ struct ZoomSegmentIndex {
     /// Running maximum of `end`, so the first entry reaching `t` is also the
     /// first segment whose own end reaches `t`.
     max_ends: Vec<f64>,
+    /// Merged snap windows, ordered by both start and end.
     instant_windows: Vec<(f64, f64)>,
 }
 
@@ -1352,14 +1353,19 @@ impl ZoomSegmentIndex {
         let mut index = Self::default();
         let mut max_end = f64::NEG_INFINITY;
         for (i, segment) in zoom_segments.iter().enumerate() {
-            if segment.cuts_both_sides() {
-                index.instant_windows.push((
-                    segment.start - INSTANT_SNAP_WINDOW_SECS,
-                    segment.end + INSTANT_SNAP_WINDOW_SECS,
-                ));
-            }
             if segment.start.is_nan() || segment.end.is_nan() {
                 continue;
+            }
+            if segment.cuts_both_sides() {
+                let start = segment.start - INSTANT_SNAP_WINDOW_SECS;
+                let end = segment.end + INSTANT_SNAP_WINDOW_SECS;
+                if let Some((_, previous_end)) = index.instant_windows.last_mut()
+                    && start <= *previous_end
+                {
+                    *previous_end = previous_end.max(end);
+                } else if start <= end {
+                    index.instant_windows.push((start, end));
+                }
             }
             max_end = max_end.max(segment.end);
             index.ordered.push(i);
@@ -1388,9 +1394,12 @@ impl ZoomSegmentIndex {
     }
 
     fn snaps_at(&self, timeline_secs: f64) -> bool {
+        let first_reaching = self
+            .instant_windows
+            .partition_point(|&(_, end)| end < timeline_secs);
         self.instant_windows
-            .iter()
-            .any(|&(start, end)| timeline_secs >= start && timeline_secs <= end)
+            .get(first_reaching)
+            .is_some_and(|&(start, _)| start <= timeline_secs)
     }
 
     fn starting_within(&self, timeline_secs: f64, lead_secs: f64) -> Option<usize> {
