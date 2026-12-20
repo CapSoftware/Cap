@@ -883,25 +883,30 @@ impl ExactFrame {
     }
 }
 
-/// The source's Y'CbCr matrix from its colour tag, for decoders that do not
-/// see FFmpeg frames (Media Foundation), and whether its chroma is 4:2:0.
-/// BT.601 and unknown chroma when the file cannot be read.
 #[cfg(target_os = "windows")]
-pub(crate) fn probe_yuv_layout(path: &std::path::Path) -> (YuvMatrix, Option<bool>) {
+fn probe_media_foundation_input(path: &std::path::Path) -> Result<YuvMatrix, &'static str> {
     ::ffmpeg::format::input(path)
         .ok()
         .and_then(|input| {
             let stream = input.streams().best(::ffmpeg::media::Type::Video)?;
             let context = ::ffmpeg::codec::Context::from_parameters(stream.parameters()).ok()?;
             let video = context.decoder().video().ok()?;
-            Some((
-                YuvMatrix::from_color_space(video.color_space()),
-                cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
-                    &*stream.parameters().as_ptr()
-                }),
-            ))
+            if cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
+                &*stream.parameters().as_ptr()
+            }) == Some(false)
+            {
+                return Some(Err("Source chroma is not 4:2:0"));
+            }
+            // Media Foundation can timestamp a reordered MP4 before applying its edit list.
+            // An earlier frame then appears to cover the cut, bypassing clip verification.
+            if video.has_b_frames() && input.format().name().split(',').any(|name| name == "mp4") {
+                return Some(Err(
+                    "Reordered MP4 samples need FFmpeg presentation timestamps",
+                ));
+            }
+            Some(Ok(YuvMatrix::from_color_space(video.color_space())))
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| Ok(YuvMatrix::default()))
 }
 
 /// f32 steps of slack in [`request_frame`]. The time of frame `n` is the

@@ -122,13 +122,13 @@ impl MFDecoder {
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
     ) -> Result<(), String> {
         std::thread::spawn(move || {
-            let (matrix, chroma_is_420) = super::probe_yuv_layout(&path);
-            // Media Foundation hands back NV12, so a source with fuller chroma
-            // (an import that kept a 4:4:4 stream) goes to the FFmpeg decoder.
-            if chroma_is_420 == Some(false) {
-                let _ = ready_tx.send(Err("Source chroma is not 4:2:0".to_string()));
-                return;
-            }
+            let matrix = match super::probe_media_foundation_input(&path) {
+                Ok(matrix) => matrix,
+                Err(reason) => {
+                    let _ = ready_tx.send(Err(reason.to_string()));
+                    return;
+                }
+            };
             let mut decoder = match cap_video_decode::MediaFoundationDecoder::new(&path) {
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -488,6 +488,16 @@ impl<T: Clone, R> FrameRequests<T, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reordered_mp4_uses_the_presentation_timeline() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../video-decode/tests/fixtures");
+        let probe = |name| crate::decoder::probe_media_foundation_input(&fixtures.join(name));
+        assert!(probe("h264-no-reordering.mp4").is_ok());
+        assert!(probe("h264-varying-composition-offset.mp4").is_ok());
+        assert!(probe("h264-decoder-lifecycle.mp4").is_err());
+    }
 
     #[test]
     fn sample_times_round_to_their_frame() {
