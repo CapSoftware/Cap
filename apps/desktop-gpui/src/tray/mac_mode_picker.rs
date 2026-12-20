@@ -336,8 +336,6 @@ impl ModePickerView {
         self.update_focus(None);
     }
 
-    /// Ends any mouse press, animating its icon back to rest. Safe to call when
-    /// no press is active.
     fn release_press(&self) {
         if let Some(i) = self.ivars().pressed.replace(None) {
             self.set_icon_pressed(i, false);
@@ -415,7 +413,6 @@ impl ModePickerView {
         self.setNeedsDisplay(true);
     }
 
-    /// Scales pill `i`'s icon about its center, animated, for a press or release.
     fn set_icon_pressed(&self, i: usize, pressed: bool) {
         let icons = self.ivars().icons.borrow();
         let Some(layer) = icons.get(i).and_then(|icon| icon.layer()) else {

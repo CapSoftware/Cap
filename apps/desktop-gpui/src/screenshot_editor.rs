@@ -4819,6 +4819,7 @@ impl Render for ScreenshotEditorWindow {
             .when(self.crop.is_none(), |root| {
                 root.on_action(
                     cx.listener(|this, _: &crate::menus::ExportEditor, window, cx| {
+                        this.commit_open_edits(window, cx);
                         this.export_image(ExportDestination::File, window, cx);
                     }),
                 )

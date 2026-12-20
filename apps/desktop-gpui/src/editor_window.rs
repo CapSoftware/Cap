@@ -15773,7 +15773,7 @@ impl Render for EditorWindow {
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &crate::menus::ExportEditor, window, cx| {
-                    if this.project_ready() {
+                    if this.project_ready() && !this.blank_start_shown() && this.export.is_none() {
                         this.open_export(window, cx);
                     }
                 }),
