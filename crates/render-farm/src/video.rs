@@ -264,6 +264,7 @@ pub async fn render(request: VideoRequest) -> Result<VideoResult> {
         &project.recording_meta,
         &project.studio_meta,
         &project.recordings,
+        false,
         chunk_clips(
             project.config.timeline.as_ref(),
             request.fps,

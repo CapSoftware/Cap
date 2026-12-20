@@ -2349,10 +2349,11 @@ pub async fn create_video_segments_for_clips(
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     recordings: &ProjectRecordingsMeta,
+    force_ffmpeg: bool,
     clips: impl Iterator<Item = u32>,
 ) -> Result<Vec<SegmentMedia>, String> {
     let unused = unused_recordings(&recordings.segments, clips);
-    create_segments_with_audio(recording_meta, meta, false, false, None, &unused).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, &unused).await
 }
 
 fn unused_recordings(
