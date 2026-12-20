@@ -243,10 +243,13 @@ async fn estimate(
     let setup_started = Instant::now();
     let sample_medias = tokio::select! {
         _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_editor::create_segments_without_audio(
+        result = cap_editor::create_export_segments(
             editor.meta(),
             studio_meta,
+            &project,
+            &editor.recordings,
             settings.force_ffmpeg_decoder(),
+            false,
         ) => result?,
     };
     let setup_seconds = setup_started.elapsed().as_secs_f64();
