@@ -1286,9 +1286,9 @@ fn validate_timeline(
 
 /// Whether an export of `project` can draw a composite layer that needs the
 /// full pipeline ([`CompositeVideoFrameUniforms::uses_layer_filters`]). False
-/// only for a project with none of what can: Enhance, a visible camera, a
-/// decorative frame, zooms, scenes, clip transitions, titles, style or 3D
-/// camera segments, or a screen drawn more than 2x smaller than its source.
+/// only for a project without Enhance, a decorative frame, zooms, scenes,
+/// clip transitions, titles, style or 3D camera segments, or a screen or
+/// camera drawn more than 2x smaller than its source crop.
 /// A project this gets wrong still renders the same pixels: its first draw
 /// that needs the full pipeline compiles it.
 pub(crate) fn export_may_need_layer_filters(
@@ -1296,7 +1296,7 @@ pub(crate) fn export_may_need_layer_filters(
     project: &ProjectConfiguration,
     resolution_base: XY<u32>,
     screen_sizes: &[XY<u32>],
-    has_camera: bool,
+    camera_sizes: impl IntoIterator<Item = XY<u32>>,
     software_adapter: bool,
 ) -> bool {
     let enhances = !software_adapter
@@ -1307,7 +1307,6 @@ pub(crate) fn export_may_need_layer_filters(
         .frame
         .as_ref()
         .is_some_and(FrameConfiguration::is_active);
-    let camera_shown = has_camera && !project.camera.hide;
     let animated = project.timeline.as_ref().is_some_and(|timeline| {
         // Every track, so a new one doesn't compile until it has a decision.
         let cap_project::TimelineConfiguration {
@@ -1335,8 +1334,31 @@ pub(crate) fn export_may_need_layer_filters(
             || !style_segments.is_empty()
             || !camera3d_segments.is_empty()
     });
-    if enhances || framed || camera_shown || animated {
+    if enhances || framed || animated {
         return true;
+    }
+    if !project.camera.hide {
+        let (width, height) = ProjectUniforms::get_output_size(options, project, resolution_base);
+        let output_size = [width as f32, height as f32];
+        if camera_sizes.into_iter().any(|source| {
+            if source.x == 0 || source.y == 0 {
+                return true;
+            }
+            let frame_size = [source.x as f32, source.y as f32];
+            let [left, top, right, bottom] = camera_bubble_bounds(
+                &project.camera,
+                frame_size,
+                output_size,
+                project.camera.size / 100.0,
+            );
+            let [w, h] = match project.camera.shape {
+                CameraShape::Square => [frame_size[0].min(frame_size[1]); 2],
+                CameraShape::Source => frame_size,
+            };
+            !(w <= 2.0 * (right - left) && h <= 2.0 * (bottom - top))
+        }) {
+            return true;
+        }
     }
     let crop = ProjectUniforms::get_crop(options, project)
         .size
@@ -1364,15 +1386,16 @@ fn export_segments_may_need_layer_filters(
             XY::new(width, height)
         })
         .collect();
-    let has_camera = render_segments
+    let camera_sizes = render_segments
         .iter()
-        .any(|segment| segment.decoders.camera_video_dimensions().is_some());
+        .filter_map(|segment| segment.decoders.camera_video_dimensions())
+        .map(|(width, height)| XY::new(width, height));
     export_may_need_layer_filters(
         &constants.options,
         project,
         resolution_base,
         &screen_sizes,
-        has_camera,
+        camera_sizes,
         constants.is_software_adapter,
     )
 }
@@ -3636,6 +3659,19 @@ fn inset_crop_bounds(bounds: [f32; 4], frame_size: [f32; 2], inset: f32) -> [f32
     let inset_y = inset.min(((y1 - y0) - 1.0).max(0.0) * 0.5);
 
     [x0 + inset_x, y0 + inset_y, x1 - inset_x, y1 - inset_y]
+}
+
+fn camera_bubble_bounds(
+    camera: &Camera,
+    frame_size: [f32; 2],
+    output_size: [f32; 2],
+    scale: f32,
+) -> [f32; 4] {
+    let padding = CAMERA_PADDING * (output_size[1] / 1080.0);
+    let min_axis = output_size[0].min(output_size[1]);
+    let size = camera_bubble_size(camera.shape, frame_size, min_axis, scale, padding);
+    let [x, y] = compute_camera_position(camera, output_size, size, padding);
+    snap_bounds_to_output_pixels([x, y, x + size[0], y + size[1]], output_size)
 }
 
 /// Size of the camera bubble in output px at `scale` of the frame's shorter
@@ -5992,60 +6028,19 @@ impl ProjectUniforms {
                 let frame_size = [camera_size.x as f32, camera_size.y as f32];
                 let min_axis = output_size[0].min(output_size[1]);
 
-                const BASE_HEIGHT: f32 = 1080.0;
-                let resolution_scale = output_size[1] / BASE_HEIGHT;
-                let camera_padding = CAMERA_PADDING * resolution_scale;
-
                 let base_size = project.camera.size / 100.0;
                 let scale_during_zoom = project.camera.scale_during_zoom;
-
                 let zoomed_size =
                     Self::camera_zoom_factor(&zoom, &scene, base_size, scale_during_zoom);
                 let prev_zoomed_size =
                     Self::camera_zoom_factor(&prev_zoom, &prev_scene, base_size, scale_during_zoom);
-
-                let camera_size_for = |scale: f32| {
-                    camera_bubble_size(
-                        project.camera.shape,
-                        frame_size,
-                        min_axis,
-                        scale,
-                        camera_padding,
-                    )
-                };
-
-                let size = camera_size_for(zoomed_size);
-                let prev_size = camera_size_for(prev_zoomed_size);
-
-                let position_for = |subject_size: [f32; 2]| {
-                    compute_camera_position(
-                        &project.camera,
-                        output_size,
-                        subject_size,
-                        camera_padding,
-                    )
-                };
-
-                let position = position_for(size);
-                let prev_position = position_for(prev_size);
-
-                let target_bounds = snap_bounds_to_output_pixels(
-                    [
-                        position[0],
-                        position[1],
-                        position[0] + size[0],
-                        position[1] + size[1],
-                    ],
+                let target_bounds =
+                    camera_bubble_bounds(&project.camera, frame_size, output_size, zoomed_size);
+                let prev_target_bounds = camera_bubble_bounds(
+                    &project.camera,
+                    frame_size,
                     output_size,
-                );
-                let prev_target_bounds = snap_bounds_to_output_pixels(
-                    [
-                        prev_position[0],
-                        prev_position[1],
-                        prev_position[0] + prev_size[0],
-                        prev_position[1] + prev_size[1],
-                    ],
-                    output_size,
+                    prev_zoomed_size,
                 );
 
                 let current_bounds = MotionBounds::new(
@@ -12136,7 +12131,7 @@ mod project_uniforms_tests {
                 project,
                 XY::new(1920, 1080),
                 &screens,
-                has_camera,
+                has_camera.then_some(options.screen_size),
                 software_adapter,
             )
         };
@@ -12189,6 +12184,43 @@ mod project_uniforms_tests {
         timeline.image_segments.push(Default::default());
         timeline.shape_segments.push(Default::default());
         assert!(!check(&overlaid, false, false));
+    }
+
+    #[test]
+    fn static_camera_filter_check_uses_each_crop_and_its_visible_output_bounds() {
+        let small = XY::new(1280, 720);
+        let large = XY::new(1920, 1080);
+        let options = RenderOptions {
+            screen_size: large,
+            camera_size: Some(small),
+            preserve_screen_alpha: false,
+        };
+        let check = |project: &ProjectConfiguration, output, sources: &[XY<u32>]| {
+            export_may_need_layer_filters(
+                &options,
+                project,
+                output,
+                &[large],
+                sources.iter().copied(),
+                false,
+            )
+        };
+        let mut project = ProjectConfiguration::default();
+        assert!(!check(&project, large, &[small]));
+        assert!(check(&project, large, &[small, large]));
+        assert!(check(&project, small, &[small]));
+        assert!(!check(&project, XY::new(3840, 2160), &[large]));
+        assert!(check(&project, large, &[XY::new(0, 0)]));
+
+        let wide = XY::new(5000, 720);
+        assert!(!check(&project, large, &[wide]));
+        project.camera.shape = CameraShape::Source;
+        assert!(check(&project, large, &[wide]));
+        assert!(!check(&project, large, &[small]));
+        project.camera.size = 15.0;
+        assert!(check(&project, large, &[small]));
+        project.camera.hide = true;
+        assert!(!check(&project, large, &[small, large]));
     }
 
     /// The editor's layers draw the same frames as main's while the project
@@ -12396,7 +12428,7 @@ mod project_uniforms_tests {
                                 &project,
                                 resolution_base,
                                 &[screen_size],
-                                false,
+                                [],
                                 true,
                             );
                             let frames = DecodedSegmentFrames {
