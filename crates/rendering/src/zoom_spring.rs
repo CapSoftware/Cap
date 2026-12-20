@@ -4526,12 +4526,22 @@ mod tests {
         };
 
         println!(
-            "| recording | auto zooms | playhead | build p50 | precompute p50 | rebuild p50 | rebuild p95 | samples hash |"
+            "| recording | auto zooms | instant | playhead | build p50 | precompute p50 | rebuild p50 | rebuild p95 | samples hash |"
         );
-        println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
-        for (minutes, zoom_count) in [(10.0, 20), (30.0, 60), (60.0, 120)] {
+        println!("| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |");
+        for (minutes, zoom_count, instant) in [
+            (10.0, 20, false),
+            (30.0, 60, false),
+            (60.0, 120, false),
+            (30.0, 60, true),
+            (30.0, 300, true),
+            (60.0, 120, true),
+        ] {
             let duration_secs = minutes * 60.0;
-            let project = benchmark_project(duration_secs, zoom_count);
+            let mut project = benchmark_project(duration_secs, zoom_count);
+            for segment in &mut project.timeline.as_mut().unwrap().zoom_segments {
+                segment.instant_animation = instant;
+            }
             let cursor = benchmark_cursor(duration_secs);
             for playhead_fraction in [0.5, 1.0] {
                 let playhead = (duration_secs * playhead_fraction) as f32;
@@ -4562,7 +4572,7 @@ mod tests {
                 }
                 std::hint::black_box(checksum);
                 println!(
-                    "| {minutes} min | {zoom_count} | {:.0}% | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {hash:016x} |",
+                    "| {minutes} min | {zoom_count} | {instant} | {:.0}% | {:.3} ms | {:.3} ms | {:.3} ms | {:.3} ms | {hash:016x} |",
                     playhead_fraction * 100.0,
                     percentile(&mut build_times, 0.5),
                     percentile(&mut precompute_times, 0.5),
@@ -5042,10 +5052,10 @@ mod tests {
 
     #[test]
     fn segment_index_matches_linear_segment_scan() {
-        let mut instant = manual_segment(4.0, 4.5, 2.0, 0.5, 0.5);
-        instant.instant_animation = true;
-        let mut instant_nan = manual_segment(f64::NAN, 9.0, 2.0, 0.5, 0.5);
-        instant_nan.instant_animation = true;
+        let instant = |start, end| ZoomSegment {
+            instant_animation: true,
+            ..manual_segment(start, end, 2.0, 0.5, 0.5)
+        };
         let cases = [
             vec![],
             vec![manual_segment(1.0, 2.0, 2.0, 0.5, 0.5)],
@@ -5055,16 +5065,39 @@ mod tests {
                 manual_segment(2.0, 3.0, 4.0, 0.5, 0.5),
                 manual_segment(3.0, 3.0, 2.0, 0.5, 0.5),
                 manual_segment(5.0, 4.0, 2.0, 0.5, 0.5),
-                instant,
+                instant(4.0, 4.5),
+            ],
+            vec![
+                instant(-1.0, -INSTANT_SNAP_WINDOW_SECS),
+                instant(INSTANT_SNAP_WINDOW_SECS, 0.5),
+                instant(1.0, 4.0),
+                instant(1.0, 2.0),
+                instant(2.5, 3.0),
+                instant(4.1, 5.0),
+                instant(5.3, 6.0),
+                instant(6.5, 6.4),
+                instant(7.0, 6.0),
+                ZoomSegment {
+                    instant_in: true,
+                    instant_out: true,
+                    ..manual_segment(8.0, 8.5, 2.0, 0.5, 0.5)
+                },
+                ZoomSegment {
+                    instant_in: true,
+                    ..manual_segment(9.0, 9.5, 2.0, 0.5, 0.5)
+                },
             ],
             vec![
                 manual_segment(f64::NAN, 2.0, 2.0, 0.5, 0.5),
                 manual_segment(-f64::NAN, 2.0, 2.0, 0.5, 0.5),
                 manual_segment(1.0, f64::NAN, 2.0, 0.5, 0.5),
                 manual_segment(-0.0, 0.0, 2.0, 0.5, 0.5),
-                manual_segment(f64::NEG_INFINITY, 0.5, 2.0, 0.5, 0.5),
+                instant(f64::NEG_INFINITY, 0.5),
                 manual_segment(7.0, f64::INFINITY, 2.0, 0.5, 0.5),
-                instant_nan,
+                instant(f64::NAN, 9.0),
+                instant(1.0, f64::NAN),
+                instant(2.0, 4.0),
+                instant(6.0, f64::INFINITY),
             ],
         ];
         for segments in cases {
@@ -5081,7 +5114,7 @@ mod tests {
                     .iter()
                     .position(|s| t > s.start && t <= s.end);
                 let linear_snap = timeline.zoom_segments.iter().any(|s| {
-                    s.instant_animation
+                    s.cuts_both_sides()
                         && t >= s.start - INSTANT_SNAP_WINDOW_SECS
                         && t <= s.end + INSTANT_SNAP_WINDOW_SECS
                 });
