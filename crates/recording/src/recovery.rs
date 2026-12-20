@@ -11924,6 +11924,119 @@ mod transactional_recovery_tests {
 
     #[cfg(unix)]
     #[test]
+    fn foreign_volume_lock_child() {
+        let Some(path) = std::env::var_os("CAP_RECOVERY_FOREIGN_VOLUME_CHILD") else {
+            return;
+        };
+        let project = PathBuf::from(path);
+        let recording = recording_lock::RecordingLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let recovery = RecoveryLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        let upload = crate::upload_resume::UploadLock::acquire(&project)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        assert!(
+            recording.is_ok() && recovery.is_ok() && upload.is_ok(),
+            "recording: {recording:?}; recovery: {recovery:?}; upload: {upload:?}"
+        );
+        let publication_workspace = ".recovery-00000000-0000-0000-0000-000000000000";
+        assert!(recovery_publication_workspace(&project, publication_workspace).is_ok());
+        assert!(
+            read_recovery_publication(
+                &project
+                    .join(publication_workspace)
+                    .join(RECOVERY_PUBLICATION_RECEIPT)
+            )
+            .is_ok()
+        );
+        assert!(read_recovery_publication(&project.join("foreign-receipt")).is_ok());
+        std::fs::remove_dir_all(project.join(publication_workspace)).unwrap();
+        std::fs::remove_file(project.join("foreign-receipt")).unwrap();
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locks_accept_uniform_foreign_volume_ownership() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        const FOREIGN_UID: u32 = 65534;
+
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let recordings = directory.path().join("recordings");
+        std::fs::create_dir(&recordings).unwrap();
+        std::fs::set_permissions(&recordings, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let project = needs_remux_tests::needs_remux_project(&recordings, "foreign.cap", 2);
+        std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let recovery_lock = project.join(".recovery.lock");
+        std::fs::write(&recovery_lock, []).unwrap();
+        std::fs::set_permissions(&recovery_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let recording_locks = recordings.join(".recording-locks");
+        std::fs::create_dir(&recording_locks).unwrap();
+        std::fs::set_permissions(&recording_locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let lock_name = format!(
+            "{}.lock",
+            blake3::hash(
+                project
+                    .canonicalize()
+                    .unwrap()
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
+            .to_hex()
+        );
+        let recording_lock = recording_locks.join(&lock_name);
+        std::fs::write(&recording_lock, []).unwrap();
+        std::fs::set_permissions(&recording_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let upload_locks = recordings.join(".upload-locks");
+        std::fs::create_dir(&upload_locks).unwrap();
+        std::fs::set_permissions(&upload_locks, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let upload_lock = upload_locks.join(lock_name);
+        std::fs::write(&upload_lock, []).unwrap();
+        std::fs::set_permissions(&upload_lock, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let publication_workspace = project.join(".recovery-00000000-0000-0000-0000-000000000000");
+        std::fs::create_dir(&publication_workspace).unwrap();
+        std::fs::write(
+            publication_workspace.join(RECOVERY_PUBLICATION_RECEIPT),
+            b"{}",
+        )
+        .unwrap();
+        std::fs::write(project.join("foreign-receipt"), b"{}").unwrap();
+        fn chown_tree(path: &Path) {
+            std::os::unix::fs::chown(path, Some(FOREIGN_UID), Some(FOREIGN_UID)).unwrap();
+            if path.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    chown_tree(&entry.unwrap().path());
+                }
+            }
+        }
+        if !unix_volume_ignores_permissions(&recordings)
+            && recordings.symlink_metadata().unwrap().uid() != FOREIGN_UID
+        {
+            chown_tree(&recordings);
+        }
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recovery::transactional_recovery_tests::foreign_volume_lock_child",
+                "--nocapture",
+            ])
+            .env("CAP_RECOVERY_FOREIGN_VOLUME_CHILD", &project)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recovery_lock_release_does_not_wait_for_inherited_descriptor() {
         let dir = tempfile::tempdir().unwrap();
         let lock = RecoveryLock::acquire(dir.path()).unwrap();
