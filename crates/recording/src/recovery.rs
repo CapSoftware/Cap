@@ -4665,11 +4665,11 @@ pub(crate) fn unix_file_is_consistently_owned(
         || unix_file_has_uniform_foreign_owner(directory, metadata)
 }
 
-// A probe is the portable distinction between a fixed-permission mount and a
-// loose file on a regular filesystem: mode 0o600 can lose bits through umask,
-// but never gains group or other bits there.
+// Mode probes are the portable distinction between fixed-permission mounts and
+// loose objects on regular filesystems: owner-only creation modes can lose bits
+// through umask, but never gain group or other bits there.
 #[cfg(unix)]
-fn unix_volume_ignores_permissions(directory: &Path) -> bool {
+fn unix_volume_ignores_file_permissions(directory: &Path) -> bool {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let path = directory.join(format!(".permission-probe-{}", uuid::Uuid::new_v4()));
@@ -4688,15 +4688,51 @@ fn unix_volume_ignores_permissions(directory: &Path) -> bool {
     fixed
 }
 
-// Those mounts cannot express per-file privacy either; their mount permissions
-// are the privacy boundary. Everywhere else, private recovery files must remain
-// owner-only.
+#[cfg(unix)]
+fn unix_volume_ignores_directory_permissions(directory: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let path = directory.join(format!(".permission-probe-{}", uuid::Uuid::new_v4()));
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    let created = builder.create(&path);
+    let fixed = created.is_ok()
+        && path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.mode() & 0o077 != 0);
+    let _ = std::fs::remove_dir(path);
+    fixed
+}
+
+#[cfg(unix)]
+fn unix_mode_is_private(
+    mode: u32,
+    is_directory: bool,
+    volume_ignores_file_permissions: impl FnOnce() -> bool,
+    volume_ignores_directory_permissions: impl FnOnce() -> bool,
+) -> bool {
+    mode & 0o077 == 0
+        || if is_directory {
+            volume_ignores_directory_permissions()
+        } else {
+            volume_ignores_file_permissions()
+        }
+}
+
+// Fixed-permission mounts cannot always express per-file privacy; their mount
+// permissions are the privacy boundary. Everywhere else, private recovery
+// objects must remain owner-only.
 #[cfg(unix)]
 pub(crate) fn unix_file_is_private(directory: &Path, metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     unix_file_is_consistently_owned(directory, metadata)
-        && (metadata.mode() & 0o077 == 0 || unix_volume_ignores_permissions(directory))
+        && unix_mode_is_private(
+            metadata.mode(),
+            metadata.is_dir(),
+            || unix_volume_ignores_file_permissions(directory),
+            || unix_volume_ignores_directory_permissions(directory),
+        )
 }
 
 struct RecoveryLock {
@@ -11922,11 +11958,23 @@ mod transactional_recovery_tests {
 
     #[cfg(unix)]
     #[test]
+    fn fixed_permission_privacy_probes_match_object_type() {
+        assert!(unix_mode_is_private(0o755, true, || false, || true));
+        assert!(!unix_mode_is_private(0o755, true, || false, || false));
+        assert!(!unix_mode_is_private(0o644, false, || false, || true));
+        assert!(unix_mode_is_private(0o644, false, || true, || false));
+        assert!(unix_mode_is_private(0o600, false, || false, || false));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn private_files_require_owner_only_modes_on_regular_filesystems() {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
-        if unix_volume_ignores_permissions(directory.path()) {
+        if unix_volume_ignores_file_permissions(directory.path())
+            || unix_volume_ignores_directory_permissions(directory.path())
+        {
             return;
         }
         let path = directory.path().join("receipt");
@@ -11940,6 +11988,20 @@ mod transactional_recovery_tests {
         assert!(!unix_file_is_private(
             directory.path(),
             &path.symlink_metadata().unwrap()
+        ));
+        let private_directory = directory.path().join("private");
+        std::fs::create_dir(&private_directory).unwrap();
+        std::fs::set_permissions(&private_directory, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        assert!(unix_file_is_private(
+            directory.path(),
+            &private_directory.symlink_metadata().unwrap()
+        ));
+        std::fs::set_permissions(&private_directory, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(!unix_file_is_private(
+            directory.path(),
+            &private_directory.symlink_metadata().unwrap()
         ));
         assert!(
             std::fs::read_dir(directory.path())
@@ -12050,7 +12112,8 @@ mod transactional_recovery_tests {
                 }
             }
         }
-        let fixed_permissions = unix_volume_ignores_permissions(&recordings);
+        let fixed_permissions = unix_volume_ignores_file_permissions(&recordings)
+            || unix_volume_ignores_directory_permissions(&recordings);
         if !fixed_permissions && recordings.symlink_metadata().unwrap().uid() != FOREIGN_UID {
             chown_tree(&recordings);
         }
