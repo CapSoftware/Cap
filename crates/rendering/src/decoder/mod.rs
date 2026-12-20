@@ -3773,7 +3773,7 @@ mod managed_worker_tests {
     async fn managed_segment_matches_ordinary_camera_offsets_masks_gaps_and_relocation() {
         use crate::{
             ManagedRecordingSegmentDecoders, ManagedSegmentVideoInput, ManagedVideoTrackInput,
-            RecordingSegmentDecoders,
+            RecordingSegmentDecoders, SegmentReader,
         };
         let directory = tempfile::tempdir().unwrap();
         let original = directory.path().join("original");
@@ -3789,9 +3789,13 @@ mod managed_worker_tests {
             ordinary_worker_with_fps(reference.clone(), 0.25, false, 30).await;
         let (camera, camera_join) = ordinary_worker_with_fps(reference, 0.125, false, 24).await;
         let ordinary = RecordingSegmentDecoders {
-            screen: display.with_max_fallback_distance(crate::SCREEN_MAX_FALLBACK_DISTANCE),
+            screen: SegmentReader::Open(
+                display.with_max_fallback_distance(crate::SCREEN_MAX_FALLBACK_DISTANCE),
+            ),
             display_placeholder: false,
-            camera: Some(camera.with_max_fallback_distance(crate::CAMERA_MAX_FALLBACK_DISTANCE)),
+            camera: Some(SegmentReader::Open(
+                camera.with_max_fallback_distance(crate::CAMERA_MAX_FALLBACK_DISTANCE),
+            )),
             source_video: None,
             segment_offset: 10.25,
             transition_readers: None,
