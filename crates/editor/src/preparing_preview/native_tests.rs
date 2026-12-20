@@ -57,7 +57,21 @@ fn encode_track(
     width: u32,
     height: u32,
     fps: u32,
+    noise: u32,
+) -> Vec<PathBuf> {
+    encode_track_at_phase(root, track, width, height, fps, noise, 0.0)
+}
+
+/// Frames after the first are presented `phase` of a frame after their grid
+/// line, like capture timestamps that do not sit on the grid.
+fn encode_track_at_phase(
+    root: &Path,
+    track: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
     mut noise: u32,
+    phase: f64,
 ) -> Vec<PathBuf> {
     let directory = root.join(track);
     let mut encoder = SegmentedVideoEncoder::init(
@@ -89,7 +103,11 @@ fn encode_track(
         encoder
             .queue_frame(
                 frame,
-                Duration::from_micros(index * 1_000_000 / u64::from(fps)),
+                Duration::from_secs_f64(if index == 0 {
+                    0.0
+                } else {
+                    (index as f64 + phase) / f64::from(fps)
+                }),
             )
             .unwrap();
     }
@@ -120,13 +138,18 @@ fn finalize_track(root: &Path, paths: &[PathBuf], output: &Path) {
 }
 
 fn fixture(svg: bool) -> Fixture {
+    fixture_with_display_phase(svg, 0.0)
+}
+
+fn fixture_with_display_phase(svg: bool, display_phase: f64) -> Fixture {
     ffmpeg::init().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let original = directory.path().join("original");
     let reference = directory.path().join("reference");
     std::fs::create_dir(&original).unwrap();
     std::fs::create_dir(&reference).unwrap();
-    let display = encode_track(&original, "display", 160, 120, 30, 123456789);
+    let display =
+        encode_track_at_phase(&original, "display", 160, 120, 30, 123456789, display_phase);
     let camera = encode_track(&original, "camera", 80, 80, 24, 987654321);
     finalize_track(&original, &display, &reference.join("display.mp4"));
     finalize_track(&original, &camera, &reference.join("camera.mp4"));
@@ -370,12 +393,18 @@ async fn ordinary_composed_frames(
             )
             .await
             .unwrap();
-        let timeline = cache.get(segment.recording_clip, &fixture.cursor, &fixture.project);
+        let timeline = cache.get(
+            segment.recording_clip,
+            &fixture.cursor,
+            &cap_rendering::HoverChanges::default(),
+            &fixture.project,
+        );
         let mut zoom = ZoomTransformTimeline::from_project_for_clip(
             &fixture.project,
             &fixture.cursor,
             duration,
             constants.options.screen_size,
+            constants.options.camera_size,
             segment.recording_clip,
         );
         zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / 30.0);
@@ -873,6 +902,34 @@ async fn native_preparing_png_cursor_zoom_camera_and_relocation_match_finalized_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_preparing_svg_cursor_zoom_camera_and_relocation_match_finalized_render() {
     composed_parity(fixture(true), &[0, 45, 12, 90]).await;
+}
+
+/// Display samples 0.75 of a frame after each grid line, read 0.98 of a
+/// frame into each cell (a mic that starts 0.266 s after the display puts
+/// the screen 7.98 frames in): every request takes the sample filed under
+/// the next grid index, in the preparing preview as in the finished editor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_preparing_reads_samples_between_grid_lines_like_the_finalized_editor() {
+    let mut fixture = fixture_with_display_phase(false, 0.75);
+    let screen_offset = 0.266;
+    for metadata in [&mut fixture.metadata, &mut fixture.reference_metadata] {
+        let cap_project::RecordingMetaInner::Studio(studio) = &mut metadata.inner else {
+            panic!("Studio metadata expected");
+        };
+        let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+            panic!("Indexed metadata expected");
+        };
+        inner.segments[0].mic.as_mut().unwrap().start_time = Some(screen_offset);
+    }
+    let frames = [0, 45, 12, 90];
+    for frame in frames {
+        let display_time = (f64::from(frame) / 30.0 + screen_offset) as f32;
+        assert!(
+            cap_rendering::decoder::request_next_frame(display_time, 30).is_some(),
+            "frame {frame} must read past the middle of its cell"
+        );
+    }
+    composed_parity(fixture, &frames).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1516,6 +1573,7 @@ async fn failed_handoff_installation_retires_native_candidate(cancelled: bool) {
     .await
     .unwrap();
     let retained = Arc::downgrade(&candidate);
+    let retained_media = Arc::downgrade(&candidate.segment_medias);
     assert!(candidate.state.lock().await.preview_task.is_some());
     if cancelled {
         handoff.cancel();
@@ -1545,6 +1603,7 @@ async fn failed_handoff_installation_retires_native_candidate(cancelled: bool) {
     drop(exit);
     drop(candidate);
     assert!(retained.upgrade().is_none());
+    assert!(retained_media.upgrade().is_none());
     drop(stop);
     drop(handoff);
     drop(session);
@@ -1705,4 +1764,408 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         .unwrap();
         candidate.dispose().await;
     }
+}
+
+#[derive(Clone, Copy)]
+enum SoundEdit {
+    ClickSoundsOnBeforeAdoption,
+    ClickSoundsOnWhilePlaying,
+    VolumeAsPlaybackStarts,
+    VolumeBeforeOwning,
+}
+
+/// Plays on from the preparing screen with `edit` made, and waits for the
+/// playback to leave the preparing audio for the editor's own.
+async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
+    let mut fixture = handoff_fixture();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut fixture.metadata.inner else {
+        panic!("Expected Studio metadata");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("Expected indexed metadata");
+    };
+    for segment in &mut inner.segments {
+        segment.display.path = "display".into();
+        segment.camera.as_mut().unwrap().path = "camera".into();
+        segment.cursor = Some("cursor.json".into());
+    }
+    fixture.metadata.save_for_project().unwrap();
+    let click = |time_ms: f64, down: bool| cap_project::CursorClickEvent {
+        active_modifiers: Vec::new(),
+        cursor_num: 0,
+        cursor_id: "arrow".into(),
+        time_ms,
+        down,
+    };
+    std::fs::write(
+        fixture.metadata.project_path.join("cursor.json"),
+        serde_json::to_vec(&CursorEvents {
+            moves: fixture.cursor.moves.clone(),
+            clicks: vec![click(900.0, true), click(980.0, false)],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {})));
+    let session = crate::PreparingPlaybackSession::spawn(
+        fixture.input(),
+        (0..3)
+            .map(|_| crate::PreparingAudioSegmentInput {
+                mic: Some(
+                    cap_audio::ManagedAudioInput::new(
+                        fixture.source.clone(),
+                        PathBuf::from("mic.aac"),
+                    )
+                    .unwrap(),
+                ),
+                system_audio: None,
+                timing_repair: Default::default(),
+            })
+            .collect(),
+        crate::PreparingPlaybackOptions {
+            preview: PreparingPreviewOptions::default(),
+            fps: 30,
+            resolution: XY::new(320, 240),
+        },
+        output.clone(),
+        Box::new(|_, _, _| {}),
+    )
+    .unwrap();
+    let handoff = session.handoff_handle();
+    let cache = tokio::time::timeout(Duration::from_secs(30), handoff.take_completed_audio())
+        .await
+        .unwrap()
+        .unwrap();
+    let (frames, mut received) = tokio::sync::watch::channel(None);
+    let candidate = crate::EditorInstance::new_with_startup_inputs(
+        fixture.metadata.project_path.clone(),
+        |_| {},
+        Box::new(move |output, _| {
+            let frame = match output {
+                crate::EditorFrameOutput::Rgba(frame) => frame.frame_number,
+                crate::EditorFrameOutput::Nv12(frame) => frame.frame_number,
+                #[cfg(target_os = "macos")]
+                crate::EditorFrameOutput::Surface(frame) => frame.frame_number,
+            };
+            frames.send_replace(Some(frame));
+        }),
+        None,
+        crate::EditorFrameFormat::Rgba,
+        output,
+        crate::EditorStartupInputs {
+            recordings: None,
+            completed_audio: Some(cache),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        candidate
+            .segment_medias
+            .iter()
+            .all(|media| media.cursor.clicks.len() == 2)
+    );
+    candidate.project_config.0.send_modify(|project| {
+        project.audio.improve = false;
+        project.cursor.hide = false;
+        project.cursor.click_sounds = matches!(edit, SoundEdit::ClickSoundsOnBeforeAdoption);
+    });
+    let mut updates = session.updates();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !updates.borrow_and_update().progress.preview_available {
+            updates.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    candidate
+        .preview_tx
+        .send(Some((0, 30, XY::new(320, 240))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while received.borrow_and_update().is_none() {
+            received.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    session.controller().seek(0.5).await.unwrap();
+    session.controller().set_playing(true).await.unwrap();
+    candidate.install_preparing_handoff(&handoff).await.unwrap();
+    assert!(
+        candidate
+            .start_preparing_handoff(30, XY::new(320, 240))
+            .await
+            .unwrap()
+    );
+    if matches!(
+        edit,
+        SoundEdit::VolumeAsPlaybackStarts | SoundEdit::VolumeBeforeOwning
+    ) {
+        let mut frames_drawn = async |count: usize| {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                for _ in 0..count {
+                    received.changed().await.unwrap();
+                    received.borrow_and_update();
+                }
+            })
+            .await
+            .expect("Adopted playback drew no frames before it was committed");
+        };
+        if matches!(edit, SoundEdit::VolumeBeforeOwning) {
+            // The playback is past its warm-up and drawing.
+            frames_drawn(2).await;
+        }
+        candidate
+            .project_config
+            .0
+            .send_modify(|project| project.audio.mic_volume_db = -6.0);
+        // Frames drawn after the edit, so the playback has most likely read
+        // it, and it does not own the preparing audio yet.
+        frames_drawn(4).await;
+        assert!(!candidate.preparing_adoption().unwrap().is_owner());
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if received
+                .borrow_and_update()
+                .is_some_and(|frame| candidate.commit_preparing_frame(frame, 30))
+            {
+                break;
+            }
+            received.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("Prepared editor did not present a handoff frame");
+    let playback = candidate.state.lock().await.playback_task.clone().unwrap();
+    if matches!(edit, SoundEdit::ClickSoundsOnWhilePlaying) {
+        assert!(!playback.preparing_audio_released());
+        candidate
+            .project_config
+            .0
+            .send_modify(|project| project.cursor.click_sounds = true);
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !playback.preparing_audio_released() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Adopted playback kept the preparing audio");
+    let mut active = candidate.playback_watch();
+    assert!(*active.borrow_and_update());
+    playback.stop();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *active.borrow_and_update() {
+            active.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    candidate.dispose().await;
+}
+
+/// The preparing screen's audio has no key or click sounds, so a project
+/// that has them on leaves it as soon as the editor's playback owns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_click_sounds_already_on_release_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::ClickSoundsOnBeforeAdoption).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_click_sounds_turned_on_while_playing_release_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::ClickSoundsOnWhilePlaying).await;
+}
+
+/// An audio edit the playback reads before it owns the preparing audio is
+/// still acted on once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_audio_edit_read_before_owning_releases_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::VolumeBeforeOwning).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_audio_edit_as_adopted_playback_starts_releases_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::VolumeAsPlaybackStarts).await;
+}
+
+/// A project without hover anchors never pays for hover analysis: no analysis
+/// thread, nothing decoded and no cache written, however long the editor is
+/// open and idle. Turning the setting on starts it on the next preview.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
+    let fixture = fixture(false);
+    let root = fixture.directory.path().join("finished.cap");
+    std::fs::create_dir(&root).unwrap();
+    let display = root.join("display.mp4");
+    finalize_track(&fixture.metadata.project_path, &fixture.display, &display);
+    let imported = root.join("imported");
+    std::fs::create_dir(&imported).unwrap();
+    std::fs::copy(&display, imported.join("display.mp4")).unwrap();
+    std::fs::write(
+        root.join("cursor.json"),
+        serde_json::to_vec(fixture.cursor.as_ref()).unwrap(),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixture.reference_metadata.project_path.join("cursor.png"),
+        root.join("cursor.png"),
+    )
+    .unwrap();
+    let mut metadata = fixture.metadata.clone();
+    metadata.project_path = root.clone();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut metadata.inner else {
+        panic!("Studio metadata expected");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("Indexed metadata expected");
+    };
+    inner.segments[0].display.path = "display.mp4".into();
+    inner.segments[0].camera = None;
+    inner.segments[0].mic = None;
+    let mut import = inner.segments[0].clone();
+    import.display.path = "imported/display.mp4".into();
+    import.cursor = None;
+    inner.segments[0].cursor = Some("cursor.json".into());
+    inner.segments.insert(0, import);
+    inner.status = Some(cap_project::StudioRecordingStatus::Complete);
+    metadata.save_for_project().unwrap();
+    let cache = root.join("cursor-hover.json");
+    let opened = |path: &PathBuf| {
+        crate::hover_analysis::OPENED_FOR_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(path)
+    };
+    let mut project = fixture.project.clone();
+    let segments = &mut project.timeline.as_mut().unwrap().segments;
+    segments.push(cap_project::TimelineSegment {
+        recording_clip: 1,
+        ..segments[0].clone()
+    });
+    project.clips.push(ClipConfiguration {
+        index: 1,
+        ..project.clips[0].clone()
+    });
+    project.cursor.interaction_anchors = true;
+    project.cursor.hover_anchors = false;
+    project.camera.hide = true;
+    project.write(&root).unwrap();
+
+    let editor = crate::EditorInstance::new_with_audio_output(
+        root.clone(),
+        |_| {},
+        Box::new(|_, _| {}),
+        None,
+        Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {}))),
+    )
+    .await
+    .unwrap();
+    for frame in [0, 15, 30, 45] {
+        editor
+            .preview_tx
+            .send(Some((frame, 30, XY::new(160, 120))))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Well past the idle second after which an opted-in project would start.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!editor.hover_analysis_started());
+    assert!(!opened(&display));
+    assert!(!cache.exists());
+
+    editor
+        .project_config
+        .0
+        .send_modify(|project| project.cursor.hover_anchors = true);
+    editor
+        .preview_tx
+        .send(Some((0, 30, XY::new(160, 120))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !cache.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("hover analysis never saved its result");
+    assert!(editor.hover_analysis_started());
+    assert!(opened(&display));
+    assert!(!opened(&imported.join("display.mp4")));
+    assert!(!imported.join("cursor-hover.json").exists());
+    editor.dispose().await;
+}
+
+/// A paused frame is drawn again from the kept source video once it settles,
+/// including a seek past the last playable frame, which the preview clamps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settled_frame_reads_the_kept_source_after_a_seek_to_the_end() {
+    let fixture = fixture(false);
+    let root = fixture.directory.path().join("kept.cap");
+    std::fs::create_dir(&root).unwrap();
+    let display = root.join("display.mp4");
+    finalize_track(&fixture.metadata.project_path, &fixture.display, &display);
+    let source = fixture.directory.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let source_track = encode_track(&source, "display", 160, 120, 30, 42);
+    finalize_track(
+        &source,
+        &source_track,
+        &cap_rendering::source_video_path(&display),
+    );
+    let mut metadata = fixture.metadata.clone();
+    metadata.project_path = root.clone();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut metadata.inner else {
+        panic!("Studio metadata expected");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("Indexed metadata expected");
+    };
+    inner.segments[0].display.path = "display.mp4".into();
+    inner.segments[0].camera = None;
+    inner.segments[0].mic = None;
+    inner.status = Some(cap_project::StudioRecordingStatus::Complete);
+    metadata.save_for_project().unwrap();
+    let mut project = fixture.project.clone();
+    project.camera.hide = true;
+    project.write(&root).unwrap();
+
+    let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let sink = frames.clone();
+    let editor = crate::EditorInstance::new_with_audio_output(
+        root.clone(),
+        |_| {},
+        Box::new(move |output, _| {
+            if let crate::editor::EditorFrameOutput::Rgba(frame) = output {
+                sink.lock().unwrap().push(visible_rgba(&frame));
+            }
+        }),
+        None,
+        Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {}))),
+    )
+    .await
+    .unwrap();
+
+    let end = editor.get_total_frames(30);
+    for frame in [15, end] {
+        frames.lock().unwrap().clear();
+        editor
+            .preview_tx
+            .send(Some((frame, 30, XY::new(160, 120))))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while frames.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("frame {frame} was never drawn again from the kept source"));
+        let frames = frames.lock().unwrap();
+        assert_ne!(
+            frames[0], frames[1],
+            "frame {frame}: the settled frame should come from the kept source"
+        );
+    }
+    editor.dispose().await;
 }

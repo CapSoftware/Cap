@@ -25,6 +25,7 @@ use cap_project::{Annotation, AnnotationType, ProjectConfiguration};
 
 use crate::i18n::tr;
 use crate::screenshot_annotations::{self as annotations, Rect};
+use crate::screenshot_tools as tools;
 use crate::screenshot_editor::has_no_visible_background;
 
 /// One export-resolution GPU render, plus the size the *preview* renders the
@@ -90,7 +91,13 @@ pub fn scale_annotations(list: &[Annotation], scale_x: f64, scale_y: f64) -> Vec
 
 /// Include stroke and glyph overhang, rounding outward to keep the frame on
 /// whole pixels when annotations extend past its edges.
+#[cfg(test)]
 pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds {
+    export_bounds_at(scaled, canvas, 1.)
+}
+
+fn export_bounds_at(scaled: &[Annotation], canvas: (u32, u32), unit: f64) -> ExportBounds {
+    let labels = tools::counter_labels(scaled);
     let mut min_x = 0f64;
     let mut min_y = 0f64;
     let mut max_x = f64::from(canvas.0);
@@ -106,6 +113,35 @@ pub fn export_bounds(scaled: &[Annotation], canvas: (u32, u32)) -> ExportBounds 
             min_y = min_y.min(y);
             max_y = max_y.max(y + height);
         };
+        if annotation.style.is_some() {
+            let ops = tools::shape_ops(annotation, unit);
+            let shadow = tools::shadow_ops(annotation, &ops, unit);
+            if let Some(rect) = tools::ops_bounds(&[ops, shadow].concat()) {
+                include(rect.x, rect.y, rect.width, rect.height);
+            }
+            if let Some(label) = labels.get(&annotation.id) {
+                let rect = annotations::normalized_rect(annotation);
+                let size = tools::counter_font_size(rect.width);
+                let width = measure_run(label, annotations::TEXT_FONT, true, size as f32);
+                let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+                include(center.0 - width / 2., center.1 - size * 0.75, width, size * 1.5);
+            }
+            if annotation.annotation_type == AnnotationType::Text {
+                let text_box = tools::ops_bounds(&styled_text_box_ops(annotation, unit));
+                if let Some(rect) = text_box {
+                    include(rect.x, rect.y, rect.width, rect.height);
+                }
+                let boxed = styled_text(annotation, unit, |at, size, color| {
+                    if color[3] > 0 {
+                        include(at.0.round(), at.1.round(), f64::from(size.0), f64::from(size.1));
+                    }
+                });
+                if let Some(rect) = boxed {
+                    include(rect.x, rect.y, rect.width, rect.height);
+                }
+            }
+            continue;
+        }
         let rect = annotations::normalized_rect(annotation);
         include(rect.x, rect.y, rect.width, rect.height);
         let has_stroke = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
@@ -216,7 +252,8 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         }
     }
 
-    let bounds = export_bounds(&scaled, (width, height));
+    let unit = (scale_x + scale_y) / 2.;
+    let bounds = export_bounds_at(&scaled, (width, height), unit);
     // Nothing paints past the frame, so draw in the frame's own pixels first,
     // keeping the output byte-identical to the frame-sized pass.
     let fits_frame = bounds.min_x == 0.
@@ -224,7 +261,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         && bounds.width == width
         && bounds.height == height;
     if fits_frame {
-        draw_annotations_onto(&mut canvas, width, height, &scaled);
+        draw_annotations_at(&mut canvas, width, height, &scaled, unit);
     }
     let mut out = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
     if !has_no_visible_background(&config.background.source) {
@@ -246,7 +283,7 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
             annotation.x += offset.0 as f64;
             annotation.y += offset.1 as f64;
         }
-        draw_annotations_onto(&mut out, bounds.width, bounds.height, &scaled);
+        draw_annotations_at(&mut out, bounds.width, bounds.height, &scaled, unit);
     }
 
     Composited {
@@ -257,18 +294,8 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
 }
 
 // ---------------------------------------------------------------------------
-// Transparency + encodings (`canvasNeedsTransparency`, `exportImage`)
+// Encodings (`exportImage`)
 // ---------------------------------------------------------------------------
-
-/// `canvasNeedsTransparency` (`screenshotExport.ts:356-371`): only a project
-/// whose background is invisible can need alpha at all, and only then is the
-/// output actually scanned.
-pub fn needs_transparency(out: &Composited, config: &ProjectConfiguration) -> bool {
-    if !has_no_visible_background(&config.background.source) {
-        return false;
-    }
-    pixels::has_translucent_pixel(&out.rgba)
-}
 
 /// `withWhiteBackground` (`useScreenshotExport.ts:18-28`).
 pub fn flatten_onto_white(out: &Composited) -> Composited {
@@ -290,51 +317,9 @@ fn encode_png(out: &Composited) -> Result<Vec<u8>, String> {
     encode_rgba_png(&out.rgba, out.width, out.height)
 }
 
-/// `canvasToBlob(canvas, "image/jpeg", 0.9)`. JPEG has no alpha channel; the
-/// share flow only ever picks it when the output is fully opaque, and the
-/// flatten here is the same belt the browser's own encode wears.
-fn encode_jpeg(out: &Composited) -> Result<Vec<u8>, String> {
-    let rgb = codec::flatten_rgba_to_rgb_over_white(&out.rgba);
-    codec::encode_jpeg_rgb(&rgb, out.width, out.height, 90)
-        .map_err(tr::screenshot_editor::error::encode)
-}
-
-/// An encoded export, tagged with the content type the upload sends.
-pub enum EncodedImage {
-    Png(Vec<u8>),
-    Jpeg(Vec<u8>),
-}
-
-impl EncodedImage {
-    pub fn content_type(&self) -> &'static str {
-        match self {
-            Self::Png(_) => "image/png",
-            Self::Jpeg(_) => "image/jpeg",
-        }
-    }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Self::Png(bytes) | Self::Jpeg(bytes) => bytes,
-        }
-    }
-}
-
-/// Share: JPEG at 0.9 unless the output needs its alpha, then PNG
-/// (`useScreenshotExport.ts:191-198`).
-pub fn encode_for_share(
-    out: &Composited,
-    config: &ProjectConfiguration,
-) -> Result<EncodedImage, String> {
-    if needs_transparency(out, config) {
-        encode_png(out).map(EncodedImage::Png)
-    } else {
-        encode_jpeg(out).map(EncodedImage::Jpeg)
-    }
-}
-
 /// Copy: always PNG, composited over white when transparency is not needed
 /// (`:183-198` -- `withWhiteBackground` only on the clipboard path).
+#[cfg(test)]
 pub fn encode_for_copy(out: &Composited, config: &ProjectConfiguration) -> Result<Vec<u8>, String> {
     if has_no_visible_background(&config.background.source) || pixels::is_opaque(&out.rgba) {
         encode_png(out)
@@ -343,57 +328,18 @@ pub fn encode_for_copy(out: &Composited, config: &ProjectConfiguration) -> Resul
     }
 }
 
+pub fn for_copy(out: Composited, config: &ProjectConfiguration) -> Composited {
+    if has_no_visible_background(&config.background.source) || pixels::is_opaque(&out.rgba) {
+        out
+    } else {
+        flatten_onto_white(&out)
+    }
+}
+
 /// Save: PNG of the output canvas as it stands (`:198` -- no transparency
 /// check and no white pass on the file path).
 pub fn encode_for_save(out: &Composited) -> Result<Vec<u8>, String> {
     encode_png(out)
-}
-
-// ---------------------------------------------------------------------------
-// The share fingerprint (`screenshotProjectFingerprint`)
-// ---------------------------------------------------------------------------
-
-/// `stableValue` (`screenshotExport.ts:373-392`): arrays element-wise, objects
-/// rebuilt with their keys sorted, everything else as-is. serde's skip
-/// attributes have already dropped the `None`s JS would have dropped as
-/// `undefined`.
-fn stable_value(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(stable_value).collect())
-        }
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let mut sorted = serde_json::Map::new();
-            for key in keys {
-                sorted.insert(key.clone(), stable_value(&map[key]));
-            }
-            serde_json::Value::Object(sorted)
-        }
-        other => other.clone(),
-    }
-}
-
-fn stable_stringify(value: &serde_json::Value) -> Result<String, String> {
-    serde_json::to_string(&stable_value(value)).map_err(tr::screenshot_editor::error::serialize)
-}
-
-/// The content hash the share flow compares against `sharing.contentHash`:
-/// the key-sorted config JSON, annotations included, SHA-256'd. Stable across
-/// runs of this app -- which is the contract; a hash minted by the Tauri app
-/// simply misses and re-uploads against the same video id.
-pub fn content_hash(config: &ProjectConfiguration) -> Result<String, String> {
-    use sha2::Digest as _;
-    let value = serde_json::to_value(config).map_err(tr::screenshot_editor::error::serialize)?;
-    let payload = stable_stringify(&value)?;
-    let digest = sha2::Sha256::digest(payload.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    Ok(format!("sha256:{hex}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -435,26 +381,296 @@ fn skia_stroke(width: f64, round: bool) -> tiny_skia::Stroke {
     }
 }
 
-/// Draw every non-mask annotation onto the straight-alpha canvas, in list
 /// order -- rect, ellipse, arrow, freehand with tiny-skia, text with
-/// cosmic-text, each under its own `globalAlpha`.
+#[cfg(test)]
 fn draw_annotations_onto(canvas: &mut [u8], width: u32, height: u32, scaled: &[Annotation]) {
-    if scaled
-        .iter()
-        .all(|annotation| annotation.annotation_type == AnnotationType::Mask)
-    {
+    draw_annotations_at(canvas, width, height, scaled, 1.);
+}
+
+fn draw_annotations_at(
+    canvas: &mut [u8],
+    width: u32,
+    height: u32,
+    scaled: &[Annotation],
+    unit: f64,
+) {
+    let painted = |annotation: &Annotation| {
+        annotation.annotation_type != AnnotationType::Mask
+            || tools::redact_style_of(annotation) == Some(cap_project::RedactStyle::BlackOut)
+    };
+    if !scaled.iter().any(painted) {
         return;
     }
+    let labels = tools::counter_labels(scaled);
     pixels::premultiply(canvas);
     if let Some(mut pixmap) = tiny_skia::PixmapMut::from_bytes(canvas, width, height) {
-        for annotation in scaled {
-            if annotation.annotation_type == AnnotationType::Mask {
-                continue;
+        for layer in tools::paint_layers(scaled) {
+            match layer {
+                tools::Layer::At(index) => {
+                    let annotation = &scaled[index];
+                    if !painted(annotation) {
+                        continue;
+                    }
+                    if annotation.style.is_some() {
+                        draw_styled(
+                            &mut pixmap,
+                            annotation,
+                            labels.get(&annotation.id).map(String::as_str),
+                            unit,
+                        );
+                    } else {
+                        draw_one(&mut pixmap, annotation);
+                    }
+                }
+                tools::Layer::Spotlight => {
+                    if let Some(layer) = spotlight_layer(scaled, width, height, unit) {
+                        pixmap.draw_pixmap(
+                            0,
+                            0,
+                            layer.as_ref(),
+                            &tiny_skia::PixmapPaint::default(),
+                            tiny_skia::Transform::identity(),
+                            None,
+                        );
+                    }
+                }
             }
-            draw_one(&mut pixmap, annotation);
         }
     }
     pixels::demultiply(canvas);
+}
+
+pub(crate) fn skia_path(cmds: &[tools::Cmd]) -> Option<tiny_skia::Path> {
+    let mut builder = tiny_skia::PathBuilder::new();
+    for cmd in cmds {
+        match *cmd {
+            tools::Cmd::Move(x, y) => builder.move_to(x as f32, y as f32),
+            tools::Cmd::Line(x, y) => builder.line_to(x as f32, y as f32),
+            tools::Cmd::Quad(cx, cy, x, y) => {
+                builder.quad_to(cx as f32, cy as f32, x as f32, y as f32)
+            }
+            tools::Cmd::Cubic(ax, ay, bx, by, x, y) => builder.cubic_to(
+                ax as f32, ay as f32, bx as f32, by as f32, x as f32, y as f32,
+            ),
+            tools::Cmd::Close => builder.close(),
+        }
+    }
+    builder.finish()
+}
+
+fn draw_op(pixmap: &mut tiny_skia::PixmapMut<'_>, op: &tools::Op) {
+    let transform = tiny_skia::Transform::identity();
+    match op {
+        tools::Op::Fill { path, color } => {
+            let (Some(path), Some(color)) = (skia_path(path), skia_color(color.0, color.1)) else {
+                return;
+            };
+            pixmap.fill_path(
+                &path,
+                &skia_paint(color),
+                tiny_skia::FillRule::EvenOdd,
+                transform,
+                None,
+            );
+        }
+        tools::Op::Stroke {
+            path,
+            color,
+            width,
+            round,
+        } => {
+            if *width <= 0. {
+                return;
+            }
+            let (Some(path), Some(color)) = (skia_path(path), skia_color(color.0, color.1)) else {
+                return;
+            };
+            pixmap.stroke_path(
+                &path,
+                &skia_paint(color),
+                &skia_stroke(*width, *round),
+                transform,
+                None,
+            );
+        }
+    }
+}
+
+// One even-odd path dims the overlap of two holes again; clearing each hole
+// from a separate layer reveals their union.
+pub(crate) fn spotlight_layer(
+    annotations: &[Annotation],
+    width: u32,
+    height: u32,
+    unit: f64,
+) -> Option<tiny_skia::Pixmap> {
+    let (spotlights, dim) = tools::spotlights(annotations);
+    if spotlights.is_empty() {
+        return None;
+    }
+    let mut layer = tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
+    layer.fill(tiny_skia::Color::from_rgba(0., 0., 0., dim as f32)?);
+    let mut clear = tiny_skia::Paint::default();
+    clear.anti_alias = true;
+    clear.blend_mode = tiny_skia::BlendMode::Clear;
+    for spotlight in spotlights {
+        if let Some(path) = skia_path(&tools::spotlight_hole(spotlight, unit)) {
+            layer.fill_path(
+                &path,
+                &clear,
+                tiny_skia::FillRule::Winding,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+    Some(layer)
+}
+
+fn draw_styled(
+    pixmap: &mut tiny_skia::PixmapMut<'_>,
+    annotation: &Annotation,
+    label: Option<&str>,
+    unit: f64,
+) {
+    let canvas_size = (pixmap.width(), pixmap.height());
+    if annotation.annotation_type == AnnotationType::Text {
+        let mut glyphs: Vec<((f64, f64), (u32, u32), [u8; 4])> = Vec::new();
+        styled_text(annotation, unit, |at, size, color| {
+            glyphs.push((at, size, color));
+        });
+        for op in styled_text_box_ops(annotation, unit) {
+            draw_op(pixmap, &op);
+        }
+        for (at, size, color) in glyphs {
+            pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
+        }
+        return;
+    }
+    let ops = tools::shape_ops(annotation, unit);
+    for op in tools::shadow_ops(annotation, &ops, unit) {
+        draw_op(pixmap, &op);
+    }
+    for op in &ops {
+        draw_op(pixmap, op);
+    }
+    if let Some(label) = label
+        && let Some((rgb, alpha)) = annotations::parse_css_rgba(&annotation.fill_color, annotation.opacity)
+    {
+        let rect = annotations::normalized_rect(annotation);
+        let size = tools::counter_font_size(rect.width) as f32;
+        let color = tools::contrast(rgb);
+        let width = measure_run(label, annotations::TEXT_FONT, true, size);
+        let center = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+        rasterize_run(
+            label,
+            annotations::TEXT_FONT,
+            true,
+            size,
+            (
+                center.0 - width / 2.,
+                center.1 + f64::from(size * tools::COUNTER_BASELINE),
+            ),
+            (color, alpha),
+            |at, size, color| {
+                pixels::blend_rect_premultiplied(pixmap.data_mut(), canvas_size, at, size, color);
+            },
+        );
+    }
+}
+
+fn styled_text_box_ops(annotation: &Annotation, unit: f64) -> Vec<tools::Op> {
+    let Some(text) = annotation.text.as_deref() else {
+        return Vec::new();
+    };
+    let Some(color) = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)
+    else {
+        return Vec::new();
+    };
+    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
+    let look = tools::text_look(style, color, annotation.height, unit);
+    let Some((fill, radius)) = look.boxed else {
+        return Vec::new();
+    };
+    let measured = if text.is_empty() {
+        0.
+    } else {
+        measure_run(text, look.family, look.bold, annotation.height as f32)
+    };
+    let rect = tools::text_box(
+        annotation.x,
+        annotation.y + annotation.height,
+        measured.max(annotation.height * 0.5),
+        annotation.height,
+        look.box_pad,
+    );
+    let fill = tools::Op::Fill {
+        path: tools::rounded_rect_path(rect, radius),
+        color: fill,
+    };
+    let mut ops = tools::shadow_ops(annotation, std::slice::from_ref(&fill), unit);
+    ops.push(fill);
+    ops
+}
+
+fn styled_text(
+    annotation: &Annotation,
+    unit: f64,
+    mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
+) -> Option<Rect> {
+    let text = annotation.text.as_deref().filter(|text| !text.is_empty())?;
+    let color = annotations::parse_css_rgba(&annotation.stroke_color, annotation.opacity)?;
+    let style = tools::text_style_of(annotation).unwrap_or(cap_project::TextStyle::Standard);
+    let look = tools::text_look(style, color, annotation.height, unit);
+    let size = (annotation.height as f32).max(1.);
+    let baseline = annotation.y + annotation.height;
+    let boxed = look.boxed.map(|_| {
+        let measured = measure_run(text, look.family, look.bold, size);
+        tools::text_box(
+            annotation.x,
+            baseline,
+            measured.max(annotation.height * 0.5),
+            annotation.height,
+            look.box_pad,
+        )
+    });
+    let shadow = annotation.style.as_ref().and_then(|style| style.shadow) == Some(true);
+    if shadow && look.boxed.is_none() {
+        let offset = tools::shadow_offset(annotation, unit);
+        let alpha = 0.22 * annotation.opacity.clamp(0., 1.) as f32;
+        rasterize_run(
+            text,
+            look.family,
+            look.bold,
+            size,
+            (annotation.x + offset * 0.35, baseline + offset),
+            ([0, 0, 0], alpha),
+            &mut pixel,
+        );
+    }
+    if let Some((ring, width)) = look.outline {
+        for (dx, dy) in tools::outline_offsets(width) {
+            rasterize_run(
+                text,
+                look.family,
+                look.bold,
+                size,
+                (annotation.x + dx, baseline + dy),
+                ring,
+                &mut pixel,
+            );
+        }
+    }
+    rasterize_run(
+        text,
+        look.family,
+        look.bold,
+        size,
+        (annotation.x, baseline),
+        look.color,
+        &mut pixel,
+    );
+    boxed
 }
 
 fn draw_one(pixmap: &mut tiny_skia::PixmapMut<'_>, annotation: &Annotation) {
@@ -664,7 +880,10 @@ fn rasterize_text(annotation: &Annotation, mut pixel: impl FnMut((f64, f64), (u3
         cosmic_text::Buffer::new(font_system, cosmic_text::Metrics::new(font_size, font_size));
     buffer.set_size(font_system, None, None);
     let attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(annotations::TEXT_FONT));
+    #[cfg(not(target_os = "linux"))]
     buffer.set_text(font_system, &text, &attrs, cosmic_text::Shaping::Advanced);
+    #[cfg(target_os = "linux")]
+    emoji_text::set_text(&mut buffer, font_system, &text, &attrs);
     buffer.shape_until_scroll(font_system, false);
 
     // The buffer's own baseline, cancelled out so ours lands exactly at
@@ -687,11 +906,308 @@ fn rasterize_text(annotation: &Annotation, mut pixel: impl FnMut((f64, f64), (u3
     });
 }
 
+fn with_text_stack<R>(
+    f: impl FnOnce(&mut cosmic_text::FontSystem, &mut cosmic_text::SwashCache) -> R,
+) -> R {
+    let stack = TEXT_STACK.get_or_init(|| {
+        Mutex::new((
+            cap_rendering::new_font_system(),
+            cosmic_text::SwashCache::new(),
+        ))
+    });
+    let mut guard = match stack.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let (font_system, swash_cache) = &mut *guard;
+    f(font_system, swash_cache)
+}
+
+fn run_buffer(
+    font_system: &mut cosmic_text::FontSystem,
+    text: &str,
+    family: &str,
+    bold: bool,
+    size: f32,
+) -> cosmic_text::Buffer {
+    let size = size.max(1.);
+    let mut buffer = cosmic_text::Buffer::new(font_system, cosmic_text::Metrics::new(size, size));
+    buffer.set_size(font_system, None, None);
+    let mut attrs = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(family));
+    if bold {
+        attrs = attrs.weight(cosmic_text::Weight::BOLD);
+    }
+    #[cfg(not(target_os = "linux"))]
+    buffer.set_text(
+        font_system,
+        &text.replace('\n', " "),
+        &attrs,
+        cosmic_text::Shaping::Advanced,
+    );
+    #[cfg(target_os = "linux")]
+    emoji_text::set_text(&mut buffer, font_system, &text.replace('\n', " "), &attrs);
+    buffer.shape_until_scroll(font_system, false);
+    buffer
+}
+
+/// Linux: emoji-presentation graphemes shape with the colour emoji face.
+/// cosmic-text's own fallback reaches DejaVu Sans first, and DejaVu draws
+/// U+1F600-1F64F and other emoji as one-colour outlines in the text colour.
+/// Same rule as the gpui text system, so the export matches the canvas.
+#[cfg(target_os = "linux")]
+mod emoji_text {
+    use std::sync::OnceLock;
+
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    /// The colour emoji face of the export's one font system, looked up once.
+    static FACE: OnceLock<Option<(cosmic_text::fontdb::ID, String)>> = OnceLock::new();
+
+    pub(super) fn set_text(
+        buffer: &mut cosmic_text::Buffer,
+        font_system: &mut cosmic_text::FontSystem,
+        text: &str,
+        attrs: &cosmic_text::Attrs,
+    ) {
+        let face = FACE.get_or_init(|| {
+            font_system
+                .db()
+                .faces()
+                .find(|face| face.post_script_name == "NotoColorEmoji")
+                .and_then(|face| Some((face.id, face.families.first()?.0.clone())))
+        });
+        let font = face
+            .as_ref()
+            .and_then(|(id, _)| font_system.get_font(*id));
+        let (Some((_, family)), Some(font)) = (face.as_ref(), font) else {
+            buffer.set_text(font_system, text, attrs, cosmic_text::Shaping::Advanced);
+            return;
+        };
+        // The family alone: the colour face has one regular weight, and a bold
+        // request would land on the text font's bold face instead.
+        let emoji = cosmic_text::Attrs::new().family(cosmic_text::Family::Name(family));
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for (at, grapheme) in text.grapheme_indices(true) {
+            let covered = grapheme
+                .chars()
+                .next()
+                .is_some_and(|ch| font.as_swash().charmap().map(ch) != 0);
+            if !covered || !wants_emoji_font(grapheme) {
+                continue;
+            }
+            if at > start {
+                spans.push((&text[start..at], attrs.clone()));
+            }
+            spans.push((grapheme, emoji.clone()));
+            start = at + grapheme.len();
+        }
+        if start < text.len() {
+            spans.push((&text[start..], attrs.clone()));
+        }
+        buffer.set_rich_text(
+            font_system,
+            spans,
+            attrs,
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+    }
+
+    /// A VS16 or keycap sequence, a flag, or an `Emoji_Presentation` code
+    /// point. VS15 and text-default characters (☺, ✈) stay text.
+    pub(super) fn wants_emoji_font(grapheme: &str) -> bool {
+        if grapheme.contains('\u{FE0E}') {
+            return false;
+        }
+        if grapheme.contains('\u{FE0F}') || grapheme.contains('\u{20E3}') {
+            return true;
+        }
+        let Some(first) = grapheme.chars().next() else {
+            return false;
+        };
+        let code = first as u32;
+        EMOJI_PRESENTATION
+            .binary_search_by(|&(start, end)| {
+                if end < code {
+                    std::cmp::Ordering::Less
+                } else if start > code {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_ok()
+    }
+
+    /// `Emoji_Presentation=Yes` from Unicode 15.0 `emoji-data.txt`, merged.
+    const EMOJI_PRESENTATION: &[(u32, u32)] = &[
+        (0x231A, 0x231B),
+        (0x23E9, 0x23EC),
+        (0x23F0, 0x23F0),
+        (0x23F3, 0x23F3),
+        (0x25FD, 0x25FE),
+        (0x2614, 0x2615),
+        (0x2648, 0x2653),
+        (0x267F, 0x267F),
+        (0x2693, 0x2693),
+        (0x26A1, 0x26A1),
+        (0x26AA, 0x26AB),
+        (0x26BD, 0x26BE),
+        (0x26C4, 0x26C5),
+        (0x26CE, 0x26CE),
+        (0x26D4, 0x26D4),
+        (0x26EA, 0x26EA),
+        (0x26F2, 0x26F3),
+        (0x26F5, 0x26F5),
+        (0x26FA, 0x26FA),
+        (0x26FD, 0x26FD),
+        (0x2705, 0x2705),
+        (0x270A, 0x270B),
+        (0x2728, 0x2728),
+        (0x274C, 0x274C),
+        (0x274E, 0x274E),
+        (0x2753, 0x2755),
+        (0x2757, 0x2757),
+        (0x2795, 0x2797),
+        (0x27B0, 0x27B0),
+        (0x27BF, 0x27BF),
+        (0x2B1B, 0x2B1C),
+        (0x2B50, 0x2B50),
+        (0x2B55, 0x2B55),
+        (0x1F004, 0x1F004),
+        (0x1F0CF, 0x1F0CF),
+        (0x1F18E, 0x1F18E),
+        (0x1F191, 0x1F19A),
+        (0x1F1E6, 0x1F1FF),
+        (0x1F201, 0x1F201),
+        (0x1F21A, 0x1F21A),
+        (0x1F22F, 0x1F22F),
+        (0x1F232, 0x1F236),
+        (0x1F238, 0x1F23A),
+        (0x1F250, 0x1F251),
+        (0x1F300, 0x1F320),
+        (0x1F32D, 0x1F335),
+        (0x1F337, 0x1F37C),
+        (0x1F37E, 0x1F393),
+        (0x1F3A0, 0x1F3CA),
+        (0x1F3CF, 0x1F3D3),
+        (0x1F3E0, 0x1F3F0),
+        (0x1F3F4, 0x1F3F4),
+        (0x1F3F8, 0x1F43E),
+        (0x1F440, 0x1F440),
+        (0x1F442, 0x1F4FC),
+        (0x1F4FF, 0x1F53D),
+        (0x1F54B, 0x1F54E),
+        (0x1F550, 0x1F567),
+        (0x1F57A, 0x1F57A),
+        (0x1F595, 0x1F596),
+        (0x1F5A4, 0x1F5A4),
+        (0x1F5FB, 0x1F64F),
+        (0x1F680, 0x1F6C5),
+        (0x1F6CC, 0x1F6CC),
+        (0x1F6D0, 0x1F6D2),
+        (0x1F6D5, 0x1F6D7),
+        (0x1F6DC, 0x1F6DF),
+        (0x1F6EB, 0x1F6EC),
+        (0x1F6F4, 0x1F6FC),
+        (0x1F7E0, 0x1F7EB),
+        (0x1F7F0, 0x1F7F0),
+        (0x1F90C, 0x1F93A),
+        (0x1F93C, 0x1F945),
+        (0x1F947, 0x1F9FF),
+        (0x1FA70, 0x1FA7C),
+        (0x1FA80, 0x1FA88),
+        (0x1FA90, 0x1FABD),
+        (0x1FABF, 0x1FAC5),
+        (0x1FACE, 0x1FADB),
+        (0x1FAE0, 0x1FAE8),
+        (0x1FAF0, 0x1FAF8),
+    ];
+}
+
+fn measure_run(text: &str, family: &str, bold: bool, size: f32) -> f64 {
+    with_text_stack(|font_system, _| {
+        let buffer = run_buffer(font_system, text, family, bold, size);
+        buffer
+            .layout_runs()
+            .next()
+            .map_or(0., |run| f64::from(run.line_w))
+    })
+}
+
+fn rasterize_run(
+    text: &str,
+    family: &str,
+    bold: bool,
+    size: f32,
+    at: (f64, f64),
+    (rgb, alpha): tools::Rgba,
+    mut pixel: impl FnMut((f64, f64), (u32, u32), [u8; 4]),
+) {
+    with_text_stack(|font_system, swash_cache| {
+        let buffer = run_buffer(font_system, text, family, bold, size);
+        let line_y = buffer
+            .layout_runs()
+            .next()
+            .map(|run| run.line_y)
+            .unwrap_or(size);
+        let origin = (at.0, at.1 - f64::from(line_y));
+        let color =
+            cosmic_text::Color::rgba(rgb[0], rgb[1], rgb[2], (alpha.clamp(0., 1.) * 255.).round() as u8);
+        buffer.draw(font_system, swash_cache, color, |x, y, w, h, color| {
+            pixel(
+                (origin.0 + f64::from(x), origin.1 + f64::from(y)),
+                (w, h),
+                [color.r(), color.g(), color.b(), color.a()],
+            );
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cap_project::BackgroundSource;
-    use serde_json::json;
+
+    fn spotlight(x: f64, y: f64, w: f64, h: f64) -> Annotation {
+        let mut light = annotation(AnnotationType::Rectangle, x, y, w, h);
+        light.stroke_color = "transparent".into();
+        light.opacity = 0.5;
+        light.style = Some(cap_project::AnnotationStyle {
+            kind: Some(cap_project::AnnotationKind::Spotlight),
+            spotlight_shape: Some(cap_project::SpotlightShape::Rectangle),
+            ..Default::default()
+        });
+        light
+    }
+
+    #[test]
+    fn overlapping_spotlights_reveal_both_areas() {
+        let list = [spotlight(10., 10., 40., 40.), spotlight(30., 30., 40., 40.)];
+        let layer = spotlight_layer(&list, 100, 100, 1.).unwrap();
+        let alpha = |x: u32, y: u32| layer.pixel(x, y).unwrap().alpha();
+        assert_eq!(alpha(40, 40), 0, "the overlap stays clear");
+        assert_eq!(alpha(20, 20), 0);
+        assert_eq!(alpha(60, 60), 0);
+        assert!((127..=128).contains(&alpha(90, 5)));
+        assert!((127..=128).contains(&alpha(60, 20)));
+    }
+
+    #[test]
+    fn boxed_text_shadows_stay_inside_the_export() {
+        let mut text = annotation(AnnotationType::Text, 0., 0., 80., 30.);
+        text.text = Some("Hi".into());
+        text.style = Some(cap_project::AnnotationStyle {
+            text_style: Some(cap_project::TextStyle::Box),
+            shadow: Some(true),
+            ..Default::default()
+        });
+        let bounds = export_bounds(&[text.clone()], (100, 50));
+        let boxes = tools::ops_bounds(&styled_text_box_ops(&text, 1.)).unwrap();
+        assert!(bounds.min_y <= boxes.y.floor());
+        assert!(f64::from(bounds.height) + bounds.min_y >= (boxes.y + boxes.height).ceil());
+    }
 
     fn annotation(kind: AnnotationType, x: f64, y: f64, w: f64, h: f64) -> Annotation {
         Annotation {
@@ -710,6 +1226,7 @@ mod tests {
             mask_type: None,
             mask_level: None,
             points: None,
+            style: None,
         }
     }
 
@@ -793,37 +1310,6 @@ mod tests {
         assert_eq!(composite(&raw, &config).rgba, expected);
     }
 
-    /// `stableValue`: keys sorted at every depth, arrays kept in order.
-    #[test]
-    fn stable_stringify_sorts_keys_recursively() {
-        let value = json!({
-            "zeta": { "b": 1, "a": [ { "y": 2, "x": 1 } ] },
-            "alpha": 3,
-        });
-        assert_eq!(
-            stable_stringify(&value).unwrap(),
-            r#"{"alpha":3,"zeta":{"a":[{"x":1,"y":2}],"b":1}}"#
-        );
-    }
-
-    /// The fingerprint is stable for the same config and moves when an
-    /// annotation moves -- which is what decides re-upload vs copied link.
-    #[test]
-    fn content_hash_is_stable_and_annotation_sensitive() {
-        let mut config = ProjectConfiguration::default();
-        config
-            .annotations
-            .push(annotation(AnnotationType::Rectangle, 10., 10., 40., 20.));
-        let first = content_hash(&config).unwrap();
-        let again = content_hash(&config).unwrap();
-        assert_eq!(first, again);
-        assert!(first.starts_with("sha256:"));
-        assert_eq!(first.len(), "sha256:".len() + 64);
-
-        config.annotations[0].x = 11.;
-        assert_ne!(content_hash(&config).unwrap(), first);
-    }
-
     /// `scaleAnnotations`: x/w by the x factor, y/h by the y factor,
     /// strokeWidth and maskLevel by the average, points untouched.
     #[test]
@@ -881,34 +1367,9 @@ mod tests {
         );
     }
 
-    /// `canvasNeedsTransparency`: a visible background short-circuits to
-    /// false; an invisible one scans the actual alpha.
+    /// Copy over a visible background flattens onto white first.
     #[test]
-    fn transparency_is_only_needed_when_the_background_is_invisible_and_alpha_shows() {
-        let opaque = Composited {
-            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
-            width: 2,
-            height: 1,
-        };
-        let translucent = Composited {
-            rgba: vec![255, 0, 0, 255, 0, 255, 0, 128],
-            width: 2,
-            height: 1,
-        };
-
-        let visible = ProjectConfiguration::default();
-        assert!(!needs_transparency(&translucent, &visible));
-
-        let mut invisible = ProjectConfiguration::default();
-        invisible_background(&mut invisible);
-        assert!(!needs_transparency(&opaque, &invisible));
-        assert!(needs_transparency(&translucent, &invisible));
-    }
-
-    /// The share encoding: PNG only when the output needs its alpha, JPEG
-    /// otherwise; Copy flattens onto white first.
-    #[test]
-    fn share_picks_jpeg_unless_alpha_is_needed_and_copy_flattens() {
+    fn copy_flattens_onto_white_over_a_visible_background() {
         let translucent = Composited {
             rgba: vec![255, 0, 0, 128],
             width: 1,
@@ -916,17 +1377,6 @@ mod tests {
         };
 
         let visible = ProjectConfiguration::default();
-        assert!(matches!(
-            encode_for_share(&translucent, &visible).unwrap(),
-            EncodedImage::Jpeg(_)
-        ));
-
-        let mut invisible = ProjectConfiguration::default();
-        invisible_background(&mut invisible);
-        assert!(matches!(
-            encode_for_share(&translucent, &invisible).unwrap(),
-            EncodedImage::Png(_)
-        ));
 
         // Copy over a visible background composites onto white: decoding the
         // PNG back shows the half-red pixel blended with white.
@@ -1009,7 +1459,9 @@ mod tests {
                     reference_unannotated_composite(&raw, &config)
                 };
                 assert_eq!(out.rgba, reference.rgba);
-                let expected = if needs_transparency(&reference, &config) {
+                let keeps_alpha = has_no_visible_background(&config.background.source)
+                    && pixels::has_translucent_pixel(&reference.rgba);
+                let expected = if keeps_alpha {
                     reference
                 } else {
                     reference_flatten(&reference)
@@ -1391,6 +1843,60 @@ mod tests {
                     if invisible { [0; 4] } else { [255; 4] }
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod emoji_export_tests {
+    /// The faces each cluster of `text` shaped with, in order.
+    fn faces(text: &str, bold: bool) -> Option<Vec<(String, String)>> {
+        super::with_text_stack(|font_system, _| {
+            if !font_system
+                .db()
+                .faces()
+                .any(|face| face.post_script_name == "NotoColorEmoji")
+            {
+                return None;
+            }
+            let buffer = super::run_buffer(font_system, text, "Helvetica", bold, 30.);
+            let mut out = Vec::new();
+            for run in buffer.layout_runs() {
+                for glyph in run.glyphs.iter() {
+                    let face = font_system
+                        .db()
+                        .face(glyph.font_id)
+                        .map(|face| face.post_script_name.clone())
+                        .unwrap_or_default();
+                    out.push((run.text[glyph.start..glyph.end].to_string(), face));
+                }
+            }
+            Some(out)
+        })
+    }
+
+    #[test]
+    fn emoji_shape_with_the_colour_face_in_regular_and_bold() {
+        for bold in [false, true] {
+            let Some(faces) = faces("A😀B❤️C", bold) else {
+                eprintln!("skipped: Noto Color Emoji is not installed here");
+                return;
+            };
+            for (cluster, face) in faces {
+                let emoji = cluster == "😀" || cluster.starts_with('❤');
+                assert_eq!(face == "NotoColorEmoji", emoji, "{cluster} bold={bold} {face}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_default_characters_stay_text() {
+        use super::emoji_text::wants_emoji_font;
+        for emoji in ["😀", "❤️", "☺️", "🇩🇪", "#️⃣", "👩‍💻"] {
+            assert!(wants_emoji_font(emoji), "{emoji}");
+        }
+        for text in ["A", "1", "#", "☺", "✈", "❤", "©", "☺\u{FE0E}"] {
+            assert!(!wants_emoji_font(text), "{text}");
         }
     }
 }

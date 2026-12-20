@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs as the test user inside the systemd KDE container: KWin on its virtual
-# backend at 1920x1080 with plasmashell (the tray host) and the KDE portal, in
+# backend at 1920x1080 (KDE_OUTPUTS of them, default one) with plasmashell
+# (the tray host) and the KDE portal, in
 # software. Exports the session to the user bus and systemd manager.
 set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -28,10 +29,28 @@ if [[ -n ${ANIMATION_FACTOR:-} ]]; then
   printf '[KDE]\nAnimationDurationFactor=%s\n' "$ANIMATION_FACTOR" >"$HOME/.config/kdeglobals"
 fi
 
-# KWin streams screens only when it composites with OpenGL, which its virtual
-# backend does only on a DRM render node (load vgem on a host without a GPU).
-ls /dev/dri/renderD* >/dev/null 2>&1 ||
-  { echo "kde-up: no DRM render node; run 'modprobe vgem' on the host" >&2; exit 1; }
+# KDE_BACKEND=drm: KWin on the host's vkms display device instead, where it
+# reads input through libinput like on real hardware (the virtual backend has
+# no libinput, so it takes no kernel input devices such as uinput ones). One
+# output: vkms has a single connector.
+backend=(--virtual --width 1920 --height 1080 --output-count "${KDE_OUTPUTS:-1}")
+drm_env=()
+if [[ ${KDE_BACKEND:-virtual} == drm ]]; then
+  kms=""
+  for card in /sys/class/drm/card[0-9]; do
+    if [[ $(readlink -f "$card/device") == */vkms ]]; then kms=/dev/dri/$(basename "$card"); break; fi
+  done
+  [[ -n $kms ]] || { echo "kde-up: no vkms device; run 'modprobe vkms' on the host" >&2; exit 1; }
+  backend=(--drm)
+  drm_env=(KWIN_DRM_DEVICES="$kms")
+  ls -la /dev/input/ >>"$out/compositor.log" 2>&1 || true
+else
+  # KWin streams screens only when it composites with OpenGL, which its
+  # virtual backend does only on a DRM render node (load vgem on a host
+  # without a GPU).
+  ls /dev/dri/renderD* >/dev/null 2>&1 ||
+    { echo "kde-up: no DRM render node; run 'modprobe vgem' on the host" >&2; exit 1; }
+fi
 systemctl --user reset-failed kwin-headless.service >/dev/null 2>&1 || true
 # KWin brings its own Qt platform; the session's is for the apps it hosts.
 kwin_env=()
@@ -40,13 +59,22 @@ for variable in "${session[@]}"; do
 done
 systemd-run --user --unit=kwin-headless --collect \
   -p StandardOutput=file:"$out/compositor.log" -p StandardError=inherit \
-  env "${kwin_env[@]}" kwin_wayland --virtual --width 1920 --height 1080 --no-lockscreen --socket wayland-0
+  env "${kwin_env[@]}" "${drm_env[@]}" kwin_wayland "${backend[@]}" \
+  --no-lockscreen --socket wayland-0
 for _ in $(seq 600); do
   [[ -S "$XDG_RUNTIME_DIR/wayland-0" ]] && break
   sleep 0.1
 done
 [[ -S "$XDG_RUNTIME_DIR/wayland-0" ]] || { echo "kde-up: no Wayland socket" >&2; exit 1; }
 export WAYLAND_DISPLAY=wayland-0 "${session[@]}"
+# vkms starts at 1024x768; the other desktops in this harness run at 1920x1080.
+if [[ ${KDE_BACKEND:-virtual} == drm ]]; then
+  sleep 2
+  kscreen-doctor output.1.mode.1920x1080@60 >>"$out/compositor.log" 2>&1 ||
+    echo "kde-up: the vkms output stays at its first mode" >&2
+  sleep 2
+  kscreen-doctor -o >>"$out/compositor.log" 2>&1 || true
+fi
 systemctl --user set-environment WAYLAND_DISPLAY=wayland-0
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY "${session[@]%%=*}"
 

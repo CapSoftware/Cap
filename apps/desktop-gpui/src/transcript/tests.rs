@@ -7,7 +7,8 @@ use cap_project::{
 
 use super::cuts::{
     self, CutReport, LONG_GAP, ONSET_GUARD, Removing, RestoreBlocker, TAIL_GUARD,
-    apply_source_cuts, gap_cut, plan_pause_cuts, plan_word_cuts, quietest_point, restore_words,
+    apply_source_cuts, follow_refined_words, gap_cut, plan_pause_cuts, plan_word_cuts,
+    quietest_point, restore_words,
 };
 use super::energy::{EnergyEnvelope, EnvelopeTrack, HOP_SECONDS, clip_envelope};
 use super::model::{TranscriptDoc, TranscriptEdl, flatten_words};
@@ -49,6 +50,7 @@ fn captions(words: &[(&str, f64, f64)]) -> CaptionsData {
                     end: *end as f32,
                 })
                 .collect(),
+            recording_clip: None,
         })
         .collect();
     CaptionsData {
@@ -1847,4 +1849,1566 @@ fn removing_neighbouring_fillers_together_matches_removing_them_one_at_a_time() 
     assert_eq!(kept(&apart, &durations), [true, false, false, true, true]);
     assert_eq!(kept(&together, &durations), kept(&apart, &durations));
     assert_eq!(bounds(&together), bounds(&apart));
+}
+
+const FIRST_PASS: [(&str, f64, f64); 7] = [
+    ("feels", 0.24, 0.56),
+    ("the", 0.56, 0.72),
+    ("same,", 0.72, 1.12),
+    ("uh", 1.28, 1.52),
+    ("works", 1.6, 2.0),
+    ("very", 2.0, 2.24),
+    ("similar,", 2.24, 2.72),
+];
+const REFINED: [(&str, f64, f64); 7] = [
+    ("feels", 0.06, 0.3),
+    ("the", 0.36, 0.42),
+    ("same,", 0.48, 0.885),
+    ("uh", 1.62, 1.68),
+    ("works", 1.78, 1.98),
+    ("very", 2.0, 2.14),
+    ("similar,", 2.18, 2.575),
+];
+const SPOKEN_UH: Range<f64> = 1.5..1.7;
+
+fn plays(project: &ProjectConfiguration, source: &Range<f64>) -> bool {
+    bounds(project)
+        .iter()
+        .any(|(start, end)| *start < source.end && source.start < *end)
+}
+
+fn add_zoom(project: &mut ProjectConfiguration, start: f64, end: f64) {
+    timeline_mut(project).zoom_segments.push(
+        serde_json::from_value(serde_json::json!({
+            "start": start,
+            "end": end,
+            "amount": 1.5,
+            "mode": {"manual": {"x": 0.0, "y": 0.0}},
+            "glideDirection": "none",
+            "glideSpeed": 0.5,
+            "instantAnimation": false,
+            "edgeSnapRatio": 0.25
+        }))
+        .unwrap(),
+    );
+}
+
+fn follow(project: &mut ProjectConfiguration, durations: &[f64]) -> usize {
+    let before = TranscriptDoc::build(&captions(&FIRST_PASS));
+    let after = TranscriptDoc::build(&captions(&REFINED));
+    follow_refined_words(timeline_mut(project), durations, &[], &before, &after, None)
+}
+
+#[test]
+fn a_filler_cut_on_first_pass_timings_moves_to_where_the_filler_is_spoken() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    assert!(
+        plays(&project, &SPOKEN_UH),
+        "the first pass places the cut in the silence before the filler: {:?}",
+        bounds(&project)
+    );
+
+    assert_eq!(follow(&mut project, &durations), 1);
+
+    assert!(!plays(&project, &SPOKEN_UH), "{:?}", bounds(&project));
+    let mut refined = self::project(&REFINED, &durations);
+    cut_words(&mut refined, &durations, &[(3, 4)]);
+    assert_eq!(bounds(&project).len(), 2);
+    for (moved, direct) in bounds(&project).iter().zip(bounds(&refined)) {
+        assert!(close(moved.0, direct.0) && close(moved.1, direct.1));
+    }
+    assert_eq!(follow(&mut project, &durations), 0);
+}
+
+#[test]
+fn a_moved_filler_cut_leaves_the_other_tracks_as_cutting_on_refined_timings_would() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    add_zoom(&mut project, 0.2, 0.9);
+    add_zoom(&mut project, 3.0, 4.0);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    assert_eq!(follow(&mut project, &durations), 1);
+
+    let mut refined = self::project(&REFINED, &durations);
+    add_zoom(&mut refined, 0.2, 0.9);
+    add_zoom(&mut refined, 3.0, 4.0);
+    cut_words(&mut refined, &durations, &[(3, 4)]);
+
+    let zooms = |project: &ProjectConfiguration| -> Vec<(f64, f64)> {
+        timeline(project)
+            .zoom_segments
+            .iter()
+            .map(|zoom| (zoom.start, zoom.end))
+            .collect()
+    };
+    assert_eq!(zooms(&project).len(), 2);
+    for (moved, direct) in zooms(&project).iter().zip(zooms(&refined)) {
+        assert!(
+            close(moved.0, direct.0) && close(moved.1, direct.1),
+            "{moved:?} {direct:?}"
+        );
+    }
+}
+
+#[test]
+fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    apply_source_cuts(timeline_mut(&mut project), &durations, &[1.2..1.55]);
+    let trimmed = bounds(&project);
+    assert!(
+        !kept(&project, &durations)[3],
+        "the trim covers the first pass's filler"
+    );
+
+    assert_eq!(follow(&mut project, &durations), 0);
+    assert_eq!(bounds(&project), trimmed);
+}
+
+#[test]
+fn landing_a_refinement_moves_the_cut_in_the_project_and_in_undo_entries_that_have_it() {
+    let durations = [5.16];
+    let uncut = project(&FIRST_PASS, &durations);
+    let mut cut = uncut.clone();
+    cut_words(&mut cut, &durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, &durations);
+    let input = uncut.captions.as_ref().unwrap().segments.clone();
+    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+    let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+
+    let mut entry = uncut.clone();
+    assert_eq!(landing.land(&mut entry), Some(0));
+    assert_eq!(bounds(&entry), bounds(&uncut));
+
+    assert_eq!(landing.land(&mut cut), Some(1));
+    assert!(!plays(&cut, &SPOKEN_UH), "{:?}", bounds(&cut));
+    let spoken: Vec<&str> = timeline(&cut)
+        .caption_segments
+        .iter()
+        .flat_map(|segment| &segment.words)
+        .map(|word| word.text.as_str())
+        .collect();
+    assert_eq!(
+        spoken,
+        ["feels", "the", "same,", "works", "very", "similar,"]
+    );
+    assert_eq!(landing.land(&mut cut), None);
+}
+
+fn add_music(project: &mut ProjectConfiguration, start: f64, end: f64) {
+    timeline_mut(project).audio_segments.push(
+        serde_json::from_value(serde_json::json!({
+            "start": start,
+            "end": end,
+            "path": "music.mp3",
+            "fadeIn": 0.5,
+            "fadeOut": 0.5
+        }))
+        .unwrap(),
+    );
+}
+
+#[test]
+fn a_moved_filler_cut_leaves_music_playing_across_it_without_a_gap() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    add_music(&mut project, 0.0, 5.16);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    assert_eq!(follow(&mut project, &durations), 1);
+
+    let mut refined = self::project(&REFINED, &durations);
+    add_music(&mut refined, 0.0, 5.16);
+    cut_words(&mut refined, &durations, &[(3, 4)]);
+
+    let music = |project: &ProjectConfiguration| -> Vec<[f64; 5]> {
+        timeline(project)
+            .audio_segments
+            .iter()
+            .map(|piece| {
+                [
+                    piece.start,
+                    piece.end,
+                    piece.trim_start,
+                    piece.fade_in,
+                    piece.fade_out,
+                ]
+            })
+            .collect()
+    };
+    let moved = music(&project);
+    assert_eq!(moved.len(), 2);
+    assert!(close(moved[0][1], moved[1][0]), "{moved:?}");
+    for (moved, direct) in moved.iter().zip(music(&refined)) {
+        for (moved, direct) in moved.iter().zip(direct) {
+            assert!(close(*moved, direct), "{moved:?} {direct:?}");
+        }
+    }
+}
+
+#[test]
+fn a_cut_follows_its_own_word_past_recovered_ones_or_stays_when_it_cannot_tell() {
+    let durations = [5.16];
+    let before = TranscriptDoc::build(&captions(&FIRST_PASS));
+    let recovered = |word: (&'static str, f64, f64)| {
+        let mut words = REFINED.to_vec();
+        words.insert(3, word);
+        TranscriptDoc::build(&captions(&words))
+    };
+
+    let mut project = project(&FIRST_PASS, &durations);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    let cut = bounds(&project);
+    let twin = recovered(("uh", 1.0, 1.1));
+    assert_eq!(
+        follow_refined_words(
+            timeline_mut(&mut project),
+            &durations,
+            &[],
+            &before,
+            &twin,
+            None
+        ),
+        0
+    );
+    assert_eq!(bounds(&project), cut);
+
+    let other = recovered(("so", 1.0, 1.1));
+    assert_eq!(
+        follow_refined_words(
+            timeline_mut(&mut project),
+            &durations,
+            &[],
+            &before,
+            &other,
+            None
+        ),
+        1
+    );
+    assert!(!plays(&project, &SPOKEN_UH), "{:?}", bounds(&project));
+    assert_eq!(
+        kept(&project, &durations),
+        [true, true, true, false, true, true, true]
+    );
+}
+
+#[test]
+fn a_cut_made_before_the_loudness_envelope_loaded_still_moves() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+
+    let spoken = |time: f64| {
+        SPOKEN_UH.contains(&time)
+            || REFINED
+                .iter()
+                .any(|(text, start, end)| *text != "uh" && (*start..*end).contains(&time))
+    };
+    let clip: Vec<f32> = (0..(durations[0] / HOP_SECONDS) as usize)
+        .map(|hop| {
+            let time = hop as f64 * HOP_SECONDS;
+            if spoken(time) {
+                1e-2
+            } else if (1.17..1.19).contains(&time) {
+                1e-9
+            } else {
+                1e-7
+            }
+        })
+        .collect();
+    let envelope = EnergyEnvelope::new(vec![clip], &durations);
+    let mut before = TranscriptDoc::build(&captions(&FIRST_PASS));
+    before.refine_voiced(Some(&envelope));
+    let mut after = TranscriptDoc::build(&captions(&REFINED));
+    after.refine_voiced(Some(&envelope));
+    let filler = 3..4;
+    let heard = plan_word_cuts(
+        &before,
+        Some(&envelope),
+        None,
+        std::slice::from_ref(&filler),
+    );
+    assert!(
+        !close(heard[0].start, bounds(&project)[0].1),
+        "with the envelope the same cut is planned elsewhere: {heard:?}"
+    );
+
+    assert_eq!(
+        follow_refined_words(
+            timeline_mut(&mut project),
+            &durations,
+            &[],
+            &before,
+            &after,
+            Some(&envelope)
+        ),
+        1
+    );
+    assert!(!plays(&project, &SPOKEN_UH), "{:?}", bounds(&project));
+}
+
+#[test]
+fn a_cut_stays_put_when_the_music_split_by_it_was_given_a_fade_since() {
+    let durations = [5.16];
+    let mut project = project(&FIRST_PASS, &durations);
+    add_music(&mut project, 0.0, 5.16);
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    timeline_mut(&mut project).audio_segments[1].fade_in = 0.3;
+    let cut = bounds(&project);
+
+    assert_eq!(follow(&mut project, &durations), 0);
+
+    assert_eq!(bounds(&project), cut);
+    let music = &timeline(&project).audio_segments;
+    assert_eq!(music.len(), 2);
+    assert_eq!(music[1].fade_in, 0.3);
+    assert!(close(music[0].end, music[1].start));
+}
+
+fn edit_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
+    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text)
+}
+
+fn doc_texts(project: &ProjectConfiguration) -> Vec<String> {
+    flatten_words(project.captions.as_ref().unwrap())
+        .into_iter()
+        .map(|word| word.text)
+        .collect()
+}
+
+fn caption_texts(project: &ProjectConfiguration) -> Vec<String> {
+    project
+        .captions
+        .as_ref()
+        .unwrap()
+        .segments
+        .iter()
+        .map(|segment| segment.text.clone())
+        .collect()
+}
+
+fn rendered_words(project: &mut ProjectConfiguration, durations: &[f64]) -> Vec<String> {
+    cap_project::synchronize_captions(project, durations);
+    timeline(project)
+        .caption_segments
+        .iter()
+        .flat_map(|segment| &segment.words)
+        .map(|word| word.text.clone())
+        .collect()
+}
+
+#[test]
+fn correcting_a_word_keeps_its_timing_and_reaches_the_rendered_captions() {
+    let durations = [5.0];
+    let words = spoken(&["One", "two.", "Three", "four", "five"]);
+    let mut project = project(&borrowed(&words), &durations);
+    let before = flatten_words(project.captions.as_ref().unwrap());
+
+    assert!(edit_word(&mut project, 2, "Tree"));
+
+    let after = flatten_words(project.captions.as_ref().unwrap());
+    assert_eq!(doc_texts(&project), ["One", "two.", "Tree", "four", "five"]);
+    assert_eq!(after.len(), before.len());
+    for (before, after) in before.iter().zip(&after) {
+        assert!(close(before.start, after.start) && close(before.end, after.end));
+    }
+    assert_eq!(caption_texts(&project), ["One two. Tree four five"]);
+    assert_eq!(
+        project.captions.as_ref().unwrap().segments[0].id,
+        "segment-0"
+    );
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["One", "two.", "Tree", "four", "five"]
+    );
+    assert!(!edit_word(&mut project, 2, "Tree"));
+    assert!(!edit_word(&mut project, 2, "  Tree "));
+    assert!(!edit_word(&mut project, 9, "nine"));
+}
+
+#[test]
+fn a_word_with_attached_punctuation_is_replaced_whole_and_keeps_its_span() {
+    let durations = [5.0];
+    let mut project = project(
+        &[
+            ("hello", 1.0, 1.3),
+            (",", 1.3, 1.3),
+            ("world", 1.5, 1.8),
+            (".", 1.8, 1.8),
+            ("it", 2.0, 2.1),
+            ("'s", 2.1, 2.3),
+        ],
+        &durations,
+    );
+    assert_eq!(doc_texts(&project), ["hello,", "world.", "it's"]);
+
+    assert!(edit_word(&mut project, 0, "Hi!"));
+    assert_eq!(doc_texts(&project), ["Hi!", "world.", "it's"]);
+    let words = flatten_words(project.captions.as_ref().unwrap());
+    assert!(close(words[0].start, 1.0) && close(words[0].end, f64::from(1.3f32)));
+
+    assert!(edit_word(&mut project, 0, "Hi ,"));
+    assert_eq!(doc_texts(&project), ["Hi,", "world.", "it's"]);
+    assert_eq!(caption_texts(&project), ["Hi, world. it's"]);
+    let words = flatten_words(project.captions.as_ref().unwrap());
+    assert!(close(words[0].end, f64::from(1.3f32)));
+
+    assert!(edit_word(&mut project, 2, "it is"));
+    let caption_words = &project.captions.as_ref().unwrap().segments[0].words;
+    let split: Vec<(&str, f32, f32)> = caption_words[caption_words.len() - 2..]
+        .iter()
+        .map(|word| (word.text.as_str(), word.start, word.end))
+        .collect();
+    assert_eq!(split, [("it", 2.0, 2.1), ("is", 2.1, 2.3)]);
+}
+
+#[test]
+fn splitting_a_word_shares_its_span_and_cut_words_stay_cut() {
+    let durations = [5.0];
+    let words = spoken(&["One", "two.", "Three", "four", "five"]);
+    let mut project = project(&borrowed(&words), &durations);
+    cut_words(&mut project, &durations, &[(4, 5)]);
+    let cut = bounds(&project);
+    assert_eq!(kept(&project, &durations), [true, true, true, true, false]);
+
+    assert!(edit_word(&mut project, 4, "fi ve"));
+    assert_eq!(
+        doc_texts(&project),
+        ["One", "two.", "Three", "four", "fi", "ve"]
+    );
+    assert_eq!(
+        kept(&project, &durations),
+        [true, true, true, true, false, false]
+    );
+    assert_eq!(bounds(&project), cut);
+    let words = flatten_words(project.captions.as_ref().unwrap());
+    assert!(close(words[4].start, 3.0) && close(words[5].end, f64::from(3.3f32)));
+    assert!(close(words[4].end, words[5].start));
+
+    assert!(edit_word(&mut project, 2, "Tree"));
+    assert_eq!(
+        kept(&project, &durations),
+        [true, true, true, true, false, false]
+    );
+    assert_eq!(bounds(&project), cut);
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["One", "two.", "Tree", "four"]
+    );
+}
+
+#[test]
+fn a_corrected_cut_word_comes_back_with_its_new_text_when_restored() {
+    let durations = [5.0];
+    let words = spoken(&["One", "two.", "Three", "four", "five"]);
+    let mut project = project(&borrowed(&words), &durations);
+    let uncut = bounds(&project);
+    cut_words(&mut project, &durations, &[(2, 3)]);
+    assert!(edit_word(&mut project, 2, "Tree"));
+    assert_eq!(kept(&project, &durations), [true, true, false, true, true]);
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["One", "two.", "four", "five"]
+    );
+
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    assert_eq!(
+        restore_words(timeline_mut(&mut project), &durations, &[], &doc, 2..3),
+        Ok(1)
+    );
+    assert_eq!(bounds(&project), uncut);
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["One", "two.", "Tree", "four", "five"]
+    );
+}
+
+#[test]
+fn clearing_a_word_drops_it_from_the_captions_but_not_the_video() {
+    let durations = [10.0];
+    let words = spoken(&["a", "b", "c", "d", "e", "f", "g"]);
+    let mut project = project(&borrowed(&words), &durations);
+    let uncut = bounds(&project);
+    assert_eq!(project.captions.as_ref().unwrap().segments.len(), 2);
+
+    assert!(edit_word(&mut project, 6, " "));
+    assert_eq!(doc_texts(&project), ["a", "b", "c", "d", "e", "f"]);
+    assert_eq!(project.captions.as_ref().unwrap().segments.len(), 1);
+    assert!(edit_word(&mut project, 0, ""));
+    assert_eq!(caption_texts(&project), ["b c d e f"]);
+    assert_eq!(bounds(&project), uncut);
+}
+
+#[test]
+fn punctuation_in_the_next_caption_is_replaced_with_its_word() {
+    let mut data = captions(&[("hello", 1.0, 1.3)]);
+    let mut tail = captions(&[(",", 1.3, 1.3), ("world", 1.5, 1.8)]).segments;
+    tail[0].id = "segment-1".to_string();
+    data.segments.extend(tail);
+    let mut project = project(&[], &[5.0]);
+    project.captions = Some(data);
+    assert_eq!(doc_texts(&project), ["hello,", "world"]);
+
+    assert!(edit_word(&mut project, 0, "Hey"));
+    assert_eq!(doc_texts(&project), ["Hey", "world"]);
+    assert_eq!(caption_texts(&project), ["Hey", "world"]);
+
+    assert!(edit_word(&mut project, 0, ""));
+    assert_eq!(caption_texts(&project), ["world"]);
+    assert_eq!(
+        project.captions.as_ref().unwrap().segments[0].id,
+        "segment-1"
+    );
+}
+
+#[test]
+fn right_to_left_cjk_and_emoji_corrections_keep_their_text() {
+    let durations = [5.0];
+    let words = spoken(&["One", "two", "Three", "four", "five"]);
+    let mut project = project(&borrowed(&words), &durations);
+
+    assert!(edit_word(&mut project, 0, "שלום"));
+    assert!(edit_word(&mut project, 1, "世界、"));
+    assert!(edit_word(&mut project, 2, "great 👍"));
+    assert_eq!(
+        doc_texts(&project),
+        ["שלום", "世界、", "great👍", "four", "five"]
+    );
+    assert_eq!(caption_texts(&project), ["שלום 世界、 great 👍 four five"]);
+
+    assert!(edit_word(&mut project, 3, "🎉"));
+    assert_eq!(doc_texts(&project), ["שלום", "世界、", "great👍🎉", "five"]);
+    assert_eq!(caption_texts(&project), ["שלום 世界、 great 👍 🎉 five"]);
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["שלום", "世界、", "great", "👍", "🎉", "five"]
+    );
+}
+
+#[test]
+fn an_edited_word_is_found_again_after_its_transcript_moves() {
+    let words = flatten_words(&captions(&FIRST_PASS));
+    let refined = flatten_words(&captions(&REFINED));
+    assert_eq!(super::word_edit::locate(&words, 4, "works", 1.6), Some(4));
+    assert_eq!(super::word_edit::locate(&refined, 4, "works", 1.6), Some(4));
+    assert_eq!(super::word_edit::locate(&refined, 2, "works", 1.6), Some(4));
+    assert_eq!(super::word_edit::locate(&refined, 4, "works", 9.0), None);
+    assert_eq!(super::word_edit::locate(&refined, 40, "gone", 1.6), None);
+}
+
+#[test]
+fn a_correction_survives_a_refinement_and_the_word_cut_still_follows() {
+    let durations = [5.16];
+    let uncut = project(&FIRST_PASS, &durations);
+    let mut project = uncut.clone();
+    cut_words(&mut project, &durations, &[(3, 4)]);
+    assert!(edit_word(&mut project, 4, "worked"));
+    cap_project::synchronize_captions(&mut project, &durations);
+    let input = uncut.captions.as_ref().unwrap().segments.clone();
+    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+    let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+
+    assert_eq!(landing.land(&mut project), Some(1));
+
+    assert!(!plays(&project, &SPOKEN_UH), "{:?}", bounds(&project));
+    assert_eq!(
+        rendered_words(&mut project, &durations),
+        ["feels", "the", "same,", "worked", "very", "similar,"]
+    );
+}
+
+#[test]
+fn correcting_a_word_in_a_two_hour_transcript_is_fast() {
+    let mut words = Vec::with_capacity(20_000);
+    let mut time = 0.5;
+    for index in 0..20_000 {
+        words.push((format!("w{index},"), time, time + 0.25));
+        time += 0.36;
+    }
+    let durations = [time + 1.0];
+    let mut project = project(&borrowed(&words), &durations);
+
+    let started = std::time::Instant::now();
+    assert!(edit_word(&mut project, 19_990, "fixed"));
+    let elapsed = started.elapsed();
+
+    let limit = std::time::Duration::from_millis(if cfg!(debug_assertions) { 600 } else { 40 });
+    println!("20k words: one correction {elapsed:?}");
+    assert!(elapsed < limit, "{elapsed:?}");
+    let texts = doc_texts(&project);
+    assert_eq!(texts.len(), 20_000);
+    assert_eq!(texts[19_990], "fixed");
+    assert_eq!(texts[19_991], "w19991,");
+}
+
+#[cfg(target_os = "linux")]
+mod word_edit_ui {
+    use gpui::{AppContext, Context, Entity, IntoElement, Render, Window, div};
+
+    use crate::editor_window::EditorWindow;
+    use crate::transcript::WordSelection;
+
+    struct EditView {
+        editor: Entity<EditorWindow>,
+        _project: tempfile::TempDir,
+    }
+
+    impl Render for EditView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn fixture(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<EditorWindow>, &mut gpui::VisualTestContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_path_buf();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| EditorWindow::new(path, window, cx));
+            editor.update(cx, |editor, cx| {
+                let words = super::spoken(&["One", "two.", "Three", "four", "five"]);
+                editor.project = super::project(&super::borrowed(&words), &[5.0]);
+                editor.clip_display_durations = vec![5.0];
+                editor.history.record(&editor.project);
+                editor.transcript.open = true;
+                editor.transcript.dirty = true;
+                editor.transcript_refresh();
+                window.focus(&editor.transcript.focus, cx);
+            });
+            EditView {
+                editor,
+                _project: directory,
+            }
+        });
+        (view.read_with(cx, |view, _| view.editor.clone()), cx)
+    }
+
+    fn texts(editor: &EditorWindow) -> Vec<String> {
+        super::doc_texts(&editor.project)
+    }
+
+    fn type_text(editor: &EditorWindow, text: &str, cx: &mut Context<EditorWindow>) {
+        let input = editor.transcript.edit_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_text(text.to_string(), cx));
+    }
+
+    #[gpui::test]
+    fn tab_saves_the_correction_and_opens_the_next_word(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transcript_begin_word_edit(2, window, cx);
+            let input = editor.transcript.edit_input.clone().unwrap();
+            assert_eq!(input.read(cx).text(), "Three");
+            assert!(input.read(cx).focus_handle().is_focused(window));
+            assert_eq!(editor.transcript.selection, Some(WordSelection::single(2)));
+
+            type_text(editor, "Tree", cx);
+            editor.transcript_step_word_edit(true, window, cx);
+            assert_eq!(texts(editor), ["One", "two.", "Tree", "four", "five"]);
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(3));
+            assert_eq!(input.read(cx).text(), "four");
+            assert!(input.read(cx).focus_handle().is_focused(window));
+
+            type_text(editor, "for", cx);
+            editor.transcript_step_word_edit(false, window, cx);
+            assert_eq!(texts(editor), ["One", "two.", "Tree", "for", "five"]);
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(2));
+
+            editor.transcript_commit_word_edit(window, cx);
+            assert!(editor.transcript.editing.is_none());
+            assert_eq!(texts(editor), ["One", "two.", "Tree", "for", "five"]);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_skips_cut_words_and_stops_after_the_last(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            super::cut_words(&mut editor.project, &[5.0], &[(3, 4)]);
+            editor.transcript.dirty = true;
+            editor.transcript_refresh();
+            editor.transcript_begin_word_edit(2, window, cx);
+            editor.transcript_step_word_edit(true, window, cx);
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(4));
+            editor.transcript_step_word_edit(true, window, cx);
+            assert!(editor.transcript.editing.is_none());
+            assert!(editor.transcript.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn escape_discards_and_a_split_word_lands_on_the_next_word(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transcript_begin_word_edit(0, window, cx);
+            type_text(editor, "Uno", cx);
+        });
+        let input = editor.read_with(cx, |editor, _| {
+            editor.transcript.edit_input.clone().unwrap()
+        });
+        input.update_in(cx, |_, _, cx| cx.emit(crate::ui::TextInputEvent::Cancelled));
+        editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.transcript.editing.is_none());
+            assert_eq!(texts(editor), ["One", "two.", "Three", "four", "five"]);
+
+            editor.transcript_begin_word_edit(0, window, cx);
+            type_text(editor, "On e", cx);
+            editor.transcript_step_word_edit(true, window, cx);
+            assert_eq!(texts(editor), ["On", "e", "two.", "Three", "four", "five"]);
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(2));
+            assert_eq!(
+                editor
+                    .transcript
+                    .edit_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .text(),
+                "two."
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_open_field_follows_its_word_when_the_transcript_is_rebuilt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transcript_begin_word_edit(2, window, cx);
+            let segment = &mut editor.project.captions.as_mut().unwrap().segments[0];
+            segment.words.insert(
+                0,
+                cap_project::CaptionWord {
+                    text: "Hey".into(),
+                    start: 0.2,
+                    end: 0.5,
+                },
+            );
+            editor.transcript.dirty = true;
+            editor.transcript_refresh();
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(3));
+
+            editor.transcript_step_word_edit(true, window, cx);
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(4));
+            assert_eq!(
+                editor
+                    .transcript
+                    .edit_input
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .text(),
+                "four"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_triple_click_on_the_field_still_selects_the_sentence(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transcript_begin_word_edit(3, window, cx);
+            assert!(editor.transcript_select_from_field(3, window, cx));
+            assert!(editor.transcript.editing.is_none());
+            assert_eq!(
+                editor.transcript.selection.map(WordSelection::range),
+                Some(2..5)
+            );
+
+            editor.transcript_begin_word_edit(3, window, cx);
+            type_text(editor, "for", cx);
+            assert!(!editor.transcript_select_from_field(3, window, cx));
+            assert_eq!(editor.transcript.editing.as_ref().map(|e| e.word), Some(3));
+        });
+    }
+
+    #[gpui::test]
+    fn a_correction_is_one_undo_step(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = fixture(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.transcript_begin_word_edit(2, window, cx);
+            type_text(editor, "Tree", cx);
+            editor.transcript_commit_word_edit(window, cx);
+            // `project_changed` records nothing until a recording loads.
+            editor.history.record(&editor.project);
+            assert_eq!(texts(editor), ["One", "two.", "Tree", "four", "five"]);
+
+            editor.undo(window, cx);
+            assert_eq!(texts(editor), ["One", "two.", "Three", "four", "five"]);
+            editor.transcript_refresh();
+            assert_eq!(
+                editor.transcript.doc.as_ref().unwrap().words[2].text,
+                "Three"
+            );
+            editor.redo(window, cx);
+            assert_eq!(texts(editor), ["One", "two.", "Tree", "four", "five"]);
+        });
+    }
+
+    /// Lays `text` out 60px wide in the test text system (6px per character,
+    /// 20px lines) and returns each span's field anchor as (x, y, width).
+    fn anchors(
+        cx: &mut gpui::TestAppContext,
+        text: &'static str,
+        spans: &[std::ops::Range<usize>],
+    ) -> Vec<(f32, f32, f32)> {
+        use gpui::{ParentElement, Styled, StyledText, point, px, size};
+
+        let cx = cx.add_empty_window();
+        let styled = StyledText::new(text);
+        let layout = styled.layout().clone();
+        cx.draw(point(px(0.), px(0.)), size(px(60.), px(200.)), |_, _| {
+            div()
+                .w(px(60.))
+                .text_size(px(10.))
+                .line_height(px(20.))
+                .child(styled)
+        });
+        spans
+            .iter()
+            .map(|span| {
+                let anchor = crate::transcript::view::word_anchor(&layout, span.clone()).unwrap();
+                (
+                    f32::from(anchor.origin.x),
+                    f32::from(anchor.origin.y),
+                    f32::from(anchor.width),
+                )
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_field_opens_on_the_line_a_wrapped_word_starts(cx: &mut gpui::TestAppContext) {
+        // "one two " fills the first line, so "three" opens the second.
+        assert_eq!(
+            anchors(cx, "one two three four", &[0..3, 4..7, 8..13, 14..18]),
+            [
+                (0., 0., 18.),
+                (24., 0., 18.),
+                (0., 20., 30.),
+                (36., 20., 24.)
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_word_longer_than_the_line_gets_the_rest_of_its_first_line(cx: &mut gpui::TestAppContext) {
+        assert_eq!(
+            anchors(cx, "ab cdefghijklmnop", &[0..2, 3..17]),
+            [(0., 0., 12.), (0., 20., 60.)]
+        );
+        assert_eq!(
+            anchors(cx, "abcdefghijklmnop qr", &[0..16]),
+            [(0., 0., 60.)]
+        );
+    }
+}
+
+#[test]
+fn captions_offer_dismiss_stays_legible_on_hover_in_light_and_dark() {
+    let variant = super::view::captions_offer_dismiss_variant();
+    let light = crate::ui::Button::editor(
+        &crate::theme::Theme::light(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    let dark = crate::ui::Button::editor(
+        &crate::theme::Theme::dark(),
+        "transcript-captions-offer-dismiss",
+        variant,
+        crate::ui::ButtonSize::Sm,
+    );
+    assert!(
+        light.hover_text_color().l < 0.5,
+        "light hover text should stay dark, got {:?}",
+        light.hover_text_color()
+    );
+    assert!(
+        dark.hover_text_color().l > 0.5,
+        "dark hover text should stay light, got {:?}",
+        dark.hover_text_color()
+    );
+}
+
+#[test]
+fn source_lookup_matches_linear_scan_for_random_mappings_and_holds() {
+    use super::model::Mapping;
+
+    fn reference(mappings: &[Mapping], holds: &[(f64, f64)], source: f64) -> Option<f64> {
+        let mapping = mappings
+            .iter()
+            .find(|mapping| mapping.source_start <= source && source < mapping.source_end)
+            .or_else(|| {
+                mappings
+                    .iter()
+                    .find(|mapping| (mapping.source_end - source).abs() < 1e-9)
+            })?;
+        Some(editor_edits::effective_to_output(
+            holds,
+            mapping.effective_at(source),
+        ))
+    }
+
+    let mut state: u64 = 0x1234_5678_9abc_def0;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+
+    for case in 0..300 {
+        let count = 1 + (next() * 12.0) as usize;
+        let mut mappings = Vec::with_capacity(count);
+        let mut effective = 0.0;
+        for segment in 0..count {
+            let source_start = if next() < 0.1 {
+                -(next() * 5.0)
+            } else {
+                next() * 50.0
+            };
+            let len = if next() < 0.08 {
+                0.0
+            } else {
+                0.05 + next() * 5.0
+            };
+            let timescale = 0.5 + next() * 2.0;
+            let source_end = source_start + len;
+            mappings.push(Mapping {
+                segment,
+                recording_clip: (next() * 3.0) as u32,
+                source_start,
+                source_end,
+                effective_start: effective,
+                timescale,
+            });
+            effective += len / timescale + 0.01;
+        }
+        if count > 1 && next() < 0.35 {
+            let shift = (next() * count as f64) as usize;
+            mappings.rotate_left(shift);
+        }
+        let mut holds = Vec::new();
+        let mut time = next() * 3.0;
+        for index in 0..(next() * 4.0) as usize {
+            let len = next() * 0.4;
+            if next() < 0.85 || index == 0 {
+                holds.push((time, time + len));
+                time += len + next() * 0.2;
+            } else {
+                holds.push((time + len, time));
+                time += len + 0.1;
+            }
+        }
+        let edl = TranscriptEdl::for_source_lookup_test(mappings.clone(), holds.clone());
+        let mut probes = vec![f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 0.0, -1.0, 51.0];
+        for mapping in &mappings {
+            probes.extend([
+                mapping.source_start,
+                mapping.source_end,
+                mapping.source_end - 1e-9,
+                mapping.source_end + 1e-9,
+                mapping.source_end - 5e-10,
+                mapping.source_end + 5e-10,
+                (mapping.source_start + mapping.source_end) / 2.0,
+            ]);
+        }
+        for _ in 0..25 {
+            probes.push(next() * 60.0 - 5.0);
+        }
+        for source in probes {
+            let expected = reference(&mappings, &holds, source);
+            let actual = edl.source_to_output(source);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some(expected), Some(actual)) => assert_eq!(
+                    expected.to_bits(),
+                    actual.to_bits(),
+                    "case {case} source {source} mappings {mappings:?} holds {holds:?}"
+                ),
+                _ => panic!(
+                    "case {case} source {source}: expected {expected:?}, got {actual:?}, mappings {mappings:?} holds {holds:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn hold_prefix_lookups_match_reference() {
+    use super::model::Mapping;
+
+    fn reference_output_to_source(
+        holds: &[(f64, f64)],
+        mappings: &[Mapping],
+        output: f64,
+    ) -> Option<f64> {
+        let effective = output - editor_edits::held_time_before(holds, output);
+        let index = mappings
+            .partition_point(|mapping| mapping.effective_start <= effective)
+            .checked_sub(1)?;
+        let mapping = &mappings[index];
+        (effective <= mapping.effective_end() + 1e-9).then_some(
+            mapping.source_start + (effective - mapping.effective_start) * mapping.timescale,
+        )
+    }
+
+    let mut state: u64 = 0x0fed_cba9_8765_4321;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+    for case in 0..120 {
+        let mut mappings = Vec::new();
+        let mut effective = 0.0;
+        for segment in 0..(1 + (next() * 6.0) as usize) {
+            let len = 0.2 + next() * 2.0;
+            mappings.push(Mapping {
+                segment,
+                recording_clip: 0,
+                source_start: segment as f64 * 10.0 + next(),
+                source_end: segment as f64 * 10.0 + 5.0 + next(),
+                effective_start: effective,
+                timescale: 0.5 + next() * 2.0,
+            });
+            effective += len + 0.05;
+        }
+        let mut holds = Vec::new();
+        let mut time = next() * 2.0;
+        let well_formed = case % 5 != 0;
+        for _ in 0..(next() * 10.0) as usize {
+            let len = next() * 1.5;
+            if well_formed {
+                holds.push((time, time + len));
+                time += len + next() * 0.5;
+            } else if next() < 0.5 {
+                holds.push((time + len, time));
+                time += len + next() * 0.5;
+            } else {
+                holds.push((time, time + len));
+                time += next() * 0.3;
+            }
+        }
+        let edl = TranscriptEdl::for_source_lookup_test(mappings.clone(), holds.clone());
+        let mut probes = vec![-2.0, 0.0, 1e9, f64::NAN, f64::INFINITY];
+        for (start, end) in &holds {
+            probes.extend([
+                *start - 1e-9,
+                *start,
+                *start + 1e-9,
+                (*start + *end) / 2.0,
+                *end - 1e-9,
+                *end,
+                *end + 1e-9,
+            ]);
+        }
+        for mapping in &mappings {
+            probes.extend([
+                mapping.effective_start,
+                mapping.effective_end(),
+                (mapping.effective_start + mapping.effective_end()) / 2.0,
+            ]);
+        }
+        for _ in 0..40 {
+            probes.push(next() * 30.0);
+        }
+        for output in probes {
+            let expected = reference_output_to_source(&holds, &mappings, output);
+            let actual = edl.output_to_source(output);
+            match (expected, actual) {
+                (None, None) => {}
+                (Some(expected), Some(actual)) => assert_eq!(
+                    expected.to_bits(),
+                    actual.to_bits(),
+                    "case {case} output {output} holds {holds:?} mappings {mappings:?}"
+                ),
+                _ => panic!("case {case} output {output}: expected {expected:?}, got {actual:?}"),
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn cleanup_cache_matches_fresh_reference_across_mutations(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use super::TranscriptState;
+
+    let words = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggle.", 7.8, 8.2),
+        ("One", 8.5, 8.8),
+        ("two", 9.0, 9.3),
+        ("three.", 9.5, 9.8),
+    ];
+    let durations = [10.0];
+    let mut project = project(&words, &durations);
+    let mut state = cx.update(|cx| TranscriptState::new(cx.focus_handle()));
+    state.open = true;
+    state.cleanup.pause_longer_than = 1.0;
+    state.cleanup.pause_keep = 0.5;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_eq!(state.doc.as_ref().unwrap().fillers.len(), 2);
+
+    let fresh_fillers = |state: &TranscriptState| {
+        let (Some(doc), Some(edl)) = (&state.doc, &state.edl) else {
+            return Vec::new();
+        };
+        doc.fillers
+            .iter()
+            .enumerate()
+            .filter(|(_, filler)| {
+                !state.cleanup.ignored.contains(&filler.words.start)
+                    && filler.words.clone().all(|word| edl.is_kept(word))
+            })
+            .map(|(index, filler)| (index, filler.clone()))
+            .collect::<Vec<_>>()
+    };
+    let fresh_counts = |fillers: &[(usize, cap_project::disfluency::Disfluency)]| {
+        let mut counts = [0usize; 4];
+        for (_, filler) in fillers {
+            counts[super::category_index(filler.kind)] += 1;
+        }
+        counts
+    };
+    let fresh_plan = |state: &TranscriptState| {
+        let plan = match (&state.doc, &state.edl) {
+            (Some(doc), Some(edl)) => plan_pause_cuts(
+                doc,
+                edl,
+                state.energy.as_deref(),
+                state.cleanup.pause_longer_than,
+                state.cleanup.pause_keep,
+            ),
+            _ => Vec::new(),
+        };
+        let saved: f64 = plan.iter().map(|pause| pause.saves).sum();
+        (plan, saved)
+    };
+    let check =
+        |state: &TranscriptState, expected_fillers_computes: u64, expected_plan_computes: u64| {
+            let fillers = state.live_fillers();
+            let expected_fillers = fresh_fillers(state);
+            assert_eq!(*fillers, expected_fillers);
+            assert_eq!(state.filler_counts(), fresh_counts(&expected_fillers));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+            let again = state.live_fillers();
+            assert!(Arc::ptr_eq(&fillers, &again));
+            assert_eq!(
+                state.cleanup_cache.borrow().live_fillers_computes(),
+                expected_fillers_computes
+            );
+
+            let (plan, saved) = state.pause_plan_with_saved();
+            let (expected_plan, expected_saved) = fresh_plan(state);
+            assert_eq!(*plan, expected_plan);
+            assert_eq!(saved.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+            let (again, saved_again) = state.pause_plan_with_saved();
+            assert!(Arc::ptr_eq(&plan, &again));
+            assert_eq!(saved_again.to_bits(), expected_saved.to_bits());
+            assert_eq!(
+                state.cleanup_cache.borrow().pause_plan_computes(),
+                expected_plan_computes
+            );
+        };
+
+    let mut fillers_computes = 1;
+    let mut plan_computes = 1;
+    check(&state, fillers_computes, plan_computes);
+    assert!(!fresh_plan(&state).0.is_empty());
+
+    state.cleanup.pause_longer_than = 0.8;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+    state.cleanup.pause_keep = 0.7;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let ignored_start = state.doc.as_ref().unwrap().fillers[0].words.start;
+    let ignored_before = state.ignored_revision;
+    state.ignore_filler(ignored_start);
+    assert_ne!(state.ignored_revision, ignored_before);
+    fillers_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let edited = [
+        ("We", 1.0, 1.3),
+        ("um,", 1.5, 1.8),
+        ("sorted.", 3.2, 3.6),
+        ("The", 5.0, 5.3),
+        ("uh,", 5.6, 5.9),
+        ("toggled.", 7.8, 8.2),
+        ("One", 8.5, 8.8),
+        ("two", 9.0, 9.3),
+        ("three.", 9.5, 9.9),
+    ];
+    project.captions = Some(captions(&edited));
+    let model_before = state.model_revision;
+    let ignored_before = state.ignored_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert_ne!(state.ignored_revision, ignored_before);
+    assert!(state.cleanup.ignored.is_empty());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    apply_source_cuts(timeline_mut(&mut project), &durations, &[4.0..4.5]);
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let speech = synthetic_speech(&[(1.0, 1.3), (3.2, 3.6), (7.8, 8.2), (9.5, 9.9)], 10.0);
+    let energy_before = state.energy_revision;
+    state.install_energy(speech.envelope);
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
+    assert!(state.energy.is_some());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    let energy_before = state.energy_revision;
+    state.clear_energy();
+    assert_ne!(state.energy_revision, energy_before);
+    assert!(state.energy.is_none());
+    assert!(state.dirty);
+    assert!(state.refresh(&project, &durations));
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    project.captions = None;
+    let model_before = state.model_revision;
+    state.dirty = true;
+    assert!(state.refresh(&project, &durations));
+    assert_ne!(state.model_revision, model_before);
+    assert!(state.doc.is_none());
+    assert!(state.edl.is_none());
+    fillers_computes += 1;
+    plan_computes += 1;
+    check(&state, fillers_computes, plan_computes);
+
+    assert!(!state.refresh(&project, &durations));
+    check(&state, fillers_computes, plan_computes);
+}
+
+fn cleanup_bench_project(
+    lines: usize,
+    words_per_line: usize,
+) -> (ProjectConfiguration, Vec<f64>, TranscriptDoc, TranscriptEdl) {
+    let mut raw = Vec::with_capacity(lines * words_per_line);
+    let mut time = 0.5;
+    for line in 0..lines {
+        for slot in 0..words_per_line {
+            let index = line * words_per_line + slot;
+            let text = if index % 97 == 5 {
+                "um,".to_string()
+            } else if slot + 1 == words_per_line {
+                format!("w{index}.")
+            } else {
+                format!("w{index}")
+            };
+            let start = time;
+            let end = start + 0.24;
+            raw.push((text, start, end));
+            time = end
+                + if slot + 1 == words_per_line {
+                    1.5
+                } else {
+                    0.11
+                };
+        }
+    }
+    let borrowed_words = borrowed(&raw);
+    let durations = vec![time + 1.0];
+    let project = project(&borrowed_words, &durations);
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    (project, durations, doc, edl)
+}
+
+fn cleanup_bench_envelope(duration: f64) -> EnergyEnvelope {
+    let hops = ((duration / HOP_SECONDS).ceil() as usize).max(1);
+    EnergyEnvelope::new(vec![vec![0.002f32; hops]], &[duration])
+}
+
+#[test]
+#[ignore = "performance benchmark"]
+fn bench_cleanup_render_5k_lines() {
+    use std::time::Instant;
+
+    use super::{CleanupCache, CleanupRevision};
+
+    let (project, durations, mut doc, _) = cleanup_bench_project(5_000, 10);
+    let duration = durations[0];
+    let energy = cleanup_bench_envelope(duration);
+    doc.refine_voiced(Some(&energy));
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    let longer_than = 1.0;
+    let keep = 0.5;
+
+    let fresh_render = |doc: &TranscriptDoc,
+                        edl: &TranscriptEdl,
+                        energy: Option<&EnergyEnvelope>,
+                        longer: f64,
+                        keep: f64,
+                        ignored: &std::collections::HashSet<usize>| {
+        let fillers: Vec<_> = doc
+            .fillers
+            .iter()
+            .enumerate()
+            .filter(|(_, filler)| {
+                !ignored.contains(&filler.words.start)
+                    && filler.words.clone().all(|word| edl.is_kept(word))
+            })
+            .map(|(index, filler)| (index, filler.clone()))
+            .collect();
+        let mut counts = [0usize; 4];
+        for (_, filler) in &fillers {
+            counts[super::category_index(filler.kind)] += 1;
+        }
+        let listed = fillers.len();
+        let pauses = plan_pause_cuts(doc, edl, energy, longer, keep);
+        let saved: f64 = pauses.iter().map(|pause| pause.saves).sum();
+        (fillers.len(), counts, listed, pauses.len(), saved)
+    };
+
+    let ignored: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let first_started = Instant::now();
+    let fresh = fresh_render(&doc, &edl, Some(&energy), longer_than, keep, &ignored);
+    let fresh_time = first_started.elapsed();
+    println!(
+        "AFTER fresh render 5k lines: {fresh_time:?} fillers={} pauses={}",
+        fresh.0, fresh.3
+    );
+
+    let rev = CleanupRevision {
+        model: 0,
+        energy: 1,
+        ignored: 0,
+    };
+    let mut cache = CleanupCache::new();
+    let first_started = Instant::now();
+    let fillers = cache.live_fillers(rev, Some(&doc), Some(&edl), &ignored);
+    let counts = cache.filler_counts();
+    let listed_count = fillers
+        .iter()
+        .filter(|(_, filler)| {
+            let categories = [true, true, true, false];
+            categories[super::category_index(filler.kind)]
+        })
+        .count();
+    let (pauses, saved) = cache.pause_plan(
+        rev,
+        longer_than,
+        keep,
+        Some(&doc),
+        Some(&edl),
+        Some(&energy),
+    );
+    let cached_first = first_started.elapsed();
+    assert_eq!(fillers.len(), fresh.0);
+    assert_eq!(counts, fresh.1);
+    assert_eq!(listed_count, fresh.2);
+    assert_eq!(pauses.len(), fresh.3);
+    assert_eq!(saved.to_bits(), fresh.4.to_bits());
+    println!(
+        "AFTER cached first render 5k lines: {cached_first:?} fillers={} pauses={} computes={}",
+        fillers.len(),
+        pauses.len(),
+        cache.pause_plan_computes()
+    );
+
+    let renders = 2_000usize;
+    let started = Instant::now();
+    let mut checksum = 0usize;
+    for _ in 0..renders {
+        let fillers = cache.live_fillers(rev, Some(&doc), Some(&edl), &ignored);
+        let counts = cache.filler_counts();
+        let listed = fillers
+            .iter()
+            .filter(|(_, filler)| [true, true, true, false][super::category_index(filler.kind)])
+            .count();
+        let (pauses, saved) = cache.pause_plan(
+            rev,
+            longer_than,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        checksum ^= fillers.len() + counts[0] + listed + pauses.len() + saved.to_bits() as usize;
+    }
+    let cached_render = started.elapsed() / renders as u32;
+    println!(
+        "AFTER cached subsequent render 5k lines: {cached_render:?} (checksum {checksum}) computes={}",
+        cache.pause_plan_computes()
+    );
+
+    let mut fresh_total = std::time::Duration::ZERO;
+    let fresh_runs = 5usize;
+    for _ in 0..fresh_runs {
+        let started = Instant::now();
+        let result = fresh_render(&doc, &edl, Some(&energy), longer_than, keep, &ignored);
+        fresh_total += started.elapsed();
+        checksum ^= result.0 + result.3;
+    }
+    println!(
+        "AFTER fresh render avg 5k lines: {:?} (checksum {checksum})",
+        fresh_total / fresh_runs as u32
+    );
+
+    let clicks = 20usize;
+    let mut cached_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let (pauses, _) =
+            cache.pause_plan(rev, longer, keep, Some(&doc), Some(&edl), Some(&energy));
+        cached_clicks += started.elapsed();
+        checksum ^= pauses.len();
+    }
+    println!(
+        "AFTER threshold click avg 5k lines: {:?} (checksum {checksum})",
+        cached_clicks / clicks as u32
+    );
+    let mut fresh_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer, keep);
+        fresh_clicks += started.elapsed();
+        checksum ^= pauses.len();
+    }
+    println!(
+        "AFTER fresh plan threshold click avg 5k lines: {:?} (checksum {checksum})",
+        fresh_clicks / clicks as u32
+    );
+}
+
+#[test]
+#[ignore = "performance benchmark"]
+fn bench_cleanup_render_many_cuts() {
+    use std::time::Instant;
+
+    use super::{CleanupCache, CleanupRevision};
+
+    let (mut project, durations, mut doc, _) = cleanup_bench_project(5_000, 10);
+    let duration = durations[0];
+    let energy = cleanup_bench_envelope(duration);
+    doc.refine_voiced(Some(&energy));
+    let runs: Vec<Range<usize>> = doc
+        .fillers
+        .iter()
+        .take(400)
+        .map(|filler| filler.words.clone())
+        .collect();
+    let word_cuts = plan_word_cuts(&doc, Some(&energy), None, &runs);
+    let report = apply_source_cuts(timeline_mut(&mut project), &durations, &word_cuts);
+    assert!(report.applied >= 390, "{report:?}");
+    let edl = TranscriptEdl::build(&doc, timeline(&project), &durations);
+    let longer_than = 1.0;
+    let keep = 0.5;
+    println!(
+        "many cuts fixture: segments={} mappings={} fillers={} kept={}",
+        timeline(&project).segments.len(),
+        edl.mappings.len(),
+        doc.fillers.len(),
+        edl.kept_count
+    );
+
+    let started = Instant::now();
+    let fresh_pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer_than, keep);
+    let fresh_time = started.elapsed();
+    println!(
+        "AFTER fresh render many cuts: {fresh_time:?} pauses={}",
+        fresh_pauses.len()
+    );
+
+    let revision = CleanupRevision {
+        model: 0,
+        energy: 1,
+        ignored: 0,
+    };
+    let mut cache = CleanupCache::new();
+    let started = Instant::now();
+    let (first, saved) = cache.pause_plan(
+        revision,
+        longer_than,
+        keep,
+        Some(&doc),
+        Some(&edl),
+        Some(&energy),
+    );
+    let first_time = started.elapsed();
+    let renders = 2_000usize;
+    for _ in 0..renders {
+        let (pauses, saved_again) = cache.pause_plan(
+            revision,
+            longer_than,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        assert_eq!(saved_again.to_bits(), saved.to_bits());
+        std::hint::black_box(&pauses);
+    }
+    let cached_render = started.elapsed().saturating_sub(first_time) / renders as u32;
+    println!(
+        "AFTER cached first render many cuts: {first_time:?}; subsequent render: {cached_render:?} pauses={}",
+        first.len()
+    );
+
+    let clicks = 20usize;
+    let mut fresh_clicks = std::time::Duration::ZERO;
+    let mut cached_clicks = std::time::Duration::ZERO;
+    for index in 0..clicks {
+        let longer = if index % 2 == 0 { 0.9 } else { 1.1 };
+        let started = Instant::now();
+        let pauses = plan_pause_cuts(&doc, &edl, Some(&energy), longer, keep);
+        fresh_clicks += started.elapsed();
+        std::hint::black_box(&pauses);
+        let started = Instant::now();
+        let (pauses, _) = cache.pause_plan(
+            revision,
+            longer,
+            keep,
+            Some(&doc),
+            Some(&edl),
+            Some(&energy),
+        );
+        cached_clicks += started.elapsed();
+        std::hint::black_box(&pauses);
+    }
+    println!(
+        "AFTER threshold click many cuts: fresh {:?}, cached {:?}",
+        fresh_clicks / clicks as u32,
+        cached_clicks / clicks as u32
+    );
 }

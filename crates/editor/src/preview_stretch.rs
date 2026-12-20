@@ -104,6 +104,15 @@ impl PreviewStretcher {
         }
     }
 
+    pub(crate) fn initial_input_samples(&self, output_samples: usize, speed: f64) -> usize {
+        if speed == 1.0 {
+            return output_samples;
+        }
+        let last_hop = (output_samples / self.channels).saturating_sub(1) / self.hop;
+        let offset = (last_hop * self.hop) as f64 * speed.max(1.0);
+        (offset.ceil() as usize + self.radius + self.frame_len) * self.channels
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.mode != Mode::Idle
     }
@@ -549,6 +558,26 @@ mod tests {
     }
 
     const SPEEDS: [f64; 7] = [0.5, 0.75, 1.25, 1.5, 1.75, 2.0, 3.0];
+
+    #[test]
+    fn initial_input_covers_every_read_in_the_first_output_block() {
+        for rate in [16_000, 44_100, 48_000] {
+            for speed in crate::PreviewSpeed::ALL {
+                let speed = speed.as_f64();
+                for frames in [160, 512, 960, 2048] {
+                    let mut stretcher = PreviewStretcher::new(rate, 2);
+                    let samples = stretcher.initial_input_samples(frames * 2, speed);
+                    let mut source = VecSource::new(vec![0.5; samples], 2);
+                    let output = render_blocks(&mut stretcher, &mut source, speed, frames, 1024);
+                    assert!(
+                        source.read_frame() * 2 <= samples,
+                        "{rate}Hz {speed}x {frames} frames"
+                    );
+                    assert!(output.iter().all(|v| (*v - 0.5).abs() < 1e-5));
+                }
+            }
+        }
+    }
 
     #[test]
     fn normal_speed_passes_the_source_through_untouched() {
