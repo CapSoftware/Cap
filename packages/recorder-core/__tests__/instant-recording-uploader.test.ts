@@ -1,10 +1,21 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import { json } from "node:stream/consumers";
 import {
 	InstantRecordingUploader,
 	MultipartCompletionUncertainError,
 } from "@cap/recorder-core/instant-mp4-uploader";
 import type { VideoId } from "@cap/recorder-core/recorder-types";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 
 const STREAMED_PART_BYTES = 5 * 1024 * 1024;
 const DRIVE_PART_BYTES = 16 * 1024 * 1024;
@@ -14,7 +25,7 @@ const FINALIZED_BLOB_BYTES = 129 * 1024 * 1024;
 type UploadOutcome =
 	| { type: "success"; etag?: string; status?: number }
 	| { type: "network-error" }
-	| { type: "pending" };
+	| { type: "pending"; onSend?: () => void };
 
 class MockXMLHttpRequest {
 	static outcomes: UploadOutcome[] = [];
@@ -68,6 +79,7 @@ class MockXMLHttpRequest {
 		} as ProgressEvent<EventTarget>);
 
 		if (outcome.type === "pending") {
+			outcome.onSend?.();
 			return;
 		}
 
@@ -1168,8 +1180,8 @@ describe("InstantRecordingUploader", () => {
 	it.each(["s3", "googleDrive"] as const)(
 		"restarts %s without a network request until a part has been queued",
 		async (provider) => {
-			const fetchMock = vi.fn();
-			vi.stubGlobal("fetch", fetchMock);
+			const requests = vi.spyOn(globalThis, "fetch");
+			onTestFinished(() => requests.mockRestore());
 			const uploader = new InstantRecordingUploader({
 				videoId,
 				provider,
@@ -1177,7 +1189,7 @@ describe("InstantRecordingUploader", () => {
 				mimeType: "video/webm",
 				subpath: "raw-upload.webm",
 				setUploadStatus: vi.fn(),
-				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+				sendProgressUpdate: async () => {},
 			});
 			uploader.handleChunk(new Blob(["discard"]), 7);
 			expect(await uploader.restartSession()).toEqual({
@@ -1187,96 +1199,92 @@ describe("InstantRecordingUploader", () => {
 			await expect(
 				uploader.finalize({ durationSeconds: 1, subpath: "raw-upload.webm" }),
 			).rejects.toThrow(/cancelled/);
-			expect(fetchMock).not.toHaveBeenCalled();
+			expect(requests).not.toHaveBeenCalled();
 		},
 	);
 
-	it.each(["s3", "googleDrive"] as const)(
-		"aborts an active %s upload before restarting on the same video",
-		async (provider) => {
-			let finishAbort = () => {};
-			const abort = new Promise<void>((resolve) => {
-				finishAbort = resolve;
+	it.each([
+		["s3", 200],
+		["googleDrive", 200],
+		["s3", 504],
+	] as const)(
+		"waits for the old %s upload to abort (HTTP %i) before reopening the same video",
+		async (provider, abortStatus) => {
+			const requests: { path: string | undefined; body: unknown }[] = [];
+			const server = createServer();
+			onTestFinished(() => {
+				server.close();
+				server.closeAllConnections();
 			});
-			const fetchMock = vi.fn(
-				async (input: RequestInfo | URL, init?: RequestInit) => {
-					const url = input.toString();
-					const body = JSON.parse(String(init?.body));
-					expect(body.videoId).toBe(videoId);
-					expect(body.subpath).toBe("raw-upload.webm");
-					if (url.endsWith("/presign-part"))
-						return makeJsonResponse({
-							presignedUrl: "https://uploads.example/part",
-							provider,
-						});
-					if (url.endsWith("/abort")) {
-						expect(body.uploadId).toBe("old");
-						await abort;
-						return makeJsonResponse({ success: true });
+			const abortRequest = new Promise<ServerResponse>((resolve) => {
+				server.on("request", async (req, res) => {
+					requests.push({ path: req.url, body: await json(req) });
+					res.setHeader("Content-Type", "application/json");
+					if (req.url === "/api/upload/multipart/presign-part") {
+						res.end(
+							JSON.stringify({
+								presignedUrl: "https://uploads.example/part",
+								provider,
+							}),
+						);
+					} else if (req.url === "/api/upload/multipart/abort") {
+						resolve(res);
+					} else if (req.url === "/api/upload/multipart/initiate") {
+						res.end(JSON.stringify({ uploadId: "new", provider }));
+					} else {
+						res.writeHead(404).end();
 					}
-					if (url.endsWith("/initiate"))
-						return makeJsonResponse({ uploadId: "new", provider });
-					throw new Error(`Unexpected request to ${url}`);
-				},
-			);
-			vi.stubGlobal("fetch", fetchMock);
-			MockXMLHttpRequest.setOutcomes([{ type: "pending" }]);
+				});
+			});
+			server.listen(0, "127.0.0.1");
+			await once(server, "listening");
+			const address = server.address();
+			if (!address || typeof address === "string") throw new Error("No port");
+			const partSent = new Promise<void>((resolve) => {
+				MockXMLHttpRequest.setOutcomes([{ type: "pending", onSend: resolve }]);
+			});
 			const uploader = new InstantRecordingUploader({
 				videoId,
 				provider,
 				uploadId: "old",
 				mimeType: "video/webm",
 				subpath: "raw-upload.webm",
+				api: { baseUrl: `http://127.0.0.1:${address.port}` },
 				setUploadStatus: vi.fn(),
-				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+				sendProgressUpdate: async () => {},
 			});
 			const chunk = makeBlob(
 				provider === "s3" ? STREAMED_PART_BYTES : DRIVE_PART_BYTES + 1,
 				"video/webm",
 			);
 			uploader.handleChunk(chunk, chunk.size);
-			await vi.waitFor(() =>
-				expect(MockXMLHttpRequest.recordedParts).toHaveLength(1),
-			);
+			await partSent;
 			const next = uploader.restartSession();
 			expect(MockXMLHttpRequest.abortedCount).toBe(1);
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-				"/api/upload/multipart/presign-part",
-				"/api/upload/multipart/abort",
+			const response = await abortRequest;
+			const target = { videoId, subpath: "raw-upload.webm" };
+			expect(requests).toMatchObject([
+				{ path: "/api/upload/multipart/presign-part", body: target },
+				{
+					path: "/api/upload/multipart/abort",
+					body: { ...target, uploadId: "old" },
+				},
 			]);
-			finishAbort();
+			response
+				.writeHead(abortStatus)
+				.end(JSON.stringify({ success: abortStatus === 200 }));
+			if (abortStatus !== 200) {
+				await expect(next).rejects.toThrow(/504/);
+				expect(requests).toHaveLength(2);
+				return;
+			}
 			expect(await next).toEqual({ uploadId: "new", provider });
+			expect(requests[2]).toMatchObject({
+				path: "/api/upload/multipart/initiate",
+				body: target,
+			});
 		},
 	);
-
-	it("does not open a competing upload if aborting the old take times out", async () => {
-		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-			if (input.toString().endsWith("/abort"))
-				throw new Error("Abort timed out");
-			return makeJsonResponse({ presignedUrl: "https://uploads.example/part" });
-		});
-		vi.stubGlobal("fetch", fetchMock);
-		MockXMLHttpRequest.setOutcomes([{ type: "pending" }]);
-		const uploader = new InstantRecordingUploader({
-			videoId,
-			uploadId: "old",
-			mimeType: "video/webm",
-			subpath: "raw-upload.webm",
-			setUploadStatus: vi.fn(),
-			sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
-		});
-		const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
-		uploader.handleChunk(chunk, chunk.size);
-		await vi.waitFor(() =>
-			expect(MockXMLHttpRequest.recordedParts).toHaveLength(1),
-		);
-		await expect(uploader.restartSession()).rejects.toThrow("Abort timed out");
-		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-			"/api/upload/multipart/presign-part",
-			"/api/upload/multipart/abort",
-		]);
-	});
 
 	it("aborts in-flight part uploads immediately on cancel", async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
