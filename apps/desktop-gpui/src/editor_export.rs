@@ -1065,6 +1065,22 @@ impl EditorWindow {
         }
     }
 
+    fn reveal_exported_file(&mut self, cx: &mut Context<Self>) {
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
+        let unavailable = tr::editor::export::done::file_unavailable();
+        if let Some(path) = ui.output_path.as_deref().filter(|path| path.is_file()) {
+            library::reveal_path(path, cx);
+            if ui.error.as_deref() == Some(unavailable) {
+                ui.error = None;
+            }
+        } else {
+            ui.error = Some(unavailable.into());
+        }
+        cx.notify();
+    }
+
     /// Puts the finished file on the clipboard, the way the Clipboard
     /// destination does, and confirms it on the button for two seconds.
     fn copy_exported_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4294,8 +4310,11 @@ impl EditorWindow {
         let wash = gpui::hsla(0., 0., 0., if theme.is_dark() { 0.55 } else { 0.32 });
 
         // Everything sits on one raised card, the popovers' surface.
+        let file_done = ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
+        let tracks = ui.format == ExportFormatKind::Tracks;
         let card = div()
-            .w(px(380.))
+            .when(!file_done || tracks, |card| card.w(px(380.)))
+            .max_w_full()
             .flex()
             .flex_col()
             .items_center()
@@ -4447,8 +4466,6 @@ impl EditorWindow {
             .when(
                 ui.phase == ExportPhase::Done || ui.phase == ExportPhase::Failed,
                 |this| {
-                    // One accent action, a quieter second one beside it, and
-                    // the way back as a plain link underneath.
                     let button = |id: &'static str, primary: bool| {
                         ui::Button::editor(
                             &theme,
@@ -4462,9 +4479,15 @@ impl EditorWindow {
                         )
                     };
                     let retry = ui.clipboard_retry_path().is_some();
-                    let file_done =
-                        ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
-                    let tracks = ui.format == ExportFormatKind::Tracks;
+                    let missing_path = ui
+                        .output_path
+                        .as_ref()
+                        .is_none_or(|path| path.as_os_str().is_empty());
+                    let open_icon = match ui.format {
+                        ExportFormatKind::Tracks => "icons/folder-open.svg",
+                        ExportFormatKind::Audio => "icons/music.svg",
+                        ExportFormatKind::Mp4 | ExportFormatKind::Gif => "icons/file-video.svg",
+                    };
                     let link_done = ui.phase == ExportPhase::Done
                         && ui.destination == ExportDestination::Link
                         && ui.share_link.is_some();
@@ -4472,7 +4495,8 @@ impl EditorWindow {
                     let open_file = move |primary: bool| {
                         let path = path.clone();
                         button("export-open-file", primary)
-                            .icon("icons/folder-open.svg")
+                            .disabled(missing_path)
+                            .icon(open_icon)
                             .label(if tracks {
                                 tr::editor::export::tracks::open_folder()
                             } else {
@@ -4485,6 +4509,7 @@ impl EditorWindow {
                             })
                     };
                     let actions = div()
+                        .max_w_full()
                         .flex()
                         .flex_row()
                         .flex_wrap()
@@ -4506,7 +4531,17 @@ impl EditorWindow {
                             let copied = ui.file_copied;
                             this.child(open_file(true)).when(!tracks, |this| {
                                 this.child(
+                                    button("export-show-in-folder", false)
+                                        .disabled(missing_path)
+                                        .icon("icons/folder.svg")
+                                        .label(tr::editor::export::done::show_in_folder())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reveal_exported_file(cx)
+                                        })),
+                                )
+                                .child(
                                     button("export-copy-file", false)
+                                        .disabled(missing_path)
                                         .icon(if copied {
                                             "icons/check.svg"
                                         } else {

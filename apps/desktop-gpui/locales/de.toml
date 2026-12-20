@@ -2900,6 +2900,8 @@ file = "Datei"
 link = "Link zum Teilen"
 
 [editor.export.done]
+show_in_folder = "Im Ordner anzeigen"
+file_unavailable = "Die exportierte Datei ist nicht verfügbar."
 copy_file = "In Zwischenablage kopieren"
 copy_link = "Link kopieren"
 file_copied = "Kopiert"

@@ -328,6 +328,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::editor::export::done::link_copied(), "Link copied"),
         (tr::editor::export::done::open_file(), "Open file"),
+        (tr::editor::export::done::show_in_folder(), "Show in Folder"),
+        (
+            tr::editor::export::done::file_unavailable(),
+            "The exported file is unavailable.",
+        ),
         (tr::editor::export::done::copy_file(), "Copy to clipboard"),
         (tr::editor::window::looks::launch_day(), "Launch day"),
         (

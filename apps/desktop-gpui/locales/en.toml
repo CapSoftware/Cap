@@ -2902,6 +2902,8 @@ file = { text = "File", context = "Export destination." }
 link = { text = "Shareable link", context = "Export destination." }
 
 [editor.export.done]
+show_in_folder = "Show in Folder"
+file_unavailable = "The exported file is unavailable."
 copy_file = "Copy to clipboard"
 copy_link = "Copy link"
 file_copied = "Copied"
