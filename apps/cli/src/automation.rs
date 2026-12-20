@@ -111,7 +111,11 @@ impl AutomationHost for CliAutomationHost {
         if let Some(project) = &ctx.project_path {
             crate::instant_integrity::require_complete(project)?;
         }
-        std::fs::copy(src, &dst).map_err(|e| format!("Failed to copy file: {e}"))?;
+        let dst = reserve_unused_path(&dst)?;
+        if let Err(error) = std::fs::copy(src, &dst) {
+            let _ = std::fs::remove_file(&dst);
+            return Err(format!("Failed to copy file: {error}"));
+        }
         tracing::info!(dst = %dst.display(), "automation: saved file");
         Ok(())
     }
@@ -409,6 +413,45 @@ impl AutomationHost for CliAutomationHost {
         crate::instant_integrity::require_complete(path)?;
         std::fs::remove_dir_all(path).map_err(|e| format!("Failed to delete: {e}"))
     }
+}
+
+const MAX_NAME_ATTEMPTS: u32 = 10_000;
+
+fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let candidate = numbered_path(wanted, attempt);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) if candidate.symlink_metadata().is_ok() => continue,
+            Err(error) => {
+                return Err(format!("Failed to create {}: {error}", candidate.display()));
+            }
+        }
+    }
+    Err(format!(
+        "No free file name left next to {}",
+        wanted.display()
+    ))
+}
+
+fn numbered_path(wanted: &Path, attempt: u32) -> PathBuf {
+    if attempt == 0 {
+        return wanted.to_path_buf();
+    }
+    let stem = wanted
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = match wanted.extension() {
+        Some(extension) => format!("{stem} ({attempt}).{}", extension.to_string_lossy()),
+        None => format!("{stem} ({attempt})"),
+    };
+    wanted.with_file_name(name)
 }
 
 fn map_compression(
@@ -725,7 +768,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_save_to_location_copies_and_replaces_a_distinct_destination() {
+    async fn cli_save_to_location_keeps_an_existing_distinct_destination() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("capture.png");
         let destination = temp.path().join("saved");
@@ -733,24 +776,55 @@ mod tests {
             .with_image_path(source.clone())
             .with_window_title("Capture".to_string());
 
-        for contents in [b"original screenshot", b"updated screenshot!"] {
+        for contents in [
+            b"original screenshot".as_slice(),
+            b"updated screenshot!",
+            b"third screenshot",
+        ] {
             std::fs::write(&source, contents).unwrap();
             CliAutomationHost
                 .save_to_location(&ctx, destination.to_str().unwrap(), Some("{window}.png"))
                 .await
                 .unwrap();
-
             assert_eq!(std::fs::read(&source).unwrap(), contents);
-            assert_eq!(
-                std::fs::read(destination.join("Capture.png")).unwrap(),
-                contents
-            );
         }
+
+        assert_eq!(
+            std::fs::read(destination.join("Capture.png")).unwrap(),
+            b"original screenshot"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("Capture (1).png")).unwrap(),
+            b"updated screenshot!"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("Capture (2).png")).unwrap(),
+            b"third screenshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_skips_a_folder_holding_the_wanted_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        std::fs::write(&source, b"screenshot").unwrap();
+        std::fs::create_dir(temp.path().join("saved.png")).unwrap();
+        let ctx = TriggerContext::new().with_image_path(source);
+
+        CliAutomationHost
+            .save_to_location(&ctx, temp.path().to_str().unwrap(), Some("saved.png"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(temp.path().join("saved (1).png")).unwrap(),
+            b"screenshot"
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn cli_save_to_location_overwrites_a_write_only_destination() {
+    async fn cli_save_to_location_keeps_a_write_only_destination() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
@@ -768,7 +842,11 @@ mod tests {
         result.unwrap();
 
         assert_eq!(std::fs::read(source).unwrap(), b"new screenshot");
-        assert_eq!(std::fs::read(destination).unwrap(), b"new screenshot");
+        assert_eq!(std::fs::read(destination).unwrap(), b"previous screenshot");
+        assert_eq!(
+            std::fs::read(temp.path().join("saved (1).png")).unwrap(),
+            b"new screenshot"
+        );
     }
 
     #[test]
