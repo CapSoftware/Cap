@@ -490,6 +490,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mp4_start_gap_needs_the_presentation_timeline() {
+        use crate::decoder::needs_ffmpeg_timestamps;
+
+        let mp4 = "mov,mp4,m4a,3gp,3g2,mj2";
+        assert!(needs_ffmpeg_timestamps(mp4, false, 3_072));
+        assert!(!needs_ffmpeg_timestamps(mp4, false, 0));
+        assert!(!needs_ffmpeg_timestamps(
+            mp4,
+            false,
+            ::ffmpeg::ffi::AV_NOPTS_VALUE
+        ));
+        assert!(!needs_ffmpeg_timestamps("matroska,webm", true, 3_072));
+    }
+
+    #[test]
     fn reordered_mp4_uses_the_presentation_timeline() {
         let fixtures =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../video-decode/tests/fixtures");

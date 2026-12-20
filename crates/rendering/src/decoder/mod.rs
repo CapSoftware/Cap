@@ -884,6 +884,11 @@ impl ExactFrame {
 }
 
 #[cfg(target_os = "windows")]
+fn needs_ffmpeg_timestamps(formats: &str, reordered: bool, start_time: i64) -> bool {
+    (reordered || start_time > 0) && formats.split(',').any(|name| name == "mp4")
+}
+
+#[cfg(target_os = "windows")]
 fn probe_media_foundation_input(path: &std::path::Path) -> Result<YuvMatrix, &'static str> {
     ::ffmpeg::format::input(path)
         .ok()
@@ -897,12 +902,14 @@ fn probe_media_foundation_input(path: &std::path::Path) -> Result<YuvMatrix, &'s
             {
                 return Some(Err("Source chroma is not 4:2:0"));
             }
-            // Media Foundation can timestamp a reordered MP4 before applying its edit list.
-            // An earlier frame then appears to cover the cut, bypassing clip verification.
-            if video.has_b_frames() && input.format().name().split(',').any(|name| name == "mp4") {
-                return Some(Err(
-                    "Reordered MP4 samples need FFmpeg presentation timestamps",
-                ));
+            // Media Foundation can expose the reorder delay or drop the track's initial
+            // gap. Either makes the wrong sample appear to cover a cut.
+            if needs_ffmpeg_timestamps(
+                input.format().name(),
+                video.has_b_frames(),
+                stream.start_time(),
+            ) {
+                return Some(Err("MP4 track needs FFmpeg presentation timestamps"));
             }
             Some(Ok(YuvMatrix::from_color_space(video.color_space())))
         })
