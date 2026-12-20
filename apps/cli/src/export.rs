@@ -506,9 +506,6 @@ fn batch_output_name(project: &Path, extension: &str) -> String {
     format!("{stem}.{extension}")
 }
 
-/// `--output` for one project: a file path is used as given, but an existing directory, or a path ending in a
-/// separator, receives `<project>.<extension>` inside it as a batch export would, instead of a file named after
-/// the directory beside it.
 fn single_output_path(project: &Path, output: Option<PathBuf>, extension: &str) -> Option<PathBuf> {
     output.map(|output| {
         let names_directory = output.is_dir()
