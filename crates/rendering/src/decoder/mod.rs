@@ -889,10 +889,30 @@ fn needs_ffmpeg_timestamps(formats: &str, reordered: bool, start_time: i64) -> b
 }
 
 #[cfg(target_os = "windows")]
-fn probe_media_foundation_input(path: &std::path::Path) -> Result<YuvMatrix, &'static str> {
+fn first_video_delay(input: &mut ::ffmpeg::format::context::Input, index: usize) -> Option<i64> {
+    let mut packet = ::ffmpeg::Packet::empty();
+    packet.read(input).ok()?;
+    if packet.stream() != index
+        || !packet.is_key()
+        || packet.is_corrupt()
+        || packet.pts() != Some(0)
+    {
+        return None;
+    }
+    packet.rescale_ts(
+        input.stream(index)?.time_base(),
+        Rational::new(1, 10_000_000),
+    );
+    packet.dts()?.checked_neg().filter(|delay| *delay > 0)
+}
+
+#[cfg(target_os = "windows")]
+fn probe_media_foundation_input(
+    path: &std::path::Path,
+) -> Result<(YuvMatrix, Option<i64>), &'static str> {
     ::ffmpeg::format::input(path)
         .ok()
-        .and_then(|input| {
+        .and_then(|mut input| {
             let stream = input.streams().best(::ffmpeg::media::Type::Video)?;
             let context = ::ffmpeg::codec::Context::from_parameters(stream.parameters()).ok()?;
             let video = context.decoder().video().ok()?;
@@ -902,18 +922,24 @@ fn probe_media_foundation_input(path: &std::path::Path) -> Result<YuvMatrix, &'s
             {
                 return Some(Err("Source chroma is not 4:2:0"));
             }
-            // Media Foundation can expose the reorder delay or drop the track's initial
-            // gap. Either makes the wrong sample appear to cover a cut.
+            let matrix = YuvMatrix::from_color_space(video.color_space());
             if needs_ffmpeg_timestamps(
                 input.format().name(),
                 video.has_b_frames(),
                 stream.start_time(),
             ) {
+                let index = stream.index();
+                if stream.start_time() == 0
+                    && video.id() == ::ffmpeg::codec::Id::H264
+                    && let Some(delay) = first_video_delay(&mut input, index)
+                {
+                    return Some(Ok((matrix, Some(delay))));
+                }
                 return Some(Err("MP4 track needs FFmpeg presentation timestamps"));
             }
-            Some(Ok(YuvMatrix::from_color_space(video.color_space())))
+            Some(Ok((matrix, None)))
         })
-        .unwrap_or_else(|| Ok(YuvMatrix::default()))
+        .unwrap_or_else(|| Ok((YuvMatrix::default(), None)))
 }
 
 /// f32 steps of slack in [`request_frame`]. The time of frame `n` is the

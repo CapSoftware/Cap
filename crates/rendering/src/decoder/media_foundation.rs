@@ -122,8 +122,8 @@ impl MFDecoder {
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
     ) -> Result<(), String> {
         std::thread::spawn(move || {
-            let matrix = match super::probe_media_foundation_input(&path) {
-                Ok(matrix) => matrix,
+            let (matrix, reorder_delay) = match super::probe_media_foundation_input(&path) {
+                Ok(input) => input,
                 Err(reason) => {
                     let _ = ready_tx.send(Err(reason.to_string()));
                     return;
@@ -176,8 +176,6 @@ impl MFDecoder {
                 height: video_height,
                 decoder_type: DecoderType::MediaFoundation,
             };
-            let _ = ready_tx.send(Ok(init_result));
-
             let pixel_count = (video_width as u64) * (video_height as u64);
             let readahead_frames = if pixel_count > 4_000_000 {
                 8
@@ -187,6 +185,25 @@ impl MFDecoder {
                 30
             };
             let mut requests = FrameRequests::new(readahead_frames);
+            let origin = if let Some(delay) = reorder_delay {
+                let Ok(Some(mut first)) = decoder.read_nv12() else {
+                    let _ = ready_tx.send(Err("Cannot verify first MP4 sample".to_string()));
+                    return;
+                };
+                // Signed composition offsets can already start at zero. Only shift a
+                // sample that matches the first keyframe's PTS minus DTS to one tick.
+                let Some(origin) = native_origin(first.pts, delay) else {
+                    let _ = ready_tx.send(Err("Unexpected MP4 sample origin".to_string()));
+                    return;
+                };
+                first.pts = 0;
+                let bytes = first.data.data.len();
+                let _ = requests.decoded(0, first, bytes);
+                origin
+            } else {
+                0
+            };
+            let _ = ready_tx.send(Ok(init_result));
             let answer = |sender: oneshot::Sender<DecodedFrame>,
                           frame: Option<cap_video_decode::NV12Sample>| {
                 let _ = sender.send(frame.map_or_else(
@@ -252,23 +269,26 @@ impl MFDecoder {
 
                 let answers = match requests.next_step() {
                     Step::Wait => Vec::new(),
-                    Step::Seek(frame) => match decoder.seek(frame_to_100ns(frame, fps)) {
-                        Ok(()) => {
-                            requests.seeked(frame);
-                            for retired in requests.take_retired() {
-                                decoder.recycle_nv12_buffer(retired.data.data);
+                    Step::Seek(frame) => {
+                        match decoder.seek(frame_to_100ns(frame, fps).saturating_add(origin)) {
+                            Ok(()) => {
+                                requests.seeked(frame);
+                                for retired in requests.take_retired() {
+                                    decoder.recycle_nv12_buffer(retired.data.data);
+                                }
+                                Vec::new()
                             }
-                            Vec::new()
+                            Err(e) => {
+                                warn!("MediaFoundation seek failed: {e}");
+                                requests.stopped()
+                            }
                         }
-                        Err(e) => {
-                            warn!("MediaFoundation seek failed: {e}");
-                            requests.stopped()
-                        }
-                    },
+                    }
                     Step::Decode => {
                         let decode_start = Instant::now();
                         match decoder.read_nv12() {
-                            Ok(Some(sample)) => {
+                            Ok(Some(mut sample)) => {
+                                sample.pts = sample.pts.saturating_sub(origin);
                                 health.record_success(decode_start.elapsed());
                                 let bytes = sample.data.data.len();
                                 let answers = requests.decoded(
@@ -301,6 +321,10 @@ impl MFDecoder {
 
         Ok(())
     }
+}
+
+fn native_origin(first_pts: i64, delay: i64) -> Option<i64> {
+    (first_pts == 0 || first_pts.abs_diff(delay) <= 1).then_some(first_pts)
 }
 
 fn frame_to_100ns(frame: u32, fps: u32) -> i64 {
@@ -509,9 +533,23 @@ mod tests {
         let fixtures =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../video-decode/tests/fixtures");
         let probe = |name| crate::decoder::probe_media_foundation_input(&fixtures.join(name));
-        assert!(probe("h264-no-reordering.mp4").is_ok());
-        assert!(probe("h264-varying-composition-offset.mp4").is_ok());
-        assert!(probe("h264-decoder-lifecycle.mp4").is_err());
+        assert!(matches!(probe("h264-no-reordering.mp4"), Ok((_, None))));
+        assert!(matches!(
+            probe("h264-varying-composition-offset.mp4"),
+            Ok((_, None))
+        ));
+        assert!(matches!(
+            probe("h264-decoder-lifecycle.mp4"),
+            Ok((_, Some(666_667)))
+        ));
+    }
+
+    #[test]
+    fn reorder_delay_needs_a_matching_first_sample() {
+        assert_eq!(native_origin(666_666, 666_667), Some(666_666));
+        assert_eq!(native_origin(0, 333_333), Some(0));
+        assert_eq!(native_origin(1_000_000, 666_667), None);
+        assert_eq!(native_origin(-666_667, 666_667), None);
     }
 
     #[test]
