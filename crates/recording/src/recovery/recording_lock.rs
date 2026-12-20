@@ -482,7 +482,7 @@ impl LockFile {
         Ok(file)
     }
 
-    fn open_exclusive(path: &Path, ownership_anchor: &Path) -> io::Result<File> {
+    fn open_exclusive(path: &Path, _ownership_anchor: &Path) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -529,7 +529,7 @@ impl LockFile {
                 return Err(io::ErrorKind::NotFound.into());
             }
             if metadata.nlink() != 1
-                || !super::unix_file_is_consistently_owned(ownership_anchor, &metadata)
+                || !super::unix_file_is_consistently_owned(_ownership_anchor, &metadata)
             {
                 return Err(io::Error::other("Recording lock is not exclusively owned"));
             }
