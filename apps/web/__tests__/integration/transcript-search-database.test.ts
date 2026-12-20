@@ -44,7 +44,7 @@ vi.mock("@cap/database/auth/session", () => ({
 vi.mock("@cap/web-backend/src/Storage/index", async (importOriginal) => {
 	const original =
 		await importOriginal<typeof import("@cap/web-backend/src/Storage/index")>();
-	Object.assign(original.Storage, {
+	const Storage = Object.assign(original.Storage, {
 		getAccessForVideo: () =>
 			Effect.succeed([
 				{
@@ -57,7 +57,7 @@ vi.mock("@cap/web-backend/src/Storage/index", async (importOriginal) => {
 				},
 			]),
 	});
-	return original;
+	return { ...original, Storage };
 });
 vi.mock("@/lib/password-cookie", () => ({
 	getVerifiedPasswordHashes: async () => fixture.verifiedPasswords,
