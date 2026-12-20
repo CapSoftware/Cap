@@ -268,7 +268,7 @@ describe("developer video API", () => {
 		]);
 		expect(body.data.import).toEqual(imported);
 		expect(Object.keys(body.data).slice(-2)).toEqual(["captions", "import"]);
-	}, 2_000);
+	});
 
 	describe("output states", () => {
 		const outputsOf = async (path: string) =>
