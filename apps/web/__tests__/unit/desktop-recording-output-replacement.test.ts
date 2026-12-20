@@ -69,6 +69,10 @@ vi.mock("@/lib/edit-transcript-storage", () => ({
 	decryptEditTranscriptObject: () => null,
 }));
 vi.mock("@/lib/generate-ai", () => ({ startAiGeneration: vi.fn() }));
+vi.mock("@/lib/transcript-search-index", () => ({
+	indexTranscriptForSearchSafely: vi.fn(),
+	removeTranscriptFromSearch: vi.fn(),
+}));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 
 import {

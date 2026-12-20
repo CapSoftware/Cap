@@ -258,6 +258,9 @@ export class Organisations extends Effect.Service<Organisations>()(
 							await tx
 								.delete(Db.videos)
 								.where(Dz.inArray(Db.videos.id, videoIds));
+							await tx
+								.delete(Db.videoTranscriptSearch)
+								.where(Dz.inArray(Db.videoTranscriptSearch.videoId, videoIds));
 						}
 
 						if (spaceIds.length > 0) {

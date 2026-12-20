@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { runPromise } from "@/lib/server";
+import { indexTranscriptForSearchSafely } from "@/lib/transcript-search-index";
 import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
@@ -75,6 +76,8 @@ export async function editTranscriptEntry(
 				contentType: "text/vtt",
 			})
 			.pipe(runPromise);
+
+		await indexTranscriptForSearchSafely(video, updatedVttContent);
 
 		revalidatePath(`/s/${videoId}`);
 

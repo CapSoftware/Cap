@@ -15,6 +15,7 @@ import {
 	BarChart3,
 	Bell,
 	Building2,
+	Captions,
 	CreditCard,
 	FileVideo,
 	FolderSearch,
@@ -43,6 +44,8 @@ import {
 import { useDashboardContext } from "../../Contexts";
 import type { Spaces } from "../../dashboard-data";
 import {
+	type DashboardSearchResults,
+	type DashboardTranscriptSearchResult,
 	type DashboardVideoSearchResult,
 	searchDashboardVideos,
 } from "./search";
@@ -108,6 +111,30 @@ const formatVideoSubtitle = (video: DashboardVideoSearchResult) => {
 	return parts.join(" · ");
 };
 
+const emptyVideoResults: DashboardSearchResults = {
+	videos: [],
+	transcripts: [],
+};
+
+const formatTimestamp = (seconds: number) => formatDuration(seconds) ?? "0:00";
+
+const formatTranscriptSubtitle = (
+	video: DashboardTranscriptSearchResult,
+	momentIndex: number,
+) => {
+	const hidden = video.momentCount - video.moments.length;
+	const parts = [
+		video.name,
+		video.ownerName ? `by ${video.ownerName}` : null,
+		videoDateFormatter.format(new Date(video.createdAt)),
+		momentIndex === video.moments.length - 1 && hidden > 0
+			? `${hidden} more ${hidden === 1 ? "mention" : "mentions"}`
+			: null,
+	].filter((part): part is string => Boolean(part));
+
+	return parts.join(" · ");
+};
+
 const createSpaceItem = (space: Spaces): SearchItem => ({
 	id: `space-${space.id}`,
 	title: space.name,
@@ -133,13 +160,12 @@ export function DashboardSearch({
 	const { platform } = useDetectPlatform();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
-	const [videoResults, setVideoResults] = useState<
-		DashboardVideoSearchResult[]
-	>([]);
+	const [videoResults, setVideoResults] =
+		useState<DashboardSearchResults>(emptyVideoResults);
 	const [videoLoading, setVideoLoading] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const requestIdRef = useRef(0);
-	const videoCacheRef = useRef(new Map<string, DashboardVideoSearchResult[]>());
+	const videoCacheRef = useRef(new Map<string, DashboardSearchResults>());
 	const shortcutKey = platform === "macos" ? "⌘K" : "Ctrl K";
 
 	const currentMember = activeOrganization?.members.find(
@@ -306,7 +332,7 @@ export function DashboardSearch({
 	useEffect(() => {
 		if (!open || !canSearchVideos) {
 			requestIdRef.current += 1;
-			setVideoResults([]);
+			setVideoResults(emptyVideoResults);
 			setVideoLoading(false);
 			return;
 		}
@@ -337,7 +363,7 @@ export function DashboardSearch({
 				})
 				.catch(() => {
 					if (requestIdRef.current !== requestId) return;
-					setVideoResults([]);
+					setVideoResults(emptyVideoResults);
 				})
 				.finally(() => {
 					if (requestIdRef.current === requestId) setVideoLoading(false);
@@ -360,7 +386,8 @@ export function DashboardSearch({
 		actionResults.length > 0 ||
 		spaceResults.length > 0 ||
 		settingsResults.length > 0;
-	const hasVideoResults = videoResults.length > 0;
+	const hasVideoResults = videoResults.videos.length > 0;
+	const hasTranscriptResults = videoResults.transcripts.length > 0;
 
 	return (
 		<>
@@ -380,7 +407,7 @@ export function DashboardSearch({
 						compact && "hidden",
 					)}
 				>
-					Search caps, spaces, settings…
+					Search caps, transcripts, spaces…
 				</span>
 				<kbd className="hidden items-center px-1.5 h-[18px] text-[11px] font-medium rounded-[5px] border select-none sm:inline-flex text-gray-10 border-gray-4 bg-gray-1">
 					{shortcutKey}
@@ -397,7 +424,7 @@ export function DashboardSearch({
 							ref={inputRef}
 							value={query}
 							onValueChange={updateQuery}
-							placeholder="Search caps, spaces, settings…"
+							placeholder="Search caps, transcripts, spaces…"
 							className="h-[52px] text-[15px] pr-12 outline-none"
 						/>
 						<CommandList className="overflow-y-auto px-2 pt-1 pb-2 h-[min(60vh,440px)] max-h-[min(60vh,440px)]">
@@ -410,7 +437,7 @@ export function DashboardSearch({
 											Searching videos…
 										</div>
 									) : hasVideoResults ? (
-										videoResults.map((video) => (
+										videoResults.videos.map((video) => (
 											<ResultRow
 												key={video.id}
 												icon={video.isScreenshot ? Image : FileVideo}
@@ -420,6 +447,13 @@ export function DashboardSearch({
 												onSelect={() => navigateTo(`/s/${video.id}`)}
 											/>
 										))
+									) : hasTranscriptResults ? (
+										<p className="px-2.5 py-2 text-[13px] text-gray-10">
+											No titles match{" "}
+											<span className="font-medium text-gray-12">
+												“{query.trim()}”
+											</span>
+										</p>
 									) : (
 										<p className="px-3 py-6 text-[13px] text-center text-gray-10">
 											No videos or screenshots match{" "}
@@ -427,6 +461,37 @@ export function DashboardSearch({
 												“{query.trim()}”
 											</span>
 										</p>
+									)}
+									{!videoLoading && hasTranscriptResults && (
+										<>
+											<SectionHeader>Mentioned in videos</SectionHeader>
+											{videoResults.transcripts.map((video) =>
+												video.moments.map((moment, momentIndex) => (
+													<ResultRow
+														key={`${video.id}-${moment.seconds}`}
+														icon={Captions}
+														title={
+															<>
+																{moment.before}
+																<mark className="px-0.5 rounded-sm bg-blue-4 text-gray-12">
+																	{moment.match}
+																</mark>
+																{moment.after}
+															</>
+														}
+														subtitle={formatTranscriptSubtitle(
+															video,
+															momentIndex,
+														)}
+														badge={formatTimestamp(moment.seconds)}
+														value={`transcript-${video.id}-${moment.seconds}`}
+														onSelect={() =>
+															navigateTo(`/s/${video.id}?t=${moment.seconds}`)
+														}
+													/>
+												)),
+											)}
+										</>
 									)}
 								</>
 							)}
@@ -513,7 +578,7 @@ function ResultRow({
 	onSelect,
 }: {
 	icon: LucideIcon;
-	title: string;
+	title: ReactNode;
 	subtitle?: string;
 	badge?: string;
 	value: string;

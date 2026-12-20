@@ -80,7 +80,10 @@ beforeEach(() => {
 	);
 	Element.prototype.scrollIntoView = () => {};
 	mocks.spacesData = [];
-	mocks.searchDashboardVideos.mockResolvedValue([]);
+	mocks.searchDashboardVideos.mockResolvedValue({
+		videos: [],
+		transcripts: [],
+	});
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -153,7 +156,10 @@ describe("dashboard search results", () => {
 	it.each(hostileText)(
 		"renders and opens a video whose title has %s",
 		async (_label, name) => {
-			mocks.searchDashboardVideos.mockResolvedValue([video("video-1", name)]);
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", name)],
+				transcripts: [],
+			});
 			await openSearch();
 			await type("se");
 
@@ -170,9 +176,10 @@ describe("dashboard search results", () => {
 	it.each(hostileText)(
 		"renders a video whose owner name has %s",
 		async (_label, ownerName) => {
-			mocks.searchDashboardVideos.mockResolvedValue([
-				video("video-1", "Weekly sync", ownerName),
-			]);
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", "Weekly sync", ownerName)],
+				transcripts: [],
+			});
 			await openSearch();
 			await type("we");
 
@@ -204,10 +211,10 @@ describe("dashboard search results", () => {
 	);
 
 	it("keeps videos with identical titles and owners separately selectable", async () => {
-		mocks.searchDashboardVideos.mockResolvedValue([
-			video("video-1", "Untitled"),
-			video("video-2", "Untitled"),
-		]);
+		mocks.searchDashboardVideos.mockResolvedValue({
+			videos: [video("video-1", "Untitled"), video("video-2", "Untitled")],
+			transcripts: [],
+		});
 		await openSearch();
 		await type("un");
 
@@ -220,5 +227,52 @@ describe("dashboard search results", () => {
 
 		await press("Enter");
 		expect(mocks.push).toHaveBeenCalledWith("/s/video-2");
+	});
+
+	it("opens a transcript match at the moment the phrase was said", async () => {
+		mocks.searchDashboardVideos.mockResolvedValue({
+			videos: [],
+			transcripts: [
+				{
+					id: "video-9",
+					name: "Weekly sync",
+					ownerName: "Sam",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					duration: 900,
+					momentCount: 4,
+					moments: [
+						{
+							seconds: 72,
+							before: "…The ",
+							match: "Stripe webhook",
+							after: " keeps retrying…",
+						},
+						{
+							seconds: 605,
+							before: "fix the ",
+							match: "Stripe webhook",
+							after: " handler",
+						},
+					],
+				},
+			],
+		});
+		await openSearch();
+		await type("stripe webhook");
+
+		const rows = items().filter((item) =>
+			item.textContent?.includes("Stripe webhook"),
+		);
+		expect(rows.map((row) => row.querySelector("mark")?.textContent)).toEqual([
+			"Stripe webhook",
+			"Stripe webhook",
+		]);
+		expect(rows[0]?.textContent).toContain("1:12");
+		expect(rows[1]?.textContent).toContain("10:05");
+		expect(rows[1]?.textContent).toContain("2 more mentions");
+
+		await hover(rows[1]);
+		await press("Enter");
+		expect(mocks.push).toHaveBeenCalledWith("/s/video-9?t=605");
 	});
 });

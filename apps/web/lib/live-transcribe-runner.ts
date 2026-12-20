@@ -27,6 +27,7 @@ import {
 	parseLiveTranscript,
 } from "@/lib/live-transcribe-core";
 import { transcribeVideo } from "@/lib/transcribe";
+import { indexTranscriptForSearchSafely } from "@/lib/transcript-search-index";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -397,6 +398,8 @@ export async function promoteLiveTranscript(
 					)
 					.pipe(runWorkflowPromise);
 			}
+
+			await indexTranscriptForSearchSafely(video, artifact.vtt);
 
 			await db()
 				.update(videos)

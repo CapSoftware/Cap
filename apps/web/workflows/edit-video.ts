@@ -34,6 +34,10 @@ import { decryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import { startAiGeneration } from "@/lib/generate-ai";
 import { transcribeVideo } from "@/lib/transcribe";
 import {
+	indexTranscriptForSearchSafely,
+	removeTranscriptFromSearch,
+} from "@/lib/transcript-search-index";
+import {
 	clearFailedEdit,
 	type EditOperation,
 	getCompletedEdit,
@@ -653,15 +657,17 @@ async function rewriteTranscriptObjectsForEdit(
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
 
+	const vtt = editTranscriptWordsToCaptionVtt(
+		remapEditTranscriptThroughSpec(transcript, editSpec).words,
+	);
+
 	await bucket
-		.putObject(
-			`${video.ownerId}/${video.id}/transcription.vtt`,
-			editTranscriptWordsToCaptionVtt(
-				remapEditTranscriptThroughSpec(transcript, editSpec).words,
-			),
-			{ contentType: "text/vtt" },
-		)
+		.putObject(`${video.ownerId}/${video.id}/transcription.vtt`, vtt, {
+			contentType: "text/vtt",
+		})
 		.pipe(runWorkflowPromise);
+
+	await indexTranscriptForSearchSafely(video, vtt);
 }
 
 async function clearTranscriptObjects(video: typeof videos.$inferSelect) {
@@ -677,6 +683,8 @@ async function clearTranscriptObjects(video: typeof videos.$inferSelect) {
 	if (objects.length > 0) {
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
+
+	await removeTranscriptFromSearch(video.id);
 }
 
 async function readEditCompletion(

@@ -301,6 +301,9 @@ async function deleteCapDatabase(
 		await tx.delete(Db.spaceVideos).where(eq(Db.spaceVideos.videoId, videoId));
 		await tx.delete(Db.videoEdits).where(eq(Db.videoEdits.videoId, videoId));
 		await tx.delete(Db.videos).where(eq(Db.videos.id, videoId));
+		await tx
+			.delete(Db.videoTranscriptSearch)
+			.where(eq(Db.videoTranscriptSearch.videoId, videoId));
 		const now = new Date();
 		await tx
 			.update(Db.agentApiOperations)

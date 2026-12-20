@@ -14,7 +14,8 @@ export type ServerSecretPurpose =
 	| "og-image"
 	| "sso-login-intent"
 	| "step-up-code"
-	| "storage-object-token";
+	| "storage-object-token"
+	| "transcript-search";
 
 export type ServerSecret = string | Buffer;
 
@@ -46,6 +47,10 @@ export function serverSecretsFrom(
 ): ServerSecrets {
 	const key = deriveServerSecret(secret, purpose);
 	return { sign: signWithDerived ? key : secret, verify: [key, secret] };
+}
+
+export function derivedServerSecret(purpose: ServerSecretPurpose): Buffer {
+	return deriveServerSecret(serverEnv().NEXTAUTH_SECRET, purpose);
 }
 
 export function serverSecrets(purpose: ServerSecretPurpose): ServerSecrets {

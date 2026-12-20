@@ -50,6 +50,7 @@ import {
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
+import { indexTranscriptForSearchSafely } from "@/lib/transcript-search-index";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -903,6 +904,8 @@ async function saveTranscription(
 			)
 			.pipe(runWorkflowPromise);
 	}
+
+	await indexTranscriptForSearchSafely(video, transcription.vtt);
 
 	await db()
 		.update(videos)
