@@ -13,9 +13,15 @@ import {
 	videos,
 	videoTranscriptSearch,
 } from "@cap/database/schema";
-import { resolveEffectiveVideoRules } from "@cap/web-backend";
+import {
+	makeCurrentUserLayer,
+	resolveEffectiveVideoRules,
+	VideosPolicy,
+} from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { Effect, Exit, Option } from "effect";
+import { runPromise } from "@/lib/server";
 import {
 	findTranscriptMoments,
 	type TranscriptMoment,
@@ -30,6 +36,8 @@ const MAX_VIDEO_RESULTS = 8;
 const MIN_VIDEO_QUERY_LENGTH = 2;
 const MAX_TRANSCRIPT_RESULTS = 6;
 const MAX_MOMENTS_PER_VIDEO = 3;
+const TRANSCRIPT_CANDIDATE_BATCH_SIZE = 24;
+const MAX_TRANSCRIPT_CANDIDATES = 480;
 const MIN_TRANSCRIPT_QUERY_LENGTH = 3;
 const MAX_QUERY_LENGTH = 80;
 const LIKE_ESCAPE = "!";
@@ -56,6 +64,7 @@ export type DashboardTranscriptSearchResult = {
 export type DashboardSearchResults = {
 	videos: DashboardVideoSearchResult[];
 	transcripts: DashboardTranscriptSearchResult[];
+	transcriptsTruncated: boolean;
 };
 
 const normalizeSearchQuery = (query: string) =>
@@ -75,10 +84,11 @@ export async function searchDashboardVideos(
 		!activeOrganizationId ||
 		normalizedQuery.length < MIN_VIDEO_QUERY_LENGTH
 	) {
-		return { videos: [], transcripts: [] };
+		return { videos: [], transcripts: [], transcriptsTruncated: false };
 	}
 
 	const database = db();
+	const currentUser = makeCurrentUserLayer(user);
 	const escapedQuery = escapeLikePattern(normalizedQuery);
 	const containsPattern = `%${escapedQuery}%`;
 	const startsWithPattern = `${escapedQuery}%`;
@@ -159,19 +169,22 @@ export async function searchDashboardVideos(
 	const hasToken = (token: string) =>
 		sql`${videoTranscriptSearch.tokens} LIKE ${`% ${token} %`}`;
 
-	const transcriptRows =
+	const transcriptCandidates =
 		normalizedQuery.length < MIN_TRANSCRIPT_QUERY_LENGTH || !lastToken
 			? Promise.resolve([])
 			: database
 					.select({
 						id: videos.id,
+						ownerId: videos.ownerId,
+						orgId: videos.orgId,
+						public: videos.public,
+						password: videos.password,
 						name: videos.name,
 						ownerName: users.name,
 						createdAt: videos.createdAt,
 						duration: videos.duration,
 						videoSettings: videos.settings,
 						organizationSettings: organizations.settings,
-						sealed: videoTranscriptSearch.sealed,
 					})
 					.from(videos)
 					.innerJoin(organizations, eq(videos.orgId, organizations.id))
@@ -192,59 +205,104 @@ export async function searchDashboardVideos(
 						sql`CASE WHEN ${hasToken(lastToken)} THEN 0 ELSE 1 END`,
 						desc(videos.effectiveCreatedAt),
 					)
-					.limit(MAX_TRANSCRIPT_RESULTS * 4);
+					.limit(MAX_TRANSCRIPT_CANDIDATES + 1);
 
-	const [rows, candidates] = await Promise.all([titleRows, transcriptRows]);
-
-	const candidateSpaces =
-		candidates.length === 0
-			? []
-			: await database
-					.select({
-						videoId: spaceVideos.videoId,
-						id: spaces.id,
-						name: spaces.name,
-						settings: spaces.settings,
-					})
-					.from(spaceVideos)
-					.innerJoin(spaces, eq(spaceVideos.spaceId, spaces.id))
-					.where(
-						inArray(
-							spaceVideos.videoId,
-							candidates.map((candidate) => candidate.id),
-						),
-					);
+	const [rows, candidates] = await Promise.all([
+		titleRows,
+		transcriptCandidates,
+	]);
+	const scannable = candidates.slice(0, MAX_TRANSCRIPT_CANDIDATES);
 
 	const transcripts: DashboardTranscriptSearchResult[] = [];
-	for (const candidate of candidates) {
-		if (transcripts.length >= MAX_TRANSCRIPT_RESULTS) break;
-		const rules = resolveEffectiveVideoRules({
-			videoSettings: candidate.videoSettings,
-			organizationSettings: candidate.organizationSettings,
-			spaces: candidateSpaces.filter((space) => space.videoId === candidate.id),
-		});
-		if (rules.settings.disableTranscript) continue;
-		const document = openTranscriptSearchDocument(
-			candidate.sealed,
-			activeOrganizationId,
-			candidate.id,
+	for (
+		let start = 0;
+		start < scannable.length && transcripts.length < MAX_TRANSCRIPT_RESULTS;
+		start += TRANSCRIPT_CANDIDATE_BATCH_SIZE
+	) {
+		const batch = scannable.slice(
+			start,
+			start + TRANSCRIPT_CANDIDATE_BATCH_SIZE,
 		);
-		if (!document) continue;
-		const { moments, total } = findTranscriptMoments(
-			document,
-			normalizedQuery,
-			MAX_MOMENTS_PER_VIDEO,
-		);
-		if (moments.length === 0) continue;
-		transcripts.push({
-			id: candidate.id,
-			name: candidate.name,
-			ownerName: candidate.ownerName,
-			createdAt: candidate.createdAt.toISOString(),
-			duration: candidate.duration ?? null,
-			moments,
-			momentCount: total,
+		const batchIds = batch.map((candidate) => candidate.id);
+		const [batchSpaces, viewable] = await Promise.all([
+			database
+				.select({
+					videoId: spaceVideos.videoId,
+					id: spaces.id,
+					name: spaces.name,
+					settings: spaces.settings,
+				})
+				.from(spaceVideos)
+				.innerJoin(spaces, eq(spaceVideos.spaceId, spaces.id))
+				.where(inArray(spaceVideos.videoId, batchIds)),
+			Effect.gen(function* () {
+				const policy = yield* VideosPolicy;
+				return yield* policy.canViewLoadedBulk(
+					batch.map(
+						(candidate) =>
+							[candidate, Option.fromNullable(candidate.password)] as const,
+					),
+				);
+			}).pipe(Effect.provide(currentUser), runPromise),
+		]);
+		const readable = batch.filter((candidate, index) => {
+			const decision = viewable[index];
+			if (!decision || !Exit.isSuccess(decision)) return false;
+			return !resolveEffectiveVideoRules({
+				videoSettings: candidate.videoSettings,
+				organizationSettings: candidate.organizationSettings,
+				spaces: batchSpaces.filter((space) => space.videoId === candidate.id),
+			}).settings.disableTranscript;
 		});
+		if (readable.length === 0) continue;
+
+		const sealedById = new Map(
+			(
+				await database
+					.select({
+						videoId: videoTranscriptSearch.videoId,
+						sealed: videoTranscriptSearch.sealed,
+					})
+					.from(videoTranscriptSearch)
+					.where(
+						and(
+							inArray(
+								videoTranscriptSearch.videoId,
+								readable.map((candidate) => candidate.id),
+							),
+							eq(videoTranscriptSearch.organizationId, activeOrganizationId),
+						),
+					)
+			).map((row) => [row.videoId, row.sealed]),
+		);
+
+		for (const candidate of readable) {
+			if (transcripts.length >= MAX_TRANSCRIPT_RESULTS) break;
+			const sealed = sealedById.get(candidate.id);
+			const document = sealed
+				? openTranscriptSearchDocument(
+						sealed,
+						activeOrganizationId,
+						candidate.id,
+					)
+				: null;
+			if (!document) continue;
+			const { moments, total } = findTranscriptMoments(
+				document,
+				normalizedQuery,
+				MAX_MOMENTS_PER_VIDEO,
+			);
+			if (moments.length === 0) continue;
+			transcripts.push({
+				id: candidate.id,
+				name: candidate.name,
+				ownerName: candidate.ownerName,
+				createdAt: candidate.createdAt.toISOString(),
+				duration: candidate.duration ?? null,
+				moments,
+				momentCount: total,
+			});
+		}
 	}
 
 	return {
@@ -254,5 +312,8 @@ export async function searchDashboardVideos(
 			duration: row.duration ?? null,
 		})),
 		transcripts,
+		transcriptsTruncated:
+			candidates.length > MAX_TRANSCRIPT_CANDIDATES &&
+			transcripts.length < MAX_TRANSCRIPT_RESULTS,
 	};
 }

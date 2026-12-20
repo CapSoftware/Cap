@@ -114,6 +114,7 @@ const formatVideoSubtitle = (video: DashboardVideoSearchResult) => {
 const emptyVideoResults: DashboardSearchResults = {
 	videos: [],
 	transcripts: [],
+	transcriptsTruncated: false,
 };
 
 const formatTimestamp = (seconds: number) => formatDuration(seconds) ?? "0:00";
@@ -468,7 +469,7 @@ export function DashboardSearch({
 											{videoResults.transcripts.map((video) =>
 												video.moments.map((moment, momentIndex) => (
 													<ResultRow
-														key={`${video.id}-${moment.seconds}`}
+														key={`${video.id}-${momentIndex}`}
 														icon={Captions}
 														title={
 															<>
@@ -484,7 +485,7 @@ export function DashboardSearch({
 															momentIndex,
 														)}
 														badge={formatTimestamp(moment.seconds)}
-														value={`transcript-${video.id}-${moment.seconds}`}
+														value={`transcript-${video.id}-${momentIndex}`}
 														onSelect={() =>
 															navigateTo(`/s/${video.id}?t=${moment.seconds}`)
 														}
@@ -492,6 +493,12 @@ export function DashboardSearch({
 												)),
 											)}
 										</>
+									)}
+									{!videoLoading && videoResults.transcriptsTruncated && (
+										<p className="px-2.5 py-2 text-[13px] text-gray-10">
+											Too many videos mention these words to check them all. Add
+											another word to narrow the search.
+										</p>
 									)}
 								</>
 							)}

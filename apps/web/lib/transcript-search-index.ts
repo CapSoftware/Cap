@@ -3,7 +3,7 @@ import "server-only";
 import { db } from "@cap/database";
 import { videos, videoTranscriptSearch } from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import {
 	buildTranscriptSearchDocument,
 	type TranscriptSearchDocument,
@@ -24,6 +24,7 @@ export async function removeTranscriptFromSearch(videoId: Video.VideoId) {
 export async function storeTranscriptSearchDocument(
 	{ id }: TranscriptSearchVideo,
 	document: TranscriptSearchDocument,
+	mode: "replace" | "backfill" = "replace",
 ) {
 	await db().transaction(async (tx) => {
 		const [video] = await tx
@@ -51,20 +52,40 @@ export async function storeTranscriptSearchDocument(
 				}
 			: { organizationId: video.orgId, tokens: "", sealed: "" };
 
-		await tx
+		if (mode === "replace") {
+			await tx
+				.insert(videoTranscriptSearch)
+				.values({ videoId: id, ...row })
+				.onDuplicateKeyUpdate({ set: row });
+			return;
+		}
+
+		const [inserted] = await tx
 			.insert(videoTranscriptSearch)
-			.values({ videoId: id, ...row })
-			.onDuplicateKeyUpdate({ set: row });
+			.ignore()
+			.values({ videoId: id, ...row });
+		if (inserted.affectedRows > 0) return;
+		await tx
+			.update(videoTranscriptSearch)
+			.set(row)
+			.where(
+				and(
+					eq(videoTranscriptSearch.videoId, id),
+					ne(videoTranscriptSearch.organizationId, video.orgId),
+				),
+			);
 	});
 }
 
 export async function indexTranscriptForSearch(
 	video: TranscriptSearchVideo,
 	vtt: string,
+	mode: "replace" | "backfill" = "replace",
 ) {
 	await storeTranscriptSearchDocument(
 		video,
 		buildTranscriptSearchDocument(vtt),
+		mode,
 	);
 }
 

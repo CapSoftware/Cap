@@ -108,3 +108,40 @@ describe("findTranscriptMoments", () => {
 		);
 	});
 });
+
+describe("findTranscriptMoments with text that changes length in lowercase", () => {
+	const document = buildTranscriptSearchDocument(`WEBVTT
+
+00:00:03.000 --> 00:00:06.000
+İstanbul office. The Stripe webhook failed
+
+00:00:09.000 --> 00:00:12.000
+in İZMİR and the STRIPE WEBHOOK recovered
+`);
+
+	it("still matches without regard to case and keeps the original text", () => {
+		const { moments, total } = findTranscriptMoments(
+			document,
+			"stripe webhook",
+			5,
+		);
+
+		expect(total).toBe(2);
+		expect(moments.map((moment) => moment.seconds)).toEqual([3, 9]);
+		expect(moments.map((moment) => moment.match)).toEqual([
+			"Stripe webhook",
+			"STRIPE WEBHOOK",
+		]);
+		expect(moments[0]?.before).toBe("İstanbul office. The ");
+		expect(moments[1]?.before).toBe(
+			"…The Stripe webhook failed in İZMİR and the ",
+		);
+	});
+
+	it("matches the lengthened characters themselves", () => {
+		const { moments } = findTranscriptMoments(document, "i̇zmi̇r", 5);
+
+		expect(moments.map((moment) => moment.match)).toEqual(["İZMİR"]);
+		expect(moments[0]?.after).toBe(" and the STRIPE WEBHOOK recovered");
+	});
+});

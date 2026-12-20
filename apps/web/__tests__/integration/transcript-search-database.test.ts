@@ -4,7 +4,7 @@ import type { Video } from "@cap/web-domain";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import { Effect, Option } from "effect";
-import { createPool, type Pool } from "mysql2/promise";
+import { createPool, type Pool, type RowDataPacket } from "mysql2/promise";
 import {
 	afterAll,
 	beforeAll,
@@ -20,6 +20,8 @@ const fixture = vi.hoisted(() => ({
 	sessionUserId: "",
 	objects: new Map<string, string>(),
 	reads: [] as string[],
+	verifiedPasswords: [] as string[],
+	beforeRead: undefined as ((key: string) => Promise<void>) | undefined,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -39,20 +41,26 @@ vi.mock("@cap/database/auth/session", () => ({
 		return user ?? null;
 	},
 }));
-vi.mock("@cap/web-backend/src/Storage/index", () => ({
-	Storage: {
+vi.mock("@cap/web-backend/src/Storage/index", async (importOriginal) => {
+	const original =
+		await importOriginal<typeof import("@cap/web-backend/src/Storage/index")>();
+	Object.assign(original.Storage, {
 		getAccessForVideo: () =>
 			Effect.succeed([
 				{
-					getObject: (key: string) => {
-						fixture.reads.push(key);
-						return Effect.succeed(
-							Option.fromNullable(fixture.objects.get(key)),
-						);
-					},
+					getObject: (key: string) =>
+						Effect.promise(async () => {
+							fixture.reads.push(key);
+							await fixture.beforeRead?.(key);
+							return Option.fromNullable(fixture.objects.get(key));
+						}),
 				},
 			]),
-	},
+	});
+	return original;
+});
+vi.mock("@/lib/password-cookie", () => ({
+	getVerifiedPasswordHashes: async () => fixture.verifiedPasswords,
 }));
 vi.mock("@/lib/video-storage", () => ({
 	decodeStorageVideo: (video: unknown) => video,
@@ -147,6 +155,21 @@ const indexVideo = async (videoId: Video.VideoId, transcript: string) => {
 	await indexTranscriptForSearch(await loadVideo(videoId), transcript);
 };
 
+const shareWithOrganization = async (
+	videoId: Video.VideoId,
+	orgId: string,
+	ownerId: string,
+) => {
+	await database()
+		.insert(Db.sharedVideos)
+		.values({
+			id: id(),
+			videoId,
+			organizationId: orgId as never,
+			sharedByUserId: ownerId as never,
+		});
+};
+
 const searchRow = async (videoId: Video.VideoId) => {
 	const [row] = await database()
 		.select()
@@ -219,6 +242,8 @@ describe.runIf(Boolean(databaseUrl))(
 		beforeEach(() => {
 			fixture.objects.clear();
 			fixture.reads.length = 0;
+			fixture.verifiedPasswords = [];
+			fixture.beforeRead = undefined;
 		});
 
 		afterAll(async () => {
@@ -253,14 +278,7 @@ describe.runIf(Boolean(databaseUrl))(
 
 			expect(await search(memberId, "stripe webhook")).toEqual([]);
 
-			await database()
-				.insert(Db.sharedVideos)
-				.values({
-					id: id(),
-					videoId,
-					organizationId: orgId as never,
-					sharedByUserId: ownerId as never,
-				});
+			await shareWithOrganization(videoId, orgId, ownerId);
 			expect(
 				(await search(memberId, "stripe webhook")).map((result) => result.id),
 			).toEqual([videoId]);
@@ -279,6 +297,84 @@ describe.runIf(Boolean(databaseUrl))(
 				.set({ orgId: second.orgId as never, ownerId: second.ownerId as never })
 				.where(eq(Db.videos.id, videoId));
 			expect(await search(second.ownerId, "stripe webhook")).toEqual([]);
+		});
+
+		it("asks a colleague for the video password before showing what was said", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const memberId = await addMember(orgId);
+			const videoId = await createVideo(ownerId, orgId, {
+				password: "video-password-hash",
+			});
+			await indexVideo(videoId, webhookTranscript);
+			await shareWithOrganization(videoId, orgId, ownerId);
+
+			expect(
+				(await search(ownerId, "stripe webhook")).map((result) => result.id),
+			).toEqual([videoId]);
+			expect(await search(memberId, "stripe webhook")).toEqual([]);
+
+			fixture.verifiedPasswords = ["another-password-hash"];
+			expect(await search(memberId, "stripe webhook")).toEqual([]);
+
+			fixture.verifiedPasswords = ["video-password-hash"];
+			expect(
+				(await search(memberId, "stripe webhook")).map((result) => result.id),
+			).toEqual([videoId]);
+		});
+
+		it("asks for a password the video inherits from a space", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const memberId = await addMember(orgId);
+			const videoId = await createVideo(ownerId, orgId);
+			await indexVideo(videoId, webhookTranscript);
+			const spaceId = id();
+			await database()
+				.insert(Db.spaces)
+				.values({
+					id: spaceId as never,
+					name: "Launch",
+					organizationId: orgId as never,
+					createdById: ownerId as never,
+					privacy: "Public",
+					password: "space-password-hash",
+				});
+			await database()
+				.insert(Db.spaceVideos)
+				.values({
+					id: id(),
+					spaceId: spaceId as never,
+					videoId,
+					addedById: ownerId as never,
+				});
+
+			expect(await search(memberId, "stripe webhook")).toEqual([]);
+
+			fixture.verifiedPasswords = ["space-password-hash"];
+			expect(
+				(await search(memberId, "stripe webhook")).map((result) => result.id),
+			).toEqual([videoId]);
+		});
+
+		it("keeps checking past newer videos that only use the words apart", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const phraseId = await createVideo(ownerId, orgId, {
+				createdAt: new Date("2024-01-01T00:00:00Z"),
+			});
+			await indexVideo(phraseId, webhookTranscript);
+			const apart = vtt(
+				["00:00:05.000", "Stripe sent the invoice"],
+				["00:00:09.000", "and the webhook queue is empty"],
+			);
+			for (let index = 0; index < 30; index += 1) {
+				const videoId = await createVideo(ownerId, orgId, {
+					createdAt: new Date(Date.UTC(2025, 0, 1 + index)),
+				});
+				await indexVideo(videoId, apart);
+			}
+
+			expect(
+				(await search(ownerId, "stripe webhook")).map((result) => result.id),
+			).toEqual([phraseId]);
 		});
 
 		it("leaves out videos whose transcript is disabled", async () => {
@@ -330,21 +426,26 @@ describe.runIf(Boolean(databaseUrl))(
 			await connection.beginTransaction();
 			await connection.query("DELETE FROM videos WHERE id = ?", [videoId]);
 
+			let settled = false;
 			const indexing = indexTranscriptForSearch(
 				{ id: videoId },
 				webhookTranscript,
-			).then(() => "indexed" as const);
-			const first = await Promise.race([
-				indexing,
-				new Promise<"waiting">((resolve) =>
-					setTimeout(() => resolve("waiting"), 300),
-				),
-			]);
+			).finally(() => {
+				settled = true;
+			});
+			let blocked = false;
+			while (!blocked && !settled) {
+				const [waits] = await pool.query<RowDataPacket[]>(
+					"SELECT 1 FROM performance_schema.data_locks WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = 'videos' AND LOCK_STATUS = 'WAITING' AND LOCK_DATA LIKE ?",
+					[`%${videoId}%`],
+				);
+				blocked = waits.length > 0;
+			}
 			await connection.commit();
 			connection.release();
+			await indexing;
 
-			expect(first).toBe("waiting");
-			expect(await indexing).toBe("indexed");
+			expect(blocked).toBe(true);
 			expect(await searchRow(videoId)).toBeUndefined();
 		});
 
@@ -447,6 +548,29 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(readsOf(indexed)).toBe(1);
 			expect(readsOf(missing)).toBe(1);
 			expect(readsOf(unreadable)).toBe(2);
+		});
+
+		it("keeps a newer edit when a backfill read finishes after it", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			const key = `${ownerId}/${videoId}/transcription.vtt`;
+			fixture.objects.set(key, webhookTranscript);
+			fixture.beforeRead = async (readKey) => {
+				if (readKey !== key) return;
+				fixture.beforeRead = undefined;
+				await indexVideo(
+					videoId,
+					vtt(["00:02:00.000", "The Paddle webhook keeps retrying"]),
+				);
+			};
+
+			await drainBackfill(50);
+
+			expect(fixture.reads.filter((read) => read === key)).toHaveLength(1);
+			expect(await search(ownerId, "stripe webhook")).toEqual([]);
+			expect(
+				(await search(ownerId, "paddle webhook")).map((result) => result.id),
+			).toEqual([videoId]);
 		});
 
 		it("re-keys a transcript for its new organization without reading storage", async () => {

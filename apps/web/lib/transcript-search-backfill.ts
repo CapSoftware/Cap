@@ -38,7 +38,7 @@ async function backfillVideo(
 			video.id,
 		);
 		if (document) {
-			await storeTranscriptSearchDocument(video, document);
+			await storeTranscriptSearchDocument(video, document, "backfill");
 			return "rekeyed";
 		}
 	}
@@ -53,6 +53,7 @@ async function backfillVideo(
 	await indexTranscriptForSearch(
 		video,
 		Option.getOrElse(vtt, () => ""),
+		"backfill",
 	);
 	return Option.isSome(vtt) ? "indexed" : "missing";
 }

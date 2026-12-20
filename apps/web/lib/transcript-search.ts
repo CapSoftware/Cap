@@ -72,6 +72,31 @@ const snippetEnd = (content: string, position: number) => {
 	return space <= position ? to : space;
 };
 
+type FoldedText = { text: string; originalIndex: (index: number) => number };
+
+// Lowercasing can lengthen text (İ becomes two code units) but never shortens
+// it, so equal lengths mean every index still lines up with the original.
+function foldCase(content: string): FoldedText {
+	const lowered = content.toLowerCase();
+	if (lowered.length === content.length)
+		return { text: lowered, originalIndex: (index) => index };
+
+	const origins: number[] = [];
+	let text = "";
+	let position = 0;
+	for (const character of content) {
+		const folded = character.toLowerCase();
+		for (let unit = 0; unit < folded.length; unit += 1) origins.push(position);
+		text += folded;
+		position += character.length;
+	}
+	origins.push(content.length);
+	return {
+		text: lowered.length === text.length ? lowered : text,
+		originalIndex: (index) => origins[index] ?? content.length,
+	};
+}
+
 export function findTranscriptMoments(
 	document: TranscriptSearchDocument,
 	query: string,
@@ -79,26 +104,30 @@ export function findTranscriptMoments(
 ): { moments: TranscriptMoment[]; total: number } {
 	const needle = normalizeTranscriptSearchQuery(query).toLowerCase();
 	const { content, cues } = document;
-	const lowered = content.toLowerCase();
-	const haystack = lowered.length === content.length ? lowered : content;
 	const moments: TranscriptMoment[] = [];
 	let total = 0;
 	let lastCue = -1;
 
 	if (!needle || cues.offsets.length === 0) return { moments, total };
 
+	const haystack = foldCase(content);
+
 	for (
-		let position = haystack.indexOf(needle);
-		position !== -1;
-		position = haystack.indexOf(needle, position + needle.length)
+		let found = haystack.text.indexOf(needle);
+		found !== -1;
+		found = haystack.text.indexOf(needle, found + needle.length)
 	) {
+		const position = haystack.originalIndex(found);
 		const cue = cueIndexAt(cues.offsets, position);
 		if (cue === lastCue) continue;
 		lastCue = cue;
 		total += 1;
 		if (moments.length >= limit) continue;
 
-		const matchEnd = position + needle.length;
+		const matchEnd = Math.max(
+			position + 1,
+			haystack.originalIndex(found + needle.length),
+		);
 		const from = snippetStart(content, position);
 		const to = snippetEnd(content, matchEnd);
 		moments.push({

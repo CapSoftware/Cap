@@ -227,6 +227,7 @@ import {
 	TOR_EXIT_REFUSAL_MESSAGE,
 } from "@/lib/tor-exit-gate";
 import { transcribeVideo } from "@/lib/transcribe";
+import { indexTranscriptForSearchSafely } from "@/lib/transcript-search-index";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
@@ -8140,6 +8141,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const [bucket] = yield* storage.getAccessForVideo(video);
 						const transcriptKey = `${video.ownerId}/${path.id}/transcription.vtt`;
 						const desiredRevision = agentTranscriptRevision(normalized.vtt);
+						let transcriptStored = false;
 						const response = yield* runAgentMutation({
 							principal,
 							operation: "replace_transcript",
@@ -8184,6 +8186,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										}),
 									);
 								}
+								transcriptStored = true;
 								const now = new Date();
 								await tx
 									.update(Db.videos)
@@ -8201,6 +8204,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								};
 							},
 						});
+						if (transcriptStored) {
+							yield* Effect.promise(() =>
+								indexTranscriptForSearchSafely(video, normalized.vtt),
+							);
+						}
 						yield* Effect.sync(() => revalidatePath(`/s/${path.id}`));
 						return response;
 					}),
