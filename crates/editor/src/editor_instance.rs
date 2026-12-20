@@ -2589,25 +2589,30 @@ mod tests {
             root.join("source.mp4"),
         )
         .unwrap();
-        let video = serde_json::json!({"path":"source.mp4","fps":30});
+        let video = serde_json::json!({ "path": "source.mp4", "fps": 30 });
         let mut recording: RecordingMeta = serde_json::from_value(serde_json::json!({
-            "pretty_name":"Trimmed",
-            "segments":[
-                {"display":video,"camera":video},
-                {"display":video},
-                {"display":video},
-                {"display":video,"camera":video}
+            "pretty_name": "Trimmed",
+            "segments": [
+                { "display": video, "camera": video },
+                { "display": video },
+                { "display": video },
+                { "display": video, "camera": video }
             ]
         }))
         .unwrap();
         recording.project_path = root;
         let studio = recording.studio_meta().unwrap();
         let recordings = ProjectRecordingsMeta::new(&recording.project_path, studio).unwrap();
-        let cut = |index| serde_json::json!({"recordingSegment":index,"start":0.0,"end":0.1,"timescale":1.0});
+        let cut = |index| {
+            serde_json::json!({
+                "recordingSegment": index, "start": 0.0, "end": 0.1, "timescale": 1.0
+            })
+        };
         let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
-            "timeline":{"segments":[cut(3),cut(1),cut(3)],"zoomSegments":[]}
+            "timeline": { "segments": [cut(3), cut(1), cut(3)], "zoomSegments": [] }
         }))
         .unwrap();
+        assert!((get_duration(&recordings, &recording, studio, &project) - 0.3).abs() < 1e-6);
         let segments =
             create_export_segments(&recording, studio, &project, &recordings, true, false)
                 .await
@@ -2641,10 +2646,22 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(
+            last.decode_for_export(0.0..0.1, true, true, Default::default(), 0, true, 30)
+                .await
+                .unwrap()
+                .is_some()
+        );
         project.timeline.as_mut().unwrap().segments[0].recording_clip = 4;
         assert!(unused_export_recordings(&project, &recordings.segments).is_empty());
         project.timeline.as_mut().unwrap().segments.clear();
         assert!(unused_export_recordings(&project, &recordings.segments).is_empty());
+        project.timeline = None;
+        assert!(unused_export_recordings(&project, &recordings.segments).is_empty());
+        assert_eq!(
+            get_duration(&recordings, &recording, studio, &project),
+            recordings.duration()
+        );
     }
 
     #[test]

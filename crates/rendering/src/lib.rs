@@ -3161,6 +3161,10 @@ pub fn get_duration(
     meta: &StudioRecordingMeta,
     project: &ProjectConfiguration,
 ) -> f64 {
+    if let Some(timeline) = &project.timeline {
+        return timeline.duration();
+    }
+
     let mut max_duration = recordings.duration();
 
     if let Some(camera_path) = meta.camera_path()
@@ -3175,12 +3179,8 @@ pub fn get_duration(
         );
     }
 
-    if let Some(timeline) = &project.timeline {
-        timeline.duration()
-    } else {
-        tracing::debug!(max_duration, "Using recording duration without timeline");
-        max_duration
-    }
+    tracing::debug!(max_duration, "Using recording duration without timeline");
+    max_duration
 }
 
 pub struct RenderVideoConstants {
