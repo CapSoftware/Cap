@@ -4639,6 +4639,68 @@ impl SalvageDirectory {
     }
 }
 
+// Volumes without Unix ownership often report every object as one foreign
+// uid. Accept that only when the surrounding recording directory has the same
+// owner; mixed foreign ownership remains invalid.
+#[cfg(unix)]
+fn unix_file_has_uniform_foreign_owner(directory: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let owner = metadata.uid();
+    let euid = unsafe { libc::geteuid() };
+    owner != euid
+        && directory
+            .symlink_metadata()
+            .is_ok_and(|directory| directory.uid() != euid && directory.uid() == owner)
+}
+
+#[cfg(unix)]
+pub(crate) fn unix_file_is_consistently_owned(
+    directory: &Path,
+    metadata: &std::fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.uid() == unsafe { libc::geteuid() }
+        || unix_file_has_uniform_foreign_owner(directory, metadata)
+}
+
+// A probe is the portable distinction between a fixed-permission mount and a
+// loose file on a regular filesystem: mode 0o600 can lose bits through umask,
+// but never gains group or other bits there.
+#[cfg(unix)]
+fn unix_volume_ignores_permissions(directory: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let path = directory.join(format!(".permission-probe-{}", uuid::Uuid::new_v4()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path);
+    let fixed = file.as_ref().is_ok_and(|file| {
+        file.metadata()
+            .is_ok_and(|metadata| metadata.mode() & 0o077 != 0)
+    });
+    drop(file);
+    let _ = std::fs::remove_file(path);
+    fixed
+}
+
+// Those mounts cannot express per-file privacy either; their mount permissions
+// are the privacy boundary. Everywhere else, private recovery files must remain
+// owner-only.
+#[cfg(unix)]
+pub(crate) fn unix_file_is_private(directory: &Path, metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    unix_file_is_consistently_owned(directory, metadata)
+        && (metadata.mode() & 0o077 == 0
+            || unix_file_has_uniform_foreign_owner(directory, metadata)
+            || unix_volume_ignores_permissions(directory))
+}
+
 struct RecoveryLock {
     _file: Option<std::fs::File>,
     #[cfg(unix)]
@@ -4749,7 +4811,7 @@ impl RecoveryLock {
         {
             use std::os::fd::AsRawFd;
             use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() } {
+            if metadata.nlink() != 1 || !unix_file_is_consistently_owned(project, &metadata) {
                 return Err(RecoveryError::Validation(
                     "Recovery lock is not exclusively owned".into(),
                 ));
@@ -5671,8 +5733,7 @@ fn recovery_publication_workspace(project: &Path, name: &str) -> Result<PathBuf,
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        if !unix_file_is_private(project, &metadata) {
             return Err(RecoveryError::Validation(
                 "Publication workspace is not privately owned".into(),
             ));
@@ -5688,10 +5749,10 @@ fn read_recovery_publication(path: &Path) -> std::io::Result<Vec<u8>> {
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = file.metadata()?;
-        if metadata.nlink() != 1
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
+        let private = path
+            .parent()
+            .is_some_and(|directory| unix_file_is_private(directory, &metadata));
+        if metadata.nlink() != 1 || !private {
             return Err(std::io::Error::other(
                 "Recovery publication receipt is not privately owned",
             ));
