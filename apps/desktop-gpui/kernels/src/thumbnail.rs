@@ -71,6 +71,64 @@ pub fn fit_centered_capture(
     place_centered(&resized, target_width, target_height)
 }
 
+pub fn box_thumbnail(image: &DynamicImage, width: u32, height: u32) -> RgbaImage {
+    let fallback = || image.thumbnail_exact(width, height).into_rgba8();
+    let channels = match image {
+        DynamicImage::ImageRgb8(_) => 3,
+        DynamicImage::ImageRgba8(_) => 4,
+        _ => return fallback(),
+    };
+    let Some(xs) = box_spans(image.width(), width) else {
+        return fallback();
+    };
+    let Some(ys) = box_spans(image.height(), height) else {
+        return fallback();
+    };
+    let mut out = RgbaImage::new(width, height);
+    if out.set_color_space(image.color_space()).is_err() {
+        return fallback();
+    }
+    let stride = image.width() as usize * channels;
+    let mut columns = vec![0u16; stride];
+    for (row, y) in out.rows_mut().zip(ys) {
+        columns.fill(0);
+        accumulate_rows(
+            &mut columns,
+            &image.as_bytes()[y.start * stride..y.end * stride],
+        );
+        for (pixel, x) in row.zip(&xs) {
+            let block = &columns[x.start * channels..x.end * channels];
+            let count = (x.len() * y.len()) as u32;
+            let sum = if channels == 3 {
+                let [r, g, b] = block_sums::<3>(block);
+                [r, g, b, 255 * count]
+            } else {
+                block_sums::<4>(block)
+            };
+            *pixel = image::Rgba(sum.map(|s| ((s + count / 2) / count) as u8));
+        }
+    }
+    out
+}
+
+fn box_spans(source: u32, target: u32) -> Option<Vec<std::ops::Range<usize>>> {
+    if target == 0 || target > source / 2 {
+        return None;
+    }
+    // Match image::imageops::thumbnail's f32 edges even when adjacent boxes overlap.
+    let ratio = source as f32 / target as f32;
+    (0..target)
+        .map(|i| {
+            let left = i as f32 * ratio;
+            let start = (left.ceil() as u32).min(source - 1);
+            let end = ((left + ratio).ceil() as u32).min(source);
+            (1..=MAX_PRESCALE_FACTOR)
+                .contains(&end.saturating_sub(start))
+                .then_some(start as usize..end as usize)
+        })
+        .collect()
+}
+
 fn prescale_factor(width: u32, height: u32, target_width: u32, target_height: u32) -> u32 {
     let (scaled_width, scaled_height) = fitted_size(width, height, target_width, target_height);
     (width / (scaled_width * PRESCALE_HEADROOM))
@@ -698,6 +756,69 @@ mod tests {
             }
         }
         (total / f64::from(count), worst)
+    }
+
+    #[test]
+    fn box_thumbnails_match_image_at_fractional_edges_and_outside_the_fast_path() {
+        for (w, h, tw, th) in [
+            (1920, 1080, 398, 224),
+            (3024, 1964, 392, 255),
+            (37, 25, 11, 9),
+            (510, 510, 2, 2),
+            (511, 512, 2, 2),
+            (4, 8, 3, 4),
+            (1, 1, 2, 2),
+        ] {
+            let rgba = noise(w, h);
+            for src in [rgb(&rgba), DynamicImage::ImageRgba8(rgba)] {
+                assert_eq!(
+                    box_thumbnail(&src, tw, th),
+                    src.thumbnail_exact(tw, th).into_rgba8()
+                );
+            }
+        }
+        let gray = DynamicImage::new_luma8(60, 45);
+        assert_eq!(
+            box_thumbnail(&gray, 6, 5),
+            gray.thumbnail_exact(6, 5).into_rgba8()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual Library thumbnail benchmark"]
+    fn benchmark_library_box() {
+        for (w, h) in [(1920, 1080), (3840, 2160)] {
+            let rgba = interface(w, h);
+            for src in [rgb(&rgba), DynamicImage::ImageRgba8(rgba)] {
+                let fit = |optimized| {
+                    let image = std::hint::black_box(&src);
+                    if optimized {
+                        box_thumbnail(image, 398, 224)
+                    } else {
+                        image.thumbnail_exact(398, 224).into_rgba8()
+                    }
+                };
+                assert_eq!(fit(true), fit(false));
+                let mut times = [Vec::with_capacity(15), Vec::with_capacity(15)];
+                for i in 0..15 {
+                    for j in [i % 2, 1 - i % 2] {
+                        let start = std::time::Instant::now();
+                        let output = std::hint::black_box(fit(j == 1));
+                        times[j].push(start.elapsed().as_micros());
+                        drop(output);
+                    }
+                }
+                for samples in &mut times {
+                    samples.sort_unstable();
+                }
+                eprintln!(
+                    "{w}x{h} {:?} {} vs {} us",
+                    src.color(),
+                    times[0][7],
+                    times[1][7]
+                );
+            }
+        }
     }
 
     #[test]
