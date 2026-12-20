@@ -416,6 +416,7 @@ impl AutomationHost for CliAutomationHost {
 }
 
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
+const MAX_FILE_NAME_BYTES: usize = 255;
 
 fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
     for attempt in 0..MAX_NAME_ATTEMPTS {
@@ -447,11 +448,18 @@ fn numbered_path(wanted: &Path, attempt: u32) -> PathBuf {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let name = match wanted.extension() {
-        Some(extension) => format!("{stem} ({attempt}).{}", extension.to_string_lossy()),
-        None => format!("{stem} ({attempt})"),
+    let suffix = match wanted.extension() {
+        Some(extension) => format!(" ({attempt}).{}", extension.to_string_lossy()),
+        None => format!(" ({attempt})"),
     };
-    wanted.with_file_name(name)
+    let mut end = MAX_FILE_NAME_BYTES
+        .saturating_sub(suffix.len())
+        .min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let stem = &stem[..end];
+    wanted.with_file_name(format!("{stem}{suffix}"))
 }
 
 fn map_compression(
@@ -820,6 +828,53 @@ mod tests {
             std::fs::read(temp.path().join("saved (1).png")).unwrap(),
             b"screenshot"
         );
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_numbers_a_name_already_at_the_length_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        let wanted = format!("{}.png", "a".repeat(251));
+        let ctx = TriggerContext::new().with_image_path(source.clone());
+
+        for contents in [b"first".as_slice(), b"second"] {
+            std::fs::write(&source, contents).unwrap();
+            CliAutomationHost
+                .save_to_location(&ctx, temp.path().to_str().unwrap(), Some(&wanted))
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(std::fs::read(temp.path().join(&wanted)).unwrap(), b"first");
+        assert_eq!(
+            std::fs::read(temp.path().join(format!("{} (1).png", "a".repeat(247)))).unwrap(),
+            b"second"
+        );
+    }
+
+    #[test]
+    fn numbered_names_trim_whole_characters_to_fit_the_limit() {
+        let wanted = Path::new("/saved").join(format!("{}.png", "é".repeat(125)));
+
+        let name = numbered_path(&wanted, 1).file_name().unwrap().to_owned();
+
+        let name = name.to_str().unwrap();
+        assert!(name.len() <= MAX_FILE_NAME_BYTES);
+        assert_eq!(name, format!("{} (1).png", "é".repeat(123)));
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_leaves_no_empty_file_when_the_copy_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("saved");
+        let ctx = TriggerContext::new().with_image_path(temp.path().join("missing.png"));
+
+        let result = CliAutomationHost
+            .save_to_location(&ctx, destination.to_str().unwrap(), Some("saved.png"))
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
     }
 
     #[cfg(unix)]
