@@ -274,6 +274,19 @@ export function parseEditTranscript(value: string): EditTranscript | null {
 	};
 }
 
+function findWordRangeIndex(
+	ranges: readonly VideoEditRange[],
+	midpoint: number,
+	index: number,
+) {
+	// Overlapping words are ordered by start time, so their midpoints can go backwards.
+	while (index > 0 && (ranges[index - 1]?.end ?? 0) >= midpoint) index--;
+	while (index < ranges.length && (ranges[index]?.end ?? 0) < midpoint) {
+		index++;
+	}
+	return index;
+}
+
 /**
  * Projects a transcript stored in the ORIGINAL media timeline onto the output
  * timeline produced by `editSpec`. Words whose midpoint falls inside a cut are
@@ -301,19 +314,9 @@ export function remapEditTranscriptThroughSpec(
 
 	for (const word of transcript.words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
+		rangeIndex = findWordRangeIndex(keepRanges, midpointSeconds, rangeIndex);
 		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		if (!range || !(midpointSeconds >= range.start)) {
 			continue;
 		}
 
@@ -668,19 +671,9 @@ export function getDeletedTranscriptWordIds(
 
 	for (const word of words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
+		rangeIndex = findWordRangeIndex(keepRanges, midpointSeconds, rangeIndex);
 		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		if (!range || !(midpointSeconds >= range.start)) {
 			deletedIds.add(word.id);
 		}
 	}

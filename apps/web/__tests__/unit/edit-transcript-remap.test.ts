@@ -29,25 +29,13 @@ function referenceRemap(
 	const durationMs = Math.round(getEditSpecOutputDuration(spec) * 1000);
 	const keepRanges = spec.keepRanges;
 	const words: EditTranscriptWord[] = [];
-	let rangeIndex = 0;
 
 	for (const word of transcript.words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
-		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
-			continue;
-		}
+		const range = keepRanges.find(
+			(range) => range.start <= midpointSeconds && midpointSeconds <= range.end,
+		);
+		if (!range) continue;
 
 		const clampedStartSeconds = Math.min(
 			Math.max(word.startMs / 1000, range.start),
