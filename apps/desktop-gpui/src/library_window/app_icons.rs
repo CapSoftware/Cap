@@ -332,19 +332,33 @@ pub(crate) mod freedesktop {
         }
     }
 
+    #[derive(Clone)]
+    struct StoredEntry {
+        icon: String,
+        exec: Option<String>,
+        name: Option<String>,
+    }
+
+    struct DesktopFile {
+        path: PathBuf,
+        stamp: Option<FsStamp>,
+        entry: Option<StoredEntry>,
+    }
+
     pub struct DesktopIndex {
+        /// Positions in `files`; the first file with a key wins.
         by_id: HashMap<String, usize>,
         by_name: HashMap<String, usize>,
-        icons: Vec<String>,
-        desktop_files: Vec<(PathBuf, Option<FsStamp>)>,
+        files: Vec<DesktopFile>,
         /// No read failed in a way the next try may not.
         pub(super) complete: bool,
     }
 
     /// Every `.desktop` file in search order, and whether each folder could
-    /// be listed. Comparing the names, not the folder's timestamp, catches a
-    /// file added within one tick of the file system's clock.
-    fn desktop_paths(dirs: &Dirs) -> (Vec<PathBuf>, bool) {
+    /// be listed; one that could not keeps the files `previous` found there.
+    /// Comparing the names, not the folder's timestamp, catches a file added
+    /// within one tick of the file system's clock.
+    fn desktop_paths(dirs: &Dirs, previous: Option<&DesktopIndex>) -> (Vec<PathBuf>, bool) {
         let mut paths = Vec::new();
         let mut complete = true;
         let mut seen_dirs = HashSet::new();
@@ -354,6 +368,7 @@ pub(crate) mod freedesktop {
                 continue;
             }
             let start = paths.len();
+            let mut listed = true;
             match std::fs::read_dir(&app_dir) {
                 Ok(entries) => {
                     for entry in entries {
@@ -364,11 +379,23 @@ pub(crate) mod freedesktop {
                                     paths.push(path);
                                 }
                             }
-                            Err(_) => complete = false,
+                            Err(_) => listed = false,
                         }
                     }
                 }
-                Err(error) => complete &= !may_succeed_later(&error),
+                Err(error) => listed = !may_succeed_later(&error),
+            }
+            if !listed {
+                complete = false;
+                let found: HashSet<PathBuf> = paths[start..].iter().cloned().collect();
+                paths.extend(
+                    previous
+                        .iter()
+                        .flat_map(|index| &index.files)
+                        .map(|file| &file.path)
+                        .filter(|path| path.parent() == Some(&app_dir) && !found.contains(*path))
+                        .cloned(),
+                );
             }
             paths[start..].sort();
             seen_dirs.insert(app_dir);
@@ -392,61 +419,57 @@ pub(crate) mod freedesktop {
 
     impl DesktopIndex {
         pub fn build(dirs: &Dirs) -> Self {
-            let (paths, complete) = desktop_paths(dirs);
-            Self::from_paths(paths, complete)
+            let (paths, complete) = desktop_paths(dirs, None);
+            Self::from_paths(paths, complete, None)
         }
 
-        pub(super) fn from_paths(paths: Vec<PathBuf>, mut complete: bool) -> Self {
+        /// A file that cannot be read for now keeps its entry from `previous`.
+        fn from_paths(paths: Vec<PathBuf>, mut complete: bool, previous: Option<&Self>) -> Self {
             let mut by_id = HashMap::new();
             let mut by_name = HashMap::new();
-            let mut icons = Vec::new();
-            let mut desktop_files = Vec::with_capacity(paths.len());
+            let mut files = Vec::with_capacity(paths.len());
             let mut text = String::with_capacity(4096);
             let mut key_buf = String::with_capacity(64);
 
             for path in paths {
-                let mut file = match std::fs::File::open(&path) {
-                    Ok(file) => file,
-                    Err(error) => {
-                        complete &= !may_succeed_later(&error);
-                        let source_stamp = FsStamp::of(&path);
-                        desktop_files.push((path, source_stamp));
-                        continue;
-                    }
-                };
-                let source_stamp = file.metadata().ok().map(FsStamp::from_metadata);
-                desktop_files.push((path.clone(), source_stamp));
+                let mut stamp = None;
                 text.clear();
-                if let Err(error) = file.read_to_string(&mut text) {
-                    complete &= !may_succeed_later(&error);
-                    continue;
-                }
-                let entry = Entry::parse(&text);
-                let Some(icon) = entry.icon else {
-                    continue;
+                let read = std::fs::File::open(&path).and_then(|mut file| {
+                    stamp = file.metadata().ok().map(FsStamp::from_metadata);
+                    file.read_to_string(&mut text)
+                });
+                let entry = match read {
+                    Ok(_) => StoredEntry::parse(&text),
+                    Err(error) if may_succeed_later(&error) => {
+                        complete = false;
+                        previous
+                            .and_then(|index| index.files.iter().find(|file| file.path == path))
+                            .and_then(|file| file.entry.clone())
+                    }
+                    Err(_) => None,
                 };
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default();
-                let rank = icons.len();
-                let mut inserted = insert_key(&mut by_id, stem, rank, &mut key_buf);
-                if let Some(exec) = entry.exec {
-                    inserted |= insert_key(&mut by_id, exec, rank, &mut key_buf);
+                if let Some(entry) = &entry {
+                    let rank = files.len();
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    insert_key(&mut by_id, stem, rank, &mut key_buf);
+                    if let Some(exec) = &entry.exec {
+                        insert_key(&mut by_id, exec, rank, &mut key_buf);
+                    }
+                    if let Some(name) = &entry.name {
+                        insert_key(&mut by_name, name, rank, &mut key_buf);
+                    }
                 }
-                if let Some(name) = entry.name {
-                    inserted |= insert_key(&mut by_name, name, rank, &mut key_buf);
-                }
-                if inserted {
-                    icons.push(icon.to_string());
-                }
+                let stamp = stamp.or_else(|| FsStamp::of(&path));
+                files.push(DesktopFile { path, stamp, entry });
             }
 
             Self {
                 by_id,
                 by_name,
-                icons,
-                desktop_files,
+                files,
                 complete,
             }
         }
@@ -466,17 +489,19 @@ pub(crate) mod freedesktop {
         }
 
         fn is_current(&self, paths: &[PathBuf]) -> bool {
-            self.desktop_files.len() == paths.len()
+            self.complete
+                && self.files.len() == paths.len()
                 && self
-                    .desktop_files
+                    .files
                     .iter()
                     .zip(paths)
-                    .all(|((known, stamp), path)| known == path && FsStamp::of(path) == *stamp)
+                    .all(|(file, path)| file.path == *path && FsStamp::of(path) == file.stamp)
         }
 
         pub fn desktop_icon(&self, names: &[&str], display: &str) -> Option<&str> {
             let rank = self.desktop_icon_rank(names, display)?;
-            self.icons.get(rank).map(String::as_str)
+            let entry = self.files.get(rank)?.entry.as_ref()?;
+            Some(&entry.icon)
         }
 
         pub fn icon_path(
@@ -507,30 +532,18 @@ pub(crate) mod freedesktop {
         }
 
         pub fn get_or_build(&self, dirs: &Dirs) -> Arc<DesktopIndex> {
-            self.get_or_build_with(dirs, DesktopIndex::from_paths)
-        }
-
-        pub(super) fn get_or_build_with(
-            &self,
-            dirs: &Dirs,
-            build: impl FnOnce(Vec<PathBuf>, bool) -> DesktopIndex,
-        ) -> Arc<DesktopIndex> {
-            let (paths, listed) = desktop_paths(dirs);
             let cached = self.inner.lock().ok().and_then(|guard| {
                 let cached = guard.as_ref()?;
                 (cached.roots == dirs.data).then(|| Arc::clone(&cached.index))
             });
+            let (paths, listed) = desktop_paths(dirs, cached.as_deref());
             if let Some(index) = &cached
                 && listed
                 && index.is_current(&paths)
             {
                 return Arc::clone(index);
             }
-            let index = Arc::new(build(paths, listed));
-            if !index.complete {
-                // Not stored, so the next lookup reads the files again.
-                return cached.unwrap_or(index);
-            }
+            let index = Arc::new(DesktopIndex::from_paths(paths, listed, cached.as_deref()));
             if let Ok(mut guard) = self.inner.lock() {
                 *guard = Some(CachedIndex {
                     roots: dirs.data.clone(),
@@ -644,6 +657,17 @@ pub(crate) mod freedesktop {
         icon: Option<&'a str>,
         /// The binary's file name from `Exec`, not the whole command line.
         exec: Option<&'a str>,
+    }
+
+    impl StoredEntry {
+        fn parse(text: &str) -> Option<Self> {
+            let entry = Entry::parse(text);
+            Some(Self {
+                icon: entry.icon?.to_string(),
+                exec: entry.exec.map(str::to_string),
+                name: entry.name.map(str::to_string),
+            })
+        }
     }
 
     impl<'a> Entry<'a> {
@@ -1359,35 +1383,49 @@ mod tests {
             assert_eq!(batch_after[1], None);
         }
 
+        #[cfg(unix)]
         #[test]
-        fn a_passing_read_error_keeps_the_last_good_index_and_is_retried() {
+        fn an_unreadable_entry_or_folder_keeps_only_its_own_cached_icons() {
             let tmp = tempfile::tempdir().unwrap();
-            let share = tmp.path().join("share");
+            let user = tmp.path().join("user");
+            let system = tmp.path().join("system");
             let dirs = Dirs {
-                data: vec![share.clone()],
+                data: vec![user.clone(), system.clone()],
             };
-            png(&share.join("icons/hicolor/64x64/apps/zoom.png"), 64);
-            png(&share.join("icons/hicolor/64x64/apps/slack.png"), 64);
-            write(
-                &share.join("applications/zoom.desktop"),
-                b"[Desktop Entry]\nName=Zoom\nExec=zoom\nIcon=zoom\n",
-            );
+            let add = |share: &Path, app: &str| {
+                let entry = format!("[Desktop Entry]\nName={app}\nExec={app}\nIcon={app}\n");
+                write(
+                    &share.join(format!("applications/{app}.desktop")),
+                    entry.as_bytes(),
+                );
+            };
+            // Opening a link to itself fails with ELOOP, which counts as passing.
+            let break_path = |path: &Path| std::os::unix::fs::symlink(path, path).unwrap();
+            let found = |cache: &DesktopIndexCache| {
+                let index = cache.get_or_build(&dirs);
+                let known =
+                    ["zoom", "slack", "teams"].map(|app| index.desktop_icon(&[app], app).is_some());
+                (index.complete, known)
+            };
+
+            add(&user, "zoom");
             let cache = DesktopIndexCache::new();
-            let good = cache.get_or_build(&dirs);
-            assert!(good.complete);
+            assert_eq!(found(&cache), (true, [true, false, false]));
 
-            write(
-                &share.join("applications/slack.desktop"),
-                b"[Desktop Entry]\nName=Slack\nExec=slack\nIcon=slack\n",
-            );
-            let during_error =
-                cache.get_or_build_with(&dirs, |_, _| DesktopIndex::from_paths(Vec::new(), false));
-            assert!(Arc::ptr_eq(&good, &during_error));
+            let zoom = user.join("applications/zoom.desktop");
+            std::fs::remove_file(&zoom).unwrap();
+            break_path(&zoom);
+            add(&system, "slack");
+            assert_eq!(found(&cache), (false, [true, true, false]));
 
-            let after = cache.get_or_build(&dirs);
-            assert!(!Arc::ptr_eq(&good, &after));
-            assert!(after.desktop_icon(&["zoom"], "Zoom").is_some());
-            assert!(after.desktop_icon(&["slack"], "Slack").is_some());
+            std::fs::remove_dir_all(user.join("applications")).unwrap();
+            break_path(&user.join("applications"));
+            std::fs::remove_file(system.join("applications/slack.desktop")).unwrap();
+            add(&system, "teams");
+            assert_eq!(found(&cache), (false, [true, false, true]));
+
+            std::fs::remove_file(user.join("applications")).unwrap();
+            assert_eq!(found(&cache), (true, [false, false, true]));
 
             assert!(may_succeed_later(&std::io::Error::from(
                 std::io::ErrorKind::Interrupted
