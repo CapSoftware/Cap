@@ -346,12 +346,11 @@ pub fn spawn_wayland_cursor_recorder(
         }
 
         let defer_persist = skip_final_fold_child.load(std::sync::atomic::Ordering::Acquire);
-        let delta = (!defer_persist && has_incremental_outputs)
-            .then(|| flushed.take(&incremental_outputs, &response));
+        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
         match writer {
             Some(writer) => {
                 let unsaved = if defer_persist {
-                    writer.close_without_folding()
+                    writer.close_without_folding(delta)
                 } else {
                     writer.finish(delta)
                 };
@@ -361,7 +360,7 @@ pub fn spawn_wayland_cursor_recorder(
             }
             None => {
                 if defer_persist {
-                    inline_files.close_without_folding();
+                    inline_files.close_without_folding(delta);
                 } else {
                     inline_files.finish(delta);
                 }

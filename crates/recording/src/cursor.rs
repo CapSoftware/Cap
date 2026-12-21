@@ -51,6 +51,8 @@ pub struct CursorActor {
 }
 
 impl CursorActor {
+    /// Leaves writing the final files to the caller. The journals still get
+    /// every event, so a stop that fails before that loses nothing.
     pub(crate) fn defer_final_persist(&self) {
         self.skip_final_fold.store(true, Ordering::Release);
     }
@@ -421,20 +423,14 @@ fn write_keyboard_events_atomically(path: &Path, events: &KeyboardEvents) -> std
     write_atomically(path, &[&bytes])
 }
 
-struct ParsedJournal<T> {
-    events: T,
-    valid_records: usize,
-}
-
 fn parse_cursor_journal(
     mut reader: impl std::io::BufRead,
     size_hint: Option<u64>,
-) -> std::io::Result<ParsedJournal<cap_project::CursorEvents>> {
+) -> std::io::Result<cap_project::CursorEvents> {
     let mut events = cap_project::CursorEvents::default();
     if let Some(len) = size_hint {
         events.moves.reserve((len / 128).min(1_000_000) as usize);
     }
-    let mut valid_records = 0;
     let mut line = Vec::with_capacity(64 * 1024);
     loop {
         line.clear();
@@ -459,28 +455,23 @@ fn parse_cursor_journal(
             Ok(batch) => {
                 events.clicks.extend(batch.clicks);
                 events.moves.extend(batch.moves);
-                valid_records += 1;
             }
             Err(error) => {
                 tracing::warn!(%error, "Skipping malformed cursor journal line");
             }
         }
     }
-    Ok(ParsedJournal {
-        events,
-        valid_records,
-    })
+    Ok(events)
 }
 
 fn parse_keyboard_journal(
     mut reader: impl std::io::BufRead,
     size_hint: Option<u64>,
-) -> std::io::Result<ParsedJournal<KeyboardEvents>> {
+) -> std::io::Result<KeyboardEvents> {
     let mut events = KeyboardEvents::default();
     if let Some(len) = size_hint {
         events.presses.reserve((len / 96).min(1_000_000) as usize);
     }
-    let mut valid_records = 0;
     let mut line = Vec::with_capacity(16 * 1024);
     loop {
         line.clear();
@@ -502,17 +493,13 @@ fn parse_keyboard_journal(
         match serde_json::from_slice::<KeyboardEvents>(trimmed) {
             Ok(batch) => {
                 events.presses.extend(batch.presses);
-                valid_records += 1;
             }
             Err(error) => {
                 tracing::warn!(%error, "Skipping malformed keyboard journal line");
             }
         }
     }
-    Ok(ParsedJournal {
-        events,
-        valid_records,
-    })
+    Ok(events)
 }
 
 fn remove_journal(path: &Path) {
@@ -537,14 +524,18 @@ pub(crate) fn fold_cursor_journal_to_file(
         std::io::BufReader::with_capacity(64 * 1024, file),
         size_hint,
     )?;
-    if parsed.valid_records == 0
-        && output_path.exists()
-        && cap_project::CursorEvents::load_from_file(output_path).is_ok()
+    // A final file is only written once recording ended, so one that holds at
+    // least as many events is newer than a journal left behind by a crash.
+    if output_path.exists()
+        && cap_project::CursorEvents::load_from_file(output_path).is_ok_and(|existing| {
+            existing.moves.len() >= parsed.moves.len()
+                && existing.clicks.len() >= parsed.clicks.len()
+        })
     {
         remove_journal(journal_path);
         return Ok(());
     }
-    write_cursor_events_atomically(output_path, &parsed.events.clicks, &parsed.events.moves)?;
+    write_cursor_events_atomically(output_path, &parsed.clicks, &parsed.moves)?;
     remove_journal(journal_path);
     Ok(())
 }
@@ -563,19 +554,35 @@ pub(crate) fn fold_keyboard_journal_to_file(
         std::io::BufReader::with_capacity(64 * 1024, file),
         size_hint,
     )?;
-    if parsed.valid_records == 0 {
-        let legacy_path = output_path.with_file_name(cap_project::LEGACY_KEYBOARD_EVENTS_FILE_NAME);
-        let existing_valid = [output_path, legacy_path.as_path()]
-            .into_iter()
-            .any(|path| path.exists() && KeyboardEvents::load_from_file(path).is_ok());
-        if existing_valid {
-            remove_journal(journal_path);
-            return Ok(());
-        }
+    let legacy_path = output_path.with_file_name(cap_project::LEGACY_KEYBOARD_EVENTS_FILE_NAME);
+    let existing_is_newer = [output_path, legacy_path.as_path()]
+        .into_iter()
+        .any(|path| {
+            path.exists()
+                && KeyboardEvents::load_from_file(path)
+                    .is_ok_and(|existing| existing.presses.len() >= parsed.presses.len())
+        });
+    if existing_is_newer {
+        remove_journal(journal_path);
+        return Ok(());
     }
-    write_keyboard_events_atomically(output_path, &parsed.events)?;
+    write_keyboard_events_atomically(output_path, &parsed)?;
     remove_journal(journal_path);
     Ok(())
+}
+
+/// Writes the final files a stop that failed did not get to.
+pub(crate) fn fold_journals_of_outputs(cursor: Option<&Path>, keyboard: Option<&Path>) {
+    if let Some(path) = cursor
+        && let Err(error) = fold_cursor_journal_to_file(&journal_path_for(path), path)
+    {
+        tracing::warn!(path = %path.display(), %error, "Failed to save cursor events");
+    }
+    if let Some(path) = keyboard
+        && let Err(error) = fold_keyboard_journal_to_file(&journal_path_for(path), path)
+    {
+        tracing::warn!(path = %path.display(), %error, "Failed to save keyboard events");
+    }
 }
 
 pub(crate) fn fold_segment_journals(segment_dir: &Path) -> std::io::Result<()> {
@@ -788,11 +795,7 @@ impl IncrementalFiles {
                 std::io::Cursor::new(&cursor.pending),
                 Some(cursor.pending.len() as u64),
             )?;
-            write_cursor_events_atomically(
-                &cursor.output_path,
-                &parsed.events.clicks,
-                &parsed.events.moves,
-            )?;
+            write_cursor_events_atomically(&cursor.output_path, &parsed.clicks, &parsed.moves)?;
             cursor.pending.clear();
             remove_journal(&cursor.journal_path);
             return Ok(());
@@ -827,11 +830,7 @@ impl IncrementalFiles {
                 ),
             );
             let parsed = parse_cursor_journal(reader, size_hint)?;
-            write_cursor_events_atomically(
-                &cursor.output_path,
-                &parsed.events.clicks,
-                &parsed.events.moves,
-            )?;
+            write_cursor_events_atomically(&cursor.output_path, &parsed.clicks, &parsed.moves)?;
             cursor.pending.clear();
             remove_journal(&cursor.journal_path);
             Ok(())
@@ -864,7 +863,7 @@ impl IncrementalFiles {
                 std::io::Cursor::new(&keyboard.pending),
                 Some(keyboard.pending.len() as u64),
             )?;
-            write_keyboard_events_atomically(&keyboard.output_path, &parsed.events)?;
+            write_keyboard_events_atomically(&keyboard.output_path, &parsed)?;
             keyboard.pending.clear();
             remove_journal(&keyboard.journal_path);
             return Ok(());
@@ -896,21 +895,22 @@ impl IncrementalFiles {
                 ),
             );
             let parsed = parse_keyboard_journal(reader, size_hint)?;
-            write_keyboard_events_atomically(&keyboard.output_path, &parsed.events)?;
+            write_keyboard_events_atomically(&keyboard.output_path, &parsed)?;
             keyboard.pending.clear();
             remove_journal(&keyboard.journal_path);
             Ok(())
         }
     }
 
-    fn close_without_folding(&mut self) {
+    /// Completes the journals and leaves them for `persist_segment_input_events`
+    /// or recovery to replace with the final files.
+    fn close_without_folding(&mut self, delta: Option<IncrementalDelta>) {
+        self.flush(delta.unwrap_or_default());
         if let Some(cursor) = &mut self.cursor {
             cursor.file = None;
-            cursor.pending.clear();
         }
         if let Some(keyboard) = &mut self.keyboard {
             keyboard.file = None;
-            keyboard.pending.clear();
         }
     }
 
@@ -949,7 +949,7 @@ enum WriterMessage {
     },
     Delta(IncrementalDelta),
     Finish(Option<IncrementalDelta>),
-    CloseWithoutFold,
+    CloseWithoutFold(Option<IncrementalDelta>),
 }
 
 struct CursorFileWriter {
@@ -999,8 +999,8 @@ impl CursorFileWriter {
                             finalized = true;
                             break;
                         }
-                        Some(WriterMessage::CloseWithoutFold) => {
-                            files.close_without_folding();
+                        Some(WriterMessage::CloseWithoutFold(delta)) => {
+                            files.close_without_folding(delta);
                             finalized = true;
                             break;
                         }
@@ -1048,8 +1048,8 @@ impl CursorFileWriter {
         })
     }
 
-    fn close_without_folding(self) -> Vec<PathBuf> {
-        let _ = self.tx.send(WriterMessage::CloseWithoutFold);
+    fn close_without_folding(self, delta: Option<IncrementalDelta>) -> Vec<PathBuf> {
+        let _ = self.tx.send(WriterMessage::CloseWithoutFold(delta));
         drop(self.tx);
         self.thread.join().unwrap_or_else(|_| {
             tracing::error!("Cursor writer thread panicked");
@@ -1627,12 +1627,11 @@ pub fn spawn_cursor_recorder(
         }
 
         let defer_persist = skip_final_fold_child.load(Ordering::Acquire);
-        let delta = (!defer_persist && has_incremental_outputs)
-            .then(|| flushed.take(&incremental_outputs, &response));
+        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
         match writer {
             Some(writer) => {
                 let unsaved = if defer_persist {
-                    writer.close_without_folding()
+                    writer.close_without_folding(delta)
                 } else {
                     writer.finish(delta)
                 };
@@ -1642,7 +1641,7 @@ pub fn spawn_cursor_recorder(
             }
             None => {
                 if defer_persist {
-                    inline_files.close_without_folding();
+                    inline_files.close_without_folding(delta);
                 } else {
                     inline_files.finish(delta);
                 }
@@ -2886,9 +2885,9 @@ mod incremental_writer_tests {
             )
             .unwrap();
             let expected = delta(0..range.end);
-            assert_eq!(parsed_cursor.events.moves, expected.moves);
-            assert_eq!(parsed_cursor.events.clicks, expected.clicks);
-            assert_eq!(parsed_keyboard.events.presses, expected.keyboard_presses);
+            assert_eq!(parsed_cursor.moves, expected.moves);
+            assert_eq!(parsed_cursor.clicks, expected.clicks);
+            assert_eq!(parsed_keyboard.presses, expected.keyboard_presses);
         }
 
         files.finish(None);
@@ -3106,6 +3105,58 @@ mod incremental_writer_tests {
         assert_files_hold(&outputs, 50);
         assert!(!dir.path().join(CURSOR_JOURNAL_FILE_NAME).exists());
         assert!(!dir.path().join(KEYBOARD_JOURNAL_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_deferred_stop_keeps_every_event_in_the_journals() {
+        for flushed_before_stop in [0, 30] {
+            let dir = tempfile::tempdir().unwrap();
+            let outputs = IncrementalCaptureOutputs {
+                cursor: Some(dir.path().join("cursor.json")),
+                keyboard: Some(dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+            };
+            let writer = CursorFileWriter::spawn(outputs.clone()).unwrap();
+            if flushed_before_stop > 0 {
+                writer.flush(delta(0..flushed_before_stop));
+            }
+            writer.close_without_folding(Some(delta(flushed_before_stop..70)));
+            assert!(!outputs.cursor.as_ref().unwrap().exists());
+            assert!(!outputs.keyboard.as_ref().unwrap().exists());
+
+            fold_journals_of_outputs(outputs.cursor.as_deref(), outputs.keyboard.as_deref());
+            assert_files_hold(&outputs, 70);
+            assert!(!segment_has_pending_journals(dir.path()));
+        }
+    }
+
+    #[test]
+    fn an_older_journal_does_not_replace_a_newer_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = IncrementalCaptureOutputs {
+            cursor: Some(dir.path().join("cursor.json")),
+            keyboard: Some(dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+        };
+        let mut files = IncrementalFiles::new(outputs.clone());
+        files.flush(delta(0..30));
+        drop(files);
+        let complete = delta(0..70);
+        write_cursor_events_atomically(
+            outputs.cursor.as_ref().unwrap(),
+            &complete.clicks,
+            &complete.moves,
+        )
+        .unwrap();
+        write_keyboard_events_atomically(
+            outputs.keyboard.as_ref().unwrap(),
+            &KeyboardEvents {
+                presses: complete.keyboard_presses,
+            },
+        )
+        .unwrap();
+
+        fold_segment_journals(dir.path()).unwrap();
+        assert_files_hold(&outputs, 70);
+        assert!(!segment_has_pending_journals(dir.path()));
     }
 
     #[cfg(unix)]

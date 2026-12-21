@@ -729,15 +729,24 @@ impl Actor {
                 camera_input: self.segment_factory.live_camera.take(),
             });
         }
-        if let Some(cursor) = pipeline.cursor.as_ref() {
+        let input_event_paths = pipeline.cursor.as_ref().map(|cursor| {
             cursor.actor.defer_final_persist();
-        }
+            (
+                cursor.output_path.clone(),
+                cursor.keyboard_output_path.clone(),
+            )
+        });
         #[cfg(windows)]
         let stopped = pipeline
             .stop_with_late_stop(late_stop.map(|late_stop| (late_stop, self.recording_dir.clone())))
             .await;
         #[cfg(not(windows))]
         let stopped = pipeline.stop().await;
+        if stopped.is_err()
+            && let Some((cursor, keyboard)) = input_event_paths
+        {
+            crate::cursor::fold_journals_of_outputs(cursor.as_deref(), keyboard.as_deref());
+        }
         #[cfg(windows)]
         let stopped = stopped.map_err(|error| self.preserve_windows_stop_failure(error));
         let PipelineStopOutcome {
