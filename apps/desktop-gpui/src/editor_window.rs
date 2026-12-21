@@ -126,6 +126,19 @@ pub const TRAFFIC_LIGHTS: Option<Point<Pixels>> = Some(point(px(20.), px(20.)));
 /// a constant inside `cap-editor` -- it is a parameter on `start_playback` and
 /// on the `preview_tx` tuple, so the app owns it.
 pub const EDITOR_PREVIEW_FPS: u32 = 60;
+const PLAYHEAD_WATCHDOG_STALL: Duration = Duration::from_millis(35);
+const PLAYHEAD_WATCHDOG_TICK: Duration = Duration::from_millis(16);
+
+fn playhead_watchdog_step(last_sample_elapsed: Option<Duration>) -> (bool, Duration) {
+    match last_sample_elapsed {
+        None => (false, PLAYHEAD_WATCHDOG_STALL),
+        Some(elapsed) if elapsed < PLAYHEAD_WATCHDOG_STALL => {
+            (false, PLAYHEAD_WATCHDOG_STALL.saturating_sub(elapsed))
+        }
+        Some(_) => (true, PLAYHEAD_WATCHDOG_TICK),
+    }
+}
+
 
 const PREVIEW_SPEED_BUTTON_WIDTH: f32 = 46.;
 
@@ -4667,37 +4680,33 @@ impl EditorWindow {
             .stats
             .as_ref()
             .map(|stats| (Instant::now(), stats.snapshot()));
-        // Playhead events land at the preview fps (`EDITOR_PREVIEW_FPS`,
-        // 60Hz), and each one already repaints the timeline and transport
-        // through `invalidate_playback_chrome`. The ticker exists for render
-        // stalls: when frames stop arriving, it keeps the extrapolated
-        // playhead line (`last_playhead_redraw` in the ruler render) gliding.
-        // In steady state a tick that lands right after a playhead event
-        // would be a duplicate rebuild of both sections, so it only notifies
-        // once an event is overdue.
+        // Engine events already repaint the playhead. Wait for roughly two missed
+        // frames before switching to display-rate updates during a stall.
         self.playback_tick += 1;
         let generation = self.playback_tick;
         cx.spawn(async move |this, cx| {
+            let mut delay = PLAYHEAD_WATCHDOG_STALL;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep = this
+                cx.background_executor().timer(delay).await;
+                let next = this
                     .update(cx, |this, cx| {
                         if this.playback_tick != generation || !this.playing {
-                            return false;
+                            return None;
                         }
-                        if this.last_playhead_redraw.elapsed() < Duration::from_millis(15) {
-                            return true;
+                        let elapsed = this
+                            .playhead_epoch_live
+                            .then(|| this.last_playhead_redraw.elapsed());
+                        let (redraw, next) = playhead_watchdog_step(elapsed);
+                        if redraw {
+                            this.invalidate_playhead_layer(cx);
+                            this.invalidate_transport_clock(cx);
                         }
-                        this.invalidate_playhead_layer(cx);
-                        this.invalidate_transport_clock(cx);
-                        true
+                        Some(next)
                     })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
+                    .ok()
+                    .flatten();
+                let Some(next) = next else { break };
+                delay = next;
             }
         })
         .detach();
@@ -16477,6 +16486,17 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playhead_watchdog_waits_during_healthy_playback_and_ticks_while_stalled() {
+        let ms = Duration::from_millis;
+        assert_eq!(playhead_watchdog_step(None), (false, ms(35)));
+        assert_eq!(playhead_watchdog_step(Some(ms(16))), (false, ms(19)));
+        assert_eq!(playhead_watchdog_step(Some(ms(34))), (false, ms(1)));
+        assert_eq!(playhead_watchdog_step(Some(ms(35))), (true, ms(16)));
+        assert_eq!(playhead_watchdog_step(Some(ms(80))), (true, ms(16)));
+        assert_eq!(playhead_watchdog_step(Some(ms(2))), (false, ms(33)));
+    }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
