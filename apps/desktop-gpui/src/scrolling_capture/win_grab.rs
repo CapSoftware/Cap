@@ -265,39 +265,6 @@ pub(super) fn pull_frame<T, E>(
     }
 }
 
-pub(super) struct FrameRateGate {
-    min_step_100ns: i64,
-    last_admitted_100ns: Option<i64>,
-}
-
-impl FrameRateGate {
-    pub(super) fn new(min_interval: Duration) -> Self {
-        let min_step_100ns = i64::try_from(min_interval.as_nanos() / 100).unwrap_or(i64::MAX);
-        Self {
-            min_step_100ns: min_step_100ns.max(1),
-            last_admitted_100ns: None,
-        }
-    }
-
-    pub(super) fn admit(&mut self, timestamp_100ns: i64) -> bool {
-        match self.last_admitted_100ns {
-            None => {
-                self.last_admitted_100ns = Some(timestamp_100ns);
-                true
-            }
-            Some(last) if timestamp_100ns < last => {
-                self.last_admitted_100ns = Some(timestamp_100ns);
-                true
-            }
-            Some(last) if timestamp_100ns.saturating_sub(last) >= self.min_step_100ns => {
-                self.last_admitted_100ns = Some(timestamp_100ns);
-                true
-            }
-            Some(_) => false,
-        }
-    }
-}
-
 #[cfg(target_os = "windows")]
 mod os {
     use std::sync::Arc;
@@ -311,14 +278,21 @@ mod os {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
     use super::{
-        CropBox, FrameRateGate, LatestSlot, PullError, WinChannelOrder, buffer_to_opaque_rgba,
-        pull_frame, win_crop_box,
+        CropBox, LatestSlot, PullError, WinChannelOrder, buffer_to_opaque_rgba, pull_frame,
+        win_crop_box,
     };
     use crate::scroll_stitch::Frame;
     use crate::scrolling_capture::persistent::InitError;
     use crate::scrolling_capture::{FIRST_GRAB_WAIT, FRAME_INTERVAL};
 
     const GEOMETRY_RECHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+    /// Half the stitcher's interval: a whole one is longer than a 60 Hz
+    /// refresh, so Windows would skip every second update. Windows still
+    /// delivers the last update. Dropping frames here instead would lose it,
+    /// because nothing else arrives once the page stops moving.
+    const MIN_UPDATE_INTERVAL: Duration =
+        Duration::from_micros(FRAME_INTERVAL.as_micros() as u64 / 2);
 
     struct WinRtThreadGuard(bool);
 
@@ -438,18 +412,16 @@ mod os {
                 settings.is_border_required = Some(false);
             }
             if matches!(Settings::can_min_update_interval(), Ok(true)) {
-                settings.min_update_interval = Some(FRAME_INTERVAL);
+                settings.min_update_interval = Some(MIN_UPDATE_INTERVAL);
             }
 
             let slot = Arc::new(LatestSlot::new());
             let frame_slot = Arc::clone(&slot);
             let close_slot = Arc::clone(&slot);
-            let mut rate_gate = FrameRateGate::new(FRAME_INTERVAL);
 
-            let mut capturer = Capturer::new_with_admission(
+            let mut capturer = Capturer::new(
                 item,
                 settings,
-                move |timestamp| rate_gate.admit(timestamp.Duration),
                 move |frame| {
                     frame_slot.push(frame);
                     Ok(())
@@ -806,18 +778,5 @@ mod tests {
         });
         handle.join().unwrap();
         assert_eq!(result, Err(PullError::Closed));
-    }
-
-    #[test]
-    fn frame_rate_gate_caps_burst_and_handles_timestamp_reset() {
-        let mut gate = FrameRateGate::new(Duration::from_micros(16_667));
-        assert!(gate.admit(1_000_000));
-        assert!(!gate.admit(1_080_000));
-        assert!(!gate.admit(1_166_669));
-        assert!(gate.admit(1_166_670));
-        assert!(!gate.admit(1_200_000));
-        assert!(gate.admit(500_000));
-        assert!(!gate.admit(550_000));
-        assert!(gate.admit(666_670));
     }
 }

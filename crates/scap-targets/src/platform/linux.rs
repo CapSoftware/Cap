@@ -54,6 +54,7 @@ pub struct DisplayImpl {
     refresh_rate: f64,
     logical_bounds: Option<LogicalBounds>,
     output: Option<Output>,
+    x11_monitor: Option<u32>,
 }
 
 impl DisplayImpl {
@@ -67,6 +68,7 @@ impl DisplayImpl {
             refresh_rate: 60.0,
             logical_bounds: None,
             output: None,
+            x11_monitor: None,
         })
     }
 
@@ -87,6 +89,12 @@ impl DisplayImpl {
             Some(Output::Wayland { uuid, .. }) => Some(uuid),
             _ => None,
         }
+    }
+
+    /// The RandR monitor name atom. Unlike the ID, which is a position in the
+    /// monitor list, it stays with the monitor when others come and go.
+    pub fn x11_monitor(&self) -> Option<u32> {
+        self.x11_monitor
     }
 
     pub fn is_internal_panel(&self) -> bool {
@@ -716,6 +724,7 @@ fn recv_displays(
                         [output] => Some(Output::X11(*output)),
                         _ => None,
                     },
+                    x11_monitor: Some(monitor.name),
                 })
                 .collect::<Vec<_>>()
         })
@@ -732,6 +741,7 @@ fn recv_displays(
         refresh_rate: 60.0,
         logical_bounds: None,
         output: None,
+        x11_monitor: None,
     }]
 }
 
@@ -990,6 +1000,7 @@ mod tests {
             refresh_rate: 60.0,
             logical_bounds: None,
             output: None,
+            x11_monitor: None,
         }
     }
 
@@ -1003,6 +1014,7 @@ mod tests {
             refresh_rate: 60.0,
             logical_bounds: None,
             output: None,
+            x11_monitor: None,
         }
     }
 
@@ -1311,6 +1323,58 @@ mod tests {
             }
         }
         let _ = conn.flush();
+    }
+
+    #[test]
+    #[ignore = "needs an X server; run under Xvfb"]
+    fn a_monitor_keeps_its_name_when_an_earlier_one_goes_away() {
+        let _x11_display = lock_shared_x11_display();
+        let (conn, screen_num) = x11rb::connect(None).expect("X11 connection");
+        let root = conn.setup().roots[screen_num].root;
+        let names = ["cap-test-left", "cap-test-right"].map(|name| {
+            conn.intern_atom(false, name.as_bytes())
+                .expect("intern")
+                .reply()
+                .expect("atom")
+                .atom
+        });
+        for (name, x) in names.into_iter().zip([0, 100]) {
+            conn.randr_set_monitor(
+                root,
+                x11rb::protocol::randr::MonitorInfo {
+                    name,
+                    x,
+                    width: 100,
+                    height: 100,
+                    ..Default::default()
+                },
+            )
+            .expect("set monitor")
+            .check()
+            .expect("monitor accepted");
+        }
+        let find = |name: Atom| {
+            DisplayImpl::list()
+                .into_iter()
+                .find(|display| display.x11_monitor() == Some(name))
+        };
+        let right = find(names[1]).expect("right monitor");
+        let stale_id = right.raw_id().to_string();
+
+        conn.randr_delete_monitor(root, names[0])
+            .expect("delete monitor")
+            .check()
+            .expect("monitor deleted");
+        let moved = find(names[1]).expect("right monitor after the unplug");
+        assert!(find(names[0]).is_none());
+        assert_eq!(moved.x, right.x);
+        assert_ne!(moved.id, right.id);
+        assert!(DisplayImpl::from_id(stale_id).is_none_or(|display| display.x != right.x));
+
+        conn.randr_delete_monitor(root, names[1])
+            .expect("delete monitor")
+            .check()
+            .expect("monitor deleted");
     }
 
     #[test]

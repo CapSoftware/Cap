@@ -1644,13 +1644,15 @@ struct Grabber {
     runtime: tokio::runtime::Handle,
     #[cfg(target_os = "linux")]
     x11: persistent::PersistentController<x11_grab::X11Grabber>,
+    #[cfg(target_os = "linux")]
+    x11_pin: Arc<x11_grab::MonitorPin>,
     #[cfg(target_os = "windows")]
     win: persistent::PersistentController<win_grab::WinGrabber>,
 }
 
 impl Grabber {
-    fn new(cx: &App) -> Self {
-        let _ = cx;
+    fn new(display: &DisplayId, cx: &App) -> Self {
+        let _ = (display, cx);
         Self {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             runtime: gpui_tokio::Tokio::handle(cx),
@@ -1662,6 +1664,8 @@ impl Grabber {
             } else {
                 persistent::PersistentController::new()
             },
+            #[cfg(target_os = "linux")]
+            x11_pin: Arc::new(x11_grab::MonitorPin::new(display)),
             #[cfg(target_os = "windows")]
             win: persistent::PersistentController::new(),
         }
@@ -1732,7 +1736,7 @@ impl Grabber {
             };
             self.x11.grab(
                 Instant::now,
-                || x11_grab::X11Grabber::new(target),
+                || x11_grab::X11Grabber::new(target, &self.x11_pin),
                 x11_grab::X11Grabber::grab,
                 "X11",
             )
@@ -1740,7 +1744,7 @@ impl Grabber {
         if let Some(frame) = frame {
             return Some(frame);
         }
-        self.grab_fallback(target)
+        self.grab_fallback(&self.x11_pin.target(target)?)
     }
 
     #[cfg(target_os = "windows")]
@@ -2718,7 +2722,7 @@ fn open(
         wake,
         report: Mutex::new(Report::default()),
     });
-    let grabber = Grabber::new(cx);
+    let grabber = Grabber::new(&region.display, cx);
     let session = cx.new(|cx: &mut Context<ScrollSession>| {
         let tick = cx.spawn(async move |this, cx| {
             loop {

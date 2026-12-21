@@ -207,7 +207,7 @@ mod os {
 
     use anyhow::{Context as _, anyhow, bail};
     use cap_recording::sources::screen_capture::ScreenCaptureTarget;
-    use scap_targets::DisplayId;
+    use scap_targets::{Display, DisplayId};
     use x11rb::connection::{Connection as _, RequestConnection as _};
     use x11rb::protocol::shm::{self, ConnectionExt as _};
     use x11rb::protocol::xproto::{ConnectionExt as _, Drawable, ImageFormat, ImageOrder};
@@ -414,9 +414,49 @@ mod os {
         GetImage,
     }
 
+    /// The monitor a session started on. Its display ID is a position in the
+    /// RandR list and can name another monitor once one is unplugged.
+    pub struct MonitorPin {
+        id: DisplayId,
+        monitor: Option<u32>,
+    }
+
+    impl MonitorPin {
+        pub fn new(id: &DisplayId) -> Self {
+            Self {
+                id: id.clone(),
+                monitor: Display::from_id(id)
+                    .and_then(|display| display.raw_handle().x11_monitor()),
+            }
+        }
+
+        fn display(&self) -> Option<Display> {
+            match self.monitor {
+                Some(monitor) => Display::list()
+                    .into_iter()
+                    .find(|display| display.raw_handle().x11_monitor() == Some(monitor)),
+                None => Display::from_id(&self.id),
+            }
+        }
+
+        /// `target` under the ID its monitor has now, or `None` once the
+        /// monitor is gone.
+        pub fn target(&self, target: &ScreenCaptureTarget) -> Option<ScreenCaptureTarget> {
+            let id = self.display()?.id();
+            Some(match target {
+                ScreenCaptureTarget::Area { bounds, .. } => ScreenCaptureTarget::Area {
+                    screen: id,
+                    bounds: *bounds,
+                },
+                ScreenCaptureTarget::Display { .. } => ScreenCaptureTarget::Display { id },
+                other => other.clone(),
+            })
+        }
+    }
+
     pub struct X11Grabber {
         conn: Arc<RustConnection>,
-        display_id: DisplayId,
+        pin: Arc<MonitorPin>,
         display_geometry: (f64, f64, f64, f64),
         last_geometry_check: Instant,
         root: Drawable,
@@ -431,18 +471,15 @@ mod os {
     }
 
     impl X11Grabber {
-        pub fn new(target: &ScreenCaptureTarget) -> Result<Self, InitError> {
-            let (display_id, crop) = match target {
-                ScreenCaptureTarget::Area { screen, bounds } => (
-                    screen,
-                    Some((
-                        bounds.position().x(),
-                        bounds.position().y(),
-                        bounds.size().width(),
-                        bounds.size().height(),
-                    )),
-                ),
-                ScreenCaptureTarget::Display { id } => (id, None),
+        pub fn new(target: &ScreenCaptureTarget, pin: &Arc<MonitorPin>) -> Result<Self, InitError> {
+            let crop = match target {
+                ScreenCaptureTarget::Area { bounds, .. } => Some((
+                    bounds.position().x(),
+                    bounds.position().y(),
+                    bounds.size().width(),
+                    bounds.size().height(),
+                )),
+                ScreenCaptureTarget::Display { .. } => None,
                 _ => {
                     return Err(InitError::Permanent(anyhow!(
                         "persistent X11 grabber supports display and area targets only"
@@ -450,7 +487,8 @@ mod os {
                 }
             };
 
-            let display = scap_targets::Display::from_id(display_id)
+            let display = pin
+                .display()
                 .ok_or_else(|| InitError::Transient(anyhow!("X11 display not found")))?;
             let position = display
                 .raw_handle()
@@ -571,7 +609,7 @@ mod os {
 
             Ok(Self {
                 conn,
-                display_id: display_id.clone(),
+                pin: Arc::clone(pin),
                 display_geometry,
                 last_geometry_check: Instant::now(),
                 root,
@@ -592,7 +630,7 @@ mod os {
                 return Ok(());
             }
             self.last_geometry_check = now;
-            let current = scap_targets::Display::from_id(&self.display_id).and_then(|display| {
+            let current = self.pin.display().and_then(|display| {
                 let position = display.raw_handle().physical_position()?;
                 let size = display.physical_size()?;
                 Some((position.x(), position.y(), size.width(), size.height()))
@@ -703,7 +741,7 @@ mod os {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use os::X11Grabber;
+pub(super) use os::{MonitorPin, X11Grabber};
 
 #[cfg(test)]
 mod tests {
