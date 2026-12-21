@@ -403,8 +403,11 @@ mod tests {
     };
     use cap_project::{BackgroundSource, CursorEvents, ProjectConfiguration, RecordingMeta, XY};
 
+    static PIPELINE_CACHE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn pipeline_cache_is_bounded_and_evicts_lru() {
+        let _guard = PIPELINE_CACHE_TEST_LOCK.lock().await;
         let mut devices = Vec::new();
         for _ in 0..=MAX_CACHED_DEVICES {
             let Ok(shared) = create_shared_device().await else {
@@ -523,6 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn cached_pipelines_and_backgrounds_are_bit_exact_across_resolutions_and_updates() {
+        let _guard = PIPELINE_CACHE_TEST_LOCK.lock().await;
         let Ok(warm_device) = create_shared_device().await else {
             eprintln!("no wgpu device; skipping");
             return;
@@ -530,6 +534,8 @@ mod tests {
         let Ok(cold_device) = create_shared_device().await else {
             return;
         };
+
+        let warm_pipelines = for_device(&warm_device.device);
 
         let dir = tempfile::tempdir().unwrap();
         let wp1 = dir.path().join("wp1.png");
@@ -602,7 +608,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert!(core_layers_warm(&editor_constants.device));
+        assert!(warm_pipelines.core_layers_warm());
 
         let mut project_wp2 = (*preview_project).clone();
         project_wp2.background.source = BackgroundSource::Wallpaper {
