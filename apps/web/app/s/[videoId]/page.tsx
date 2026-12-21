@@ -826,6 +826,9 @@ async function AuthorizedContent({
 	const commentsPromise = Effect.gen(function* () {
 		const db = yield* Database;
 		const imageUploads = yield* ImageUploads;
+		const resolveAuthorImage = yield* Effect.cachedFunction(
+			imageUploads.resolveImageUrl,
+		);
 
 		let toplLevelCommentId = Option.none<Comment.CommentId>();
 
@@ -881,7 +884,7 @@ async function AuthorizedContent({
 						Effect.fn(function* (c) {
 							return Object.assign(c, {
 								authorImage: yield* Option.fromNullable(c.authorImage).pipe(
-									Option.map(imageUploads.resolveImageUrl),
+									Option.map(resolveAuthorImage),
 									Effect.transposeOption,
 									Effect.map(Option.getOrNull),
 								),
