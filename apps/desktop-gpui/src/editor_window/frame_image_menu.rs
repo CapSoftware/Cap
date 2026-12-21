@@ -86,6 +86,7 @@ impl EditorWindow {
         if self.playing {
             self.stop_playback(cx);
         }
+        self.close_presets_menu(cx);
         let time = self.playhead.max(0.0);
         let recording = self
             .summary()
