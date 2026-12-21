@@ -243,13 +243,16 @@ windows = { version = "0.60", features = [
     "Storage_Streams",
     # File drags out of cards, pins and history (`platform/windows/file_drag.rs`).
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Ole",
+    "Win32_System_WinRT",
     "Win32_UI_Shell",
 ] }
 raw-window-handle = "0.6"
 scap-cpal = { path = "../../crates/scap-cpal" }
+scap-direct3d = { path = "../../crates/scap-direct3d" }
 tray-icon = { version = "0.21.1", default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
@@ -302,7 +305,7 @@ raw-window-handle = "0.6"
 # XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
 # and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
 # parts out of X11 overlays. XFIXES reads the pointer drawn into screenshots.
-x11rb = { version = "0.13", features = ["render", "shape", "xfixes", "xtest"] }
+x11rb = { version = "0.13", features = ["render", "shape", "shm", "xfixes", "xtest"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # QR codes in Capture Text where the system recogniser reads text only
