@@ -459,6 +459,8 @@ struct CameraPreviewWorkerConfig {
     commands: flume::Receiver<CameraWorkerCommand>,
     mirrored: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    preview_requested: Arc<AtomicBool>,
     blur: Arc<AtomicU8>,
 }
 
@@ -470,6 +472,8 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         commands: reset_rx,
         mirrored,
         active,
+        #[cfg(target_os = "windows")]
+        preview_requested,
         blur,
     } = config;
     let mut scaler = None;
@@ -551,6 +555,10 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         }
         while let Ok(newer) = input.try_recv() {
             frame = newer;
+        }
+        #[cfg(target_os = "windows")]
+        if !preview_requested.load(Ordering::Acquire) {
+            continue;
         }
         let requested_blur = blur.load(Ordering::Relaxed);
         let requested_mirror = mirrored.load(Ordering::Relaxed);
@@ -711,6 +719,10 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
         {
             recording.publish(&image, dims, frame.timestamp, applied_mask);
         }
+        #[cfg(target_os = "windows")]
+        if !preview_requested.load(Ordering::Acquire) {
+            continue;
+        }
         if active.load(Ordering::Acquire) {
             match preview_tx.try_send(crate::camera_window::CameraPreviewFrame {
                 image,
@@ -772,6 +784,8 @@ pub struct Feeds {
     camera_preview_mirrored: Arc<AtomicBool>,
     #[cfg(not(target_os = "macos"))]
     camera_preview_active: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    camera_preview_requested: Arc<AtomicBool>,
     #[cfg(not(target_os = "macos"))]
     camera_preview_blur: Arc<AtomicU8>,
     #[cfg(not(target_os = "macos"))]
@@ -865,6 +879,8 @@ impl Feeds {
             camera_preview_mirrored: Arc::new(AtomicBool::new(false)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_active: Arc::new(AtomicBool::new(true)),
+            #[cfg(target_os = "windows")]
+            camera_preview_requested: Arc::new(AtomicBool::new(false)),
             #[cfg(not(target_os = "macos"))]
             camera_preview_blur: Arc::new(AtomicU8::new(0)),
             #[cfg(not(target_os = "macos"))]
@@ -948,6 +964,17 @@ impl Feeds {
             camera: self.camera_settings,
             microphone: self.microphone_settings,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn set_camera_preview_requested(&self, requested: bool) {
+        self.camera_preview_requested
+            .store(requested, Ordering::Release);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn camera_preview_requested(&self) -> bool {
+        self.camera_preview_requested.load(Ordering::Acquire)
     }
 
     #[cfg(target_os = "linux")]
@@ -1548,6 +1575,8 @@ impl Feeds {
             self.camera_preview_reset = Some(reset_tx);
             let mirrored = self.camera_preview_mirrored.clone();
             let active = self.camera_preview_active.clone();
+            #[cfg(target_os = "windows")]
+            let preview_requested = self.camera_preview_requested.clone();
             let blur = self.camera_preview_blur.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name("camera-preview".into())
@@ -1559,6 +1588,8 @@ impl Feeds {
                         commands: reset_rx,
                         mirrored,
                         active,
+                        #[cfg(target_os = "windows")]
+                        preview_requested,
                         blur,
                     });
                 })
@@ -2384,6 +2415,51 @@ mod tests {
         assert_eq!(bar_level(-60.0), 0.0);
         assert_eq!(bar_level(0.0), 1.0);
         assert!((bar_level(-30.0) - 0.5).abs() < 1e-9);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_camera_worker_delivers_a_frame_only_when_requested() {
+        for requested in [false, true] {
+            let (frame_tx, frames) = flume::bounded(1);
+            let (previews, preview_rx) = flume::bounded(1);
+            let (_command_tx, commands) = flume::bounded(1);
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 2, 1);
+            frame.data_mut(0)[..8].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
+            assert!(
+                frame_tx
+                    .send(cap_recording::FFmpegVideoFrame {
+                        inner: frame,
+                        timestamp: cap_timestamp::Timestamp::Instant(Instant::now()),
+                    })
+                    .is_ok()
+            );
+            drop(frame_tx);
+
+            run_camera_preview_worker(CameraPreviewWorkerConfig {
+                frames,
+                previews,
+                commands,
+                mirrored: Arc::new(AtomicBool::new(false)),
+                active: Arc::new(AtomicBool::new(true)),
+                preview_requested: Arc::new(AtomicBool::new(requested)),
+                blur: Arc::new(AtomicU8::new(0)),
+            });
+
+            if requested {
+                let preview = preview_rx.try_recv().expect("visible preview frame");
+                assert_eq!(preview.dims, (2, 1));
+                assert_eq!(
+                    preview.image.as_bytes(0).unwrap(),
+                    &[1, 2, 3, 255, 4, 5, 6, 255]
+                );
+            } else {
+                assert!(matches!(
+                    preview_rx.try_recv(),
+                    Err(flume::TryRecvError::Disconnected)
+                ));
+            }
+        }
     }
 
     #[test]

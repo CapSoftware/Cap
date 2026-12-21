@@ -7636,6 +7636,8 @@ pub fn open_camera_window(cx: &mut App) {
 pub fn close_camera_window(cx: &mut App) {
     cx.global_mut::<AppWindows>().camera_preview_hidden = false;
     if let Some(handle) = cx.global_mut::<AppWindows>().camera.take() {
+        #[cfg(target_os = "windows")]
+        sync_camera_preview_frame_request(cx);
         #[cfg(not(target_os = "macos"))]
         if let Some(previous) = handle
             .update(cx, |view, _, cx| view.preview_image(cx))
@@ -7665,6 +7667,29 @@ fn camera_preview_is_inline(cx: &App) -> bool {
     )
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn camera_preview_frame_requested(window_open: bool, hidden: bool, inline_camera: bool) -> bool {
+    window_open && (!hidden || inline_camera)
+}
+
+#[cfg(target_os = "windows")]
+fn sync_camera_preview_frame_request(cx: &App) {
+    let windows = cx.global::<AppWindows>();
+    let window_open = windows.camera.is_some();
+    let inline_camera = window_open
+        && windows.camera_preview_hidden
+        && TargetSelect::global(cx).read(cx).mode == Some(TargetType::CameraOnly);
+    if let Some(feeds) = crate::feeds::Feeds::try_global(cx) {
+        feeds
+            .read(cx)
+            .set_camera_preview_requested(camera_preview_frame_requested(
+                window_open,
+                windows.camera_preview_hidden,
+                inline_camera,
+            ));
+    }
+}
+
 pub fn camera_preview_entity(cx: &mut App) -> Option<Entity<CameraWindow>> {
     cx.global::<AppWindows>()
         .camera?
@@ -7685,6 +7710,8 @@ fn update_camera_presentation(force: bool, cx: &mut App) {
         return;
     };
     let inline = camera_preview_is_inline(cx);
+    #[cfg(target_os = "windows")]
+    sync_camera_preview_frame_request(cx);
     let changed = handle
         .update(cx, |view, window, cx| {
             let changed = view.is_inline() != inline;
@@ -7701,6 +7728,10 @@ fn update_camera_presentation(force: bool, cx: &mut App) {
             if cx.global::<AppWindows>().camera != Some(handle)
                 || camera_preview_is_inline(cx) != inline
             {
+                return None;
+            }
+            #[cfg(target_os = "windows")]
+            if !inline && cx.global::<AppWindows>().camera_preview_hidden {
                 return None;
             }
             handle
@@ -8430,10 +8461,13 @@ pub fn deliver_camera_frame(
     #[cfg(not(target_os = "macos"))] frame: crate::camera_window::CameraPreviewFrame,
     cx: &mut App,
 ) -> bool {
-    if !crate::feeds::Feeds::global(cx)
-        .read(cx)
-        .accepts_camera_preview(frame.timestamp)
-    {
+    let feeds = crate::feeds::Feeds::global(cx);
+    let feeds = feeds.read(cx);
+    #[cfg(target_os = "windows")]
+    if !feeds.camera_preview_requested() {
+        return false;
+    }
+    if !feeds.accepts_camera_preview(frame.timestamp) {
         return false;
     }
     let Some(handle) = cx.global::<AppWindows>().camera else {
@@ -11001,6 +11035,8 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
             // it) stays hidden, so the next reopen tries again.
             if cx.global::<AppWindows>().camera.is_some() {
                 cx.global_mut::<AppWindows>().camera_preview_hidden = false;
+                #[cfg(target_os = "windows")]
+                sync_camera_preview_frame_request(cx);
             }
         }
         return;
@@ -11021,19 +11057,51 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
             return;
         }
         cx.global_mut::<AppWindows>().camera_preview_hidden = !shown;
-        let native = handle
-            .update(cx, |_, window, _| platform::native_window(window))
-            .ok()
-            .flatten();
-        if let Some(native) = native {
-            cx.spawn(async move |_| {
-                if shown {
-                    platform::order_front_native(&native);
-                } else {
-                    platform::hide_native(&native);
+        #[cfg(target_os = "windows")]
+        sync_camera_preview_frame_request(cx);
+        #[cfg(target_os = "windows")]
+        cx.spawn(async move |cx| {
+            let native_to_hide = cx.update(|cx| {
+                let windows = cx.global::<AppWindows>();
+                if windows.camera != Some(handle) || windows.camera_preview_hidden == shown {
+                    return None;
                 }
-            })
-            .detach();
+                if shown {
+                    if !camera_preview_is_inline(cx) {
+                        handle
+                            .update(cx, |_, window, _| {
+                                platform::show_window_without_focus(window)
+                            })
+                            .ok();
+                    }
+                    return None;
+                }
+                handle
+                    .update(cx, |_, window, _| platform::native_window(window))
+                    .ok()
+                    .flatten()
+            });
+            if let Some(native) = native_to_hide {
+                platform::hide_native(&native);
+            }
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
+        {
+            let native = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten();
+            if let Some(native) = native {
+                cx.spawn(async move |_| {
+                    if shown {
+                        platform::order_front_native(&native);
+                    } else {
+                        platform::hide_native(&native);
+                    }
+                })
+                .detach();
+            }
         }
     }
 }
@@ -12848,6 +12916,19 @@ mod tests {
             captures_taken_over(cx);
             assert!(!captures_held_for_next(cx));
         });
+    }
+
+    #[test]
+    fn camera_preview_frame_demand_follows_the_floating_or_inline_consumer() {
+        for hidden in [false, true] {
+            for inline in [false, true] {
+                assert!(!camera_preview_frame_requested(false, hidden, inline));
+            }
+        }
+        assert!(camera_preview_frame_requested(true, false, false));
+        assert!(!camera_preview_frame_requested(true, true, false));
+        assert!(camera_preview_frame_requested(true, true, true));
+        assert!(camera_preview_frame_requested(true, false, true));
     }
 
     /// Linux hides the bar's camera preview by closing its window. The choice
