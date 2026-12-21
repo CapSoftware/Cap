@@ -624,10 +624,9 @@ mod tests {
         let frame = test_frame(640, 360, 5);
         let rebuild = || {
             let started = Instant::now();
-            let image = PortableCameraBlur::new()
-                .unwrap()
-                .process(&frame, dimensions, MODE)
-                .unwrap();
+            let mut processor = PortableCameraBlur::new().unwrap();
+            let image = processor.process(&frame, dimensions, MODE).unwrap();
+            // Read before `processor` drops: the worker keeps the new one.
             (started.elapsed(), image)
         };
         let mut reused = PortableCameraBlur::new().unwrap();

@@ -534,10 +534,12 @@ impl<P> BlurProcessorCache<P> {
     }
 
     fn settings_changed(&mut self, active: bool, requested_blur: u8, now: Instant) {
-        if !active {
-            self.suspend(now);
-        } else if requested_blur == 0 {
+        if requested_blur == 0 {
             self.turn_off(now);
+        } else if !active {
+            self.suspend(now);
+        } else {
+            self.idle_since = None;
         }
     }
 
@@ -2840,7 +2842,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_the_preview_keeps_a_blur_failure_but_starts_the_idle_release() {
+    fn settings_changes_drive_the_idle_release_and_only_off_forgets_a_failure() {
         struct CountingProcessor(usize);
         impl BlurProcessorReset for CountingProcessor {
             fn reset_mask_history(&mut self) {
@@ -2856,6 +2858,9 @@ mod tests {
         cache.mark_failed();
         cache.settings_changed(false, 1, t0);
         assert_eq!(cache.prepare(1, t0, true), None);
+        cache.settings_changed(false, 0, t0);
+        cache.settings_changed(false, 1, t0);
+        assert_eq!(cache.prepare(1, t0, true), light);
 
         assert!(cache.prepare(2, t0, true).is_some());
         cache.set_processor(CountingProcessor(0));
@@ -2864,7 +2869,7 @@ mod tests {
         cache.settings_changed(false, 2, later);
         assert_eq!(
             cache.idle_timeout(later),
-            Some(BLUR_IDLE_RELEASE - Duration::from_secs(5))
+            Some(BLUR_IDLE_RELEASE.saturating_sub(Duration::from_secs(5)))
         );
         assert!(cache.prepare(2, later, true).is_some());
         assert_eq!(cache.processor_mut().unwrap().0, 1);
@@ -2874,6 +2879,11 @@ mod tests {
         assert_eq!(cache.idle_timeout(later), None);
         cache.settings_changed(true, 0, later);
         assert_eq!(cache.idle_timeout(later), Some(BLUR_IDLE_RELEASE));
+        cache.settings_changed(true, 2, later);
+        assert_eq!(cache.idle_timeout(later), None);
+        assert!(cache.prepare(2, later, true).is_some());
+        assert_eq!(cache.processor_mut().unwrap().0, 2);
+        cache.settings_changed(true, 0, later);
         cache.expire_idle(later + BLUR_IDLE_RELEASE);
         assert!(cache.processor_mut().is_none());
     }
