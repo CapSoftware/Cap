@@ -733,6 +733,10 @@ impl DocumentsWindow {
     }
 
     fn close(&mut self, _: &CloseDocuments, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_window(window, cx);
+    }
+
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_close(window, cx);
         window.defer(cx, |window, _| window.remove_window());
     }
@@ -1003,10 +1007,7 @@ impl Render for DocumentsWindow {
             });
         }
         let palette = self.palette;
-        let radius = self
-            .theme
-            .settings_window_radius()
-            .min(style::MATERIAL_RADIUS as f32);
+        let radius = shell_radius(&self.theme);
         let narrow =
             too_narrow_for_sidebar(f32::from(window.viewport_size().width), self.naming_folder);
         if narrow != self.narrow {
@@ -1134,22 +1135,31 @@ impl Render for DocumentsWindow {
             .locale_font()
             .text_color(palette.text);
 
-        #[cfg(target_os = "windows")]
-        let shell = shell.child(
-            div()
-                .h(px(32.))
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .window_control_area(gpui::WindowControlArea::Drag)
-                .child(crate::ui::windows_caption_controls(
-                    self.theme,
-                    window.is_window_active(),
-                    window.is_maximized(),
-                    true,
-                    true,
-                )),
+        let shell = shell.when(
+            crate::ui::needs_client_caption_controls(window),
+            |shell| {
+                shell.child(
+                    div()
+                        .h(px(32.))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .when(cfg!(target_os = "windows"), |bar| {
+                            bar.window_control_area(gpui::WindowControlArea::Drag)
+                        })
+                        .when(cfg!(target_os = "linux"), |bar| {
+                            crate::ui::attach_client_titlebar_drag(bar, true)
+                        })
+                        .child(crate::ui::windows_caption_controls(
+                            self.theme,
+                            window.is_window_active(),
+                            window.is_maximized(),
+                            true,
+                            true,
+                        )),
+                )
+            },
         );
         shell
             .child(crate::ui::keyboard_nav::pointer_watcher())
@@ -1158,6 +1168,18 @@ impl Render for DocumentsWindow {
             .children(self.render_toast(cx))
             .children(self.render_upgrade(cx))
             .children(crate::keylat::probe())
+    }
+}
+
+/// Windows keeps its native frame, so DWM supplies the outer corners; a
+/// rounded shell there drew its own curve inside them at the top.
+fn shell_radius(theme: &Theme) -> f32 {
+    if cfg!(target_os = "windows") {
+        0.
+    } else {
+        theme
+            .settings_window_radius()
+            .min(style::MATERIAL_RADIUS as f32)
     }
 }
 
@@ -1181,6 +1203,12 @@ mod tests {
                 .filter(|w| w.downcast::<super::DocumentsWindow>().is_some())
                 .count()
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_shell_leaves_the_corners_to_windows() {
+        assert_eq!(super::shell_radius(&crate::theme::Theme::light()), 0.);
     }
 
     /// Opening the notes window while it is open raises that window. It

@@ -52,7 +52,7 @@ use gpui::{
 };
 
 use crate::{
-    editor_edits::{Selection, clip_is_muted},
+    editor_edits::{Selection, TrackSegmentOps, clip_is_muted},
     i18n::tr,
     theme::Theme,
 };
@@ -893,7 +893,7 @@ fn translated_path(
 pub enum WaveformTrack {
     Mic,
     System,
-    Imported,
+    Imported(usize),
 }
 
 /// An imported audio file's 10 Hz peak table, built from the samples playback
@@ -914,6 +914,37 @@ impl ImportedWaveform {
             source_start: audio.source_start_sample(),
             source_end: audio.covered_source_end_sample(),
         }
+    }
+
+    fn overlapping(windows: &[Self], trim_start: f64, duration: f64) -> &[Self] {
+        let frame =
+            (trim_start.max(0.) * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize;
+        let index = windows.partition_point(|window| window.source_end <= frame);
+        let end = frame.saturating_add(
+            (duration * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize,
+        );
+        let remaining = &windows[index..];
+        &remaining[..remaining.partition_point(|window| window.source_start < end)]
+    }
+
+    fn sources(
+        windows: &[Self],
+        index: usize,
+        trim_start: f64,
+        duration: f64,
+        scale: f64,
+    ) -> Vec<WaveformSource> {
+        Self::overlapping(windows, trim_start, duration)
+            .iter()
+            .filter(|waveform| !waveform.peaks.is_empty())
+            .map(|waveform| WaveformSource {
+                slot: (index, WaveformTrack::Imported(waveform.source_start)),
+                peaks: waveform.peaks.clone(),
+                scale,
+                source_start: waveform.source_origin(trim_start),
+                timescale: 1.,
+            })
+            .collect()
     }
 
     pub fn covers(&self, (start, end): (usize, usize)) -> bool {
@@ -1488,7 +1519,7 @@ pub struct TimelineModel {
     pub mic_waveforms: Vec<Arc<Vec<f32>>>,
     pub system_waveforms: Vec<Arc<Vec<f32>>>,
     /// Imported audio peak tables, keyed by the segment's config `path`.
-    pub imported_waveforms: Arc<HashMap<String, ImportedWaveform>>,
+    pub imported_waveforms: Arc<HashMap<String, Vec<ImportedWaveform>>>,
     pub waveform_paths: Arc<WaveformPaths>,
     /// The span a live ghost trim is removing, in output time. Drawn as a gap
     /// with a red duration badge, the way Blip's ghost resize marks the cut.
@@ -1516,6 +1547,41 @@ impl TimelineModel {
             {
                 *name = SharedString::new_static(tr::editor::timeline::segment::canvas());
             }
+        }
+    }
+
+    /// Moves one drawn segment to its config's edges after a live drag,
+    /// leaving labels, keycaps and lanes as built. Clip boxes depend on
+    /// fullscreen text holds, audio carries its trim offset and a 3D shot's
+    /// label reads its refitted motion, so those tracks always rebuild, as
+    /// does any edit that changed the total or reordered the track.
+    pub fn patch_segment_times(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        kind: TrackKind,
+        index: usize,
+    ) -> bool {
+        if timeline.duration() != self.total_duration {
+            return false;
+        }
+        let total = Some(self.total_duration);
+        match kind {
+            TrackKind::Zoom => patch_times(&mut self.zoom, &timeline.zoom_segments, index, None),
+            TrackKind::Scene => patch_times(&mut self.scene, &timeline.scene_segments, index, None),
+            TrackKind::Shape => patch_times(&mut self.shape, &timeline.shape_segments, index, None),
+            TrackKind::Mask => patch_times(&mut self.mask, &timeline.mask_segments, index, None),
+            TrackKind::Style => patch_times(&mut self.style, &timeline.style_segments, index, None),
+            TrackKind::Image => patch_times(&mut self.image, &timeline.image_segments, index, None),
+            TrackKind::Caption => {
+                patch_times(&mut self.caption, &timeline.caption_segments, index, total)
+            }
+            TrackKind::Keyboard => patch_times(
+                &mut self.keyboard,
+                &timeline.keyboard_segments,
+                index,
+                total,
+            ),
+            TrackKind::Clip | TrackKind::Text | TrackKind::Audio | TrackKind::ThreeD => false,
         }
     }
 
@@ -1844,6 +1910,42 @@ impl TimelineModel {
         model.rows = build_rows(config, &model, has_camera, lanes);
         model
     }
+}
+
+fn patch_times<T: TrackSegmentOps>(
+    drawn: &mut [Segment],
+    config: &[T],
+    index: usize,
+    clamp_end: Option<f64>,
+) -> bool {
+    if drawn.len() != config.len() {
+        return false;
+    }
+    let end_of = |source: &T| clamp_end.map_or(source.end(), |total| source.end().min(total));
+    let key = |source: &T| (source.lane(), source.start(), end_of(source));
+    // A reorder only hides behind matching edges when two segments draw the
+    // same box, so a tie leaves no way to tell which detail belongs where.
+    if config.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+        return false;
+    }
+    let others_match = drawn
+        .iter()
+        .zip(config)
+        .enumerate()
+        .all(|(position, (segment, source))| {
+            segment.lane == source.lane()
+                && (position == index
+                    || (segment.start == source.start() && segment.end == end_of(source)))
+        });
+    let (Some(segment), Some(source)) = (drawn.get_mut(index), config.get(index)) else {
+        return false;
+    };
+    if !others_match {
+        return false;
+    }
+    segment.start = source.start();
+    segment.end = end_of(source);
+    true
 }
 
 /// Which rows are visible, in source order.
@@ -4010,23 +4112,27 @@ fn render_imported_waveform(
     color: Hsla,
 ) -> AnyElement {
     let scale = gain_to_scale(volume_db);
-    let Some(waveform) = model
+    let Some(windows) = model
         .imported_waveforms
         .get(path.as_ref())
-        .filter(|waveform| scale > 0. && !waveform.peaks.is_empty())
+        .filter(|_| scale > 0.)
     else {
         return div().into_any_element();
     };
+    let sources = ImportedWaveform::sources(
+        windows,
+        index,
+        trim_start,
+        segment.end - segment.start,
+        scale,
+    );
+    if sources.is_empty() {
+        return div().into_any_element();
+    }
     waveform_canvas(
         model,
         segment,
-        vec![WaveformSource {
-            slot: (index, WaveformTrack::Imported),
-            peaks: waveform.peaks.clone(),
-            scale,
-            source_start: waveform.source_origin(trim_start),
-            timescale: 1.,
-        }],
+        sources,
         Vec::new(),
         view,
         width,
@@ -4075,6 +4181,13 @@ fn waveform_canvas(
             };
 
             for source in &sources {
+                if matches!(source.slot.1, WaveformTrack::Imported(_))
+                    && (source.source_start + layout.range.1 <= 0.
+                        || source.source_start + layout.range.0
+                            >= source.peaks.len() as f64 * WAVEFORM_SAMPLE_STEP)
+                {
+                    continue;
+                }
                 let geometry = WaveformGeometry {
                     peaks: source.peaks.clone(),
                     range: layout.range,
@@ -5778,6 +5891,144 @@ mod tests {
         assert_eq!(first_key(cap_project::Platform::Linux), "Super");
     }
 
+    fn live_drag_config() -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": [
+                    { "start": 1.0, "end": 2.0, "amount": 1.5, "mode": "auto" },
+                    { "start": 6.0, "end": 7.0, "amount": 1.5, "mode": "auto" }
+                ],
+                "textSegments": [{ "start": 1.0, "end": 2.0, "track": 0, "content": "a" }],
+                "maskSegments": [
+                    { "start": 1.0, "end": 2.0, "track": 0, "maskType": "sensitive",
+                      "center": {"x": 0.5, "y": 0.5}, "size": {"x": 0.2, "y": 0.2} }
+                ],
+                "captionSegments": [{ "id": "c", "start": 8.0, "end": 9.5, "text": "hi" }],
+                "keyboardSegments": [{ "id": "k", "start": 3.0, "end": 4.0, "displayText": "⌘C" }]
+            },
+            "keyboard": { "settings": { "enabled": true } }
+        }))
+        .expect("the fixture parses")
+    }
+
+    fn drawn_times(model: &TimelineModel, kind: TrackKind) -> Vec<(f64, f64, u32)> {
+        model
+            .segments(kind)
+            .iter()
+            .map(|segment| (segment.start, segment.end, segment.lane))
+            .collect()
+    }
+
+    #[test]
+    fn a_live_drag_patches_the_model_to_what_a_rebuild_draws() {
+        let mut config = live_drag_config();
+        let mut model = TimelineModel::build(&config, false, false);
+        for (kind, index, start, end) in [
+            (TrackKind::Zoom, 1, 5.0, 6.5),
+            (TrackKind::Mask, 0, 3.0, 4.0),
+            (TrackKind::Caption, 0, 8.5, 20.0),
+            (TrackKind::Keyboard, 0, 2.5, 3.5),
+        ] {
+            let timeline = config
+                .timeline
+                .as_mut()
+                .expect("the fixture has a timeline");
+            assert!(crate::editor_edits::move_segment(
+                timeline, kind, index, start, end
+            ));
+            assert!(model.patch_segment_times(timeline, kind, index));
+            assert_eq!(
+                drawn_times(&model, kind),
+                drawn_times(&TimelineModel::build(&config, false, false), kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_the_patch_could_miss_a_change() {
+        let config = live_drag_config();
+        let model = TimelineModel::build(&config, false, false);
+
+        let mut text = config.clone();
+        let timeline = text.timeline.as_mut().expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Text,
+            0,
+            3.0,
+            4.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Text, 0)
+        );
+
+        let mut longer = config.clone();
+        let timeline = longer
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Mask,
+            0,
+            9.0,
+            12.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Mask, 0)
+        );
+
+        let mut reordered = config;
+        let timeline = reordered
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_start(
+            timeline,
+            TrackKind::Zoom,
+            0,
+            6.5
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Zoom, 0)
+        );
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_clamping_hides_a_reorder() {
+        let mut config = live_drag_config();
+        config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline")
+            .keyboard_segments = serde_json::from_value(serde_json::json!([
+            { "id": "a", "start": 8.0, "end": 11.0, "displayText": "A" },
+            { "id": "b", "start": 8.0, "end": 12.0, "displayText": "B" }
+        ]))
+        .expect("the segments parse");
+        let mut model = TimelineModel::build(&config, false, false);
+        let timeline = config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_end(
+            timeline,
+            TrackKind::Keyboard,
+            1,
+            10.0
+        ));
+        assert_eq!(timeline.keyboard_segments[0].display_text, "B");
+        assert!(!model.patch_segment_times(timeline, TrackKind::Keyboard, 1));
+    }
+
     #[test]
     fn the_row_order_is_the_sources_mount_order() {
         let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
@@ -6645,6 +6896,72 @@ mod tests {
     }
 
     #[test]
+    fn disabled_full_length_clip_draws_both_excerpts_without_decoding_the_gap() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [], "zoomSegments": [],
+                "audioSegments": [
+                    {"path":"music", "start":0, "end":15},
+                    {"path":"music", "start":15, "end":30, "trimStart":3585},
+                    {"path":"music", "start":0, "end":3600, "enabled":false},
+                    {"path":"other", "start":0, "end":3600, "enabled":false}
+                ]
+            }
+        }))
+        .unwrap();
+        let ranges = cap_editor::music_track_ranges(&project);
+        assert_eq!(ranges.len(), 1);
+        let rate = AUDIO_SAMPLE_RATE;
+        assert_eq!(
+            ranges["music"],
+            [(0, 15 * rate), (3585 * rate, 3600 * rate)]
+        );
+        let windows = ranges["music"]
+            .iter()
+            .map(|&(source_start, source_end)| ImportedWaveform {
+                peaks: Arc::new(vec![-3.; 150]),
+                source_start,
+                source_end,
+            })
+            .collect::<Vec<_>>();
+        let disabled = &project.timeline.as_ref().unwrap().audio_segments[2];
+        let sources = ImportedWaveform::sources(
+            &windows,
+            2,
+            disabled.trim_start,
+            disabled.end - disabled.start,
+            1.,
+        );
+        assert_eq!(sources.len(), 2);
+        assert_ne!(sources[0].slot, sources[1].slot);
+        let amplitude = |time: f64| {
+            sources
+                .iter()
+                .map(|source| waveform_amplitude(&source.peaks, Some(source.source_start + time)))
+                .sum::<f64>()
+        };
+        assert!(amplitude(1.) > 0.8);
+        assert_eq!(amplitude(1800.), 0.);
+        assert!(amplitude(3599.) > 0.8);
+    }
+
+    #[test]
+    fn disjoint_waveforms_select_the_trimmed_window_and_skip_gaps() {
+        let windows = [0, 5].map(|second| ImportedWaveform {
+            peaks: Arc::new(vec![-3.; 10]),
+            source_start: second * AUDIO_SAMPLE_RATE,
+            source_end: (second + 1) * AUDIO_SAMPLE_RATE,
+        });
+        assert!(ImportedWaveform::overlapping(&windows, 1., 0.5).is_empty());
+        assert!(ImportedWaveform::overlapping(&windows, 4.5, 0.5).is_empty());
+        for trim in [4.5, 5., 5.25] {
+            let visible = ImportedWaveform::overlapping(&windows, trim, 1.);
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].source_origin(trim), trim - 5.);
+        }
+    }
+
+    #[test]
     fn a_range_decoded_waveform_is_indexed_from_its_first_decoded_frame() {
         let loud = ImportedWaveform::from_audio(&imported_audio(0, 1));
         let waveform = ImportedWaveform {
@@ -6715,7 +7032,7 @@ mod tests {
                 .get_or_build((0, WaveformTrack::Mic), geometry(clip.clone()))
                 .unwrap();
             paths
-                .get_or_build((0, WaveformTrack::Imported), geometry(imported.clone()))
+                .get_or_build((0, WaveformTrack::Imported(0)), geometry(imported.clone()))
                 .unwrap();
         }
         let stats = paths.stats();
@@ -7231,6 +7548,7 @@ pub(crate) fn render_preparing_timeline(
     view: TimelineView,
     viewport_width: f32,
     progress: Option<&cap_editor::PreparingEditorProgress>,
+    saving_percent: Option<u8>,
 ) -> AnyElement {
     let known_duration = progress.and_then(|progress| progress.total_duration);
     let playable_until = progress.map_or(0.0, |progress| progress.playable_until);
@@ -7310,7 +7628,10 @@ pub(crate) fn render_preparing_timeline(
                         .bottom_0()
                         .text_size(px(12.))
                         .text_color(Hsla::from(theme.editor.text_3))
-                        .child(tr::editor::timeline::title()),
+                        .child(match saving_percent {
+                            Some(percent) => tr::editor::timeline::saving(percent),
+                            None => tr::editor::timeline::title().to_string(),
+                        }),
                 ),
         )
         .child(
