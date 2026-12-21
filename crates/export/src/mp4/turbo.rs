@@ -186,6 +186,7 @@ fn should_prefer_videotoolbox_hw(cores: usize, engines: usize) -> bool {
     cores < 12 || engines >= 4
 }
 
+#[cfg(target_os = "macos")]
 fn uses_videotoolbox_hw_with_options(
     settings: &Mp4ExportSettings,
     is_software_adapter: bool,
@@ -193,42 +194,28 @@ fn uses_videotoolbox_hw_with_options(
     cores: usize,
     prefer_hardware: Option<bool>,
 ) -> bool {
-    #[cfg(target_os = "macos")]
+    if settings.optimize_filesize
+        || is_software_adapter
+        || cap_rendering::zero_copy_export_disabled()
     {
-        if settings.optimize_filesize
-            || is_software_adapter
-            || cap_rendering::zero_copy_export_disabled()
-        {
-            return false;
-        }
-        let allow_hw = prefer_hardware
-            .unwrap_or_else(|| should_prefer_videotoolbox_hw(cores, videotoolbox_engine_count()));
-        if !allow_hw {
-            return false;
-        }
-        let mut video_info = VideoInfo::from_raw(
-            RawVideoFormat::Nv12,
-            output_size.0,
-            output_size.1,
-            settings.fps,
-        );
-        video_info.time_base = ffmpeg::Rational::new(1, settings.fps as i32);
-        H264Encoder::builder(video_info)
-            .with_bpp(settings.effective_bpp())
-            .with_export_settings()
-            .can_use_videotoolbox_hw_input()
+        return false;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (
-            settings,
-            is_software_adapter,
-            output_size,
-            cores,
-            prefer_hardware,
-        );
-        false
+    let allow_hw = prefer_hardware
+        .unwrap_or_else(|| should_prefer_videotoolbox_hw(cores, videotoolbox_engine_count()));
+    if !allow_hw {
+        return false;
     }
+    let mut video_info = VideoInfo::from_raw(
+        RawVideoFormat::Nv12,
+        output_size.0,
+        output_size.1,
+        settings.fps,
+    );
+    video_info.time_base = ffmpeg::Rational::new(1, settings.fps as i32);
+    H264Encoder::builder(video_info)
+        .with_bpp(settings.effective_bpp())
+        .with_export_settings()
+        .can_use_videotoolbox_hw_input()
 }
 
 /// libx264 constant quality per bits per pixel and frame rate. Each preset's
@@ -1152,7 +1139,7 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         "Exporting mp4 with turbo"
     );
 
-    let mut encoder_settings = EncoderSettings {
+    let encoder_settings = EncoderSettings {
         video_info,
         bpp,
         optimize_filesize: settings.optimize_filesize,
@@ -1292,31 +1279,32 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
             .any(|segment| segment.decoders.has_camera()),
     );
     #[cfg(target_os = "macos")]
-    let initial_first_frame = if encoder_settings.use_videotoolbox_hw {
-        let first_frame = tokio::task::spawn_blocking(move || {
-            let first = first_chunk.recv().ok();
-            (first, first_chunk)
-        })
-        .await
-        .map_err(|error| TurboError::Failed(error.to_string()))?;
-        let (first, returned_rx) = first_frame;
-        if !matches!(
-            first.as_ref().map(|frame| &frame.payload),
-            Some(ExportFramePayload::Surface(_))
-        ) {
-            info!(
-                "First turbo frame is CPU-backed instead of IOSurface; switching all chunks to libx264"
-            );
-            preopened_detached.clear();
-            encoder_settings.use_videotoolbox_hw = false;
-            encoder_settings.tuning.threads = (cores / plan.chunks.len().max(1)).max(1);
+    let (initial_first_frame, first_chunk, encoder_settings) = {
+        let mut encoder_settings = encoder_settings;
+        if encoder_settings.use_videotoolbox_hw {
+            let first_frame = tokio::task::spawn_blocking(move || {
+                let first = first_chunk.recv().ok();
+                (first, first_chunk)
+            })
+            .await
+            .map_err(|error| TurboError::Failed(error.to_string()))?;
+            let (first, returned_rx) = first_frame;
+            if !matches!(
+                first.as_ref().map(|frame| &frame.payload),
+                Some(ExportFramePayload::Surface(_))
+            ) {
+                info!(
+                    "First turbo frame is CPU-backed instead of IOSurface; switching all chunks to libx264"
+                );
+                preopened_detached.clear();
+                encoder_settings.use_videotoolbox_hw = false;
+                encoder_settings.tuning.threads = (cores / plan.chunks.len().max(1)).max(1);
+            }
+            (first, returned_rx, encoder_settings)
+        } else {
+            (None, first_chunk, encoder_settings)
         }
-        (first, returned_rx)
-    } else {
-        (None, first_chunk)
     };
-    #[cfg(target_os = "macos")]
-    let (initial_first_frame, first_chunk) = initial_first_frame;
     #[cfg(not(target_os = "macos"))]
     let initial_first_frame = None;
     let mut preopened = preopened_detached.drain(..);
