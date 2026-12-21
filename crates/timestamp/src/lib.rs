@@ -27,7 +27,9 @@ impl Timestamp {
     pub fn duration_since(&self, start: Timestamps) -> Duration {
         match self {
             Self::Instant(instant) => instant.duration_since(start.instant),
-            Self::SystemTime(time) => time.duration_since(start.system_time).unwrap(),
+            Self::SystemTime(time) => time
+                .duration_since(start.system_time)
+                .unwrap_or(Duration::ZERO),
             #[cfg(windows)]
             Self::PerformanceCounter(counter) => counter.duration_since(start.performance_counter),
             #[cfg(target_os = "macos")]
@@ -126,7 +128,7 @@ impl std::ops::Sub<Duration> for Timestamp {
     fn sub(self, rhs: Duration) -> Self::Output {
         match self {
             Timestamp::Instant(i) => Timestamp::Instant(i.checked_sub(rhs).unwrap_or(i)),
-            Timestamp::SystemTime(t) => Timestamp::SystemTime(t - rhs),
+            Timestamp::SystemTime(t) => Timestamp::SystemTime(t.checked_sub(rhs).unwrap_or(t)),
             #[cfg(windows)]
             Timestamp::PerformanceCounter(c) => Timestamp::PerformanceCounter(c - rhs),
             #[cfg(target_os = "macos")]
@@ -183,5 +185,18 @@ impl std::ops::Add<Duration> for Timestamps {
             #[cfg(target_os = "macos")]
             mach_absolute_time: self.mach_absolute_time + rhs,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_time_duration_since_saturates_to_zero_when_earlier() {
+        let start = Timestamps::now();
+        let earlier = Timestamp::SystemTime(start.system_time() - Duration::from_secs(5));
+        assert_eq!(earlier.duration_since(start), Duration::ZERO);
+        assert_eq!(earlier.checked_duration_since(start), None);
     }
 }

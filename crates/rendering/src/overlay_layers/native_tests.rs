@@ -79,6 +79,7 @@ fn frames() -> DecodedSegmentFrames {
         segment_time: 0.0,
         recording_time: 0.0,
         segment_has_camera: false,
+        display_placeholder: false,
     }
 }
 
@@ -199,6 +200,7 @@ fn with_overlay(kind: &str, path: &str) -> ProjectConfiguration {
             project.keyboard = Some(cap_project::KeyboardData {
                 settings: cap_project::KeyboardSettings {
                     enabled: true,
+                    style: "classic".to_string(),
                     ..Default::default()
                 },
             });
@@ -212,6 +214,132 @@ fn with_overlay(kind: &str, path: &str) -> ProjectConfiguration {
         _ => panic!("Unknown test overlay"),
     }
     project
+}
+
+#[tokio::test]
+async fn empty_export_layers_recover_masks_cursor_and_overlays_when_reused() {
+    use cap_project::{CursorMoveEvent, CursorType};
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let plain = project();
+    let size = XY::new(320, 240);
+    let mut reused = RendererLayers::new_for_project_export(&constants, &plain, size, &[]);
+    let mut eager = RendererLayers::new_for_export(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+        &constants._adapter.get_info(),
+        crate::export_segments_may_need_layer_filters(&constants, &plain, size, &[]),
+    );
+    let empty = pixels(&render(&constants, &plain, &mut eager, 30).await.0);
+    assert!(pixels(&render(&constants, &plain, &mut reused, 30).await.0) == empty);
+    assert!(reused.cursor.is_none() && reused.mask.is_none() && reused.overlays.is_none());
+
+    let mut masked = project();
+    masks(&mut masked);
+    let mut ordered = with_overlay("text", "");
+    masks(&mut ordered);
+    ordered.set_overlay_order(vec![
+        cap_project::OverlayTrack {
+            kind: cap_project::OverlayTrackKind::Mask,
+            track: 0,
+        },
+        cap_project::OverlayTrack {
+            kind: cap_project::OverlayTrackKind::Text,
+            track: 0,
+        },
+    ]);
+    for state in [&masked, &ordered] {
+        reused.reset_frame_state();
+        eager.reset_frame_state();
+        let expected = pixels(&render(&constants, state, &mut eager, 30).await.0);
+        assert!(expected != empty);
+        assert!(pixels(&render(&constants, state, &mut reused, 30).await.0) == expected);
+    }
+    assert!(reused.mask.is_some() && reused.overlays.is_some());
+
+    let mut pointed = project();
+    pointed.cursor.set_cursor_type(CursorType::Circle);
+    let cursor = CursorEvents {
+        clicks: vec![],
+        moves: vec![CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "0".to_owned(),
+            time_ms: 0.0,
+            x: 0.5,
+            y: 0.5,
+        }],
+    };
+    let pointed = std::sync::Arc::new(pointed);
+    let zoom =
+        ZoomTransformTimeline::from_project(&pointed, &cursor, 3.0, constants.options.screen_size);
+    let mut outputs = Vec::new();
+    for layers in [&mut eager, &mut reused] {
+        layers.reset_frame_state();
+        let data = ProjectUniforms::new(
+            &constants,
+            &pointed,
+            30,
+            30,
+            size,
+            &cursor,
+            &frames(),
+            3.0,
+            &zoom,
+        );
+        let frame = FrameRenderer::new(&constants)
+            .render_immediate(frames(), data, &cursor, true, layers)
+            .await
+            .unwrap();
+        outputs.push(pixels(&frame));
+    }
+    assert!(outputs[0] != empty && outputs[0] == outputs[1]);
+    assert!(reused.cursor.is_some());
+    reused.reset_frame_state();
+    assert!(pixels(&render(&constants, &plain, &mut reused, 30).await.0) == empty);
+}
+
+#[tokio::test]
+async fn reused_export_layers_follow_keyboard_settings_and_segments() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let mut project = with_overlay("keyboard", "");
+    let captions = with_overlay("captions", "");
+    project.captions = captions.captions;
+    project.timeline.as_mut().unwrap().caption_segments =
+        captions.timeline.unwrap().caption_segments;
+    let new_export = |project: &ProjectConfiguration| {
+        RendererLayers::new_for_project_export(&constants, project, XY::new(320, 240), &[])
+    };
+    let segments = std::mem::take(&mut project.timeline.as_mut().unwrap().keyboard_segments);
+    let mut reused = new_export(&project);
+    assert!(reused.overlays.as_ref().unwrap().keyboard.is_none());
+    let baseline = pixels(&render(&constants, &project, &mut reused, 30).await.0);
+    assert!(reused.overlays.as_ref().unwrap().keyboard.is_none());
+    project.timeline.as_mut().unwrap().keyboard_segments = segments;
+    project.keyboard.as_mut().unwrap().settings.enabled = false;
+    reused.reset_frame_state();
+    assert!(pixels(&render(&constants, &project, &mut reused, 30).await.0) == baseline);
+    assert!(reused.overlays.as_ref().unwrap().keyboard.is_none());
+
+    for style in ["classic", "macos", "windows"] {
+        let settings = &mut project.keyboard.as_mut().unwrap().settings;
+        settings.style = style.to_owned();
+        settings.enabled = true;
+        let mut fresh = new_export(&project);
+        assert!(fresh.overlays.as_ref().unwrap().keyboard.is_some());
+        let expected = pixels(&render(&constants, &project, &mut fresh, 30).await.0);
+        assert!(expected != baseline, "{style}");
+        reused.reset_frame_state();
+        let actual = pixels(&render(&constants, &project, &mut reused, 30).await.0);
+        assert!(actual == expected, "{style}");
+        project.keyboard.as_mut().unwrap().settings.enabled = false;
+        reused.reset_frame_state();
+        assert!(
+            pixels(&render(&constants, &project, &mut reused, 30).await.0) == baseline,
+            "{style}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -230,13 +358,8 @@ async fn ordinary_bundle_renders_each_overlay_and_preserves_empty_frame_zero() {
         constants.is_software_adapter,
     );
     assert!(configured.overlays.is_some());
-    let mut restricted = RendererLayers::new_for_preparing_preview(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-        &project(),
-    )
-    .unwrap();
+    let mut restricted =
+        RendererLayers::new_for_preparing_preview_on(&constants, &project()).unwrap();
     assert!(restricted.overlays.is_none());
     let expected = render(&constants, &project(), &mut full, 0).await;
     let actual = render(&constants, &project(), &mut restricted, 0).await;
@@ -258,7 +381,7 @@ async fn ordinary_bundle_renders_each_overlay_and_preserves_empty_frame_zero() {
             "image" => overlays.images.has_content(),
             "text" => !uniforms(&constants, &project, 30).texts.is_empty(),
             "captions" => overlays.captions.has_content(),
-            "keyboard" => overlays.keyboard.has_content(),
+            "keyboard" => overlays.keyboard.as_ref().unwrap().has_content(),
             _ => unreachable!(),
         };
         assert!(present, "Ordinary {kind} did not prepare content");
@@ -581,6 +704,99 @@ async fn draw_in_one_pass(
 }
 
 #[tokio::test]
+async fn bounded_composites_match_full_draws_and_restore_the_shared_pass() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants_with_camera(directory.path(), Some(XY::new(64, 48))).await;
+    let frames = DecodedSegmentFrames {
+        screen_frame: Some(DecodedFrame::new(
+            [230, 245, 255, 255].repeat(160 * 120),
+            160,
+            120,
+        )),
+        camera_frame: Some(DecodedFrame::new(
+            [200, 24, 40, 255].repeat(64 * 48),
+            64,
+            48,
+        )),
+        segment_has_camera: true,
+        ..frames()
+    };
+    let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+    let mut uniforms = uniforms_for(&constants, &project(), 30, XY::new(320, 240), &frames);
+    let target = wgpu::Extent3d {
+        width: uniforms.output_size.0,
+        height: uniforms.output_size.1,
+        depth_or_array_layers: 1,
+    };
+    for (left, top, border, shadow) in [
+        (100.25, 90.75, 4.0, 100.0),
+        (-8.5, 52.0, 10.0, 0.0),
+        (260.25, 210.25, 0.0, 62.5),
+        (322.0, 40.0, 0.0, 100.0),
+    ] {
+        let mut camera = uniforms.camera.unwrap();
+        camera.target_bounds = [left, top, left + 80.0, top + 70.0];
+        camera.target_size = [80.0, 70.0];
+        camera.rounding_px = 32.0;
+        camera.border_enabled = 1.0;
+        camera.border_color = [0.1, 0.5, 0.8, 1.0];
+        camera.border_width = border;
+        camera.shadow = shadow;
+        camera.shadow_size = 70.0;
+        camera.shadow_blur = 30.0;
+        camera.shadow_opacity = 80.0;
+        uniforms.camera = Some(camera);
+        layers
+            .prepare(
+                &constants,
+                &uniforms,
+                &frames,
+                &CursorEvents::default(),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let display = |pass: &mut wgpu::RenderPass<'_>| layers.display.render(pass);
+        let full = |pass: &mut wgpu::RenderPass<'_>| layers.camera.render(pass);
+        // Exercise the actual scissor on every test adapter, including Windows WARP.
+        let bounded = |pass: &mut wgpu::RenderPass<'_>| camera.draw_scissored(pass, target, full);
+        let screen = draw_in_one_pass(&constants, &uniforms, &[&display]).await;
+        let expected = draw_in_one_pass(&constants, &uniforms, &[&display, &full]).await;
+        let actual = draw_in_one_pass(&constants, &uniforms, &[&display, &bounded]).await;
+        assert!(
+            expected != screen,
+            "camera or shadow must be visible at {left},{top}"
+        );
+        // Distinguish clipped content from a change inside the scissor.
+        let [x, y, width, height] = camera.scissor(target).expect("partial camera draw");
+        assert_eq!(screen.len(), expected.len());
+        assert_eq!(actual.len(), expected.len());
+        for (i, ((base, full), bounded)) in screen
+            .chunks_exact(4)
+            .zip(expected.chunks_exact(4))
+            .zip(actual.chunks_exact(4))
+            .enumerate()
+        {
+            let (px, py) = (i as u32 % target.width, i as u32 / target.width);
+            if full != base {
+                assert!(
+                    (x..x + width).contains(&px) && (y..y + height).contains(&py),
+                    "camera at {left},{top} changed {px},{py} outside its scissor: {base:?} -> {full:?}"
+                );
+            }
+            assert_eq!(bounded, full, "camera at {left},{top} differs at {px},{py}");
+        }
+        let next = draw_in_one_pass(&constants, &uniforms, &[&bounded, &display]).await;
+        let reference = draw_in_one_pass(&constants, &uniforms, &[&full, &display]).await;
+        assert!(
+            next == reference,
+            "scissor leaked into the next draw at {left},{top}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn scissored_overlays_leave_the_full_target_to_the_next_layer_in_their_pass() {
     let directory = tempfile::tempdir().unwrap();
     let constants = constants(directory.path()).await;
@@ -602,11 +818,12 @@ async fn scissored_overlays_leave_the_full_target_to_the_next_layer_in_their_pas
         .unwrap();
     let overlays = layers.overlays.as_ref().unwrap();
     assert!(overlays.images.has_content());
-    assert!(overlays.keyboard.has_content());
+    assert!(overlays.keyboard.as_ref().unwrap().has_content());
     assert!(overlays.captions.has_content());
 
     let image = |pass: &mut wgpu::RenderPass<'_>| overlays.images.render(pass);
-    let keyboard = |pass: &mut wgpu::RenderPass<'_>| overlays.keyboard.render(pass);
+    let keyboard =
+        |pass: &mut wgpu::RenderPass<'_>| overlays.keyboard.as_ref().unwrap().render(pass);
     let captions = |pass: &mut wgpu::RenderPass<'_>| overlays.captions.render(pass);
     let base = draw_in_one_pass(&constants, &uniforms, &[]).await;
     let image_only = draw_in_one_pass(&constants, &uniforms, &[&image]).await;
@@ -776,6 +993,7 @@ async fn layers_sharing_a_pass_render_like_one_pass_per_layer() {
             48,
         )),
         segment_has_camera: true,
+        display_placeholder: false,
         ..frames()
     };
     let mut camera_only_transition = project();

@@ -2,8 +2,7 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { encrypt } from "@cap/database/crypto";
-import { nanoId, nanoIdLong } from "@cap/database/helpers";
+import { nanoId } from "@cap/database/helpers";
 import {
 	developerApiKeys,
 	developerApps,
@@ -17,7 +16,7 @@ import {
 	developerAppName,
 	reserveDeveloperAppSlot,
 } from "@/lib/developer-app-limits";
-import { hashKey } from "@/lib/developer-key-hash";
+import { mintDeveloperKeyPair } from "@/lib/developer-keys";
 import { canUseInfra } from "@/lib/infra-access";
 import { actionFailure } from "@/lib/infra-action-result";
 import {
@@ -44,13 +43,10 @@ export async function createDeveloperApp(data: {
 	}
 
 	const appId = nanoId();
-	const publicKeyRaw = `cpk_${nanoIdLong()}`;
-	const secretKeyRaw = `csk_${nanoIdLong()}`;
-	const publicKeyHash = await hashKey(publicKeyRaw);
-	const secretKeyHash = await hashKey(secretKeyRaw);
-
-	const encryptedPublicKey = await encrypt(publicKeyRaw);
-	const encryptedSecretKey = await encrypt(secretKeyRaw);
+	const [live, test] = await Promise.all([
+		mintDeveloperKeyPair(appId, "live"),
+		mintDeveloperKeyPair(appId, "test"),
+	]);
 
 	const created = await db().transaction(async (tx) => {
 		if (!(await reserveDeveloperAppSlot(tx, user.id))) return false;
@@ -62,24 +58,7 @@ export async function createDeveloperApp(data: {
 			environment: chosen.environment,
 		});
 
-		await tx.insert(developerApiKeys).values([
-			{
-				id: nanoId(),
-				appId,
-				keyType: "public",
-				keyPrefix: publicKeyRaw.slice(0, 12),
-				keyHash: publicKeyHash,
-				encryptedKey: encryptedPublicKey,
-			},
-			{
-				id: nanoId(),
-				appId,
-				keyType: "secret",
-				keyPrefix: secretKeyRaw.slice(0, 12),
-				keyHash: secretKeyHash,
-				encryptedKey: encryptedSecretKey,
-			},
-		]);
+		await tx.insert(developerApiKeys).values([...live.rows, ...test.rows]);
 
 		await tx.insert(developerCreditAccounts).values({
 			id: nanoId(),
@@ -93,7 +72,9 @@ export async function createDeveloperApp(data: {
 
 	return {
 		appId,
-		publicKey: publicKeyRaw,
-		secretKey: secretKeyRaw,
+		publicKey: live.publicKey,
+		secretKey: live.secretKey,
+		testPublicKey: test.publicKey,
+		testSecretKey: test.secretKey,
 	};
 }

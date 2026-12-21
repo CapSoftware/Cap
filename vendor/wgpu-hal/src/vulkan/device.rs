@@ -1339,18 +1339,20 @@ impl crate::Device for super::Device {
             create_info = create_info.border_color(conv::map_border_color(color));
         }
 
-        let raw = self
-            .shared
-            .sampler_cache
-            .lock()
-            .create_sampler(&self.shared.raw, create_info)?;
+        let mut sampler_cache = self.shared.sampler_cache.lock();
+        let raw = sampler_cache.create_sampler(&self.shared.raw, create_info)?;
 
         // Note: Cached samplers will just continually overwrite the label
         //
         // https://github.com/gfx-rs/wgpu/issues/6867
+        //
+        // Every caller with the same description gets the same sampler, and
+        // Vulkan wants one thread at a time naming an object, so the name is
+        // set before the cache is released.
         if let Some(label) = desc.label {
             unsafe { self.shared.set_object_name(raw, label) };
         }
+        drop(sampler_cache);
 
         self.counters.samplers.add(1);
 
