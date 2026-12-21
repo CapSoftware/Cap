@@ -10761,6 +10761,9 @@ impl RendererLayers {
         let cursor_potentially_visible = !uniforms.project.cursor.hide
             && uniforms.cursor_clip_visibility.clamp(0.0, 1.0) > f32::EPSILON
             && uniforms.interpolated_cursor.is_some();
+        // The cursor may upload its texture here, ahead of the guarded prepare.
+        let _guard =
+            cursor_potentially_visible.then(|| GlContextLock::for_device(&constants.device).lock());
         if cursor_potentially_visible
             && let Some(draw) = self
                 .cursor
