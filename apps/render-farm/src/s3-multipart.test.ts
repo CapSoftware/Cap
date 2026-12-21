@@ -617,9 +617,9 @@ describe("S3.uploadFile parallel multipart", () => {
 
 	test("mid-upload failure stops new parts, cancels sibling retry backoff, waits for in-flight parts, and aborts multipart", async () => {
 		const allThreeArrived = Promise.withResolvers<void>();
+		const part1InBackoff = Promise.withResolvers<void>();
+		const backoffAborted = Promise.withResolvers<void>();
 		const part3Release = Promise.withResolvers<void>();
-		const part1Returned = Promise.withResolvers<void>();
-		const part2Returned = Promise.withResolvers<void>();
 		let arrived = 0;
 
 		const local = createLocalS3Server({
@@ -628,11 +628,10 @@ describe("S3.uploadFile parallel multipart", () => {
 				if (arrived === 3) allThreeArrived.resolve();
 				await allThreeArrived.promise;
 				if (partNumber === 1) {
-					part1Returned.resolve();
 					return new Response("transient server error", { status: 500 });
 				}
 				if (partNumber === 2) {
-					part2Returned.resolve();
+					await part1InBackoff.promise;
 					return new Response("invalid part 2 payload", { status: 400 });
 				}
 				if (partNumber === 3) {
@@ -652,12 +651,16 @@ describe("S3.uploadFile parallel multipart", () => {
 				{
 					partSize: MIN_S3_PART_BYTES,
 					concurrency: 3,
+					onRetryBackoff: (_delayMs, signal) => {
+						signal?.addEventListener("abort", () => backoffAborted.resolve(), {
+							once: true,
+						});
+						part1InBackoff.resolve();
+					},
 				},
 			);
 
-			await Promise.all([part1Returned.promise, part2Returned.promise]);
-			await fetch(`${local.config.endpoint}/ping`);
-			await fetch(`${local.config.endpoint}/ping`);
+			await backoffAborted.promise;
 			expect(local.aborts).toHaveLength(0);
 			expect(local.stats().currentInflight).toBe(1);
 
@@ -677,6 +680,48 @@ describe("S3.uploadFile parallel multipart", () => {
 			expect(local.objects.has("out/fail.mp4")).toBe(false);
 		} finally {
 			local.stop();
+		}
+	});
+
+	test("uploadPart keeps authoritative ETag when response body stream ends early", async () => {
+		const { createServer } = await import("node:http");
+		const server = createServer((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				res.writeHead(200, {
+					etag: '"authoritative-etag"',
+					"transfer-encoding": "chunked",
+				});
+				res.write("partial-body");
+				res.socket?.destroy();
+			});
+		});
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", resolve),
+		);
+		const address = server.address();
+		if (!address || typeof address === "string") {
+			server.close();
+			throw new Error("expected tcp address");
+		}
+		try {
+			const s3 = new S3({
+				endpoint: `http://127.0.0.1:${address.port}`,
+				region: "us-east-1",
+				bucket: "test-bucket",
+				accessKeyId: "AKIDEXAMPLE",
+				secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+				virtualHost: false,
+			});
+			const etag = await s3.uploadPart(
+				"out/truncated-ack.mp4",
+				"upload-1",
+				1,
+				new Uint8Array([1, 2, 3, 4]),
+			);
+			expect(etag).toBe('"authoritative-etag"');
+		} finally {
+			server.close();
 		}
 	});
 

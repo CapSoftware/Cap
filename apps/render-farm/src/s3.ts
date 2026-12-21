@@ -84,6 +84,7 @@ export type UploadFileOptions = {
 	ifNoneMatch?: boolean;
 	concurrency?: number;
 	partSize?: number;
+	onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void;
 };
 
 export function uploadPartSize(
@@ -110,9 +111,16 @@ function resolveUploadConcurrency(value: number | undefined): number {
 	return Math.floor(raw);
 }
 
-function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+function sleepAbortable(
+	ms: number,
+	signal?: AbortSignal,
+	onWait?: (delayMs: number, signal?: AbortSignal) => void,
+): Promise<boolean> {
 	if (signal?.aborted) return Promise.resolve(false);
-	if (!signal) return Bun.sleep(ms).then(() => true);
+	if (!signal) {
+		onWait?.(ms, undefined);
+		return Bun.sleep(ms).then(() => true);
+	}
 	return new Promise((resolve) => {
 		const onAbort = () => {
 			clearTimeout(timer);
@@ -123,7 +131,20 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 			resolve(true);
 		}, ms);
 		signal.addEventListener("abort", onAbort, { once: true });
+		onWait?.(ms, signal);
 	});
+}
+
+async function drainResponseBody(response: Response): Promise<void> {
+	if (!response.body) return;
+	const reader = response.body.getReader();
+	try {
+		while (!(await reader.read()).done) {}
+	} catch {
+		await reader.cancel().catch(() => {});
+	} finally {
+		reader.releaseLock();
+	}
 }
 
 export class S3 {
@@ -391,6 +412,7 @@ export class S3 {
 			body?: Uint8Array | string;
 			expect?: number[];
 			retrySignal?: AbortSignal;
+			onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void;
 		} = {},
 	) {
 		const payloadHash =
@@ -423,6 +445,7 @@ export class S3 {
 					(await sleepAbortable(
 						Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
 						options.retrySignal,
+						options.onRetryBackoff,
 					))
 				) {
 					continue;
@@ -440,6 +463,7 @@ export class S3 {
 				(await sleepAbortable(
 					Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
 					options.retrySignal,
+					options.onRetryBackoff,
 				))
 			) {
 				continue;
@@ -521,14 +545,16 @@ export class S3 {
 		partNumber: number,
 		body: Uint8Array,
 		retrySignal?: AbortSignal,
+		onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void,
 	) {
 		const response = await this.send("PUT", key, {
 			query: { partNumber: String(partNumber), uploadId },
 			body,
 			retrySignal,
+			onRetryBackoff,
 		});
-		await response.arrayBuffer();
 		const etag = response.headers.get("etag");
+		await drainResponseBody(response);
 		if (!etag) throw new Error(`no ETag for part ${partNumber}`);
 		return etag;
 	}
@@ -675,6 +701,7 @@ export class S3 {
 						partNumber,
 						body,
 						retryController.signal,
+						options.onRetryBackoff,
 					);
 					parts[index] = { partNumber, etag };
 				} catch (error) {
