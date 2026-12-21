@@ -265,6 +265,39 @@ pub(super) fn pull_frame<T, E>(
     }
 }
 
+pub(super) struct FrameRateGate {
+    min_step_100ns: i64,
+    last_admitted_100ns: Option<i64>,
+}
+
+impl FrameRateGate {
+    pub(super) fn new(min_interval: Duration) -> Self {
+        let min_step_100ns = i64::try_from(min_interval.as_nanos() / 100).unwrap_or(i64::MAX);
+        Self {
+            min_step_100ns: min_step_100ns.max(1),
+            last_admitted_100ns: None,
+        }
+    }
+
+    pub(super) fn admit(&mut self, timestamp_100ns: i64) -> bool {
+        match self.last_admitted_100ns {
+            None => {
+                self.last_admitted_100ns = Some(timestamp_100ns);
+                true
+            }
+            Some(last) if timestamp_100ns < last => {
+                self.last_admitted_100ns = Some(timestamp_100ns);
+                true
+            }
+            Some(last) if timestamp_100ns.saturating_sub(last) >= self.min_step_100ns => {
+                self.last_admitted_100ns = Some(timestamp_100ns);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod os {
     use std::sync::Arc;
@@ -278,14 +311,14 @@ mod os {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 
     use super::{
-        CropBox, FramePumpEvent, LatestSlot, PullError, WinChannelOrder, buffer_to_opaque_rgba,
+        CropBox, FrameRateGate, LatestSlot, PullError, WinChannelOrder, buffer_to_opaque_rgba,
         pull_frame, win_crop_box,
     };
     use crate::scroll_stitch::Frame;
-    use crate::scrolling_capture::FIRST_GRAB_WAIT;
     use crate::scrolling_capture::persistent::InitError;
+    use crate::scrolling_capture::{FIRST_GRAB_WAIT, FRAME_INTERVAL};
 
-    const GEOMETRY_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+    const GEOMETRY_RECHECK_INTERVAL: Duration = Duration::from_millis(250);
 
     struct WinRtThreadGuard(bool);
 
@@ -314,7 +347,6 @@ mod os {
         display_geometry: (f64, f64, f64, f64),
         expected_size: Option<(u32, u32)>,
         last_frame: Option<Frame>,
-        last_fresh_at: Instant,
         last_geometry_check: Instant,
     }
 
@@ -390,6 +422,7 @@ mod os {
             let mut settings = Settings {
                 pixel_format: PixelFormat::B8G8R8A8Unorm,
                 fps: Some(60),
+                is_cursor_capture_enabled: Some(false),
                 follow_item_size: true,
                 crop: crop.map(|crop| D3D11_BOX {
                     left: crop.left,
@@ -404,17 +437,19 @@ mod os {
             if matches!(Settings::can_is_border_required(), Ok(true)) {
                 settings.is_border_required = Some(false);
             }
-            if matches!(Settings::can_is_cursor_capture_enabled(), Ok(true)) {
-                settings.is_cursor_capture_enabled = Some(false);
+            if matches!(Settings::can_min_update_interval(), Ok(true)) {
+                settings.min_update_interval = Some(FRAME_INTERVAL);
             }
 
             let slot = Arc::new(LatestSlot::new());
             let frame_slot = Arc::clone(&slot);
             let close_slot = Arc::clone(&slot);
+            let mut rate_gate = FrameRateGate::new(FRAME_INTERVAL);
 
-            let mut capturer = Capturer::new(
+            let mut capturer = Capturer::new_with_admission(
                 item,
                 settings,
+                move |timestamp| rate_gate.admit(timestamp.Duration),
                 move |frame| {
                     frame_slot.push(frame);
                     Ok(())
@@ -447,7 +482,6 @@ mod os {
                 "scrolling capture using persistent Windows Graphics Capture"
             );
 
-            let now = Instant::now();
             Ok(Self {
                 capturer,
                 slot,
@@ -455,18 +489,43 @@ mod os {
                 display_geometry,
                 expected_size,
                 last_frame: None,
-                last_fresh_at: now,
-                last_geometry_check: now,
+                last_geometry_check: Instant::now(),
             })
+        }
+
+        fn ensure_display_unchanged(&mut self) -> anyhow::Result<()> {
+            let now = Instant::now();
+            if now.saturating_duration_since(self.last_geometry_check) < GEOMETRY_RECHECK_INTERVAL {
+                return Ok(());
+            }
+            self.last_geometry_check = now;
+            let current = scap_targets::Display::from_id(&self.display_id).and_then(|display| {
+                let physical = display.physical_size()?;
+                let logical = display.logical_size()?;
+                Some((
+                    physical.width(),
+                    physical.height(),
+                    logical.width(),
+                    logical.height(),
+                ))
+            });
+            if current != Some(self.display_geometry) {
+                bail!("Windows display geometry changed during scrolling capture");
+            }
+            Ok(())
         }
 
         pub fn grab(&mut self) -> anyhow::Result<Frame> {
             // SAFETY: querying device removal status on the live D3D11 device.
             unsafe { self.capturer.d3d_device().GetDeviceRemovedReason() }
                 .map_err(|error| anyhow!("D3D11 device removed or reset: {error:?}"))?;
+            if self.capturer.frame_arrived_failed() {
+                bail!("Windows Graphics Capture frame callback failed");
+            }
+            self.ensure_display_unchanged()?;
 
             let expected_size = self.expected_size;
-            let (frame, event) = pull_frame(
+            let (frame, _event) = pull_frame(
                 &self.slot,
                 &mut self.last_frame,
                 FIRST_GRAB_WAIT,
@@ -477,37 +536,6 @@ mod os {
                 PullError::Timeout => anyhow!("timed out waiting for initial WGC frame"),
                 PullError::Decode(err) => err,
             })?;
-
-            let now = Instant::now();
-            match event {
-                FramePumpEvent::Fresh => {
-                    self.last_fresh_at = now;
-                    self.last_geometry_check = now;
-                }
-                FramePumpEvent::Cached => {
-                    if now.saturating_duration_since(self.last_fresh_at)
-                        >= GEOMETRY_RECHECK_INTERVAL
-                        && now.saturating_duration_since(self.last_geometry_check)
-                            >= GEOMETRY_RECHECK_INTERVAL
-                    {
-                        self.last_geometry_check = now;
-                        let current =
-                            scap_targets::Display::from_id(&self.display_id).and_then(|display| {
-                                let physical = display.physical_size()?;
-                                let logical = display.logical_size()?;
-                                Some((
-                                    physical.width(),
-                                    physical.height(),
-                                    logical.width(),
-                                    logical.height(),
-                                ))
-                            });
-                        if current != Some(self.display_geometry) {
-                            bail!("Windows display geometry changed during scrolling capture");
-                        }
-                    }
-                }
-            }
 
             Ok(frame)
         }
@@ -778,5 +806,18 @@ mod tests {
         });
         handle.join().unwrap();
         assert_eq!(result, Err(PullError::Closed));
+    }
+
+    #[test]
+    fn frame_rate_gate_caps_burst_and_handles_timestamp_reset() {
+        let mut gate = FrameRateGate::new(Duration::from_micros(16_667));
+        assert!(gate.admit(1_000_000));
+        assert!(!gate.admit(1_080_000));
+        assert!(!gate.admit(1_166_669));
+        assert!(gate.admit(1_166_670));
+        assert!(!gate.admit(1_200_000));
+        assert!(gate.admit(500_000));
+        assert!(!gate.admit(550_000));
+        assert!(gate.admit(666_670));
     }
 }

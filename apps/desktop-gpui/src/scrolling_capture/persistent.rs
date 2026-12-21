@@ -38,11 +38,12 @@ impl<T> PersistentController<T> {
 
     pub(super) fn grab<R>(
         &mut self,
-        now: Instant,
+        mut clock: impl FnMut() -> Instant,
         init: impl FnOnce() -> Result<T, InitError>,
         mut grab: impl FnMut(&mut T) -> anyhow::Result<R>,
         label: &'static str,
     ) -> Option<R> {
+        let now = clock();
         match &mut self.state {
             State::Disabled => return None,
             State::RetryAfter(next_try) if now < *next_try => return None,
@@ -54,7 +55,7 @@ impl<T> PersistentController<T> {
                         error = %format!("{error:#}"),
                         "persistent scrolling capture grab failed; falling back"
                     );
-                    self.record_transient_failure(now);
+                    self.record_transient_failure(clock());
                     return None;
                 }
             },
@@ -78,7 +79,7 @@ impl<T> PersistentController<T> {
                     error = %format!("{error:#}"),
                     "persistent scrolling capture init failed; falling back"
                 );
-                self.record_transient_failure(now);
+                self.record_transient_failure(clock());
                 return None;
             }
         };
@@ -95,7 +96,7 @@ impl<T> PersistentController<T> {
                     "persistent scrolling capture initial grab failed; falling back"
                 );
                 drop(session);
-                self.record_transient_failure(now);
+                self.record_transient_failure(clock());
                 None
             }
         }
@@ -140,8 +141,9 @@ mod tests {
         let start = Instant::now();
 
         for i in 0..5 {
+            let at = start + Duration::from_millis(i * 16);
             let value = controller.grab(
-                start + Duration::from_millis(i * 16),
+                || at,
                 || {
                     inits += 1;
                     Ok(MockSession {
@@ -172,8 +174,9 @@ mod tests {
         let start = Instant::now();
 
         for step in 0..4 {
+            let at = start + Duration::from_secs(step);
             let result = controller.grab(
-                start + Duration::from_secs(step),
+                || at,
                 || {
                     inits += 1;
                     Err(InitError::Permanent(anyhow::anyhow!("unsupported")))
@@ -193,7 +196,7 @@ mod tests {
         let mut inits = 0usize;
 
         let result = controller.grab(
-            Instant::now(),
+            Instant::now,
             || {
                 inits += 1;
                 Ok(())
@@ -214,7 +217,7 @@ mod tests {
         let start = Instant::now();
 
         let first = controller.grab(
-            start,
+            || start,
             || {
                 inits += 1;
                 Ok(MockSession {
@@ -235,8 +238,9 @@ mod tests {
         assert_eq!(first, Some(1));
         assert_eq!(drops.load(Ordering::Acquire), 0);
 
+        let fail_at = start + Duration::from_millis(16);
         let failed = controller.grab(
-            start + Duration::from_millis(16),
+            || fail_at,
             || panic!("should not re-init while active"),
             |session| {
                 if session.remaining_ok == 0 {
@@ -249,8 +253,9 @@ mod tests {
         assert_eq!(failed, None);
         assert_eq!(drops.load(Ordering::Acquire), 1);
 
+        let backoff_at = start + Duration::from_millis(200);
         let during_backoff = controller.grab(
-            start + Duration::from_millis(200),
+            || backoff_at,
             || {
                 inits += 1;
                 Ok(MockSession {
@@ -265,8 +270,9 @@ mod tests {
         assert_eq!(during_backoff, None);
         assert_eq!(inits, 1);
 
+        let recover_at = fail_at + RECOVERY_BACKOFF;
         let recovered = controller.grab(
-            start + Duration::from_millis(16) + RECOVERY_BACKOFF,
+            || recover_at,
             || {
                 inits += 1;
                 Ok(MockSession {
@@ -289,8 +295,9 @@ mod tests {
         let mut now = Instant::now();
 
         for _ in 0..6 {
+            let at = now;
             let result = controller.grab(
-                now,
+                || at,
                 || {
                     inits += 1;
                     Err(InitError::Transient(anyhow::anyhow!("transient")))
@@ -312,7 +319,7 @@ mod tests {
         let start = Instant::now();
 
         let result: Option<u32> = controller.grab(
-            start,
+            || start,
             || {
                 Ok(MockSession {
                     generation: 1,
@@ -326,5 +333,52 @@ mod tests {
 
         assert_eq!(result, None);
         assert_eq!(drops.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn slow_failure_backoff_starts_after_teardown() {
+        let mut controller = PersistentController::<()>::new();
+        let start = Instant::now();
+        let after_slow_grab = start + RECOVERY_BACKOFF + Duration::from_millis(50);
+        let mut ticks = [start, after_slow_grab].into_iter();
+        let mut inits = 0usize;
+
+        let failed: Option<u32> = controller.grab(
+            || ticks.next().unwrap(),
+            || {
+                inits += 1;
+                Ok(())
+            },
+            |()| anyhow::bail!("slow timeout"),
+            "test",
+        );
+        assert_eq!(failed, None);
+        assert_eq!(inits, 1);
+
+        let next_tick = after_slow_grab + Duration::from_millis(16);
+        let suppressed: Option<u32> = controller.grab(
+            || next_tick,
+            || {
+                inits += 1;
+                Ok(())
+            },
+            |()| Ok(1),
+            "test",
+        );
+        assert_eq!(suppressed, None);
+        assert_eq!(inits, 1);
+
+        let after_backoff = after_slow_grab + RECOVERY_BACKOFF;
+        let retried: Option<u32> = controller.grab(
+            || after_backoff,
+            || {
+                inits += 1;
+                Ok(())
+            },
+            |()| Ok(2),
+            "test",
+        );
+        assert_eq!(retried, Some(2));
+        assert_eq!(inits, 2);
     }
 }

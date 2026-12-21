@@ -1731,7 +1731,7 @@ impl Grabber {
                 return None;
             };
             self.x11.grab(
-                Instant::now(),
+                Instant::now,
                 || x11_grab::X11Grabber::new(target),
                 x11_grab::X11Grabber::grab,
                 "X11",
@@ -1752,7 +1752,7 @@ impl Grabber {
         _panels: &[u32],
     ) -> Option<Frame> {
         if let Some(frame) = self.win.grab(
-            Instant::now(),
+            Instant::now,
             || win_grab::WinGrabber::new(target),
             win_grab::WinGrabber::grab,
             "Windows WGC",

@@ -203,9 +203,11 @@ fn shm_disabled_by_env_value(value: &str) -> bool {
 mod os {
     use std::ptr::NonNull;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use anyhow::{Context as _, anyhow, bail};
     use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+    use scap_targets::DisplayId;
     use x11rb::connection::{Connection as _, RequestConnection as _};
     use x11rb::protocol::shm::{self, ConnectionExt as _};
     use x11rb::protocol::xproto::{ConnectionExt as _, Drawable, ImageFormat, ImageOrder};
@@ -220,6 +222,7 @@ mod os {
     use crate::scrolling_capture::persistent::InitError;
 
     const DISABLE_SHM_ENV: &str = "CAP_X11_DISABLE_SHM";
+    const GEOMETRY_RECHECK_INTERVAL: Duration = Duration::from_millis(250);
 
     fn shm_disabled_by_env() -> bool {
         std::env::var(DISABLE_SHM_ENV).is_ok_and(|value| shm_disabled_by_env_value(&value))
@@ -413,6 +416,9 @@ mod os {
 
     pub struct X11Grabber {
         conn: Arc<RustConnection>,
+        display_id: DisplayId,
+        display_geometry: (f64, f64, f64, f64),
+        last_geometry_check: Instant,
         root: Drawable,
         depth: u8,
         x: i16,
@@ -454,6 +460,7 @@ mod os {
                 .physical_size()
                 .ok_or_else(|| InitError::Transient(anyhow!("X11 display size unavailable")))?;
 
+            let display_geometry = (position.x(), position.y(), size.width(), size.height());
             let (rect_x, rect_y, rect_w, rect_h) = x11_capture_rect(
                 position.x(),
                 position.y(),
@@ -564,6 +571,9 @@ mod os {
 
             Ok(Self {
                 conn,
+                display_id: display_id.clone(),
+                display_geometry,
+                last_geometry_check: Instant::now(),
                 root,
                 depth,
                 x,
@@ -576,7 +586,25 @@ mod os {
             })
         }
 
+        fn ensure_display_unchanged(&mut self) -> anyhow::Result<()> {
+            let now = Instant::now();
+            if now.saturating_duration_since(self.last_geometry_check) < GEOMETRY_RECHECK_INTERVAL {
+                return Ok(());
+            }
+            self.last_geometry_check = now;
+            let current = scap_targets::Display::from_id(&self.display_id).and_then(|display| {
+                let position = display.raw_handle().physical_position()?;
+                let size = display.physical_size()?;
+                Some((position.x(), position.y(), size.width(), size.height()))
+            });
+            if current != Some(self.display_geometry) {
+                bail!("X11 display geometry changed during scrolling capture");
+            }
+            Ok(())
+        }
+
         pub fn grab(&mut self) -> anyhow::Result<Frame> {
+            self.ensure_display_unchanged()?;
             if let X11Backend::Shm(shm) = &mut self.backend {
                 let shm_result = shm
                     .get_image(

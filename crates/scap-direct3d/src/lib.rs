@@ -490,6 +490,7 @@ pub struct Capturer {
     frame_pool: Direct3D11CaptureFramePool,
     frame_arrived_token: i64,
     stop_flag: Arc<AtomicBool>,
+    frame_arrived_failed: Arc<AtomicBool>,
     callback_activity: Arc<CallbackActivity>,
     is_using_warp: bool,
 }
@@ -686,12 +687,14 @@ impl Capturer {
             trim.give(texture, width, height);
         }
 
+        let frame_arrived_failed = Arc::new(AtomicBool::new(false));
         let frame_arrived_token = frame_pool
             .FrameArrived(
                 &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new({
                     let d3d_context = d3d_context.clone();
                     let d3d_device = d3d_device.clone();
                     let stop_flag = stop_flag.clone();
+                    let frame_arrived_failed = frame_arrived_failed.clone();
                     let staging_pool = staging_pool.clone();
                     let callback_activity = callback_activity.clone();
                     let pixel_format = settings.pixel_format;
@@ -706,183 +709,124 @@ impl Capturer {
                             return Ok(());
                         }
 
-                        let Some(frame_pool) = frame_pool.as_ref() else {
-                            return Ok(());
-                        };
+                        let result: windows::core::Result<()> = (|| {
+                            let Some(frame_pool) = frame_pool.as_ref() else {
+                                return Ok(());
+                            };
 
-                        let frame = frame_pool.TryGetNextFrame()?;
+                            let frame = frame_pool.TryGetNextFrame()?;
 
-                        let size = frame.ContentSize()?;
+                            let size = frame.ContentSize()?;
 
-                        // The item can change size mid-capture (a recorded
-                        // window is resized, or the display's resolution
-                        // changes). The pool keeps handing out surfaces at its
-                        // creation size, so the frame's own ContentSize stops
-                        // describing its texture and every later frame reads
-                        // back as black. Recreate the pool for the new size and
-                        // skip this frame; the next one arrives correctly sized.
-                        if follow_item_size {
-                            let mut pool_size = pool_size
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if (size.Width, size.Height) != *pool_size {
-                                drop(frame);
-                                // Windows.Graphics.Capture fails fast, on a
-                                // thread nothing here can catch, once its device
-                                // is removed. Do not hand it the removed device
-                                // again; report the removal instead.
-                                if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
-                                    tracing::error!(
-                                        %error,
-                                        "scap-direct3d: capture device removed, not recreating the frame pool"
-                                    );
-                                    return Err(error);
+                            // The item can change size mid-capture (a recorded
+                            // window is resized, or the display's resolution
+                            // changes). The pool keeps handing out surfaces at its
+                            // creation size, so the frame's own ContentSize stops
+                            // describing its texture and every later frame reads
+                            // back as black. Recreate the pool for the new size and
+                            // skip this frame; the next one arrives correctly sized.
+                            if follow_item_size {
+                                let mut pool_size = pool_size
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if (size.Width, size.Height) != *pool_size {
+                                    drop(frame);
+                                    // Windows.Graphics.Capture fails fast, on a
+                                    // thread nothing here can catch, once its device
+                                    // is removed. Do not hand it the removed device
+                                    // again; report the removal instead.
+                                    if let Err(error) =
+                                        unsafe { d3d_device.GetDeviceRemovedReason() }
+                                    {
+                                        tracing::error!(
+                                            %error,
+                                            "scap-direct3d: capture device removed, not recreating the frame pool"
+                                        );
+                                        return Err(error);
+                                    }
+                                    // IDirect3DDevice is not Send, so it is rebuilt
+                                    // here from the capture device rather than held
+                                    // across the event handler.
+                                    let dxgi_device = d3d_device.cast::<IDXGIDevice>()?;
+                                    let direct3d_device = unsafe {
+                                        CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)
+                                    }?
+                                    .cast::<IDirect3DDevice>()?;
+                                    frame_pool.Recreate(
+                                        &direct3d_device,
+                                        pixel_format.as_directx(),
+                                        frame_pool_size,
+                                        size,
+                                    )?;
+                                    *pool_size = (size.Width, size.Height);
+                                    return Ok(());
                                 }
-                                // IDirect3DDevice is not Send, so it is rebuilt
-                                // here from the capture device rather than held
-                                // across the event handler.
-                                let dxgi_device = d3d_device.cast::<IDXGIDevice>()?;
-                                let direct3d_device =
-                                    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }?
-                                        .cast::<IDirect3DDevice>()?;
-                                frame_pool.Recreate(
-                                    &direct3d_device,
-                                    pixel_format.as_directx(),
-                                    frame_pool_size,
-                                    size,
-                                )?;
-                                *pool_size = (size.Width, size.Height);
+                            }
+
+                            // A frame whose time cannot be read goes on to the
+                            // callback, which reports that error as before.
+                            if !admit_before_copy(admit.as_mut(), || frame.SystemRelativeTime()) {
                                 return Ok(());
                             }
-                        }
 
-                        // A frame whose time cannot be read goes on to the
-                        // callback, which reports that error as before.
-                        if !admit_before_copy(admit.as_mut(), || frame.SystemRelativeTime()) {
-                            return Ok(());
-                        }
+                            let surface = frame.Surface()?;
+                            let dxgi_interface = surface.cast::<IDirect3DDxgiInterfaceAccess>()?;
+                            let texture =
+                                unsafe { dxgi_interface.GetInterface::<ID3D11Texture2D>() }?;
 
-                        let surface = frame.Surface()?;
-                        let dxgi_interface = surface.cast::<IDirect3DDxgiInterfaceAccess>()?;
-                        let texture = unsafe { dxgi_interface.GetInterface::<ID3D11Texture2D>() }?;
+                            // ContentSize is the item's size when the frame was
+                            // captured, not the size of the surface it was written
+                            // to: it runs ahead of the surface whenever the item
+                            // grows before the pool is recreated, including frames
+                            // the old pool had already queued when `Recreate` ran.
+                            // Copies are bounded by the surface itself, because a
+                            // source box past its edge is undefined behaviour that
+                            // a hardware driver ignores but WARP answers by removing
+                            // the device, and Windows.Graphics.Capture then fails
+                            // fast on its next use of it.
+                            let mut surface_desc = D3D11_TEXTURE2D_DESC::default();
+                            unsafe { texture.GetDesc(&mut surface_desc) };
+                            let content_width = size.Width.max(0) as u32;
+                            let content_height = size.Height.max(0) as u32;
 
-                        // ContentSize is the item's size when the frame was
-                        // captured, not the size of the surface it was written
-                        // to: it runs ahead of the surface whenever the item
-                        // grows before the pool is recreated, including frames
-                        // the old pool had already queued when `Recreate` ran.
-                        // Copies are bounded by the surface itself, because a
-                        // source box past its edge is undefined behaviour that
-                        // a hardware driver ignores but WARP answers by removing
-                        // the device, and Windows.Graphics.Capture then fails
-                        // fast on its next use of it.
-                        let mut surface_desc = D3D11_TEXTURE2D_DESC::default();
-                        unsafe { texture.GetDesc(&mut surface_desc) };
-                        let content_width = size.Width.max(0) as u32;
-                        let content_height = size.Height.max(0) as u32;
-
-                        // A frame queued before the pool was recreated: its
-                        // surface is the old size, and the next frame is not.
-                        if follow_item_size
-                            && (surface_desc.Width, surface_desc.Height)
-                                != (content_width, content_height)
-                        {
-                            return Ok(());
-                        }
-
-                        let frame = if let Some(crop) = crop_data {
-                            // A shrunk item leaves the crop box hanging off the
-                            // edge of the source texture, which copies nothing
-                            // and would vend a stale surface as if it were live.
-                            if crop.right > surface_desc.Width
-                                || crop.bottom > surface_desc.Height
-                                || (follow_item_size
-                                    && (crop.right > content_width
-                                        || crop.bottom > content_height))
+                            // A frame queued before the pool was recreated: its
+                            // surface is the old size, and the next frame is not.
+                            if follow_item_size
+                                && (surface_desc.Width, surface_desc.Height)
+                                    != (content_width, content_height)
                             {
                                 return Ok(());
                             }
 
-                            let (width, height) = (crop.right - crop.left, crop.bottom - crop.top);
-                            let cropped_texture =
-                                trim.take(&d3d_device, width, height, pixel_format)?;
-
-                            unsafe {
-                                d3d_context.CopySubresourceRegion(
-                                    &cropped_texture,
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    &texture,
-                                    0,
-                                    Some(&crop),
-                                );
-                            }
-
-                            Frame {
-                                width,
-                                height,
-                                pixel_format: settings.pixel_format,
-                                inner: frame,
-                                texture: cropped_texture,
-                                d3d_context: d3d_context.clone(),
-                                d3d_device: d3d_device.clone(),
-                                staging_pool: staging_pool.clone(),
-                                recycle: Some(trim.clone()),
-                            }
-                        } else {
-                            // The frame is the content bounded by its surface,
-                            // floored to even when asked. A surface larger than
-                            // the content (a window item whose pool surface
-                            // includes the invisible resize borders) is copied
-                            // down to it: handing the whole surface over under
-                            // the content's size makes `as_buffer`'s
-                            // `CopyResource` a copy between different sizes,
-                            // which D3D11 drops, so the readback is all zeros.
-                            let mut width = content_width.min(surface_desc.Width);
-                            let mut height = content_height.min(surface_desc.Height);
-                            if even_dimensions {
-                                width &= !1;
-                                height &= !1;
-                            }
-                            if width == 0 || height == 0 {
-                                return Ok(());
-                            }
-
-                            if (width, height) == (surface_desc.Width, surface_desc.Height) {
-                                Frame {
-                                    width,
-                                    height,
-                                    pixel_format: settings.pixel_format,
-                                    inner: frame,
-                                    texture,
-                                    d3d_context: d3d_context.clone(),
-                                    d3d_device: d3d_device.clone(),
-                                    staging_pool: staging_pool.clone(),
-                                    recycle: None,
+                            let frame = if let Some(crop) = crop_data {
+                                // A shrunk item leaves the crop box hanging off the
+                                // edge of the source texture, which copies nothing
+                                // and would vend a stale surface as if it were live.
+                                if crop.right > surface_desc.Width
+                                    || crop.bottom > surface_desc.Height
+                                    || (follow_item_size
+                                        && (crop.right > content_width
+                                            || crop.bottom > content_height))
+                                {
+                                    frame_arrived_failed.store(true, Ordering::Release);
+                                    return Ok(());
                                 }
-                            } else {
-                                let trimmed_texture =
+
+                                let (width, height) =
+                                    (crop.right - crop.left, crop.bottom - crop.top);
+                                let cropped_texture =
                                     trim.take(&d3d_device, width, height, pixel_format)?;
 
                                 unsafe {
                                     d3d_context.CopySubresourceRegion(
-                                        &trimmed_texture,
+                                        &cropped_texture,
                                         0,
                                         0,
                                         0,
                                         0,
                                         &texture,
                                         0,
-                                        Some(&D3D11_BOX {
-                                            left: 0,
-                                            top: 0,
-                                            front: 0,
-                                            right: width,
-                                            bottom: height,
-                                            back: 1,
-                                        }),
+                                        Some(&crop),
                                     );
                                 }
 
@@ -891,16 +835,87 @@ impl Capturer {
                                     height,
                                     pixel_format: settings.pixel_format,
                                     inner: frame,
-                                    texture: trimmed_texture,
+                                    texture: cropped_texture,
                                     d3d_context: d3d_context.clone(),
                                     d3d_device: d3d_device.clone(),
                                     staging_pool: staging_pool.clone(),
                                     recycle: Some(trim.clone()),
                                 }
-                            }
-                        };
+                            } else {
+                                // The frame is the content bounded by its surface,
+                                // floored to even when asked. A surface larger than
+                                // the content (a window item whose pool surface
+                                // includes the invisible resize borders) is copied
+                                // down to it: handing the whole surface over under
+                                // the content's size makes `as_buffer`'s
+                                // `CopyResource` a copy between different sizes,
+                                // which D3D11 drops, so the readback is all zeros.
+                                let mut width = content_width.min(surface_desc.Width);
+                                let mut height = content_height.min(surface_desc.Height);
+                                if even_dimensions {
+                                    width &= !1;
+                                    height &= !1;
+                                }
+                                if width == 0 || height == 0 {
+                                    return Ok(());
+                                }
 
-                        (callback)(frame)
+                                if (width, height) == (surface_desc.Width, surface_desc.Height) {
+                                    Frame {
+                                        width,
+                                        height,
+                                        pixel_format: settings.pixel_format,
+                                        inner: frame,
+                                        texture,
+                                        d3d_context: d3d_context.clone(),
+                                        d3d_device: d3d_device.clone(),
+                                        staging_pool: staging_pool.clone(),
+                                        recycle: None,
+                                    }
+                                } else {
+                                    let trimmed_texture =
+                                        trim.take(&d3d_device, width, height, pixel_format)?;
+
+                                    unsafe {
+                                        d3d_context.CopySubresourceRegion(
+                                            &trimmed_texture,
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            &texture,
+                                            0,
+                                            Some(&D3D11_BOX {
+                                                left: 0,
+                                                top: 0,
+                                                front: 0,
+                                                right: width,
+                                                bottom: height,
+                                                back: 1,
+                                            }),
+                                        );
+                                    }
+
+                                    Frame {
+                                        width,
+                                        height,
+                                        pixel_format: settings.pixel_format,
+                                        inner: frame,
+                                        texture: trimmed_texture,
+                                        d3d_context: d3d_context.clone(),
+                                        d3d_device: d3d_device.clone(),
+                                        staging_pool: staging_pool.clone(),
+                                        recycle: Some(trim.clone()),
+                                    }
+                                }
+                            };
+
+                            (callback)(frame)
+                        })();
+                        if result.is_err() {
+                            frame_arrived_failed.store(true, Ordering::Release);
+                        }
+                        result
                     }
                 }),
             )
@@ -927,9 +942,14 @@ impl Capturer {
             frame_pool,
             frame_arrived_token,
             stop_flag,
+            frame_arrived_failed,
             callback_activity,
             is_using_warp,
         })
+    }
+
+    pub fn frame_arrived_failed(&self) -> bool {
+        self.frame_arrived_failed.load(Ordering::Acquire)
     }
 
     pub fn is_using_software_rendering(&self) -> bool {
