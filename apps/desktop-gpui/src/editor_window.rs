@@ -139,7 +139,6 @@ fn playhead_watchdog_step(last_sample_elapsed: Option<Duration>) -> (bool, Durat
     }
 }
 
-
 const PREVIEW_SPEED_BUTTON_WIDTH: f32 = 46.;
 
 /// `OUTPUT_SIZE = { x: 1920, y: 1080 }` (`context.ts:150-153`,
