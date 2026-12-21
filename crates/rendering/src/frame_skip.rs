@@ -1271,6 +1271,46 @@ mod bit_exact_tests {
                             }
                         };
 
+                        let assert_frame_bytes_equal =
+                            |label: &str,
+                             i: usize,
+                             off: &CapturedFrame,
+                             on: &CapturedFrame,
+                             prev_on: Option<&CapturedFrame>,
+                             stats: FrameSkipStats| {
+                                if on.bytes == off.bytes {
+                                    return;
+                                }
+                                let mut diff_count = 0usize;
+                                let mut first_diff = None;
+                                let mut max_abs_diff = 0u8;
+                                for (idx, (&a, &b)) in
+                                    on.bytes.iter().zip(off.bytes.iter()).enumerate()
+                                {
+                                    if a != b {
+                                        diff_count += 1;
+                                        let delta = a.abs_diff(b);
+                                        if delta > max_abs_diff {
+                                            max_abs_diff = delta;
+                                        }
+                                        if first_diff.is_none() {
+                                            first_diff = Some((idx, a, b));
+                                        }
+                                    }
+                                }
+                                let same_as_prev =
+                                    prev_on.is_some_and(|p| p.backing_addr == on.backing_addr);
+                                let bytes_equal_prev =
+                                    prev_on.is_some_and(|p| p.bytes == on.bytes);
+                                panic!(
+                                    "{label} pixel mismatch at frame {i} (adapter={}, sw={}, stats={stats:?}, same_as_prev={same_as_prev}, bytes_equal_prev={bytes_equal_prev}, len={}/{}, diff_count={diff_count}, max_abs_diff={max_abs_diff}, first_diff={first_diff:?})",
+                                    constants.adapter_name,
+                                    constants.is_software_adapter,
+                                    on.bytes.len(),
+                                    off.bytes.len(),
+                                );
+                            };
+
                         let (nv12_off_stats, nv12_off) = run_nv12(false).await;
                         let (nv12_on_stats, nv12_on) = run_nv12(true).await;
                         assert_eq!(nv12_off_stats.skipped_frames, 0);
@@ -1282,7 +1322,8 @@ mod bit_exact_tests {
                                 "NV12 target_time_ns {i}"
                             );
                             assert_eq!((on.width, on.height), (off.width, off.height));
-                            assert_eq!(on.bytes, off.bytes, "NV12 pixel mismatch at frame {i}");
+                            let prev_on = i.checked_sub(1).map(|p| &nv12_on[p]);
+                            assert_frame_bytes_equal("NV12", i, off, on, prev_on, nv12_on_stats);
                         }
 
                         let (rgba_off_stats, rgba_off) = run_rgba(false).await;
@@ -1296,7 +1337,8 @@ mod bit_exact_tests {
                                 "RGBA target_time_ns {i}"
                             );
                             assert_eq!((on.width, on.height), (off.width, off.height));
-                            assert_eq!(on.bytes, off.bytes, "RGBA pixel mismatch at frame {i}");
+                            let prev_on = i.checked_sub(1).map(|p| &rgba_on[p]);
+                            assert_frame_bytes_equal("RGBA", i, off, on, prev_on, rgba_on_stats);
                         }
 
                         ComparisonOutcome {
