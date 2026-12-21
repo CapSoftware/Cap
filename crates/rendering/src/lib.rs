@@ -1513,6 +1513,7 @@ pub async fn render_video_to_channel(
 
     let mut frame_renderer = FrameRenderer::new(constants);
     frame_renderer.use_export_deadlines();
+    frame_renderer.set_pipeline_depth(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
     if owned_frames {
         frame_renderer.deliver_owned_frames();
     }
@@ -1542,7 +1543,7 @@ pub async fn render_video_to_channel(
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
-    let mut in_flight = InFlightFrame::default();
+    let mut in_flight = InFlightFrame::new(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
 
     loop {
         let Some(current_frame_number) = next_frame else {
@@ -1816,13 +1817,14 @@ pub async fn render_video_to_channel(
                     if last_successful_frame.is_none() {
                         return Err(e);
                     }
-                    // A substitute must not overtake the frame still in the GPU.
-                    if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
-                        && frame.width > 0
-                        && frame.height > 0
+                    // A substitute must not overtake frames still in the GPU.
+                    while let Some(frame) =
+                        in_flight.drain(frame_renderer.flush_pipeline().await)?
                     {
-                        last_successful_frame = Some(frame.clone());
-                        sender.send((frame, current_frame_number)).await?;
+                        if frame.width > 0 && frame.height > 0 {
+                            last_successful_frame = Some(frame.clone());
+                            sender.send((frame, current_frame_number)).await?;
+                        }
                     }
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(current_frame_number, fps);
@@ -1834,6 +1836,7 @@ pub async fn render_video_to_channel(
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
+                && in_flight.is_empty()
                 && consecutive_failures >= MAX_INITIAL_CONSECUTIVE_FAILURES
             {
                 tracing::error!(
@@ -1860,7 +1863,7 @@ pub async fn render_video_to_channel(
                 });
             }
 
-            if last_successful_frame.is_some() {
+            if last_successful_frame.is_some() || !in_flight.is_empty() {
                 tracing::warn!(
                     frame_number = current_frame_number,
                     segment_time = source_range.as_ref().map(|range| range.start),
@@ -1872,13 +1875,12 @@ pub async fn render_video_to_channel(
                     },
                     "Frame decode failed after retries - using previous frame"
                 );
-                // A substitute must not overtake the frame still in the GPU.
-                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
-                    && frame.width > 0
-                    && frame.height > 0
-                {
-                    last_successful_frame = Some(frame.clone());
-                    sender.send((frame, current_frame_number)).await?;
+                // A substitute must not overtake frames still in the GPU.
+                while let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)? {
+                    if frame.width > 0 && frame.height > 0 {
+                        last_successful_frame = Some(frame.clone());
+                        sender.send((frame, current_frame_number)).await?;
+                    }
                 }
                 if let Some(ref last_frame) = last_successful_frame {
                     let fallback = last_frame.held_as(current_frame_number, fps);
@@ -1900,11 +1902,10 @@ pub async fn render_video_to_channel(
         }
     }
 
-    if let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
-        && final_frame.width > 0
-        && final_frame.height > 0
-    {
-        sender.send((final_frame, last_frame_number)).await?;
+    while let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline().await)? {
+        if final_frame.width > 0 && final_frame.height > 0 {
+            sender.send((final_frame, last_frame_number)).await?;
+        }
     }
 
     let total_time = start_time.elapsed();
@@ -2121,9 +2122,16 @@ pub async fn render_video_to_channel_nv12(
     let mut frames_rendered = 0u32;
     let mut last_frame_number = 0u32;
 
+    let pipeline_depth = if stop_after_frames_sent.is_some_and(|m| m <= 1) {
+        frame_pipeline::DEFAULT_MAX_IN_FLIGHT
+    } else {
+        frame_pipeline::EXPORT_MAX_IN_FLIGHT
+    };
+
     let renderer_setup_start = Instant::now();
     let mut frame_renderer = FrameRenderer::new(constants);
     frame_renderer.use_export_deadlines();
+    frame_renderer.set_pipeline_depth(pipeline_depth);
     #[cfg(target_os = "macos")]
     if !zero_copy_export_disabled() {
         frame_renderer.enable_nv12_surface_output();
@@ -2166,7 +2174,7 @@ pub async fn render_video_to_channel_nv12(
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
-    let mut in_flight = InFlightFrame::default();
+    let mut in_flight = InFlightFrame::new(pipeline_depth);
 
     let mut channel_frames_sent = 0u32;
     let mut stopped_after_frame_limit = false;
@@ -2598,19 +2606,22 @@ pub async fn render_video_to_channel_nv12(
                     if last_successful_frame.is_none() {
                         return Err(e);
                     }
-                    // A substitute must not overtake the frame still in the GPU.
-                    if let Some(frame) =
+                    // A substitute must not overtake frames still in the GPU.
+                    while let Some(frame) =
                         in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
-                        && frame.width > 0
-                        && frame.height > 0
                     {
-                        last_successful_frame = Some(frame.clone_metadata_with_data());
-                        sender.send((frame, current_frame_number)).await?;
-                        channel_frames_sent += 1;
-                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
-                            stopped_after_frame_limit = true;
-                            break;
+                        if frame.width > 0 && frame.height > 0 {
+                            last_successful_frame = Some(frame.clone_metadata_with_data());
+                            sender.send((frame, current_frame_number)).await?;
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
                         }
+                    }
+                    if stopped_after_frame_limit {
+                        break;
                     }
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(current_frame_number, fps);
@@ -2627,6 +2638,7 @@ pub async fn render_video_to_channel_nv12(
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
+                && in_flight.is_empty()
                 && consecutive_failures >= MAX_INITIAL_CONSECUTIVE_FAILURES
             {
                 tracing::error!(
@@ -2653,7 +2665,7 @@ pub async fn render_video_to_channel_nv12(
                 });
             }
 
-            if last_successful_frame.is_some() {
+            if last_successful_frame.is_some() || !in_flight.is_empty() {
                 tracing::warn!(
                     frame_number = current_frame_number,
                     segment_time = source_range.as_ref().map(|range| range.start),
@@ -2665,18 +2677,22 @@ pub async fn render_video_to_channel_nv12(
                     },
                     "Frame decode failed after retries - using previous NV12 frame"
                 );
-                // A substitute must not overtake the frame still in the GPU.
-                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
-                    && frame.width > 0
-                    && frame.height > 0
+                // A substitute must not overtake frames still in the GPU.
+                while let Some(frame) =
+                    in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                 {
-                    last_successful_frame = Some(frame.clone_metadata_with_data());
-                    sender.send((frame, current_frame_number)).await?;
-                    channel_frames_sent += 1;
-                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
-                        stopped_after_frame_limit = true;
-                        break;
+                    if frame.width > 0 && frame.height > 0 {
+                        last_successful_frame = Some(frame.clone_metadata_with_data());
+                        sender.send((frame, current_frame_number)).await?;
+                        channel_frames_sent += 1;
+                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                            stopped_after_frame_limit = true;
+                            break;
+                        }
                     }
+                }
+                if stopped_after_frame_limit {
+                    break;
                 }
                 if let Some(ref last_frame) = last_successful_frame {
                     let fallback = last_frame.held_as(current_frame_number, fps);
@@ -2703,12 +2719,12 @@ pub async fn render_video_to_channel_nv12(
         }
     }
 
-    if !stopped_after_frame_limit
-        && let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
-        && final_frame.width > 0
-        && final_frame.height > 0
-    {
-        sender.send((final_frame, last_frame_number)).await?;
+    if !stopped_after_frame_limit {
+        while let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)? {
+            if final_frame.width > 0 && final_frame.height > 0 {
+                sender.send((final_frame, last_frame_number)).await?;
+            }
+        }
     }
 
     let total_time = start_time.elapsed();
@@ -2767,17 +2783,44 @@ impl ExportFrame for Nv12RenderedFrame {
     }
 }
 
-/// The export renderer is pipelined one frame deep: rendering frame N submits
-/// it and returns frame N-1. This tracks the frame the GPU still holds, so a
-/// substitute frame is never sent ahead of it and a frame the renderer dropped
-/// (a session reset after a readback failure) stops the export instead of
-/// leaving a gap or shifting every later timestamp.
-#[derive(Debug, Default)]
-struct InFlightFrame(Option<u32>);
+/// The export renderer pipelines up to `max_in_flight` frames in the GPU:
+/// rendering frame N submits it and, once the pipeline is full, returns the
+/// oldest in-flight frame. This tracks those frames in strict FIFO order so a
+/// substitute frame is never sent ahead of them and any frame the renderer
+/// dropped (a session reset after a readback failure) stops the export instead
+/// of leaving a gap or shifting every later timestamp.
+#[derive(Debug)]
+struct InFlightFrame {
+    frames: std::collections::VecDeque<u32>,
+    max_in_flight: usize,
+}
+
+impl Default for InFlightFrame {
+    fn default() -> Self {
+        Self::new(frame_pipeline::DEFAULT_MAX_IN_FLIGHT)
+    }
+}
 
 impl InFlightFrame {
+    fn new(max_in_flight: usize) -> Self {
+        let max_in_flight = max_in_flight.max(1);
+        Self {
+            frames: std::collections::VecDeque::with_capacity(max_in_flight),
+            max_in_flight,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     fn rendered(&mut self, submitted: u32, returned: Option<u32>) -> Result<(), RenderingError> {
-        let expected = self.0.replace(submitted);
+        let expected = if self.frames.len() >= self.max_in_flight {
+            self.frames.pop_front()
+        } else {
+            None
+        };
+        self.frames.push_back(submitted);
         Self::check(expected, returned)
     }
 
@@ -2785,7 +2828,7 @@ impl InFlightFrame {
         &mut self,
         flushed: Option<Result<F, RenderingError>>,
     ) -> Result<Option<F>, RenderingError> {
-        let expected = self.0.take();
+        let expected = self.frames.pop_front();
         let frame = match flushed.transpose() {
             Ok(frame) => frame,
             Err(error @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(error),
@@ -8947,6 +8990,51 @@ mod export_order_tests {
             Err(RenderingError::ExportFrameLost { frame_number: 5 })
         ));
     }
+
+    #[test]
+    fn in_flight_frame_tracks_multi_frame_fifo_and_catches_drops() {
+        for depth in [2usize, 3] {
+            let mut in_flight = InFlightFrame::new(depth);
+            for frame in 0..depth as u32 {
+                in_flight.rendered(frame, None).unwrap();
+            }
+            for frame in depth as u32..10 {
+                in_flight
+                    .rendered(frame, Some(frame - depth as u32))
+                    .unwrap();
+            }
+            assert!(matches!(
+                in_flight.rendered(10, None),
+                Err(RenderingError::ExportFrameLost { frame_number })
+                    if frame_number == 10 - depth as u32
+            ));
+
+            let mut in_flight = InFlightFrame::new(depth);
+            for frame in 0..depth as u32 {
+                in_flight.rendered(frame, None).unwrap();
+            }
+            assert!(matches!(
+                in_flight.drain::<RenderedFrame>(Some(Err(
+                    RenderingError::ReadbackAllocationFailed { frame_number: 0 }
+                ))),
+                Err(RenderingError::ReadbackAllocationFailed { frame_number: 0 })
+            ));
+            for expected in 1..depth as u32 {
+                let dummy = RenderedFrame {
+                    data: Arc::new(vec![0; 4]),
+                    width: 1,
+                    height: 1,
+                    padded_bytes_per_row: 4,
+                    frame_number: expected,
+                    target_time_ns: 0,
+                };
+                let drained = in_flight.drain(Some(Ok(dummy))).unwrap().unwrap();
+                assert_eq!(drained.frame_number, expected);
+            }
+            assert!(in_flight.drain::<RenderedFrame>(None).unwrap().is_none());
+            assert!(in_flight.is_empty());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -9204,6 +9292,267 @@ mod nv12_flush_tests {
             assert!(renderer.flush_pipeline_nv12().await.is_none());
         }
     }
+
+    #[tokio::test]
+    async fn render_immediate_and_render_immediate_nv12_drain_prior_pipelined_frames() {
+        let Some(constants) = nv12_test_constants(false).await else {
+            eprintln!("No graphics adapter available for immediate drain test");
+            return;
+        };
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![],
+        };
+        let make_frames = |level: u8| DecodedSegmentFrames {
+            screen_size: XY::new(4, 4),
+            screen_frame: Some(DecodedFrame::new(
+                [level, level, level, 255].repeat(16),
+                4,
+                4,
+            )),
+            camera_frame: None,
+            segment_time: 0.0,
+            recording_time: 0.0,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 1.0, XY::new(4, 4));
+        let shared_project = Arc::new(project.clone());
+        let make_uniforms = |frame_number: u32, frames: &DecodedSegmentFrames| {
+            ProjectUniforms::new(
+                &constants,
+                &shared_project,
+                frame_number,
+                60,
+                XY::new(4, 4),
+                &cursor,
+                frames,
+                1.0,
+                &zoom,
+            )
+        };
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+
+        let mut rgba_renderer = FrameRenderer::new(&constants);
+        rgba_renderer.set_pipeline_depth(2);
+        for (frame_number, level) in [(0u32, 30u8), (1, 90)] {
+            let frames = make_frames(level);
+            let uniforms = make_uniforms(frame_number, &frames);
+            assert!(
+                rgba_renderer
+                    .render(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let target_frames = make_frames(210);
+        let target_uniforms = make_uniforms(2, &target_frames);
+        let immediate_rgba = rgba_renderer
+            .render_immediate(
+                target_frames.clone(),
+                target_uniforms.clone(),
+                &cursor,
+                true,
+                &mut layers,
+            )
+            .await
+            .unwrap();
+        assert_eq!(immediate_rgba.frame_number, 2);
+        assert!(rgba_renderer.flush_pipeline().await.is_none());
+
+        let mut fresh_rgba = FrameRenderer::new(&constants);
+        let expected_rgba = fresh_rgba
+            .render_immediate(
+                target_frames.clone(),
+                target_uniforms.clone(),
+                &cursor,
+                true,
+                &mut layers,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            immediate_rgba.data.as_slice(),
+            expected_rgba.data.as_slice()
+        );
+
+        let mut nv12_renderer = FrameRenderer::new(&constants);
+        nv12_renderer.set_pipeline_depth(2);
+        for (frame_number, level) in [(0u32, 30u8), (1, 90)] {
+            let frames = make_frames(level);
+            let uniforms = make_uniforms(frame_number, &frames);
+            assert!(
+                nv12_renderer
+                    .render_nv12(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let immediate_nv12 = nv12_renderer
+            .render_immediate_nv12(
+                target_frames.clone(),
+                target_uniforms.clone(),
+                &cursor,
+                true,
+                &mut layers,
+            )
+            .await
+            .unwrap();
+        assert_eq!(immediate_nv12.frame_number, 2);
+        assert!(nv12_renderer.flush_pipeline_nv12().await.is_none());
+
+        let mut fresh_nv12 = FrameRenderer::new(&constants);
+        let expected_nv12 = fresh_nv12
+            .render_immediate_nv12(target_frames, target_uniforms, &cursor, true, &mut layers)
+            .await
+            .unwrap();
+        assert_eq!(immediate_nv12.data.as_ref(), expected_nv12.data.as_ref());
+    }
+
+    #[tokio::test]
+    async fn export_rgba_and_nv12_bit_exact_parity_across_odd_frame_counts() {
+        let Some(constants) = nv12_test_constants(false).await else {
+            eprintln!("No graphics adapter available for export parity test");
+            return;
+        };
+        let mut project = ProjectConfiguration::default();
+        project.background.padding = 0.0;
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: vec![],
+        };
+        let zoom = ZoomTransformTimeline::from_project(&project, &cursor, 1.0, XY::new(4, 4));
+        let shared_project = Arc::new(project.clone());
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+
+        for count in [1u32, 2, 3, 4, 5, 15] {
+            let mut rgba_ref = FrameRenderer::new(&constants);
+            rgba_ref.set_pipeline_depth(1);
+            let mut rgba_deep = FrameRenderer::new(&constants);
+            rgba_deep.set_pipeline_depth(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
+
+            let mut ref_frames = Vec::new();
+            let mut deep_frames = Vec::new();
+            for frame_number in 0..count {
+                let level = ((frame_number * 17 + 11) % 256) as u8;
+                let frames = DecodedSegmentFrames {
+                    screen_size: XY::new(4, 4),
+                    screen_frame: Some(DecodedFrame::new(
+                        [level, level.wrapping_add(40), level.wrapping_add(90), 255].repeat(16),
+                        4,
+                        4,
+                    )),
+                    camera_frame: None,
+                    segment_time: frame_number as f32 / 60.0,
+                    recording_time: frame_number as f32 / 60.0,
+                    segment_has_camera: false,
+                    display_placeholder: false,
+                };
+                let uniforms = ProjectUniforms::new(
+                    &constants,
+                    &shared_project,
+                    frame_number,
+                    60,
+                    XY::new(4, 4),
+                    &cursor,
+                    &frames,
+                    1.0,
+                    &zoom,
+                );
+                if let Some(frame) = rgba_ref
+                    .render(frames.clone(), uniforms.clone(), &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                {
+                    ref_frames.push(frame);
+                }
+                if let Some(frame) = rgba_deep
+                    .render(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                {
+                    deep_frames.push(frame);
+                }
+            }
+            while let Some(frame) = rgba_ref.flush_pipeline().await {
+                ref_frames.push(frame.unwrap());
+            }
+            while let Some(frame) = rgba_deep.flush_pipeline().await {
+                deep_frames.push(frame.unwrap());
+            }
+            assert_eq!(ref_frames.len(), count as usize);
+            assert_eq!(deep_frames.len(), count as usize);
+            for (expected, actual) in ref_frames.iter().zip(&deep_frames) {
+                assert_eq!(actual.frame_number, expected.frame_number);
+                assert_eq!(actual.data.as_slice(), expected.data.as_slice());
+            }
+
+            let mut nv12_ref = FrameRenderer::new(&constants);
+            nv12_ref.set_pipeline_depth(1);
+            let mut nv12_deep = FrameRenderer::new(&constants);
+            nv12_deep.set_pipeline_depth(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
+
+            let mut nv12_ref_frames = Vec::new();
+            let mut nv12_deep_frames = Vec::new();
+            for frame_number in 0..count {
+                let level = ((frame_number * 23 + 7) % 256) as u8;
+                let frames = DecodedSegmentFrames {
+                    screen_size: XY::new(4, 4),
+                    screen_frame: Some(DecodedFrame::new(
+                        [level, level.wrapping_add(50), level.wrapping_add(110), 255].repeat(16),
+                        4,
+                        4,
+                    )),
+                    camera_frame: None,
+                    segment_time: frame_number as f32 / 60.0,
+                    recording_time: frame_number as f32 / 60.0,
+                    segment_has_camera: false,
+                    display_placeholder: false,
+                };
+                let uniforms = ProjectUniforms::new(
+                    &constants,
+                    &shared_project,
+                    frame_number,
+                    60,
+                    XY::new(4, 4),
+                    &cursor,
+                    &frames,
+                    1.0,
+                    &zoom,
+                );
+                if let Some(frame) = nv12_ref
+                    .render_nv12(frames.clone(), uniforms.clone(), &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                {
+                    nv12_ref_frames.push(frame);
+                }
+                if let Some(frame) = nv12_deep
+                    .render_nv12(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .unwrap()
+                {
+                    nv12_deep_frames.push(frame);
+                }
+            }
+            while let Some(frame) = nv12_ref.flush_pipeline_nv12().await {
+                nv12_ref_frames.push(frame.unwrap());
+            }
+            while let Some(frame) = nv12_deep.flush_pipeline_nv12().await {
+                nv12_deep_frames.push(frame.unwrap());
+            }
+            assert_eq!(nv12_ref_frames.len(), count as usize);
+            assert_eq!(nv12_deep_frames.len(), count as usize);
+            for (expected, actual) in nv12_ref_frames.iter().zip(&nv12_deep_frames) {
+                assert_eq!(actual.frame_number, expected.frame_number);
+                assert_eq!(actual.data.as_ref(), expected.data.as_ref());
+            }
+        }
+    }
 }
 
 pub struct FrameRenderer<'a> {
@@ -9217,6 +9566,7 @@ pub struct FrameRenderer<'a> {
     bgra_surface_converter: Option<RgbaToBgraSurfaceConverter>,
     nv12_buffer_pool: NV12BufferPool,
     transition_compositor: Option<TransitionCompositor>,
+    pipeline_depth: usize,
     export_deadlines: bool,
     owned_frames: bool,
 }
@@ -9236,8 +9586,36 @@ impl<'a> FrameRenderer<'a> {
             bgra_surface_converter: None,
             nv12_buffer_pool: NV12BufferPool::new(6),
             transition_compositor: None,
+            pipeline_depth: frame_pipeline::DEFAULT_MAX_IN_FLIGHT,
             export_deadlines: false,
             owned_frames: false,
+        }
+    }
+
+    pub(crate) fn set_pipeline_depth(&mut self, depth: usize) {
+        let depth = depth.max(1);
+        self.pipeline_depth = depth;
+        if let Some(session) = &mut self.session {
+            session.set_max_in_flight(depth);
+        }
+        if let Some(converter) = &mut self.nv12_converter {
+            converter.set_max_in_flight(depth);
+        }
+    }
+
+    fn has_pending_readback(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(RenderSession::has_pending_readback)
+    }
+
+    fn has_pending_nv12(&self) -> bool {
+        if self.constants.is_software_adapter {
+            self.has_pending_readback()
+        } else {
+            self.nv12_converter
+                .as_ref()
+                .is_some_and(|converter| converter.pending_len() > 0)
         }
     }
 
@@ -9268,6 +9646,7 @@ impl<'a> FrameRenderer<'a> {
 
     fn new_nv12_converter(&self) -> frame_pipeline::RgbaToNv12Converter {
         let mut converter = self.new_nv12_output_converter();
+        converter.set_max_in_flight(self.pipeline_depth);
         if self.export_deadlines {
             converter.use_export_deadlines();
         }
@@ -9302,6 +9681,7 @@ impl<'a> FrameRenderer<'a> {
     pub fn prepare_output_size(&mut self, width: u32, height: u32) {
         let session = self.session.get_or_insert_with(|| {
             RenderSession::new(&self.constants.device, width, height)
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
         });
@@ -9351,6 +9731,7 @@ impl<'a> FrameRenderer<'a> {
                     uniforms.output_size.0,
                     uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });
@@ -9430,6 +9811,7 @@ impl<'a> FrameRenderer<'a> {
                     incoming.uniforms.output_size.0,
                     incoming.uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });
@@ -9493,6 +9875,9 @@ impl<'a> FrameRenderer<'a> {
         progress: f32,
         layers: &mut RendererLayers,
     ) -> Result<RenderedFrame, RenderingError> {
+        while self.has_pending_readback() {
+            let _ = self.flush_pipeline().await;
+        }
         if let Some(frame) = self
             .render_transition(outgoing, incoming, kind, progress, layers)
             .await?
@@ -9526,6 +9911,9 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<(RenderedFrame, FrameRenderStageTimings), RenderingError> {
+        while self.has_pending_readback() {
+            let _ = self.flush_pipeline().await;
+        }
         let (frame, mut timings) = self
             .render_with_timings(segment_frames, uniforms, cursor, render_display, layers)
             .await?;
@@ -9559,6 +9947,9 @@ impl<'a> FrameRenderer<'a> {
         render_display: bool,
         layers: &mut RendererLayers,
     ) -> Result<frame_pipeline::Nv12RenderedFrame, RenderingError> {
+        while self.has_pending_nv12() {
+            let _ = self.flush_pipeline_nv12().await;
+        }
         if let Some(frame) = self
             .render_nv12(segment_frames, uniforms, cursor, render_display, layers)
             .await?
@@ -9603,6 +9994,7 @@ impl<'a> FrameRenderer<'a> {
                     uniforms.output_size.0,
                     uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });
@@ -9742,6 +10134,7 @@ impl<'a> FrameRenderer<'a> {
                     incoming.uniforms.output_size.0,
                     incoming.uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });
@@ -9829,6 +10222,7 @@ impl<'a> FrameRenderer<'a> {
                     incoming.uniforms.output_size.0,
                     incoming.uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });
@@ -9984,6 +10378,7 @@ impl<'a> FrameRenderer<'a> {
                     uniforms.output_size.0,
                     uniforms.output_size.1,
                 )
+                .with_max_in_flight(self.pipeline_depth)
                 .with_export_deadlines(self.export_deadlines)
                 .with_recycle_readback_frames(!self.owned_frames)
             });

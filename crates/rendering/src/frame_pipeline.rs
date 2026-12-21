@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,9 @@ use crate::iosurface_texture::{IOSurfaceTextureCache, import_metal_texture_to_wg
 use cidre::{arc, cf, cv, io, mtl};
 #[cfg(target_os = "macos")]
 use foreign_types::ForeignType;
+
+pub(crate) const DEFAULT_MAX_IN_FLIGHT: usize = 1;
+pub(crate) const EXPORT_MAX_IN_FLIGHT: usize = 2;
 
 const GPU_BUFFER_WAIT_TIMEOUT_SECS: u64 = 10;
 const SOFTWARE_GPU_BUFFER_WAIT_TIMEOUT_SECS: u64 = 60;
@@ -78,6 +82,63 @@ pub(crate) mod readback_delay {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn metal_completion_signal(queue: &wgpu::Queue) -> Option<oneshot::Receiver<bool>> {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        queue.as_hal::<wgpu_hal::api::Metal, _, _>(|queue| {
+            let queue = queue?.as_raw().lock();
+            let queue = &*queue.as_ptr().cast::<mtl::CmdQueue>();
+            let mut marker = queue.new_cmd_buf()?;
+            let (tx, rx) = oneshot::channel();
+            let mut tx = Some(tx);
+            let mut handler = mtl::CmdBufHandler::new1(move |buffer: &mut mtl::CmdBuf| {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(buffer.status() == mtl::CmdBufStatus::Completed);
+                }
+            });
+            // A queue-ordered Metal completion marker wakes directly from Metal's
+            // completion handler instead of hitting wgpu-hal's 1 ms sleep loop in
+            // Device::wait.
+            marker.add_completed_handler(&mut handler);
+            marker.commit();
+            Some(rx)
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn wait_for_metal_completion(
+    mut completed: oneshot::Receiver<bool>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> bool {
+    if readback_waited(started, frame_number) > timeout {
+        return false;
+    }
+    match completed.try_recv() {
+        Ok(succeeded) => return succeeded && readback_waited(started, frame_number) <= timeout,
+        Err(oneshot::error::TryRecvError::Closed) => return false,
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    let Some(remaining) = timeout.checked_sub(readback_waited(started, frame_number)) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(remaining, completed).await,
+        Ok(Ok(true))
+    ) && readback_waited(started, frame_number) <= timeout
+}
+
+fn accept_map_result(
+    result: Result<(), wgpu::BufferAsyncError>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> Option<Result<(), wgpu::BufferAsyncError>> {
+    (result.is_err() || readback_waited(started, frame_number) <= timeout).then_some(result)
+}
+
 async fn wait_for_submission(
     device: &wgpu::Device,
     submission: &wgpu::SubmissionIndex,
@@ -110,6 +171,7 @@ async fn wait_for_map(
     device: &wgpu::Device,
     submission: &wgpu::SubmissionIndex,
     rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    #[cfg(target_os = "macos")] metal_completed: Option<oneshot::Receiver<bool>>,
     started: Instant,
     frame_number: u32,
     timeout: std::time::Duration,
@@ -122,14 +184,170 @@ async fn wait_for_map(
             device.poll(wgpu::PollType::Poll)
         })
         .await
-    } else if wait_for_submission(device, submission, started, frame_number, timeout).await {
-        mapped_result(rx, started, frame_number, timeout).await
     } else {
-        rx.try_recv().ok().filter(Result::is_err)
+        wait_for_map_non_gl(
+            device,
+            submission,
+            rx,
+            #[cfg(target_os = "macos")]
+            metal_completed,
+            started,
+            frame_number,
+            timeout,
+        )
+        .await
     };
     mapped
         .ok_or(RenderingError::BufferMapWaitingFailed)?
         .map_err(RenderingError::BufferMapFailed)
+}
+
+async fn wait_for_map_non_gl(
+    device: &wgpu::Device,
+    submission: &wgpu::SubmissionIndex,
+    rx: &mut oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    #[cfg(target_os = "macos")] metal_completed: Option<oneshot::Receiver<bool>>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> Option<Result<(), wgpu::BufferAsyncError>> {
+    if readback_waited(started, frame_number) > timeout {
+        return rx.try_recv().ok().filter(Result::is_err);
+    }
+    match rx.try_recv() {
+        Ok(result) => return accept_map_result(result, started, frame_number, timeout),
+        Err(oneshot::error::TryRecvError::Closed) => return None,
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    match device.poll(wgpu::PollType::Poll) {
+        Ok(status) => {
+            match rx.try_recv() {
+                Ok(result) => return accept_map_result(result, started, frame_number, timeout),
+                Err(oneshot::error::TryRecvError::Closed) => return None,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            if matches!(status, wgpu::PollStatus::QueueEmpty) {
+                return mapped_result(rx, started, frame_number, timeout).await;
+            }
+        }
+        Err(_) => return rx.try_recv().ok().filter(Result::is_err),
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(completed) = metal_completed {
+        let Some(remaining) = timeout.checked_sub(readback_waited(started, frame_number)) else {
+            return rx.try_recv().ok().filter(Result::is_err);
+        };
+        enum MetalWaitOutcome {
+            Mapped(Result<Result<(), wgpu::BufferAsyncError>, oneshot::error::RecvError>),
+            Marker(Result<bool, oneshot::error::RecvError>),
+        }
+        let outcome = tokio::time::timeout(remaining, async {
+            tokio::select! {
+                biased;
+                mapped = &mut *rx => MetalWaitOutcome::Mapped(mapped),
+                done = completed => MetalWaitOutcome::Marker(done),
+            }
+        })
+        .await;
+        match outcome {
+            Ok(MetalWaitOutcome::Mapped(Ok(result))) => {
+                return accept_map_result(result, started, frame_number, timeout);
+            }
+            Ok(MetalWaitOutcome::Mapped(Err(_))) => return None,
+            Ok(MetalWaitOutcome::Marker(Ok(true))) => match device.poll(wgpu::PollType::Poll) {
+                Ok(status) => {
+                    match rx.try_recv() {
+                        Ok(result) => {
+                            return accept_map_result(result, started, frame_number, timeout);
+                        }
+                        Err(oneshot::error::TryRecvError::Closed) => return None,
+                        Err(oneshot::error::TryRecvError::Empty) => {}
+                    }
+                    if matches!(status, wgpu::PollStatus::QueueEmpty) {
+                        return mapped_result(rx, started, frame_number, timeout).await;
+                    }
+                }
+                Err(_) => return rx.try_recv().ok().filter(Result::is_err),
+            },
+            Ok(MetalWaitOutcome::Marker(Ok(false))) => {
+                let _ = device.poll(wgpu::PollType::Poll);
+                return rx.try_recv().ok().filter(Result::is_err);
+            }
+            Ok(MetalWaitOutcome::Marker(Err(_))) => {}
+            Err(_) => return rx.try_recv().ok().filter(Result::is_err),
+        }
+    }
+    if wait_for_submission(device, submission, started, frame_number, timeout).await {
+        mapped_result(rx, started, frame_number, timeout).await
+    } else {
+        rx.try_recv().ok().filter(Result::is_err)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+async fn wait_for_work_done(
+    device: &wgpu::Device,
+    submission: &wgpu::SubmissionIndex,
+    rx: &mut oneshot::Receiver<()>,
+    started: Instant,
+    frame_number: u32,
+    timeout: std::time::Duration,
+) -> Result<(), RenderingError> {
+    if readback_waited(started, frame_number) > timeout {
+        return Err(RenderingError::BufferMapWaitingFailed);
+    }
+    match rx.try_recv() {
+        Ok(()) => {
+            return (readback_waited(started, frame_number) <= timeout)
+                .then_some(())
+                .ok_or(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Closed) => {
+            return Err(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    let status = device.poll(wgpu::PollType::Poll)?;
+    match rx.try_recv() {
+        Ok(()) => {
+            return (readback_waited(started, frame_number) <= timeout)
+                .then_some(())
+                .ok_or(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Closed) => {
+            return Err(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    let ready = if matches!(status, wgpu::PollStatus::QueueEmpty) {
+        true
+    } else {
+        wait_for_submission(device, submission, started, frame_number, timeout).await
+    };
+    if !ready {
+        return Err(RenderingError::BufferMapWaitingFailed);
+    }
+    match rx.try_recv() {
+        Ok(()) => {
+            return (readback_waited(started, frame_number) <= timeout)
+                .then_some(())
+                .ok_or(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Closed) => {
+            return Err(RenderingError::BufferMapWaitingFailed);
+        }
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    let remaining = timeout
+        .checked_sub(readback_waited(started, frame_number))
+        .ok_or(RenderingError::BufferMapWaitingFailed)?;
+    tokio::time::timeout(remaining, rx)
+        .await
+        .map_err(|_| RenderingError::BufferMapWaitingFailed)?
+        .map_err(|_| RenderingError::BufferMapWaitingFailed)?;
+    (readback_waited(started, frame_number) <= timeout)
+        .then_some(())
+        .ok_or(RenderingError::BufferMapWaitingFailed)
 }
 
 async fn poll_gl_map(
@@ -171,12 +389,13 @@ async fn mapped_result(
     timeout: std::time::Duration,
 ) -> Option<Result<(), wgpu::BufferAsyncError>> {
     match rx.try_recv() {
-        Ok(result) => return Some(result),
+        Ok(result) => return accept_map_result(result, started, frame_number, timeout),
         Err(oneshot::error::TryRecvError::Closed) => return None,
         Err(oneshot::error::TryRecvError::Empty) => {}
     }
     let remaining = timeout.checked_sub(readback_waited(started, frame_number))?;
-    tokio::time::timeout(remaining, rx).await.ok()?.ok()
+    let result = tokio::time::timeout(remaining, rx).await.ok()?.ok()?;
+    accept_map_result(result, started, frame_number, timeout)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -284,9 +503,10 @@ pub struct RgbaToNv12Converter {
     bind_group_layout: wgpu::BindGroupLayout,
     params_buffer: wgpu::Buffer,
     nv12_buffer: Option<wgpu::Buffer>,
-    readback_buffers: [Option<Arc<wgpu::Buffer>>; 2],
+    readback_buffers: Vec<Option<Arc<wgpu::Buffer>>>,
     current_readback: usize,
-    pending: Option<PendingNv12Output>,
+    max_in_flight: usize,
+    pending: VecDeque<PendingNv12Output>,
     cached_width: u32,
     cached_height: u32,
     cached_stride: u32,
@@ -777,9 +997,10 @@ impl RgbaToNv12Converter {
             bind_group_layout,
             params_buffer,
             nv12_buffer: None,
-            readback_buffers: [None, None],
+            readback_buffers: vec![None; DEFAULT_MAX_IN_FLIGHT + 1],
             current_readback: 0,
-            pending: None,
+            max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+            pending: VecDeque::with_capacity(DEFAULT_MAX_IN_FLIGHT + 1),
             cached_width: 0,
             cached_height: 0,
             cached_stride: 0,
@@ -797,6 +1018,18 @@ impl RgbaToNv12Converter {
             external_output: false,
             export_deadlines: false,
         }
+    }
+
+    pub fn set_max_in_flight(&mut self, max_in_flight: usize) {
+        self.max_in_flight = max_in_flight.max(1);
+    }
+
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
     }
 
     /// See `FrameRenderer::use_export_deadlines`.
@@ -899,6 +1132,7 @@ impl RgbaToNv12Converter {
             }
         }
 
+        let required_buffers = self.max_in_flight + 1;
         let stride = self.aligned_stride(width);
         let needs_nv12_buffer = !self.plane_writes();
         if self.cached_width == width
@@ -908,9 +1142,14 @@ impl RgbaToNv12Converter {
         {
             #[cfg(target_os = "macos")]
             if self.surface_output {
-                self.readback_buffers = [None, None];
+                self.readback_buffers.fill(None);
+                return;
             }
-            return;
+            if self.readback_buffers.len() == required_buffers
+                && self.readback_buffers.iter().all(Option::is_some)
+            {
+                return;
+            }
         }
 
         let nv12_size = self.nv12_size(width, height);
@@ -935,9 +1174,11 @@ impl RgbaToNv12Converter {
         };
 
         self.readback_buffers = if self.surface_output {
-            [None, None]
+            vec![None; required_buffers]
         } else {
-            [Some(make_readback()), Some(make_readback())]
+            (0..required_buffers)
+                .map(|_| Some(make_readback()))
+                .collect()
         };
         self.current_readback = 0;
         self.cached_width = width;
@@ -1031,16 +1272,17 @@ impl RgbaToNv12Converter {
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.dispatch_workgroups(width.div_ceil(4 * 8), height.div_ceil(2 * 8), 1);
             }
-            self.pending = Some(PendingNv12Output::Surface(PendingNv12Surface {
-                pixel_buffer,
-                completed: None,
-                width,
-                height,
-                y_stride,
-                frame_number,
-                frame_rate,
-                export_deadlines: self.export_deadlines,
-            }));
+            self.pending
+                .push_back(PendingNv12Output::Surface(PendingNv12Surface {
+                    pixel_buffer,
+                    completed: None,
+                    width,
+                    height,
+                    y_stride,
+                    frame_number,
+                    frame_rate,
+                    export_deadlines: self.export_deadlines,
+                }));
             return Ok(true);
         }
 
@@ -1050,9 +1292,6 @@ impl RgbaToNv12Converter {
         let Some(nv12_buffer) = self.nv12_buffer.as_ref() else {
             return Ok(false);
         };
-
-        let readback_idx = self.current_readback;
-        self.current_readback = 1 - self.current_readback;
 
         queue.write_buffer(&self.params_buffer, 0, bytemuck::cast_slice(&[params]));
 
@@ -1104,16 +1343,17 @@ impl RgbaToNv12Converter {
                     depth_or_array_layers: 1,
                 },
             );
-            self.pending = Some(PendingNv12Output::Surface(PendingNv12Surface {
-                pixel_buffer,
-                completed: None,
-                width,
-                height,
-                y_stride,
-                frame_number,
-                frame_rate,
-                export_deadlines: self.export_deadlines,
-            }));
+            self.pending
+                .push_back(PendingNv12Output::Surface(PendingNv12Surface {
+                    pixel_buffer,
+                    completed: None,
+                    width,
+                    height,
+                    y_stride,
+                    frame_number,
+                    frame_rate,
+                    export_deadlines: self.export_deadlines,
+                }));
             return Ok(true);
         }
 
@@ -1140,38 +1380,50 @@ impl RgbaToNv12Converter {
                     .acquire(device)
                     .ok_or(RenderingError::BufferMapWaitingFailed)?;
                 encoder.copy_buffer_to_buffer(nv12_buffer, 0, &slot.shared.buffer, 0, nv12_size);
-                self.pending = Some(PendingNv12Output::External(PendingNv12External {
-                    slot: Some(slot),
-                    completed: None,
-                    width,
-                    height,
-                    y_stride,
-                    frame_number,
-                    frame_rate,
-                    export_deadlines: self.export_deadlines,
-                }));
+                self.pending
+                    .push_back(PendingNv12Output::External(PendingNv12External {
+                        slot: Some(slot),
+                        armed: None,
+                        width,
+                        height,
+                        y_stride,
+                        frame_number,
+                        frame_rate,
+                        export_deadlines: self.export_deadlines,
+                    }));
                 return Ok(true);
             }
         }
 
-        let readback_buffer = match self.readback_buffers[readback_idx].as_ref() {
+        let readback_idx = self.current_readback;
+        if !self.readback_buffers.is_empty() {
+            self.current_readback = (self.current_readback + 1) % self.readback_buffers.len();
+        }
+        let readback_buffer = match self
+            .readback_buffers
+            .get(readback_idx)
+            .and_then(Option::as_ref)
+        {
             Some(b) => b.clone(),
             None => return Ok(false),
         };
         let nv12_size = self.nv12_size(width, height);
         encoder.copy_buffer_to_buffer(nv12_buffer, 0, &readback_buffer, 0, nv12_size);
 
-        self.pending = Some(PendingNv12Output::Readback(PendingNv12Readback {
-            armed: None,
-            mapped: false,
-            buffer: readback_buffer,
-            width,
-            height,
-            y_stride,
-            frame_number,
-            frame_rate,
-            export_deadlines: self.export_deadlines,
-        }));
+        self.pending
+            .push_back(PendingNv12Output::Readback(PendingNv12Readback {
+                armed: None,
+                #[cfg(target_os = "macos")]
+                metal_completed: None,
+                mapped: false,
+                buffer: readback_buffer,
+                width,
+                height,
+                y_stride,
+                frame_number,
+                frame_rate,
+                export_deadlines: self.export_deadlines,
+            }));
 
         Ok(true)
     }
@@ -1180,7 +1432,7 @@ impl RgbaToNv12Converter {
     /// readback mode starts the buffer map, surface mode registers a
     /// native queue completion signal.
     pub fn after_submit(&mut self, queue: &wgpu::Queue, submission: &wgpu::SubmissionIndex) {
-        match self.pending.as_mut() {
+        match self.pending.back_mut() {
             Some(PendingNv12Output::Readback(pending)) => {
                 let (tx, rx) = oneshot::channel();
                 pending
@@ -1190,39 +1442,23 @@ impl RgbaToNv12Converter {
                         let _ = tx.send(result);
                     });
                 pending.armed = Some((rx, submission.clone()));
+                #[cfg(target_os = "macos")]
+                {
+                    pending.metal_completed = metal_completion_signal(queue);
+                }
                 pending.mapped = true;
             }
             #[cfg(target_os = "macos")]
             Some(PendingNv12Output::Surface(pending)) => {
-                pending.completed = unsafe {
-                    queue.as_hal::<wgpu_hal::api::Metal, _, _>(|queue| {
-                        let queue = queue?.as_raw().lock();
-                        let queue = &*queue.as_ptr().cast::<mtl::CmdQueue>();
-                        let mut marker = queue.new_cmd_buf()?;
-                        let (tx, rx) = oneshot::channel();
-                        let mut tx = Some(tx);
-                        let mut handler =
-                            mtl::CmdBufHandler::new1(move |buffer: &mut mtl::CmdBuf| {
-                                if let Some(tx) = tx.take() {
-                                    let _ =
-                                        tx.send(buffer.status() == mtl::CmdBufStatus::Completed);
-                                }
-                            });
-                        // This queue marker completes after the surface copy without requiring wgpu polling.
-                        marker.add_completed_handler(&mut handler);
-                        marker.commit();
-                        Some(rx)
-                    })
-                };
+                pending.completed = metal_completion_signal(queue);
             }
             #[cfg(target_os = "linux")]
             Some(PendingNv12Output::External(pending)) => {
-                let completed = Arc::new(AtomicBool::new(false));
-                let callback_completed = Arc::clone(&completed);
+                let (tx, rx) = oneshot::channel();
                 queue.on_submitted_work_done(move || {
-                    callback_completed.store(true, Ordering::Release);
+                    let _ = tx.send(());
                 });
-                pending.completed = Some(completed);
+                pending.armed = Some((rx, submission.clone()));
             }
             None => {}
         }
@@ -1230,7 +1466,7 @@ impl RgbaToNv12Converter {
     }
 
     pub fn take_pending(&mut self) -> Option<PendingNv12Output> {
-        self.pending.take()
+        self.pending.pop_front()
     }
 }
 
@@ -1245,7 +1481,7 @@ pub enum PendingNv12Output {
 #[cfg(target_os = "linux")]
 pub struct PendingNv12External {
     slot: Option<Arc<crate::linux_gpu::RingSlot>>,
-    completed: Option<Arc<AtomicBool>>,
+    armed: Option<(oneshot::Receiver<()>, wgpu::SubmissionIndex)>,
     width: u32,
     height: u32,
     y_stride: u32,
@@ -1267,29 +1503,20 @@ impl Drop for PendingNv12External {
 #[cfg(target_os = "linux")]
 impl PendingNv12External {
     async fn wait(mut self, device: &wgpu::Device) -> Result<Nv12RenderedFrame, RenderingError> {
-        let Some(completed) = self.completed.clone() else {
+        let Some((mut rx, submission)) = self.armed.take() else {
             return Err(RenderingError::BufferMapWaitingFailed);
         };
         let started = Instant::now();
         let timeout_duration = gpu_buffer_wait_timeout(self.export_deadlines);
-        let mut poll_count = 0u32;
-        loop {
-            if readback_waited(started, self.frame_number) > timeout_duration {
-                return Err(RenderingError::BufferMapWaitingFailed);
-            }
-            if completed.load(Ordering::Acquire) {
-                break;
-            }
-            device.poll(wgpu::PollType::Poll)?;
-            poll_count += 1;
-            if poll_count < 10 {
-                tokio::task::yield_now().await;
-            } else if poll_count < 100 {
-                tokio::time::sleep(std::time::Duration::from_micros(100)).await;
-            } else {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        }
+        wait_for_work_done(
+            device,
+            &submission,
+            &mut rx,
+            started,
+            self.frame_number,
+            timeout_duration,
+        )
+        .await?;
         let slot = self
             .slot
             .take()
@@ -1354,14 +1581,8 @@ impl PendingNv12Surface {
             .ok_or(RenderingError::BufferMapWaitingFailed)?;
         let started = Instant::now();
         let timeout_duration = gpu_buffer_wait_timeout(self.export_deadlines);
-        let remaining = timeout_duration
-            .checked_sub(readback_waited(started, self.frame_number))
-            .ok_or(RenderingError::BufferMapWaitingFailed)?;
-        let succeeded = tokio::time::timeout(remaining, completed)
-            .await
-            .map_err(|_| RenderingError::BufferMapWaitingFailed)?
-            .map_err(|_| RenderingError::BufferMapWaitingFailed)?;
-        if !succeeded || readback_waited(started, self.frame_number) > timeout_duration {
+        if !wait_for_metal_completion(completed, started, self.frame_number, timeout_duration).await
+        {
             return Err(RenderingError::BufferMapWaitingFailed);
         }
         device.poll(wgpu::PollType::Poll)?;
@@ -1389,6 +1610,8 @@ pub struct PendingNv12Readback {
         oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
         wgpu::SubmissionIndex,
     )>,
+    #[cfg(target_os = "macos")]
+    metal_completed: Option<oneshot::Receiver<bool>>,
     mapped: bool,
     buffer: Arc<wgpu::Buffer>,
     pub width: u32,
@@ -1420,6 +1643,8 @@ impl PendingNv12Readback {
         let Some((mut rx, submission)) = self.armed.take() else {
             return Err(self.cancel());
         };
+        #[cfg(target_os = "macos")]
+        let metal_completed = self.metal_completed.take();
 
         let started = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
@@ -1427,6 +1652,8 @@ impl PendingNv12Readback {
             device,
             &submission,
             &mut rx,
+            #[cfg(target_os = "macos")]
+            metal_completed,
             started,
             self.frame_number,
             timeout,
@@ -1850,6 +2077,7 @@ impl RgbaToBgraSurfaceConverter {
 
         Ok(PendingSurface {
             pixel_buffer,
+            completed: None,
             width,
             height,
             frame_number,
@@ -1861,6 +2089,7 @@ impl RgbaToBgraSurfaceConverter {
 #[cfg(target_os = "macos")]
 pub struct PendingSurface {
     pixel_buffer: arc::R<cv::PixelBuf>,
+    completed: Option<oneshot::Receiver<bool>>,
     width: u32,
     height: u32,
     frame_number: u32,
@@ -1872,22 +2101,35 @@ unsafe impl Send for PendingSurface {}
 
 #[cfg(target_os = "macos")]
 impl PendingSurface {
+    pub fn after_submit(&mut self, queue: &wgpu::Queue) {
+        self.completed = metal_completion_signal(queue);
+    }
+
     pub async fn wait(
         self,
         device: &wgpu::Device,
         submission: wgpu::SubmissionIndex,
     ) -> Result<SurfaceFrame, RenderingError> {
         let started = Instant::now();
-        if !wait_for_submission(
-            device,
-            &submission,
-            started,
-            self.frame_number,
-            gpu_buffer_wait_timeout(false),
-        )
-        .await
-        {
-            return Err(RenderingError::BufferMapWaitingFailed);
+        let timeout = gpu_buffer_wait_timeout(false);
+        if let Some(completed) = self.completed {
+            if !wait_for_metal_completion(completed, started, self.frame_number, timeout).await {
+                return Err(RenderingError::BufferMapWaitingFailed);
+            }
+            device.poll(wgpu::PollType::Poll)?;
+        } else {
+            let already_done = readback_waited(started, self.frame_number) <= timeout
+                && matches!(
+                    device.poll(wgpu::PollType::Poll),
+                    Ok(wgpu::PollStatus::QueueEmpty)
+                )
+                && readback_waited(started, self.frame_number) <= timeout;
+            if !already_done
+                && !wait_for_submission(device, &submission, started, self.frame_number, timeout)
+                    .await
+            {
+                return Err(RenderingError::BufferMapWaitingFailed);
+            }
         }
 
         Ok(SurfaceFrame {
@@ -1905,6 +2147,8 @@ pub struct PendingReadback {
     gl: GlContextLock,
     readiness_phase: Option<crate::readiness::Phase>,
     rx: oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    #[cfg(target_os = "macos")]
+    metal_completed: Option<oneshot::Receiver<bool>>,
     submission: wgpu::SubmissionIndex,
     mapped: bool,
     buffer: Arc<wgpu::Buffer>,
@@ -1979,10 +2223,14 @@ impl PendingReadback {
     ) -> Result<RenderedFrame, RenderingError> {
         let start_time = Instant::now();
         let timeout = gpu_buffer_wait_timeout(self.export_deadlines);
+        #[cfg(target_os = "macos")]
+        let metal_completed = self.metal_completed.take();
         if let Err(error) = wait_for_map(
             device,
             &self.submission,
             &mut self.rx,
+            #[cfg(target_os = "macos")]
+            metal_completed,
             start_time,
             self.frame_number,
             timeout,
@@ -2083,97 +2331,87 @@ impl RecycledReadbackFrames {
 
 pub struct PipelinedGpuReadback {
     gl: GlContextLock,
-    buffers: [Arc<wgpu::Buffer>; 3],
+    buffers: Vec<Arc<wgpu::Buffer>>,
     recycled_frames: RecycledReadbackFrames,
     buffer_size: u64,
     current_index: usize,
-    pending: Option<PendingReadback>,
-    needs_resize: bool,
-    pending_resize_size: u64,
+    max_in_flight: usize,
+    pending: VecDeque<PendingReadback>,
     readiness_first_output: bool,
     export_deadlines: bool,
     recycle_readback_frames: bool,
 }
 
 impl PipelinedGpuReadback {
-    pub fn new(device: &wgpu::Device, initial_size: u64) -> Self {
+    fn allocate_buffers(device: &wgpu::Device, size: u64, count: usize) -> Vec<Arc<wgpu::Buffer>> {
+        (0..count)
+            .map(|_| {
+                Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Pipelined Readback Buffer"),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }))
+            })
+            .collect()
+    }
+
+    pub fn new_with_depth(device: &wgpu::Device, initial_size: u64, max_in_flight: usize) -> Self {
         let gl = GlContextLock::for_device(device);
         let _guard = gl.lock();
-        let make_buffer = || {
-            Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Pipelined Readback Buffer"),
-                size: initial_size,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }))
-        };
+        let max_in_flight = max_in_flight.max(1);
+        let buffers = Self::allocate_buffers(device, initial_size, max_in_flight + 1);
 
         Self {
             gl,
-            buffers: [make_buffer(), make_buffer(), make_buffer()],
+            buffers,
             recycled_frames: RecycledReadbackFrames::default(),
             buffer_size: initial_size,
             current_index: 0,
-            pending: None,
-            needs_resize: false,
-            pending_resize_size: 0,
+            max_in_flight,
+            pending: VecDeque::with_capacity(max_in_flight + 1),
             readiness_first_output: true,
             export_deadlines: false,
             recycle_readback_frames: true,
         }
     }
 
-    pub fn mark_for_resize(&mut self, required_size: u64) {
-        if self.buffer_size < required_size {
-            self.needs_resize = true;
-            self.pending_resize_size = required_size;
+    pub fn set_max_in_flight(&mut self, device: &wgpu::Device, max_in_flight: usize) {
+        let max_in_flight = max_in_flight.max(1);
+        self.max_in_flight = max_in_flight;
+        let required = max_in_flight + 1;
+        if self.buffers.len() < required {
+            let _guard = self.gl.lock();
+            self.buffers = Self::allocate_buffers(device, self.buffer_size, required);
+            self.current_index = 0;
         }
     }
 
-    pub fn perform_resize_if_needed(&mut self, device: &wgpu::Device) {
-        if self.needs_resize && self.pending.is_none() {
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn ensure_size(&mut self, device: &wgpu::Device, required_size: u64) {
+        if self.buffer_size < required_size {
             let _guard = self.gl.lock();
-            let required_size = self.pending_resize_size;
+            self.ensure_size_locked(device, required_size);
+        }
+    }
+
+    fn ensure_size_locked(&mut self, device: &wgpu::Device, required_size: u64) {
+        if self.buffer_size < required_size {
             tracing::info!(
                 old_size = self.buffer_size,
                 new_size = required_size,
                 "Resizing GPU readback buffers"
             );
-            let make_buffer = || {
-                Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Pipelined Readback Buffer"),
-                    size: required_size,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                }))
-            };
-
-            self.buffers = [make_buffer(), make_buffer(), make_buffer()];
+            self.buffers = Self::allocate_buffers(device, required_size, self.max_in_flight + 1);
             self.buffer_size = required_size;
             self.current_index = 0;
-            self.needs_resize = false;
-            self.pending_resize_size = 0;
-        }
-    }
-
-    pub fn ensure_size(&mut self, device: &wgpu::Device, required_size: u64) {
-        if self.buffer_size < required_size {
-            if self.pending.is_some() {
-                self.mark_for_resize(required_size);
-            } else {
-                let make_buffer = || {
-                    Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Pipelined Readback Buffer"),
-                        size: required_size,
-                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                        mapped_at_creation: false,
-                    }))
-                };
-
-                self.buffers = [make_buffer(), make_buffer(), make_buffer()];
-                self.buffer_size = required_size;
-                self.current_index = 0;
-            }
         }
     }
 
@@ -2198,7 +2436,7 @@ impl PipelinedGpuReadback {
         let output_buffer_size =
             u64::from(padded_bytes_per_row) * u64::from(uniforms.output_size.1);
 
-        self.ensure_size(device, output_buffer_size);
+        self.ensure_size_locked(device, output_buffer_size);
         let buffer = self.next_buffer();
 
         let output_texture_size = wgpu::Extent3d {
@@ -2241,13 +2479,17 @@ impl PipelinedGpuReadback {
                     tracing::error!("Failed to send map_async result: {:?}", e);
                 }
             });
+        #[cfg(target_os = "macos")]
+        let metal_completed = metal_completion_signal(queue);
 
         drop(guard);
-        self.pending = Some(PendingReadback {
+        self.pending.push_back(PendingReadback {
             gl: self.gl,
             readiness_phase: phase,
             mapped: true,
             rx,
+            #[cfg(target_os = "macos")]
+            metal_completed,
             submission,
             buffer,
             padded_bytes_per_row,
@@ -2263,7 +2505,7 @@ impl PipelinedGpuReadback {
     }
 
     pub fn take_pending(&mut self) -> Option<PendingReadback> {
-        self.pending.take()
+        self.pending.pop_front()
     }
 }
 
@@ -2275,6 +2517,7 @@ pub struct RenderSession {
     pipelined_readback: Option<PipelinedGpuReadback>,
     texture_width: u32,
     texture_height: u32,
+    max_in_flight: usize,
     export_deadlines: bool,
     recycle_readback_frames: bool,
 }
@@ -2323,11 +2566,27 @@ impl RenderSession {
             pipelined_readback: None,
             texture_width: width,
             texture_height: height,
+            max_in_flight: DEFAULT_MAX_IN_FLIGHT,
             export_deadlines: false,
             recycle_readback_frames: true,
         };
         phase.finish("returned");
         session
+    }
+
+    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight.max(1);
+        self
+    }
+
+    pub fn set_max_in_flight(&mut self, max_in_flight: usize) {
+        self.max_in_flight = max_in_flight.max(1);
+    }
+
+    pub fn has_pending_readback(&self) -> bool {
+        self.pipelined_readback
+            .as_ref()
+            .is_some_and(|readback| readback.pending_len() > 0)
     }
 
     /// See `FrameRenderer::use_export_deadlines`.
@@ -2512,19 +2771,25 @@ pub async fn finish_encoder_timed(
 ) -> Result<(Option<RenderedFrame>, FinishEncoderTimings), RenderingError> {
     let mut timings = FinishEncoderTimings::default();
     let initial_buffer_size =
-        (padded_bytes_per_row(uniforms.output_size) * uniforms.output_size.1) as u64;
+        u64::from(padded_bytes_per_row(uniforms.output_size)) * u64::from(uniforms.output_size.1);
+    let max_in_flight = session.max_in_flight;
     let export_deadlines = session.export_deadlines;
     let recycle_readback_frames = session.recycle_readback_frames;
-    let readback = session
-        .pipelined_readback
-        .get_or_insert_with(|| PipelinedGpuReadback::new(device, initial_buffer_size));
+    let readback = session.pipelined_readback.get_or_insert_with(|| {
+        PipelinedGpuReadback::new_with_depth(device, initial_buffer_size, max_in_flight)
+    });
+    readback.set_max_in_flight(device, max_in_flight);
     readback.export_deadlines = export_deadlines;
     readback.recycle_readback_frames = recycle_readback_frames;
 
-    let previous = readback.take_pending();
+    let previous = if readback.pending_len() >= readback.max_in_flight() {
+        readback.take_pending()
+    } else {
+        None
+    };
 
     let resize_start = Instant::now();
-    readback.perform_resize_if_needed(device);
+    readback.ensure_size(device, initial_buffer_size);
     timings.resize_duration = resize_start.elapsed();
 
     let texture = if session.current_is_left {
@@ -2566,7 +2831,11 @@ pub async fn finish_encoder_nv12_pooled(
     let width = uniforms.output_size.0;
     let height = uniforms.output_size.1;
 
-    let previous = nv12_converter.take_pending();
+    let previous = if nv12_converter.pending_len() >= nv12_converter.max_in_flight() {
+        nv12_converter.take_pending()
+    } else {
+        None
+    };
 
     let texture = if session.current_is_left {
         &session.textures.0
@@ -2587,7 +2856,7 @@ pub async fn finish_encoder_nv12_pooled(
         )
         .await?;
 
-    if !submitted && previous.is_none() {
+    if !submitted && previous.is_none() && nv12_converter.pending_len() == 0 {
         let rgba_frame = finish_encoder(session, device, queue, uniforms, encoder).await?;
         return Ok(rgba_frame.map(|f| Nv12RenderedFrame {
             data: SharedNv12Buffer::from_arc_vec(f.data),
@@ -2638,7 +2907,7 @@ pub async fn finish_encoder_bgra_surface(
     } else {
         &session.textures.1
     };
-    let pending = converter
+    let mut pending = converter
         .encode(
             device,
             &mut encoder,
@@ -2653,6 +2922,7 @@ pub async fn finish_encoder_bgra_surface(
         phase.mark("submit_start");
     }
     let submission = queue.submit(std::iter::once(encoder.finish()));
+    pending.after_submit(queue);
     if let Some(phase) = &phase {
         phase.mark("submit_returned");
     }
@@ -2851,6 +3121,8 @@ mod readback_output_tests {
                 gl: GlContextLock::for_device(&device),
                 readiness_phase: None,
                 rx,
+                #[cfg(target_os = "macos")]
+                metal_completed: None,
                 submission,
                 mapped: true,
                 buffer: buffer.clone(),
@@ -2923,6 +3195,588 @@ mod readback_output_tests {
     fn empty_readback_dimensions_do_not_access_the_buffer() {
         assert_eq!(active_readback_byte_len(2_048, 0, 3_594_240), None);
         assert_eq!(active_readback_byte_len(0, 270, 3_594_240), None);
+    }
+
+    async fn test_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = crate::create_wgpu_instance_sync();
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .ok()?;
+        let required_features =
+            adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features,
+                ..Default::default()
+            })
+            .await
+            .ok()
+    }
+
+    fn pattern_rgba_bytes(width: u32, height: u32, frame_number: u32) -> Vec<u8> {
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                let i = (row * width as usize + col) * 4;
+                data[i] = ((col * 7 + row * 3 + frame_number as usize * 19) % 256) as u8;
+                data[i + 1] = ((row * 11 + col * 5 + frame_number as usize * 31) % 256) as u8;
+                data[i + 2] = ((col * 13 + row * 17 + frame_number as usize * 43) % 256) as u8;
+                data[i + 3] = 255;
+            }
+        }
+        data
+    }
+
+    fn write_rgba_to_texture(
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+        frame_number: u32,
+    ) {
+        let data = pattern_rgba_bytes(width, height, frame_number);
+        queue.write_texture(
+            texture.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn work_done_event_wake_completes_immediately_and_respects_timeout() {
+        let Some((device, queue)) = test_gpu_device().await else {
+            eprintln!("No graphics adapter available for work_done test");
+            return;
+        };
+        let timeout = std::time::Duration::from_secs(5);
+
+        let submission = queue.submit([]);
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(()).unwrap();
+        let started = Instant::now();
+        wait_for_work_done(&device, &submission, &mut rx, started, 101, timeout)
+            .await
+            .expect("pre-signaled oneshot completes immediately");
+        assert!(started.elapsed() < std::time::Duration::from_millis(20));
+
+        let encoder = device.create_command_encoder(&Default::default());
+        let submission = queue.submit([encoder.finish()]);
+        let (tx, mut rx) = oneshot::channel();
+        queue.on_submitted_work_done(move || {
+            let _ = tx.send(());
+        });
+        wait_for_work_done(&device, &submission, &mut rx, Instant::now(), 102, timeout)
+            .await
+            .expect("on_submitted_work_done completes via event wake");
+
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(()).unwrap();
+        readback_delay::inject(103, timeout + std::time::Duration::from_millis(1));
+        assert!(matches!(
+            wait_for_work_done(&device, &submission, &mut rx, Instant::now(), 103, timeout).await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
+
+        let (tx, mut rx) = oneshot::channel::<()>();
+        drop(tx);
+        assert!(matches!(
+            wait_for_work_done(&device, &submission, &mut rx, Instant::now(), 104, timeout).await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
+
+        let (_tx, mut rx) = oneshot::channel::<()>();
+        assert!(matches!(
+            wait_for_work_done(
+                &device,
+                &submission,
+                &mut rx,
+                Instant::now(),
+                105,
+                std::time::Duration::from_millis(15),
+            )
+            .await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn wait_for_map_fast_path_respects_timeout_and_preserves_errors() {
+        let Some((device, queue)) = test_gpu_device().await else {
+            eprintln!("No graphics adapter available for wait_for_map fast-path test");
+            return;
+        };
+        let timeout = std::time::Duration::from_secs(5);
+        let submission = queue.submit([]);
+
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(Ok(())).unwrap();
+        wait_for_map(
+            &device,
+            &submission,
+            &mut rx,
+            #[cfg(target_os = "macos")]
+            None,
+            Instant::now(),
+            110,
+            timeout,
+        )
+        .await
+        .expect("ready map succeeds on fast path");
+
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(Ok(())).unwrap();
+        readback_delay::inject(111, timeout + std::time::Duration::from_millis(1));
+        assert!(matches!(
+            wait_for_map(
+                &device,
+                &submission,
+                &mut rx,
+                #[cfg(target_os = "macos")]
+                None,
+                Instant::now(),
+                111,
+                timeout,
+            )
+            .await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
+
+        let (tx, mut rx) = oneshot::channel();
+        tx.send(Err(wgpu::BufferAsyncError)).unwrap();
+        readback_delay::inject(112, timeout + std::time::Duration::from_millis(1));
+        assert!(matches!(
+            wait_for_map(
+                &device,
+                &submission,
+                &mut rx,
+                #[cfg(target_os = "macos")]
+                None,
+                Instant::now(),
+                112,
+                timeout,
+            )
+            .await,
+            Err(RenderingError::BufferMapFailed(wgpu::BufferAsyncError))
+        ));
+
+        let (tx, mut rx) = oneshot::channel::<Result<(), wgpu::BufferAsyncError>>();
+        drop(tx);
+        assert!(matches!(
+            wait_for_map(
+                &device,
+                &submission,
+                &mut rx,
+                #[cfg(target_os = "macos")]
+                None,
+                Instant::now(),
+                113,
+                timeout,
+            )
+            .await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn pipelined_rgba_readback_preserves_fifo_order_and_bit_exact_parity_across_depths() {
+        let Some((device, queue)) = test_gpu_device().await else {
+            eprintln!("No graphics adapter available for RGBA ring parity test");
+            return;
+        };
+        let (width, height) = (132u32, 74u32);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rgba parity src"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+
+        async fn run_rgba_sequence(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            texture: &wgpu::Texture,
+            (width, height): (u32, u32),
+            count: u32,
+            depth: usize,
+        ) -> Vec<RenderedFrame> {
+            let padded = padded_bytes_per_row((width, height));
+            let buf_size = u64::from(padded) * u64::from(height);
+            let mut readback = PipelinedGpuReadback::new_with_depth(device, buf_size, depth);
+            let mut out = Vec::new();
+            for frame_number in 0..count {
+                let prev = if readback.pending_len() >= readback.max_in_flight() {
+                    readback.take_pending()
+                } else {
+                    None
+                };
+                write_rgba_to_texture(queue, texture, width, height, frame_number);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let buffer = readback.next_buffer();
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(padded),
+                            rows_per_image: Some(height),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let submission = queue.submit([encoder.finish()]);
+                let (tx, rx) = oneshot::channel();
+                buffer
+                    .slice(..buf_size)
+                    .map_async(wgpu::MapMode::Read, move |res| {
+                        let _ = tx.send(res);
+                    });
+                #[cfg(target_os = "macos")]
+                let metal_completed = metal_completion_signal(queue);
+                readback.pending.push_back(PendingReadback {
+                    gl: readback.gl,
+                    readiness_phase: None,
+                    rx,
+                    #[cfg(target_os = "macos")]
+                    metal_completed,
+                    submission,
+                    mapped: true,
+                    buffer,
+                    padded_bytes_per_row: padded,
+                    width,
+                    height,
+                    frame_number,
+                    frame_rate: 60,
+                    export_deadlines: true,
+                    recycle_readback_frames: true,
+                });
+                if let Some(pending) = prev {
+                    out.push(
+                        pending
+                            .wait(device, &mut readback.recycled_frames)
+                            .await
+                            .unwrap(),
+                    );
+                }
+            }
+            while let Some(pending) = readback.take_pending() {
+                out.push(
+                    pending
+                        .wait(device, &mut readback.recycled_frames)
+                        .await
+                        .unwrap(),
+                );
+            }
+            out
+        }
+
+        for count in [1u32, 2, 3, 4, 5, 30] {
+            let baseline =
+                run_rgba_sequence(&device, &queue, &texture, (width, height), count, 1).await;
+            assert_eq!(
+                baseline
+                    .iter()
+                    .map(|frame| frame.frame_number)
+                    .collect::<Vec<_>>(),
+                (0..count).collect::<Vec<_>>()
+            );
+            for depth in [2usize, 3] {
+                let candidate =
+                    run_rgba_sequence(&device, &queue, &texture, (width, height), count, depth)
+                        .await;
+                assert_eq!(candidate.len(), baseline.len());
+                for (expected, actual) in baseline.iter().zip(&candidate) {
+                    assert_eq!(actual.frame_number, expected.frame_number);
+                    assert_eq!(actual.target_time_ns, expected.target_time_ns);
+                    assert_eq!(actual.width, expected.width);
+                    assert_eq!(actual.height, expected.height);
+                    assert_eq!(actual.padded_bytes_per_row, expected.padded_bytes_per_row);
+                    assert_eq!(
+                        actual.data.as_slice(),
+                        expected.data.as_slice(),
+                        "RGBA mismatch count={count} depth={depth} frame={}",
+                        expected.frame_number
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pipelined_rgba_readback_handles_mid_stream_resolution_resize() {
+        let Some((device, queue)) = test_gpu_device().await else {
+            eprintln!("No graphics adapter available for RGBA resize test");
+            return;
+        };
+        let sizes = [
+            (64u32, 32u32),
+            (128, 64),
+            (32, 16),
+            (160, 90),
+            (96, 48),
+            (192, 108),
+        ];
+
+        async fn run_resized(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            sizes: &[(u32, u32)],
+            depth: usize,
+        ) -> Vec<RenderedFrame> {
+            let mut readback = PipelinedGpuReadback::new_with_depth(
+                device,
+                u64::from(padded_bytes_per_row(sizes[0])) * u64::from(sizes[0].1),
+                depth,
+            );
+            let mut out = Vec::new();
+            for (index, &(width, height)) in sizes.iter().enumerate() {
+                let frame_number = index as u32;
+                let prev = if readback.pending_len() >= readback.max_in_flight() {
+                    readback.take_pending()
+                } else {
+                    None
+                };
+                let padded = padded_bytes_per_row((width, height));
+                let buf_size = u64::from(padded) * u64::from(height);
+                readback.ensure_size(device, buf_size);
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("rgba resize src"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                write_rgba_to_texture(queue, &texture, width, height, frame_number);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let buffer = readback.next_buffer();
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(padded),
+                            rows_per_image: Some(height),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let submission = queue.submit([encoder.finish()]);
+                let (tx, rx) = oneshot::channel();
+                buffer
+                    .slice(..buf_size)
+                    .map_async(wgpu::MapMode::Read, move |res| {
+                        let _ = tx.send(res);
+                    });
+                #[cfg(target_os = "macos")]
+                let metal_completed = metal_completion_signal(queue);
+                readback.pending.push_back(PendingReadback {
+                    gl: readback.gl,
+                    readiness_phase: None,
+                    rx,
+                    #[cfg(target_os = "macos")]
+                    metal_completed,
+                    submission,
+                    mapped: true,
+                    buffer,
+                    padded_bytes_per_row: padded,
+                    width,
+                    height,
+                    frame_number,
+                    frame_rate: 60,
+                    export_deadlines: true,
+                    recycle_readback_frames: true,
+                });
+                if let Some(pending) = prev {
+                    out.push(
+                        pending
+                            .wait(device, &mut readback.recycled_frames)
+                            .await
+                            .unwrap(),
+                    );
+                }
+            }
+            while let Some(pending) = readback.take_pending() {
+                out.push(
+                    pending
+                        .wait(device, &mut readback.recycled_frames)
+                        .await
+                        .unwrap(),
+                );
+            }
+            out
+        }
+
+        let baseline = run_resized(&device, &queue, &sizes, 1).await;
+        for depth in [2usize, 3] {
+            let candidate = run_resized(&device, &queue, &sizes, depth).await;
+            assert_eq!(candidate.len(), baseline.len());
+            for (expected, actual) in baseline.iter().zip(&candidate) {
+                assert_eq!(actual.frame_number, expected.frame_number);
+                assert_eq!(
+                    (actual.width, actual.height),
+                    (expected.width, expected.height)
+                );
+                assert_eq!(actual.padded_bytes_per_row, expected.padded_bytes_per_row);
+                assert_eq!(actual.data.as_slice(), expected.data.as_slice());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pipelined_nv12_readback_preserves_fifo_order_resize_and_bit_exact_parity() {
+        let Some((device, queue)) = test_gpu_device().await else {
+            eprintln!("No graphics adapter available for NV12 ring parity test");
+            return;
+        };
+
+        async fn run_nv12_sequence(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            dims: &[(u32, u32)],
+            depth: usize,
+        ) -> Vec<Nv12RenderedFrame> {
+            let mut converter = RgbaToNv12Converter::new(device);
+            converter.set_max_in_flight(depth);
+            let mut pool = NV12BufferPool::new(4);
+            let mut out = Vec::new();
+            for (index, &(width, height)) in dims.iter().enumerate() {
+                let frame_number = index as u32;
+                let prev = if converter.pending_len() >= converter.max_in_flight() {
+                    converter.take_pending()
+                } else {
+                    None
+                };
+                let source = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("nv12 parity src"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                write_rgba_to_texture(queue, &source, width, height, frame_number);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                assert!(
+                    converter
+                        .submit_conversion(
+                            device,
+                            queue,
+                            &mut encoder,
+                            &source,
+                            width,
+                            height,
+                            frame_number,
+                            60,
+                        )
+                        .await
+                        .unwrap()
+                );
+                let submission = queue.submit([encoder.finish()]);
+                converter.after_submit(queue, &submission);
+                if let Some(pending) = prev {
+                    out.push(
+                        pending
+                            .wait_with_pool(device, Some(&mut pool))
+                            .await
+                            .unwrap(),
+                    );
+                }
+            }
+            while let Some(pending) = converter.take_pending() {
+                out.push(
+                    pending
+                        .wait_with_pool(device, Some(&mut pool))
+                        .await
+                        .unwrap(),
+                );
+            }
+            out
+        }
+
+        for count in [1usize, 2, 3, 4, 5, 30] {
+            let dims = vec![(132u32, 74u32); count];
+            let baseline = run_nv12_sequence(&device, &queue, &dims, 1).await;
+            for depth in [2usize, 3] {
+                let candidate = run_nv12_sequence(&device, &queue, &dims, depth).await;
+                assert_eq!(candidate.len(), count);
+                for (expected, actual) in baseline.iter().zip(&candidate) {
+                    assert_eq!(actual.frame_number, expected.frame_number);
+                    assert_eq!(actual.target_time_ns, expected.target_time_ns);
+                    assert_eq!(actual.y_stride, expected.y_stride);
+                    assert_eq!(
+                        actual.data.as_ref(),
+                        expected.data.as_ref(),
+                        "NV12 mismatch count={count} depth={depth} frame={}",
+                        expected.frame_number
+                    );
+                }
+            }
+        }
+
+        let resized_dims = [(64u32, 32u32), (128, 64), (64, 32), (160, 90), (192, 108)];
+        let baseline_resized = run_nv12_sequence(&device, &queue, &resized_dims, 1).await;
+        for depth in [2usize, 3] {
+            let candidate = run_nv12_sequence(&device, &queue, &resized_dims, depth).await;
+            assert_eq!(candidate.len(), baseline_resized.len());
+            for (expected, actual) in baseline_resized.iter().zip(&candidate) {
+                assert_eq!(actual.frame_number, expected.frame_number);
+                assert_eq!(
+                    (actual.width, actual.height),
+                    (expected.width, expected.height)
+                );
+                assert_eq!(actual.data.as_ref(), expected.data.as_ref());
+            }
+        }
     }
 }
 
@@ -3809,5 +4663,154 @@ mod surface_output_tests {
             bgra.surface_ring.len()
         );
         assert!(bgra.surface_ring.len() <= 2);
+    }
+
+    #[tokio::test]
+    async fn pipelined_nv12_surface_preserves_fifo_order_and_bit_exact_parity_across_depths() {
+        let Some((device, queue)) = device_with_adapter_formats() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let (width, height) = (132u32, 74u32);
+
+        async fn run_surface_sequence(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            width: u32,
+            height: u32,
+            count: u32,
+            depth: usize,
+            surface_output: bool,
+        ) -> Vec<Nv12RenderedFrame> {
+            let mut converter = RgbaToNv12Converter::new(device);
+            converter.set_max_in_flight(depth);
+            if surface_output {
+                converter.enable_surface_output();
+            }
+            let mut out = Vec::new();
+            for frame_number in 0..count {
+                let prev = if converter.pending_len() >= converter.max_in_flight() {
+                    converter.take_pending()
+                } else {
+                    None
+                };
+                let source = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("nv12 surface parity src"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let mut data = vec![0u8; (width * height * 4) as usize];
+                for row in 0..height as usize {
+                    for col in 0..width as usize {
+                        let i = (row * width as usize + col) * 4;
+                        data[i] = ((col * 5 + row * 7 + frame_number as usize * 17) % 256) as u8;
+                        data[i + 1] =
+                            ((row * 9 + col * 3 + frame_number as usize * 29) % 256) as u8;
+                        data[i + 2] =
+                            ((col * 11 + row * 13 + frame_number as usize * 37) % 256) as u8;
+                        data[i + 3] = 255;
+                    }
+                }
+                queue.write_texture(
+                    source.as_image_copy(),
+                    &data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let mut encoder = device.create_command_encoder(&Default::default());
+                assert!(
+                    converter
+                        .submit_conversion(
+                            device,
+                            queue,
+                            &mut encoder,
+                            &source,
+                            width,
+                            height,
+                            frame_number,
+                            60,
+                        )
+                        .await
+                        .unwrap()
+                );
+                let submission = queue.submit([encoder.finish()]);
+                converter.after_submit(queue, &submission);
+                if let Some(pending) = prev {
+                    out.push(pending.wait_with_pool(device, None).await.unwrap());
+                }
+            }
+            while let Some(pending) = converter.take_pending() {
+                out.push(pending.wait_with_pool(device, None).await.unwrap());
+            }
+            out
+        }
+
+        for count in [1u32, 2, 3, 4, 5, 30] {
+            let cpu_ref =
+                run_surface_sequence(&device, &queue, width, height, count, 1, false).await;
+            for depth in [1usize, 2, 3] {
+                let surface_frames =
+                    run_surface_sequence(&device, &queue, width, height, count, depth, true).await;
+                assert_eq!(surface_frames.len(), cpu_ref.len());
+                for (cpu, surf) in cpu_ref.iter().zip(&surface_frames) {
+                    assert_eq!(surf.frame_number, cpu.frame_number);
+                    assert_eq!(surf.target_time_ns, cpu.target_time_ns);
+                    assert_surface_matches_cpu(cpu, surf);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bgra_surface_event_driven_wait_matches_pixel_output_and_respects_timeout() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let source = gradient_texture(&device, &queue, 64, 32);
+        fill_gray(&queue, &source, 64, 32, 137);
+        let mut converter = RgbaToBgraSurfaceConverter::new(&device).expect("BGRA converter");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pending = converter
+            .encode(&device, &mut encoder, &source, 64, 32, 120, 60)
+            .await
+            .expect("BGRA encode");
+        let submission = queue.submit([encoder.finish()]);
+        pending.after_submit(&queue);
+        let frame = pending
+            .wait(&device, submission)
+            .await
+            .expect("BGRA event-driven wait");
+        assert_eq!(bgra_first_pixel(&frame), [137, 137, 137, 255]);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut stalled = converter
+            .encode(&device, &mut encoder, &source, 64, 32, 121, 60)
+            .await
+            .expect("BGRA stalled encode");
+        let submission = queue.submit([encoder.finish()]);
+        stalled.after_submit(&queue);
+        readback_delay::inject(121, std::time::Duration::from_secs(120));
+        assert!(matches!(
+            stalled.wait(&device, submission).await,
+            Err(RenderingError::BufferMapWaitingFailed)
+        ));
     }
 }
