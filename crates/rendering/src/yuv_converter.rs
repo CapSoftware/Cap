@@ -1126,6 +1126,10 @@ impl YuvToRgbaConverter {
         self.allocated_width = new_width;
         self.allocated_height = new_height;
         self.bind_group_cache.invalidate();
+        // Later frames may never use the interop path, which would keep the
+        // replaced output textures alive.
+        #[cfg(target_os = "windows")]
+        self.d3d11_interop.clear_bind_groups();
     }
 
     pub fn gpu_max_texture_size(&self) -> u32 {

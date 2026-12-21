@@ -133,12 +133,17 @@ mod interop_pool {
             self.entries.iter().any(|entry| entry.key == key)
         }
 
+        /// Drops the output views the bind groups hold; the plane imports stay.
+        pub(crate) fn clear_bind_groups(&mut self) {
+            for entry in &mut self.entries {
+                entry.bind_groups = [None, None];
+            }
+        }
+
         pub(crate) fn sync_output_dimensions(&mut self, output_width: u32, output_height: u32) {
             let dims = (output_width, output_height);
             if self.cached_output_dims != dims {
-                for entry in &mut self.entries {
-                    entry.bind_groups = [None, None];
-                }
+                self.clear_bind_groups();
                 self.cached_output_dims = dims;
             }
         }
@@ -727,6 +732,10 @@ mod windows_impl {
             Ok(&cached.bind_group)
         }
 
+        pub fn clear_bind_groups(&mut self) {
+            self.pool.clear_bind_groups();
+        }
+
         pub fn invalidate(&mut self) {
             self.pool.clear();
             self.cached_device = None;
@@ -1039,6 +1048,16 @@ mod tests {
         assert_eq!(pool.len(), 2);
         assert_eq!(imports, 2);
         assert_eq!(bind_groups, 4);
+
+        pool.clear_bind_groups();
+        assert_eq!(pool.len(), 2);
+        assert_eq!(drops.get(), 0);
+        for k in [clip_a_1080, clip_b_1080] {
+            let entry = pool
+                .get_or_insert::<()>(k, |_| true, || unreachable!("planes stay imported"))
+                .unwrap();
+            assert!(entry.bind_groups.iter().all(Option::is_none));
+        }
 
         pool.sync_output_dimensions(3840, 2176);
 
