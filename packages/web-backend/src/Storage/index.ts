@@ -370,14 +370,23 @@ const copyS3ObjectForRecording = (
 			? hinted
 			: yield* recordingCopyMetadata(sourceMetadata ?? {});
 		const copySource = `${prefix}${sourceKey.split("/").map(encodeURIComponent).join("/")}`;
-		// Keep the object-creating S3 request uninterruptible once started so a sibling
-		// failure cannot run rollback DeleteObjects before an in-flight CopyObject commits.
 		const copiedIdentity = yield* fileSize <= SINGLE_COPY_LIMIT
-			? Effect.uninterruptible(
-					s3.copyObject(copySource, key, {
+			? s3
+					.copyObject(copySource, key, {
 						CopySourceIfMatch: objectIdentity,
-					}),
-				).pipe(Effect.map((result) => result.CopyObjectResult?.ETag))
+					})
+					.pipe(
+						Effect.timeoutFail({
+							duration: "120 seconds",
+							onTimeout: () =>
+								new StorageDomain.StorageError({
+									cause: new Error(
+										`Recording copy timed out waiting for S3 CopyObject (${key})`,
+									),
+								}),
+						}),
+						Effect.map((result) => result.CopyObjectResult?.ETag),
+					)
 			: Effect.acquireUseRelease(
 					s3.multipart
 						.create(key, {
@@ -447,12 +456,22 @@ const copyS3ObjectForRecording = (
 									}),
 								{ concurrency: MULTIPART_COPY_CONCURRENCY },
 							);
-							const result = yield* Effect.uninterruptible(
-								s3.multipart.complete(key, uploadId, {
+							const result = yield* s3.multipart
+								.complete(key, uploadId, {
 									MultipartUpload: { Parts: parts },
 									IfNoneMatch: "*",
-								}),
-							);
+								})
+								.pipe(
+									Effect.timeoutFail({
+										duration: "120 seconds",
+										onTimeout: () =>
+											new StorageDomain.StorageError({
+												cause: new Error(
+													`Recording multipart copy timed out waiting for S3 CompleteMultipartUpload (${key})`,
+												),
+											}),
+									}),
+								);
 							return result.ETag;
 						}),
 					(uploadId, exit) =>
@@ -803,23 +822,32 @@ const makeGoogleDriveAccess = ({
 				ContentLength: parseGoogleDriveContentLength(before) ?? undefined,
 				ETag: getGoogleDriveRecordingIdentity(before) ?? undefined,
 			});
-			yield* Effect.uninterruptible(
-				copyGoogleDriveFile({
-					repo,
-					config,
-					sourceFileId: before.id,
-					input: {
-						integrationId,
-						ownerId,
-						videoId: parseObjectKeyVideoId(key),
-						key,
-						contentType:
-							before.mimeType ??
-							sourceObject.contentType ??
-							"application/octet-stream",
-					},
-					tokenStore,
-				}).pipe(mapStorageError),
+			yield* copyGoogleDriveFile({
+				repo,
+				config,
+				sourceFileId: before.id,
+				input: {
+					integrationId,
+					ownerId,
+					videoId: parseObjectKeyVideoId(key),
+					key,
+					contentType:
+						before.mimeType ??
+						sourceObject.contentType ??
+						"application/octet-stream",
+				},
+				tokenStore,
+			}).pipe(
+				mapStorageError,
+				Effect.timeoutFail({
+					duration: "120 seconds",
+					onTimeout: () =>
+						new StorageDomain.StorageError({
+							cause: new Error(
+								`Recording copy timed out waiting for Google Drive copy (${key})`,
+							),
+						}),
+				}),
 			);
 			const currentSource = yield* getObjectRecord(sourceKey);
 			const destination = yield* getObjectRecord(key);

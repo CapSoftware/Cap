@@ -510,12 +510,16 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				const attemptedKeys: string[] = [];
 				let publicationAttempted = false;
 
+				const destinationKeyFor = (key: string) =>
+					`${newPrefix}${key.slice(prefix.length)}`;
+				const cleanupLateKey = (key: string) =>
+					bucket.deleteObject(destinationKeyFor(key)).pipe(Effect.ignore);
 				const copyObject = (
 					key: string,
 					sourceHint?: RecordingCopySourceHint,
 				) =>
 					Effect.gen(function* () {
-						const newKey = `${newPrefix}${key.slice(prefix.length)}`;
+						const newKey = destinationKeyFor(key);
 						attemptedKeys.push(newKey);
 						yield* sourceHint
 							? bucket.copyObjectForRecording(
@@ -534,6 +538,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							plan.publishedKeys,
 							copyConcurrency,
 							(key) => copyObject(key),
+							{ onLateSettlement: cleanupLateKey },
 						);
 					}
 					const listedTargets: Array<{
@@ -575,6 +580,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 							listedTargets,
 							copyConcurrency,
 							({ key, sourceHint }) => copyObject(key, sourceHint),
+							{ onLateSettlement: ({ key }) => cleanupLateKey(key) },
 						);
 					}
 					publicationAttempted = true;

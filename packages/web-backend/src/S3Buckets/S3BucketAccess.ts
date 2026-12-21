@@ -89,6 +89,22 @@ const wrapS3Promise = <T>(
 		),
 	);
 
+const wrapAbortableS3Request = <T>(
+	clientEffect: Effect.Effect<S3.S3Client, Cause.UnknownException>,
+	send: (client: S3.S3Client, abortSignal: AbortSignal) => Promise<T>,
+): Effect.Effect<T, S3Error, never> =>
+	clientEffect.pipe(
+		Effect.flatMap((client) =>
+			Effect.tryPromise({
+				try: (abortSignal) => send(client, abortSignal),
+				catch: (cause) => new S3Error({ cause }),
+			}).pipe(Effect.tapError(Effect.logError)),
+		),
+		Effect.catchTag("UnknownException", (cause) =>
+			Effect.fail(new S3Error({ cause })),
+		),
+	);
+
 export type ConditionalWriteOptions = {
 	// Some S3-compatible providers reject If-None-Match with 501 NotImplemented, which
 	// fails the write every time. Only callers whose key is unique to the attempt and
@@ -388,18 +404,15 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			withoutUnsupportedIfNoneMatch(
 				args,
 				(input) =>
-					wrapS3Promise(
-						provider.getInternal.pipe(
-							Effect.map((client) =>
-								client.send(
-									new S3.CopyObjectCommand({
-										Bucket: provider.bucket,
-										CopySource: source,
-										Key: key,
-										...input,
-									}),
-								),
-							),
+					wrapAbortableS3Request(provider.getInternal, (client, abortSignal) =>
+						client.send(
+							new S3.CopyObjectCommand({
+								Bucket: provider.bucket,
+								CopySource: source,
+								Key: key,
+								...input,
+							}),
+							{ abortSignal },
 						),
 					),
 				"CopyObject",
@@ -583,19 +596,18 @@ export const createS3BucketAccess = Effect.gen(function* () {
 				withoutUnsupportedIfNoneMatch(
 					args,
 					(input) =>
-						wrapS3Promise(
-							provider.getInternal.pipe(
-								Effect.map((client) =>
-									client.send(
-										new S3.CompleteMultipartUploadCommand({
-											Bucket: provider.bucket,
-											Key: key,
-											UploadId: uploadId,
-											...input,
-										}),
-									),
+						wrapAbortableS3Request(
+							provider.getInternal,
+							(client, abortSignal) =>
+								client.send(
+									new S3.CompleteMultipartUploadCommand({
+										Bucket: provider.bucket,
+										Key: key,
+										UploadId: uploadId,
+										...input,
+									}),
+									{ abortSignal },
 								),
-							),
 						),
 					"CompleteMultipartUpload",
 					options,

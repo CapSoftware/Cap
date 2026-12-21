@@ -13,6 +13,8 @@ import { StorageRepo } from "@cap/web-backend/src/Storage/StorageRepo";
 import { Tinybird } from "@cap/web-backend/src/Tinybird";
 import { Videos } from "@cap/web-backend/src/Videos";
 import {
+	forEachBoundedFailFast,
+	getVideoDuplicateConcurrency,
 	planVideoDuplicate,
 	VIDEO_DUPLICATE_S3_CONCURRENCY,
 } from "@cap/web-backend/src/Videos/duplicate";
@@ -1138,5 +1140,58 @@ describe("Videos.duplicate parallel S3 duplication", () => {
 		const ancillaryKeyCount = 2;
 		expect(s3.counts.head).toBe(publishedKeyCount * 3 + ancillaryKeyCount * 2);
 		expect(s3.counts.copy).toBe(publishedKeyCount + ancillaryKeyCount);
+	});
+
+	it("keeps Google Drive duplication serial and does not let stalled siblings block rollback", async () => {
+		expect(getVideoDuplicateConcurrency("googleDrive")).toBe(1);
+		expect(getVideoDuplicateConcurrency("s3")).toBe(
+			VIDEO_DUPLICATE_S3_CONCURRENCY,
+		);
+
+		const stalledStarted = Promise.withResolvers<void>();
+		const stalledAborted = Promise.withResolvers<void>();
+		const lateCleanedUp = Promise.withResolvers<string>();
+		const startedItems: string[] = [];
+
+		const exit = await Effect.runPromiseExit(
+			forEachBoundedFailFast(
+				["stalled-key", "failing-key", "unstarted-key"],
+				2,
+				(item) => {
+					startedItems.push(item);
+					if (item === "stalled-key") {
+						return Effect.tryPromise({
+							try: (signal) =>
+								new Promise<void>((_, reject) => {
+									stalledStarted.resolve();
+									signal.addEventListener("abort", () => {
+										stalledAborted.resolve();
+										reject(new Error("aborted"));
+									});
+								}),
+							catch: (cause) => cause as Error,
+						});
+					}
+					if (item === "failing-key") {
+						return Effect.promise(() => stalledStarted.promise).pipe(
+							Effect.flatMap(() => Effect.fail(new Error("boom"))),
+						);
+					}
+					return Effect.void;
+				},
+				{
+					drainTimeoutMs: 0,
+					onLateSettlement: (item) =>
+						Effect.sync(() => {
+							lateCleanedUp.resolve(item);
+						}),
+				},
+			),
+		);
+
+		expect(Exit.isFailure(exit)).toBe(true);
+		expect(startedItems).toEqual(["stalled-key", "failing-key"]);
+		await stalledAborted.promise;
+		await expect(lateCleanedUp.promise).resolves.toBe("stalled-key");
 	});
 });
