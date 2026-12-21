@@ -521,30 +521,9 @@ fn encode_image(
     Ok(bytes)
 }
 
-/// HEIC through the system's own encoder (`sips`), from a PNG.
 #[cfg(target_os = "macos")]
 fn encode_heic(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
-    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let png = dir.path().join("image.png");
-    let heic = dir.path().join("image.heic");
-    write_image(image, SaveFormat::Png, &png, meta)?;
-    let status = std::process::Command::new("/usr/bin/sips")
-        .args(["-s", "format", "heic"])
-        .arg(&png)
-        .arg("--out")
-        .arg(&heic)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|error| error.to_string())?;
-    if !status.success() {
-        return Err("HEIC encoding failed".into());
-    }
-    let bytes = std::fs::read(heic).map_err(|error| error.to_string())?;
-    if bytes.is_empty() {
-        return Err("HEIC encoding failed".into());
-    }
-    Ok(bytes)
+    crate::macos_imageio::encode_rgba_heic(image, meta, None)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -4734,6 +4713,56 @@ mod tests {
             write_image(&image, SaveFormat::Project, &dir.path().join("x"), &ImageMeta::default())
                 .is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn heic_export_preserves_dimensions_alpha_dpi_profile_and_sips_parity() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = ImageMeta {
+            dpi: Some(144.0),
+            colour: image_meta::Colour::Srgb,
+        };
+        let opaque = RgbaImage::from_fn(257, 131, |x, y| {
+            image::Rgba([
+                ((x * 255) / 256) as u8,
+                ((y * 255) / 130) as u8,
+                (((x ^ y) * 3) & 0xff) as u8,
+                255,
+            ])
+        });
+        let heic_path = dir.path().join("opaque.heic");
+        write_image(&opaque, SaveFormat::Heic, &heic_path, &meta).unwrap();
+        let info = crate::macos_imageio::probe_image_info(&heic_path).unwrap();
+        assert_eq!((info.pixel_width, info.pixel_height), (257, 131));
+        assert_eq!(info.type_identifier.as_deref(), Some("public.heic"));
+        assert!(!info.has_alpha);
+        assert_eq!(info.profile.as_deref(), Some("sRGB IEC61966-2.1"));
+        assert!((info.dpi_width.unwrap() - 144.0).abs() < 0.5, "{info:?}");
+        assert!((info.dpi_height.unwrap() - 144.0).abs() < 0.5, "{info:?}");
+        let decoded = crate::image_open::decode(&std::fs::read(&heic_path).unwrap()).unwrap();
+        assert_eq!(decoded.dimensions(), (257, 131));
+
+        let semi = RgbaImage::from_fn(128, 64, |x, y| {
+            let alpha = match x / 32 {
+                0 => 0,
+                1 => 96,
+                2 => 192,
+                _ => 255,
+            };
+            image::Rgba([210, (y * 3) as u8, 60, alpha])
+        });
+        let semi_path = dir.path().join("semi.heic");
+        write_image(&semi, SaveFormat::Heic, &semi_path, &meta).unwrap();
+        let semi_info = crate::macos_imageio::probe_image_info(&semi_path).unwrap();
+        assert_eq!((semi_info.pixel_width, semi_info.pixel_height), (128, 64));
+        assert!(semi_info.has_alpha);
+        let semi_decoded = crate::image_open::decode(&std::fs::read(&semi_path).unwrap()).unwrap();
+        assert_eq!(semi_decoded.dimensions(), (128, 64));
+        assert!(semi_decoded.get_pixel(16, 32).0[3] <= 5);
+        assert!(semi_decoded.get_pixel(48, 32).0[3].abs_diff(96) <= 6);
+        assert!(semi_decoded.get_pixel(80, 32).0[3].abs_diff(192) <= 6);
+        assert!(semi_decoded.get_pixel(112, 32).0[3] >= 250);
     }
 
     #[test]
