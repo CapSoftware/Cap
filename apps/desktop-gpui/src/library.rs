@@ -528,8 +528,17 @@ fn insert_recording_meta_cache(entries: Vec<(PathBuf, CachedRecordingMeta)>) {
             .map(|entry| entry.last_used.load(Ordering::Relaxed))
             .collect();
         ages.sort_unstable();
-        let cutoff = ages[ages.len() / 2];
+        let target = MAX_CACHED_RECORDING_METAS / 2;
+        let remove_count = cache.len().saturating_sub(target);
+        let cutoff = ages[remove_count.min(ages.len().saturating_sub(1))];
         cache.retain(|_, entry| entry.last_used.load(Ordering::Relaxed) > cutoff);
+        if cache.len() > MAX_CACHED_RECORDING_METAS {
+            let excess = cache.len() - MAX_CACHED_RECORDING_METAS;
+            let to_remove: Vec<PathBuf> = cache.keys().take(excess).cloned().collect();
+            for key in to_remove {
+                cache.remove(&key);
+            }
+        }
     }
 }
 
