@@ -11,6 +11,7 @@ export const VIDEO_DUPLICATE_DRIVE_CONCURRENCY = 1;
 export const VIDEO_DUPLICATE_DELETE_BATCH_SIZE = 1000;
 export const VIDEO_DUPLICATE_S3_DELETE_CONCURRENCY = 4;
 export const VIDEO_DUPLICATE_SIBLING_DRAIN_TIMEOUT_MS = 15_000;
+export const VIDEO_DUPLICATE_STALLED_COPY_TIMEOUT = "120 seconds";
 // S3 can finish a copy after the client gave up on it.
 export const VIDEO_DUPLICATE_SETTLE_DELAY_MS = 60_000;
 

@@ -35,6 +35,7 @@ import {
 	ConfigProvider,
 	Effect,
 	Exit,
+	Fiber,
 	Layer,
 	Logger,
 	Option,
@@ -77,6 +78,7 @@ type LocalS3Options = {
 		destKey: string;
 		copyIndex: number;
 		inFlightCopies: number;
+		clientAborted: Promise<void>;
 	}) => Promise<
 		| {
 				failStatus?: number;
@@ -304,12 +306,18 @@ async function startLocalS3Server(
 						sourceKey: sourceKey ?? copySourceHeader,
 						destKey: key,
 					});
+					const clientAborted = new Promise<void>((resolve) => {
+						response.once("close", () => {
+							if (!response.writableEnded) resolve();
+						});
+					});
 					try {
 						const decision = await options.onCopyRequest?.({
 							sourceKey: sourceKey ?? copySourceHeader,
 							destKey: key,
 							copyIndex,
 							inFlightCopies,
+							clientAborted,
 						});
 						if (decision?.failStatus) {
 							events.push({
@@ -965,6 +973,43 @@ describe("Videos.duplicate parallel S3 duplication", () => {
 		);
 		expect(lastCommitIndex).toBeGreaterThan(-1);
 		expect(firstDeleteIndex).toBeGreaterThan(lastCommitIndex);
+	});
+
+	it("aborts stalled S3 copies when the caller cancels, so the SDK cannot retry them", async () => {
+		const videoId = Video.VideoId.make("cancelled-duplicate-video");
+		const fixtures = buildHlsObjectFixtures(videoId, 1);
+		const allStalled = Promise.withResolvers<void>();
+		const aborted: Array<Promise<void>> = [];
+		const s3 = await startLocalS3Server(fixtures, {
+			onCopyRequest: async ({ clientAborted }) => {
+				aborted.push(clientAborted);
+				if (aborted.length === fixtures.length) allStalled.resolve();
+				await clientAborted;
+				return { failStatus: 503 };
+			},
+		});
+		servers.push(s3.close);
+
+		const { rows, databaseLayer } = makeInMemoryDatabaseLayer(
+			makeHlsVideo(videoId),
+		);
+		const fiber = Effect.runFork(
+			Effect.flatMap(Videos, (videos) => videos.duplicate(videoId)).pipe(
+				Effect.provide(buildVideosLayer(s3.endpoint, databaseLayer)),
+				Effect.provideService(CurrentUser, CURRENT_USER),
+				Effect.provide(Logger.remove(Logger.defaultLogger)),
+			),
+		);
+		await allStalled.promise;
+		const exit = await Effect.runPromise(Fiber.interrupt(fiber));
+		await Promise.all(aborted);
+
+		expect(Exit.isInterrupted(exit)).toBe(true);
+		expect(s3.counts.copy).toBe(fixtures.length);
+		expect([...rows.keys()]).toEqual([videoId]);
+		expect([...s3.objects.keys()].sort()).toEqual(
+			fixtures.map((item) => item.key).sort(),
+		);
 	});
 
 	it("fails cleanly and rolls back when a listed object changes before CopyObject", async () => {

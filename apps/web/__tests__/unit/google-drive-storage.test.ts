@@ -1340,60 +1340,6 @@ describe("Google Drive upload updates and copies", () => {
 			},
 		});
 	});
-
-	it("records a copy that Drive finishes after the caller stopped waiting", async () => {
-		const harness = makeRepoHarness();
-		harness.putObject(
-			storedObjectInput(".cap-folders/video-1", "folder-id", {
-				contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
-			}),
-		);
-		harness.putObject(
-			storedObjectInput(
-				".cap-warnings/video-1/DO_NOT_EDIT_OR_DELETE.txt",
-				"warning-id",
-				{ contentType: "text/plain" },
-			),
-		);
-		const requested = Promise.withResolvers<void>();
-		const finished = Promise.withResolvers<Response>();
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(() => {
-				requested.resolve();
-				return finished.promise;
-			}),
-		);
-		const cancel = new AbortController();
-		const copy = Effect.runPromiseExit(
-			copyGoogleDriveFile({
-				repo: harness.repo,
-				config: makeConfig(),
-				sourceFileId: "source-file-id",
-				input: {
-					integrationId,
-					ownerId: integrationOwnerId,
-					videoId,
-					key: resultKey,
-					contentType: "video/mp4",
-				},
-				tokenStore: makeTokenStore(),
-			}),
-			{ signal: cancel.signal },
-		);
-		await requested.promise;
-		cancel.abort();
-		expect(Exit.isInterrupted(await copy)).toBe(true);
-		expect(harness.upserts).toHaveLength(0);
-
-		finished.resolve(jsonResponse({ id: "late-file-id", size: "1234" }));
-		await vi.waitFor(() =>
-			expect(harness.upserts.at(-1)).toMatchObject({
-				objectKey: resultKey,
-				providerObjectId: "late-file-id",
-			}),
-		);
-	});
 });
 
 describe("Google Drive bounded object identity", () => {
@@ -2687,10 +2633,7 @@ describe("Google Drive storage quota", () => {
 			);
 		return harness;
 	};
-	const upload = (
-		harness: RepoHarness,
-		{ key = segmentKey, signal }: { key?: string; signal?: AbortSignal } = {},
-	) =>
+	const upload = (harness: RepoHarness) =>
 		Effect.runPromiseExit(
 			createGoogleDriveResumableUpload(
 				harness.repo,
@@ -2699,12 +2642,11 @@ describe("Google Drive storage quota", () => {
 					integrationId,
 					ownerId: integrationOwnerId,
 					videoId,
-					key,
+					key: segmentKey,
 					contentType: "video/mp4",
 				},
 				makeTokenStore(),
 			),
-			{ signal },
 		);
 	const fullDrive = () =>
 		vi.fn(async (input: string | URL | Request) =>
@@ -2860,37 +2802,6 @@ describe("Google Drive storage quota", () => {
 			"https://upload.test/segment",
 		);
 		expect(reads()).toBe(3);
-		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
-	});
-
-	it("releases a folder reservation when the caller is cancelled", async () => {
-		const harness = folderHarness();
-		const folderMapKey = objectMapKey(integrationId, segmentsFolderKey);
-		harness.objects.delete(folderMapKey);
-		const creating = Promise.withResolvers<void>();
-		const room = driveWithRoom();
-		vi.stubGlobal(
-			"fetch",
-			vi.fn((input: string | URL | Request, init?: RequestInit) => {
-				if (requestBody(init)?.mimeType === GOOGLE_DRIVE_FOLDER_MIME_TYPE) {
-					creating.resolve();
-					return new Promise<Response>(() => {});
-				}
-				return room(input);
-			}),
-		);
-		const cancel = new AbortController();
-		const cancelled = upload(harness, { signal: cancel.signal });
-		await creating.promise;
-		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("pending");
-		cancel.abort();
-		expect(Exit.isInterrupted(await cancelled)).toBe(true);
-		expect(harness.objects.has(folderMapKey)).toBe(false);
-
-		vi.stubGlobal("fetch", driveWithRoom());
-		const nextSegment = segmentKey.replace("init.mp4", "segment_001.m4s");
-		const next = await upload(harness, { key: nextSegment });
-		expect(Exit.isSuccess(next)).toBe(true);
 		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
 	});
 });

@@ -1046,61 +1046,50 @@ const getOrCreateGoogleDriveFolder = ({
 		}
 
 		const folderId = yield* generateGoogleDriveFileId(config, tokenStore);
-		// Later uploads wait for a pending folder, so a cancelled caller must
-		// release its reservation or complete it.
-		const created = yield* Effect.uninterruptibleMask((restore) =>
-			Effect.gen(function* () {
-				const reserved = yield* repo.reserveObject({
-					integrationId: input.integrationId,
-					ownerId: input.ownerId,
-					videoId: input.videoId,
-					objectKey: folderObjectKey,
-					providerObjectId: folderId,
-					uploadStatus: "pending",
-					contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
-					metadata: {
-						videoId: input.videoId ?? undefined,
-						fileName: name,
-						contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
-					},
-				});
-				if (reserved.providerObjectId !== folderId) return false;
+		const reserved = yield* repo.reserveObject({
+			integrationId: input.integrationId,
+			ownerId: input.ownerId,
+			videoId: input.videoId,
+			objectKey: folderObjectKey,
+			providerObjectId: folderId,
+			uploadStatus: "pending",
+			contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+			metadata: {
+				videoId: input.videoId ?? undefined,
+				fileName: name,
+				contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+			},
+		});
 
-				yield* restore(
-					Effect.gen(function* () {
-						const names = isVideoFolder
-							? yield* getVideoNamesForUpload(repo, input)
-							: null;
-						const displayName = names?.folderName ?? name;
-						if (displayName !== name) {
-							yield* repo.updateObjectFileName(reserved, displayName);
-						}
-						yield* createGoogleDriveFolderWithId(
-							config,
-							folderId,
-							displayName,
-							parentId,
-							tokenStore,
-						);
-					}),
-				).pipe(
-					Effect.onError(() =>
-						repo
-							.deleteObjectByKey(input.integrationId, folderObjectKey, folderId)
-							.pipe(Effect.ignore),
-					),
-				);
-				yield* repo.markObjectComplete(input.integrationId, folderObjectKey);
-				return true;
-			}),
-		);
-		if (!created) {
+		if (reserved.providerObjectId !== folderId) {
 			return yield* waitForReservedGoogleDriveObject(
 				repo,
 				input.integrationId,
 				folderObjectKey,
 			);
 		}
+
+		yield* Effect.gen(function* () {
+			const names = isVideoFolder
+				? yield* getVideoNamesForUpload(repo, input)
+				: null;
+			const displayName = names?.folderName ?? name;
+			if (displayName !== name) {
+				yield* repo.updateObjectFileName(reserved, displayName);
+			}
+			yield* createGoogleDriveFolderWithId(
+				config,
+				folderId,
+				displayName,
+				parentId,
+				tokenStore,
+			);
+		}).pipe(
+			Effect.tapError(() =>
+				repo.deleteObjectByKey(input.integrationId, folderObjectKey, folderId),
+			),
+		);
+		yield* repo.markObjectComplete(input.integrationId, folderObjectKey);
 		return Option.some(folderId);
 	}).pipe(retryAbandonedReservation);
 
@@ -1793,52 +1782,48 @@ export const copyGoogleDriveFile = ({
 			tokenStore,
 		);
 		const fileName = yield* getNewDriveFileName(repo, input);
-		// Drive finishes a copy even if we stop waiting for it. Recording it in the
-		// background keeps the file reachable by key, so a rollback can delete it.
-		yield* Effect.gen(function* () {
-			const response = yield* driveFetch(
-				config,
-				appendSharedDriveCreateParams(
-					`${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFileId)}/copy?fields=id,name,mimeType,size`,
-				),
-				{
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						name: fileName,
-						parents: [parentId],
-						appProperties: getGoogleDriveObjectKeyProperties(input.key, true),
-					}),
-				},
-				tokenStore,
+		const response = yield* driveFetch(
+			config,
+			appendSharedDriveCreateParams(
+				`${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFileId)}/copy?fields=id,name,mimeType,size`,
+			),
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					name: fileName,
+					parents: [parentId],
+					appProperties: getGoogleDriveObjectKeyProperties(input.key, true),
+				}),
+			},
+			tokenStore,
+		);
+		const copied = yield* Effect.tryPromise({
+			try: () => parseDriveJson<GoogleDriveFile>(response),
+			catch: (cause) => new Storage.StorageError({ cause }),
+		});
+		if (!copied.id) {
+			return yield* Effect.fail(
+				new Storage.StorageError({
+					cause: new Error("Google Drive copy did not return an id"),
+				}),
 			);
-			const copied = yield* Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveFile>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			});
-			if (!copied.id) {
-				return yield* Effect.fail(
-					new Storage.StorageError({
-						cause: new Error("Google Drive copy did not return an id"),
-					}),
-				);
-			}
-			yield* repo.upsertObject({
-				integrationId: input.integrationId,
-				ownerId: input.ownerId,
-				videoId: input.videoId,
-				objectKey: input.key,
-				providerObjectId: copied.id,
-				uploadStatus: "complete",
+		}
+		yield* repo.upsertObject({
+			integrationId: input.integrationId,
+			ownerId: input.ownerId,
+			videoId: input.videoId,
+			objectKey: input.key,
+			providerObjectId: copied.id,
+			uploadStatus: "complete",
+			contentType: copied.mimeType ?? input.contentType,
+			contentLength: copied.size ? Number(copied.size) : null,
+			metadata: {
+				videoId: input.videoId ?? undefined,
+				fileName: copied.name ?? fileName,
 				contentType: copied.mimeType ?? input.contentType,
-				contentLength: copied.size ? Number(copied.size) : null,
-				metadata: {
-					videoId: input.videoId ?? undefined,
-					fileName: copied.name ?? fileName,
-					contentType: copied.mimeType ?? input.contentType,
-				},
-			});
-		}).pipe(Effect.uninterruptible, Effect.disconnect);
+			},
+		});
 	});
 
 export const syncGoogleDriveVideoNames = (

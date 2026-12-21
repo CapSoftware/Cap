@@ -36,6 +36,7 @@ import {
 	planVideoDuplicate,
 	VIDEO_DUPLICATE_DELETE_BATCH_SIZE,
 	VIDEO_DUPLICATE_S3_DELETE_CONCURRENCY,
+	VIDEO_DUPLICATE_STALLED_COPY_TIMEOUT,
 } from "./duplicate.ts";
 import { VideosPolicy } from "./VideosPolicy.ts";
 import type { CreateVideoInput as RepoCreateVideoInput } from "./VideosRepo.ts";
@@ -522,16 +523,14 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 					Effect.gen(function* () {
 						const newKey = destinationKeyFor(key);
 						attemptedKeys.push(newKey);
-						yield* sourceHint
-							? bucket.copyObjectForRecording(
-									`${bucket.bucketName}/${key}`,
-									newKey,
-									sourceHint,
-								)
-							: bucket.copyObjectForRecording(
-									`${bucket.bucketName}/${key}`,
-									newKey,
-								);
+						yield* bucket.copyObjectForRecording(
+							`${bucket.bucketName}/${key}`,
+							newKey,
+							{
+								sourceHint,
+								abandonStalledWriteAfter: VIDEO_DUPLICATE_STALLED_COPY_TIMEOUT,
+							},
+						);
 					}).pipe(cleanupUncertainCopy(cleanupLateKey(key)));
 				yield* Effect.gen(function* () {
 					if (plan.publishedKeys.length > 0) {
