@@ -2252,7 +2252,7 @@ mod test {
         fn releasing_capacity_wakes_the_mixer_and_preserves_output_order() {
             let (mut output, mut receiver) = mpsc::channel(0);
             output.try_send(10).unwrap();
-            let (parked, waiting) = std::sync::mpsc::sync_channel(0);
+            let (parked, waiting) = std::sync::mpsc::channel();
             let (completed, result) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let mut first_park = Some(parked);
@@ -2281,7 +2281,7 @@ mod test {
             output.try_send(10).unwrap();
             let stop = CancellationToken::new();
             let worker_stop = stop.clone();
-            let (parked, waiting) = std::sync::mpsc::sync_channel(0);
+            let (parked, waiting) = std::sync::mpsc::channel();
             let (completed, result) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let mut first_park = Some(parked);
@@ -2315,7 +2315,7 @@ mod test {
         fn disconnect_wakes_a_mixer_waiting_for_capacity() {
             let (mut output, receiver) = mpsc::channel(0);
             output.try_send(10).unwrap();
-            let (parked, waiting) = std::sync::mpsc::sync_channel(0);
+            let (parked, waiting) = std::sync::mpsc::channel();
             let (completed, result) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let mut first_park = Some(parked);
