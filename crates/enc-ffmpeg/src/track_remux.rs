@@ -740,6 +740,8 @@ fn remux_clips_into_output(
             };
         let mode = start_packet.mode;
         let min_allowed_src_pts = start_packet.pts;
+        let clip_out_end_ticks = secs_to_ticks(clip.output_end_secs, out_tb);
+        let mut max_clip_out_end_ticks: Option<i64> = None;
         let mut emitted_in_clip: u64 = 0;
         let mut next_item = Some((start_packet.packet, start_packet.pts, start_packet.dts));
 
@@ -865,6 +867,15 @@ fn remux_clips_into_output(
                 packets_written += 1;
             }
 
+            let effective_dur = if r_dur > 0 {
+                r_dur
+            } else {
+                last_dts_step.unwrap_or(approx_frame_ticks).max(1)
+            };
+            let pkt_end = out_pts.saturating_add(effective_dur);
+            max_clip_out_end_ticks =
+                Some(max_clip_out_end_ticks.map_or(pkt_end, |prev| prev.max(pkt_end)));
+
             pending_packet = Some(PendingOutPacket {
                 packet,
                 out_pts,
@@ -882,6 +893,17 @@ fn remux_clips_into_output(
             return Ok(VideoTrackRemuxOutcome::Fallback(
                 "clip produced no video packets",
             ));
+        }
+
+        if reordering.saw_reordering {
+            let tolerance = approx_frame_ticks.max(secs_to_ticks(ALIGN_EPS_SECS, out_tb));
+            if let Some(max_end) = max_clip_out_end_ticks
+                && clip_out_end_ticks.saturating_sub(max_end) > tolerance
+            {
+                return Ok(VideoTrackRemuxOutcome::Fallback(
+                    "reordered video source ended before clip end",
+                ));
+            }
         }
     }
 
@@ -1480,5 +1502,97 @@ mod tests {
         );
         assert_eq!(result, Err(VideoTrackRemuxError::Cancelled));
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn short_reordered_source_falls_back_instead_of_ending_early() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("bframe_short.mp4");
+        let output = dir.path().join("out.mp4");
+
+        let codec = ffmpeg::encoder::find_by_name("libx264")
+            .or_else(|| ffmpeg::encoder::find(ffmpeg::codec::Id::H264))
+            .unwrap();
+        let mut octx = avformat::output(&source).unwrap();
+        let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .unwrap();
+        encoder.set_width(160);
+        encoder.set_height(120);
+        encoder.set_format(ffmpeg::format::Pixel::YUV420P);
+        encoder.set_time_base((1, 30));
+        encoder.set_frame_rate(Some((30, 1)));
+        encoder.set_max_b_frames(2);
+        encoder.set_gop(30);
+        let mut opts = ffmpeg::Dictionary::new();
+        opts.set("preset", "ultrafast");
+        let mut encoder = encoder.open_with(opts).unwrap();
+        let mut stream = octx.add_stream(codec).unwrap();
+        stream.set_parameters(&encoder);
+        stream.set_time_base((1, 30));
+        octx.write_header().unwrap();
+        let out_tb = octx.stream(0).unwrap().time_base();
+
+        for i in 0..84i64 {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, 160, 120);
+            frame.data_mut(0).fill(32 + ((i * 5) % 180) as u8);
+            frame.data_mut(1).fill(128);
+            frame.data_mut(2).fill(128);
+            frame.set_pts(Some(i));
+            encoder.send_frame(&frame).unwrap();
+            let mut pkt = ffmpeg::Packet::empty();
+            while encoder.receive_packet(&mut pkt).is_ok() {
+                pkt.set_stream(0);
+                pkt.rescale_ts((1, 30), out_tb);
+                pkt.write_interleaved(&mut octx).unwrap();
+            }
+        }
+        encoder.send_eof().unwrap();
+        let mut pkt = ffmpeg::Packet::empty();
+        while encoder.receive_packet(&mut pkt).is_ok() {
+            pkt.set_stream(0);
+            pkt.rescale_ts((1, 30), out_tb);
+            pkt.write_interleaved(&mut octx).unwrap();
+        }
+        octx.write_trailer().unwrap();
+        drop(octx);
+
+        let cancel = AtomicBool::new(false);
+        let short_outcome = remux_video_track_clips(
+            &[VideoRemuxClip {
+                source: source.clone(),
+                source_start_secs: 0.0,
+                source_end_secs: 3.0,
+                output_start_secs: 0.0,
+                output_end_secs: 3.0,
+            }],
+            &output,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            short_outcome,
+            VideoTrackRemuxOutcome::Fallback("reordered video source ended before clip end")
+        );
+        assert!(!output.exists());
+
+        let exact_outcome = remux_video_track_clips(
+            &[VideoRemuxClip {
+                source,
+                source_start_secs: 0.0,
+                source_end_secs: 2.8,
+                output_start_secs: 0.0,
+                output_end_secs: 2.8,
+            }],
+            &output,
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert!(matches!(exact_outcome, VideoTrackRemuxOutcome::Copied(_)));
+        assert!(output.exists());
     }
 }

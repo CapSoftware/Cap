@@ -1927,4 +1927,103 @@ mod tests {
             "{y} {u} {v}"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lib_suite_verifies_track_stream_copy_and_fallback() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("demo.cap");
+        let seg_dir = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&seg_dir).unwrap();
+
+        let display_path = seg_dir.join("display.mp4");
+        let input = VideoInfo::from_raw_ffmpeg(Pixel::NV12, 160, 120, 30);
+        let mut mp4 = MP4File::init(
+            "screen",
+            display_path,
+            false,
+            |output| H264Encoder::builder(input).build(output),
+            |_| None,
+        )
+        .unwrap();
+        for i in 0..30u64 {
+            let mut frame = frame::Video::new(Pixel::NV12, 160, 120);
+            frame.data_mut(0).fill(40 + ((i * 5) % 160) as u8);
+            frame.data_mut(1).fill(128);
+            mp4.queue_video_frame(frame, Duration::from_nanos(i * 1_000_000_000 / 30))
+                .unwrap();
+        }
+        mp4.finish().unwrap().video_finish.unwrap();
+
+        std::fs::write(
+            project.join("recording-meta.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "pretty_name": "Lib Suite Demo",
+                "segments": [{
+                    "display": {
+                        "path": "content/segments/segment-0/display.mp4",
+                        "fps": 30,
+                        "start_time": 0.0
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(project.join("project-config.json"), b"{}").unwrap();
+
+        let out_copy = dir.path().join("out-copy");
+        let report = export_tracks_with_report(
+            project.clone(),
+            None,
+            TrackExportSettings {
+                tracks: vec![TrackKind::Screen],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            out_copy.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.video_methods,
+            vec![(TrackKind::Screen, VideoTrackMethod::StreamCopy)]
+        );
+        assert!(out_copy.join("Screen.mp4").is_file());
+
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingSegment": 0,
+                    "start": 0.0,
+                    "end": 1.0,
+                    "timescale": 2.0
+                }],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let out_fallback = dir.path().join("out-fallback");
+        let fallback_report = export_tracks_with_report(
+            project,
+            Some(config),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Screen],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            out_fallback.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fallback_report.video_methods,
+            vec![(TrackKind::Screen, VideoTrackMethod::Reencode)]
+        );
+        assert!(out_fallback.join("Screen.mp4").is_file());
+    }
 }
