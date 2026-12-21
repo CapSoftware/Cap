@@ -401,16 +401,20 @@ pub fn render(
 
     let bounds = composed_bounds(original.dimensions(), &layer_sizes);
     let mut transform = Affine::translate(-bounds.x as f64, -bounds.y as f64);
-    let mut image = if layers.is_empty() {
+    let mut image = if layers.is_empty()
+        || (bounds == IRect::of_size(original.dimensions())
+            && original.color_space() == image::metadata::Cicp::SRGB
+            && original.as_raw().len() == original.pixels().len() * 4)
+    {
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
         imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
-        for (layer, x, y) in layers {
-            imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
-        }
         canvas
     };
+    for (layer, x, y) in layers {
+        imageops::overlay(&mut image, layer, x - bounds.x, y - bounds.y);
+    }
 
     let composed = image.dimensions();
     image = match edit.quarter_turns % 4 {
@@ -995,6 +999,78 @@ mod tests {
 
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba(rgba))
+    }
+
+    fn legacy_layer_render(
+        original: &RgbaImage,
+        layers: &[(RgbaImage, i64, i64)],
+        bounds: IRect,
+    ) -> RgbaImage {
+        let mut image = RgbaImage::new(bounds.width, bounds.height);
+        imageops::replace(&mut image, original, -bounds.x, -bounds.y);
+        for (layer, x, y) in layers {
+            imageops::overlay(&mut image, layer, x - bounds.x, y - bounds.y);
+        }
+        image
+    }
+
+    #[test]
+    fn in_bounds_layers_reuse_the_original_without_changing_pixels() {
+        let mut original = solid(4, 3, [11, 22, 33, 0]);
+        original.put_pixel(1, 1, Rgba([20, 100, 40, 128]));
+        let layers = [
+            (solid(2, 2, [180, 40, 10, 127]), 1, 1),
+            (solid(2, 1, [10, 40, 180, 64]), 2, 2),
+        ];
+        let bounds = IRect::of_size(original.dimensions());
+        let expected = legacy_layer_render(&original, &layers, bounds);
+        let original_buffer = original.as_raw().as_ptr();
+
+        let out = render(original, &layers, &CanvasEdit::default(), 0).unwrap();
+
+        assert_eq!(out.image.as_raw().as_ptr(), original_buffer);
+        assert_eq!(out.image, expected);
+        assert_eq!(*out.image.get_pixel(0, 0), Rgba([11, 22, 33, 0]));
+        assert_eq!(out.transform, Affine::IDENTITY);
+    }
+
+    #[test]
+    fn in_bounds_layers_keep_the_legacy_color_space_and_buffer_length() {
+        let mut wide_gamut = solid(4, 3, [11, 22, 33, 0]);
+        wide_gamut
+            .set_color_space(image::metadata::Cicp::DISPLAY_P3)
+            .unwrap();
+        let oversized = RgbaImage::from_raw(4, 3, vec![42; 52]).unwrap();
+        let layers = [(solid(2, 2, [180, 40, 10, 127]), 1, 1)];
+        for original in [wide_gamut, oversized] {
+            let bounds = IRect::of_size(original.dimensions());
+            let expected = legacy_layer_render(&original, &layers, bounds);
+            let out = render(original, &layers, &CanvasEdit::default(), 0).unwrap();
+
+            assert_eq!(out.image.color_space(), expected.color_space());
+            assert_eq!(out.image.as_raw(), expected.as_raw());
+        }
+    }
+
+    #[test]
+    fn expanding_layers_keep_the_original_offset_and_alpha() {
+        let original = solid(4, 3, [11, 22, 33, 0]);
+        for (x, y, bounds) in [
+            (-1, 1, IRect::new(-1, 0, 5, 3)),
+            (1, -1, IRect::new(0, -1, 4, 4)),
+            (3, 1, IRect::new(0, 0, 5, 3)),
+            (1, 2, IRect::new(0, 0, 4, 4)),
+        ] {
+            let layers = [(solid(2, 2, [180, 40, 10, 127]), x, y)];
+            let expected = legacy_layer_render(&original, &layers, bounds);
+            let out = render(original.clone(), &layers, &CanvasEdit::default(), 0).unwrap();
+
+            assert_eq!(out.image, expected);
+            assert_eq!(
+                out.transform,
+                Affine::translate(-bounds.x as f64, -bounds.y as f64)
+            );
+        }
     }
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
