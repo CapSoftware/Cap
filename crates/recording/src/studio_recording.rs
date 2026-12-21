@@ -4987,103 +4987,121 @@ async fn create_segment_pipeline(
             #[cfg(target_os = "macos")]
             let screen_system_audio_ctx = track_ctx.clone();
 
-            let screen_fut = async {
-                let screen_config = match ScreenCaptureConfig::<ScreenCaptureMethod>::init(
-                    display,
-                    crop,
-                    !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
-                    effective_max_fps,
-                    max_capture_size,
-                    start_time.system_time(),
-                    base_inputs.capture_system_audio,
-                    crate::window_only_target(&capture_target, base_inputs.window_only),
-                    #[cfg(windows)]
-                    d3d_device,
-                    #[cfg(target_os = "macos")]
-                    shareable_content,
-                    #[cfg(target_os = "macos")]
-                    base_inputs.excluded_windows.clone(),
-                    #[cfg(target_os = "macos")]
-                    true,
-                )
-                .await
-                .context("screen capture init")
-                {
-                    Ok(config) => config,
-                    Err(error) => return ScreenBranchOutcome::err(error),
-                };
-
-                let screen_info = screen_config.info();
-                let output_size = calculate_gpu_compatible_size(
-                    screen_info.width,
-                    screen_info.height,
-                    H264_MAX_DIMENSION,
-                );
-
-                let (capture_source, system_audio_source) = match screen_config.to_sources().await {
-                    Ok(sources) => sources,
-                    Err(error) => return ScreenBranchOutcome::err(error),
-                };
-
-                #[cfg(target_os = "macos")]
-                let video_encoder = if screen_frames.switched_to_software() {
-                    VideoEncoderChoice::Automatic
-                } else {
-                    video_encoder
-                };
-                #[cfg(target_os = "macos")]
-                screen_frames.register(capture_source.frame_accounting());
-
-                let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
-                    capture_source,
-                    screen_output_path.clone(),
-                    start_time,
-                    start_gate.clone(),
-                    segment_fragmented,
-                    use_oop_muxer,
-                    shared_pause_state.clone(),
-                    output_size,
-                    quality,
-                    video_encoder,
-                    video_bitrate,
-                    #[cfg(windows)]
-                    encoder_preferences.clone(),
-                );
+            let screen_fut = {
+                let base_inputs = &base_inputs;
+                let capture_target = &capture_target;
+                let screen_output_path = &screen_output_path;
+                let start_gate = &start_gate;
+                let shared_pause_state = &shared_pause_state;
                 #[cfg(windows)]
-                let screen = crate::output_pipeline::with_studio_screen_clock(screen);
-                let screen = match screen
-                    .instrument(error_span!("screen-out"))
+                let encoder_preferences = &encoder_preferences;
+                #[cfg(target_os = "macos")]
+                let screen_frames = &screen_frames;
+                async move {
+                    let screen_config = match ScreenCaptureConfig::<ScreenCaptureMethod>::init(
+                        display,
+                        crop,
+                        !custom_cursor_capture
+                            && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+                        effective_max_fps,
+                        max_capture_size,
+                        start_time.system_time(),
+                        base_inputs.capture_system_audio,
+                        crate::window_only_target(capture_target, base_inputs.window_only),
+                        #[cfg(windows)]
+                        d3d_device,
+                        #[cfg(target_os = "macos")]
+                        shareable_content,
+                        #[cfg(target_os = "macos")]
+                        base_inputs.excluded_windows.clone(),
+                        #[cfg(target_os = "macos")]
+                        true,
+                    )
                     .await
-                    .context("screen pipeline setup")
-                {
-                    Ok(screen) => screen,
-                    Err(error) => return ScreenBranchOutcome::err(error),
-                };
-
-                #[cfg(target_os = "macos")]
-                let system_audio = if let Some(system_audio_source) = system_audio_source {
-                    // Screen and system audio share a ScreenCaptureKit capturer on macOS,
-                    // so keep system audio startup ordered after screen in this branch.
-                    match build_system_audio_pipeline(screen_system_audio_ctx, system_audio_source)
-                        .await
+                    .context("screen capture init")
                     {
-                        Ok(pipeline) => Some(pipeline),
-                        Err(error) => return ScreenBranchOutcome::err_with_screen(screen, error),
-                    }
-                } else {
-                    None
-                };
-                #[cfg(windows)]
-                let system_audio = {
-                    let _ = system_audio_source;
-                    None
-                };
+                        Ok(config) => config,
+                        Err(error) => return ScreenBranchOutcome::err(error),
+                    };
 
-                ScreenBranchOutcome::ok(
-                    screen,
-                    system_audio,
-                    (Some(display), Some((screen_info.width, screen_info.height))),
-                )
+                    let screen_info = screen_config.info();
+                    let output_size = calculate_gpu_compatible_size(
+                        screen_info.width,
+                        screen_info.height,
+                        H264_MAX_DIMENSION,
+                    );
+
+                    let (capture_source, system_audio_source) =
+                        match screen_config.to_sources().await {
+                            Ok(sources) => sources,
+                            Err(error) => return ScreenBranchOutcome::err(error),
+                        };
+
+                    #[cfg(target_os = "macos")]
+                    let video_encoder = if screen_frames.switched_to_software() {
+                        VideoEncoderChoice::Automatic
+                    } else {
+                        video_encoder
+                    };
+                    #[cfg(target_os = "macos")]
+                    screen_frames.register(capture_source.frame_accounting());
+
+                    let screen = ScreenCaptureMethod::make_studio_mode_pipeline(
+                        capture_source,
+                        screen_output_path.clone(),
+                        start_time,
+                        start_gate.clone(),
+                        segment_fragmented,
+                        use_oop_muxer,
+                        shared_pause_state.clone(),
+                        output_size,
+                        quality,
+                        video_encoder,
+                        video_bitrate,
+                        #[cfg(windows)]
+                        encoder_preferences.clone(),
+                    );
+                    #[cfg(windows)]
+                    let screen = crate::output_pipeline::with_studio_screen_clock(screen);
+                    let screen = match screen
+                        .instrument(error_span!("screen-out"))
+                        .await
+                        .context("screen pipeline setup")
+                    {
+                        Ok(screen) => screen,
+                        Err(error) => return ScreenBranchOutcome::err(error),
+                    };
+
+                    #[cfg(target_os = "macos")]
+                    let system_audio = if let Some(system_audio_source) = system_audio_source {
+                        // Screen and system audio share a ScreenCaptureKit capturer on macOS,
+                        // so keep system audio startup ordered after screen in this branch.
+                        match build_system_audio_pipeline(
+                            screen_system_audio_ctx,
+                            system_audio_source,
+                        )
+                        .await
+                        {
+                            Ok(pipeline) => Some(pipeline),
+                            Err(error) => {
+                                return ScreenBranchOutcome::err_with_screen(screen, error);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    #[cfg(windows)]
+                    let system_audio = {
+                        let _ = system_audio_source;
+                        None
+                    };
+
+                    ScreenBranchOutcome::ok(
+                        screen,
+                        system_audio,
+                        (Some(display), Some((screen_info.width, screen_info.height))),
+                    )
+                }
             };
 
             build_segment_tracks_parallel(screen_fut, camera_fut, mic_fut, system_audio_fut).await?
