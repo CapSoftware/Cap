@@ -59,6 +59,23 @@ describe("formatToWebVTT", () => {
 		});
 	});
 
+	it("keeps each cue visible until its longest-running word ends", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow", start: 1000, end: 1900 },
+				{ text: "Yes", start: 1100, end: 1300 },
+				{ text: "please.", start: 1950, end: 2200 },
+				{ text: "Agreed", start: 2500, end: 3200 },
+				{ text: "OK", start: 2600, end: 2800 },
+			],
+		});
+
+		expect(vtt).toContain(
+			"00:00:01.000 --> 00:00:02.200\nTomorrow Yes please.",
+		);
+		expect(vtt).toContain("00:00:02.500 --> 00:00:03.200\nAgreed OK");
+	});
+
 	it("generates valid WebVTT header", () => {
 		expect(formatToWebVTT({ words: [] })).toBe("WEBVTT\n\n");
 	});

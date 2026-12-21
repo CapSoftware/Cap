@@ -34,36 +34,29 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 
 	let group: string[] = [];
 	let start = formatTimestamp(words[0]?.start ?? 0);
-	let wordCount = 0;
+	let groupEnd = 0;
 
 	for (let i = 0; i < words.length; i++) {
 		const word = words[i];
 		if (!word) continue;
 
 		group.push(word.text);
-		wordCount++;
+		groupEnd = Math.max(groupEnd, word.end);
 
 		const nextWord = words[i + 1];
 		const shouldBreak =
 			/[,.!?;:]$/.test(word.text) ||
-			(nextWord && nextWord.start - word.end > 500) ||
-			wordCount === 8;
+			!nextWord ||
+			nextWord.start - groupEnd > 500 ||
+			group.length === 8;
 
 		if (shouldBreak) {
-			const end = formatTimestamp(word.end);
+			const end = formatTimestamp(groupEnd);
 			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 			captionIndex++;
 			group = [];
 			start = nextWord ? formatTimestamp(nextWord.start) : start;
-			wordCount = 0;
-		}
-	}
-
-	if (group.length > 0) {
-		const lastWord = words[words.length - 1];
-		if (lastWord) {
-			const end = formatTimestamp(lastWord.end);
-			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
+			groupEnd = 0;
 		}
 	}
 
