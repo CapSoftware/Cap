@@ -1426,12 +1426,12 @@ impl Render for EditorSectionView {
                     let viewport_width: f32 = window.viewport_size().width.into();
                     let viewport_height: f32 = window.viewport_size().height.into();
                     editor
-                        .render_timeline(viewport_width, viewport_height, cx)
+                        .render_timeline(viewport_width, viewport_height, window.scale_factor(), cx)
                         .into_any_element()
                 }
                 EditorSection::TimelineOverlay => {
                     let viewport_width: f32 = window.viewport_size().width.into();
-                    editor.render_timeline_overlay(viewport_width, cx)
+                    editor.render_timeline_overlay(viewport_width, window.scale_factor(), cx)
                 }
             }
         })
@@ -2108,6 +2108,7 @@ pub struct EditorWindow {
     /// ghost follows.
     timeline_rows_key: Cell<Option<TimelineRowsKey>>,
     timeline_overlay_merged: Cell<Option<bool>>,
+    minimap_marks: RefCell<Option<(MinimapMarksKey, Entity<timeline::MinimapMarks>)>>,
     /// The timeline view the overlay draws: the playhead runs ahead of the
     /// last engine sample while playing.
     timeline_drawn: TimelineView,
@@ -3005,6 +3006,7 @@ impl EditorWindow {
             timeline_overlay_view,
             timeline_rows_key: Cell::new(None),
             timeline_overlay_merged: Cell::new(None),
+            minimap_marks: RefCell::new(None),
             timeline_drawn: TimelineView::default(),
             frame_layout: None,
             instance: None,
@@ -14437,6 +14439,7 @@ impl EditorWindow {
         &mut self,
         viewport_width: f32,
         _viewport_height: f32,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -14546,7 +14549,7 @@ impl EditorWindow {
         if self.blank_start_leaving(cx).is_some() {
             return div()
                 .size_full()
-                .child(self.with_timeline_overlay(timeline, viewport_width, cx))
+                .child(self.with_timeline_overlay(timeline, viewport_width, scale, cx))
                 .with_animation(
                     "timeline-after-blank-start",
                     Animation::new(Duration::from_millis(260)),
@@ -14564,11 +14567,42 @@ impl EditorWindow {
         !self.project_ready() || self.blank_start_shown() || self.blank_start_leaving(cx).is_some()
     }
 
+    fn cached_minimap_marks(
+        &self,
+        duration: f64,
+        width: f32,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mut cached = self.minimap_marks.borrow_mut();
+        let key = MinimapMarksKey {
+            boundaries: self.timeline.clip_boundaries.clone(),
+            duration,
+            width,
+            scale,
+        };
+        if cached.as_ref().is_none_or(|(previous, _)| previous != &key) {
+            let view = cx.new(|_| timeline::MinimapMarks {
+                boundaries: key.boundaries.clone(),
+                duration,
+            });
+            *cached = Some((key, view));
+        }
+        cached
+            .as_ref()
+            .expect("minimap marks initialized")
+            .1
+            .clone()
+            .cached(StyleRefinement::default().w_full().h_full())
+            .into_any_element()
+    }
+
     /// The lines drawn over the rows. A playhead tick or a ghost-line move
     /// repaints only this layer; the rows stay cached under it.
     fn render_timeline_overlay(
         &mut self,
         viewport_width: f32,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let merged = self.timeline_merged(cx);
@@ -14576,7 +14610,7 @@ impl EditorWindow {
         if merged {
             return div().size_full().into_any_element();
         }
-        self.with_timeline_overlay(timeline_layer(), viewport_width, cx)
+        self.with_timeline_overlay(timeline_layer(), viewport_width, scale, cx)
             .into_any_element()
     }
 
@@ -14584,6 +14618,7 @@ impl EditorWindow {
         &self,
         layer: gpui::Div,
         viewport_width: f32,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let theme = self.theme;
@@ -14592,6 +14627,9 @@ impl EditorWindow {
         let playhead_x = timeline::playhead_offset(self.timeline_drawn, content_width);
         let ghost_x = timeline::ghost_offset(self.view, content_width);
         let (_, minimap_width) = timeline::minimap_bounds(viewport_width);
+        let duration = self.total_duration();
+        let marks = (duration.max(0.001) - self.view.transform.zoom > 0.01)
+            .then(|| self.cached_minimap_marks(duration.max(0.001), minimap_width, scale, cx));
         layer
             // The minimap's 4px scroll indicator sits in the card's bottom
             // padding, under the last row rather than over it.
@@ -14621,7 +14659,8 @@ impl EditorWindow {
                         &self.timeline,
                         self.view,
                         minimap_width,
-                        self.total_duration(),
+                        duration,
+                        marks,
                     )),
             )
             // The hover ghost (`TL/index.tsx:1246-1278`). Drawn only
@@ -15565,6 +15604,22 @@ struct TimelineRowsKey {
     merged: bool,
 }
 
+struct MinimapMarksKey {
+    boundaries: Arc<Vec<f64>>,
+    duration: f64,
+    width: f32,
+    scale: f32,
+}
+
+impl PartialEq for MinimapMarksKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.boundaries, &other.boundaries)
+            && self.duration == other.duration
+            && self.width == other.width
+            && self.scale == other.scale
+    }
+}
+
 /// The zoom and 3D lanes draw a create ghost at the pointer time while they
 /// are hovered; every other lane ignores where the pointer is.
 fn timeline_rows_key(view: TimelineView, merged: bool) -> TimelineRowsKey {
@@ -16477,6 +16532,23 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimap_mark_cache_key_tracks_geometry_and_boundary_revision() {
+        let boundaries = Arc::new(vec![0., 3.25, 3.3]);
+        let key = |boundaries, duration, width, scale| MinimapMarksKey {
+            boundaries,
+            duration,
+            width,
+            scale,
+        };
+        let first = key(boundaries.clone(), 10., 300., 1.);
+        assert!(first == key(boundaries.clone(), 10., 300., 1.));
+        assert!(first != key(boundaries.clone(), 11., 300., 1.));
+        assert!(first != key(boundaries.clone(), 10., 301., 1.));
+        assert!(first != key(boundaries.clone(), 10., 300., 2.));
+        assert!(first != key(Arc::new(boundaries.as_ref().clone()), 10., 300., 1.));
+    }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
@@ -20404,7 +20476,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn caption_download_tick_rebuilds_only_the_sidebar(cx: &mut gpui::TestAppContext) {
-        use std::cell::Cell;
+        use std::cell::{Cell, RefCell};
 
         let project = tempfile::tempdir().unwrap();
         let project_path = project.path().to_path_buf();
