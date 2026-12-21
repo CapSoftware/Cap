@@ -1,34 +1,39 @@
+pub mod stitch;
+
 use gifski::{Collector, Repeat, Settings};
 use rgb::RGBA8;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use thiserror::Error;
 
-/// Errors that can occur during GIF encoding
+pub use stitch::{
+    GifChunk, GifChunkReader, stitch_gif_chunk_files, stitch_gif_chunks, stitch_gif_readers,
+};
+
+// GIF89a players normalize 0-1 cs delays to 10 cs, matching gifski's 2 cs floor (50 fps max).
+pub(crate) const MIN_FRAME_DELAY_CS: u64 = 2;
+
 #[derive(Error, Debug)]
 pub enum GifEncodingError {
-    /// IO error occurred during encoding
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    /// Error from the gifski encoder
     #[error("Gifski error: {0}")]
     Gifski(String),
-    /// Invalid frame data provided
     #[error("Invalid frame data")]
     InvalidFrameData,
-    /// Encoder has been finished and cannot accept more frames
+    #[error("Invalid GIF stream: {0}")]
+    InvalidGif(String),
     #[error("Encoder already finished")]
     EncoderFinished,
 }
 
-/// Quality settings for GIF encoding
 #[derive(Clone, Debug)]
 pub struct GifQuality {
-    /// Encoding quality from 1-100 (default: 90)
     pub quality: u8,
-    /// Whether to prioritize speed over quality (default: false)
     pub fast: bool,
 }
 
@@ -41,13 +46,30 @@ impl Default for GifQuality {
     }
 }
 
-/// Wrapper around gifski for encoding GIF animations
+pub fn frame_to_centiseconds(frame_index: u32, fps: u32) -> u64 {
+    if fps == 0 {
+        return 0;
+    }
+    ((f64::from(frame_index) * 100.0) / f64::from(fps)).round() as u64
+}
+
 pub struct GifEncoderWrapper {
     collector: Option<Collector>,
     writer_thread: Option<JoinHandle<Result<(), GifEncodingError>>>,
+    target_total_cs: Arc<AtomicU64>,
     width: u32,
     height: u32,
-    frame_index: u32,
+    logical_frame_count: u32,
+    submitted_frame_index: usize,
+    start_frame: u32,
+    start_cs: u64,
+    min_next_cs: u64,
+    used_explicit_pts: bool,
+    explicit_pts_origin_cs: Option<u64>,
+    last_seen_pts_cs: u64,
+    last_submitted_pixels: Vec<u8>,
+    has_submitted_frame: bool,
+    coalesce_duplicates: bool,
     fps: u32,
     finished: bool,
 }
@@ -69,6 +91,17 @@ impl GifEncoderWrapper {
         fps: u32,
         quality: GifQuality,
     ) -> Result<Self, GifEncodingError> {
+        Self::new_chunk_with_quality(path, width, height, fps, quality, 0)
+    }
+
+    pub fn new_chunk_with_quality<P: AsRef<Path>>(
+        path: P,
+        width: u32,
+        height: u32,
+        fps: u32,
+        quality: GifQuality,
+        start_frame: u32,
+    ) -> Result<Self, GifEncodingError> {
         if fps == 0 || width == 0 || height == 0 {
             return Err(GifEncodingError::InvalidFrameData);
         }
@@ -82,21 +115,38 @@ impl GifEncoderWrapper {
         let (collector, writer) =
             gifski::new(settings).map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
 
+        let target_total_cs = Arc::new(AtomicU64::new(0));
+        let writer_target_cs = Arc::clone(&target_total_cs);
         let output_path = path.as_ref().to_path_buf();
         let writer_thread = thread::spawn(move || {
             let file = File::create(output_path).map_err(GifEncodingError::Io)?;
-            write_gif(writer, BufWriter::new(file))
+            write_gif_seekable(writer, file, &writer_target_cs)
         });
 
         Ok(Self {
             collector: Some(collector),
             writer_thread: Some(writer_thread),
+            target_total_cs,
             width,
             height,
-            frame_index: 0,
+            logical_frame_count: 0,
+            submitted_frame_index: 0,
+            start_frame,
+            start_cs: frame_to_centiseconds(start_frame, fps),
+            min_next_cs: 0,
+            used_explicit_pts: false,
+            explicit_pts_origin_cs: None,
+            last_seen_pts_cs: 0,
+            last_submitted_pixels: Vec::new(),
+            has_submitted_frame: false,
+            coalesce_duplicates: true,
             fps,
             finished: false,
         })
+    }
+
+    pub fn set_coalesce_duplicates(&mut self, enabled: bool) {
+        self.coalesce_duplicates = enabled;
     }
 
     pub fn add_frame(
@@ -104,19 +154,163 @@ impl GifEncoderWrapper {
         frame_data: &[u8],
         bytes_per_row: usize,
     ) -> Result<(), GifEncodingError> {
+        let Some(pts_cs) = self.prepare_implicit_frame(frame_data, bytes_per_row)? else {
+            return Ok(());
+        };
+        let img = self.slice_to_img(frame_data, bytes_per_row);
+        self.submit_frame_at_cs(img, pts_cs)
+    }
+
+    pub fn add_frame_owned(
+        &mut self,
+        frame_data: Vec<u8>,
+        bytes_per_row: usize,
+    ) -> Result<(), GifEncodingError> {
+        let Some(pts_cs) = self.prepare_implicit_frame(&frame_data, bytes_per_row)? else {
+            return Ok(());
+        };
+        let img = self.owned_to_img(frame_data, bytes_per_row);
+        self.submit_frame_at_cs(img, pts_cs)
+    }
+
+    pub fn add_frame_with_pts(
+        &mut self,
+        frame_data: &[u8],
+        bytes_per_row: usize,
+        pts_secs: f64,
+    ) -> Result<(), GifEncodingError> {
+        let Some(pts_cs) = self.prepare_explicit_frame(frame_data, bytes_per_row, pts_secs)? else {
+            return Ok(());
+        };
+        let img = self.slice_to_img(frame_data, bytes_per_row);
+        self.submit_frame_at_cs(img, pts_cs)
+    }
+
+    pub fn add_frame_owned_with_pts(
+        &mut self,
+        frame_data: Vec<u8>,
+        bytes_per_row: usize,
+        pts_secs: f64,
+    ) -> Result<(), GifEncodingError> {
+        let Some(pts_cs) = self.prepare_explicit_frame(&frame_data, bytes_per_row, pts_secs)?
+        else {
+            return Ok(());
+        };
+        let img = self.owned_to_img(frame_data, bytes_per_row);
+        self.submit_frame_at_cs(img, pts_cs)
+    }
+
+    fn prepare_implicit_frame(
+        &mut self,
+        frame_data: &[u8],
+        bytes_per_row: usize,
+    ) -> Result<Option<u64>, GifEncodingError> {
         if self.finished {
             return Err(GifEncodingError::EncoderFinished);
         }
-
         self.validate_frame(frame_data.len(), bytes_per_row)?;
 
+        let local_index = self.logical_frame_count;
+        self.logical_frame_count += 1;
+
+        let pts_cs = if !self.has_submitted_frame {
+            0
+        } else {
+            let global_index = self.start_frame + local_index;
+            let global_cs = frame_to_centiseconds(global_index, self.fps);
+            let natural_local_cs = global_cs.saturating_sub(self.start_cs);
+
+            // For >50fps sources, skip frames whose interval ends before the previous
+            // frame's mandatory 2 cs GIF89a floor so total playback duration stays real-time.
+            if self.fps > 50 {
+                let covers_next_slot = (u128::from(global_index) + 1) * 100
+                    > u128::from(self.start_cs + self.min_next_cs) * u128::from(self.fps);
+                if !covers_next_slot {
+                    return Ok(None);
+                }
+            }
+
+            natural_local_cs.max(self.min_next_cs)
+        };
+
+        self.last_seen_pts_cs = self.last_seen_pts_cs.max(pts_cs);
+        if self.should_skip_duplicate(frame_data, bytes_per_row) {
+            return Ok(None);
+        }
+        Ok(Some(pts_cs))
+    }
+
+    fn prepare_explicit_frame(
+        &mut self,
+        frame_data: &[u8],
+        bytes_per_row: usize,
+        pts_secs: f64,
+    ) -> Result<Option<u64>, GifEncodingError> {
+        if self.finished {
+            return Err(GifEncodingError::EncoderFinished);
+        }
+        if !pts_secs.is_finite() || pts_secs < 0.0 {
+            return Err(GifEncodingError::InvalidFrameData);
+        }
+        self.validate_frame(frame_data.len(), bytes_per_row)?;
+
+        self.used_explicit_pts = true;
+        let raw_pts_cs = (pts_secs * 100.0).round() as u64;
+        let origin = *self.explicit_pts_origin_cs.get_or_insert(raw_pts_cs);
+        let Some(rel_pts_cs) = raw_pts_cs.checked_sub(origin) else {
+            return Err(GifEncodingError::InvalidFrameData);
+        };
+
+        self.logical_frame_count += 1;
+        self.last_seen_pts_cs = self.last_seen_pts_cs.max(rel_pts_cs);
+
+        // First frame sent to gifski must stay at pts 0.0 so gifski does not enable its
+        // non-zero first-frame FixedOffset shift mode.
+        let pts_cs = if !self.has_submitted_frame {
+            0
+        } else {
+            if rel_pts_cs < self.min_next_cs {
+                return Ok(None);
+            }
+            rel_pts_cs
+        };
+
+        if self.should_skip_duplicate(frame_data, bytes_per_row) {
+            return Ok(None);
+        }
+        Ok(Some(pts_cs))
+    }
+
+    fn should_skip_duplicate(&mut self, frame_data: &[u8], bytes_per_row: usize) -> bool {
+        if !self.coalesce_duplicates {
+            return false;
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if self.has_submitted_frame
+            && active_pixels_eq(&self.last_submitted_pixels, frame_data, w, h, bytes_per_row)
+        {
+            return true;
+        }
+        copy_active_pixels(
+            &mut self.last_submitted_pixels,
+            frame_data,
+            w,
+            h,
+            bytes_per_row,
+        );
+        false
+    }
+
+    fn slice_to_img(&self, frame_data: &[u8], bytes_per_row: usize) -> imgref::ImgVec<RGBA8> {
         let w = self.width as usize;
         let h = self.height as usize;
         let expected_bytes_per_row = w * 4;
 
-        let img = if bytes_per_row == expected_bytes_per_row {
+        if bytes_per_row == expected_bytes_per_row {
             let pixel_count = w * h;
             let byte_slice = &frame_data[..pixel_count * 4];
+            // SAFETY: RGBA8 is #[repr(C)] with size 4 and alignment 1.
             let pixels: &[RGBA8] = unsafe {
                 std::slice::from_raw_parts(byte_slice.as_ptr().cast::<RGBA8>(), pixel_count)
             };
@@ -126,35 +320,23 @@ impl GifEncoderWrapper {
             for y in 0..h {
                 let row_start = y * bytes_per_row;
                 let row_bytes = &frame_data[row_start..row_start + expected_bytes_per_row];
+                // SAFETY: RGBA8 is #[repr(C)] with size 4 and alignment 1.
                 let row_pixels: &[RGBA8] =
                     unsafe { std::slice::from_raw_parts(row_bytes.as_ptr().cast::<RGBA8>(), w) };
                 rgba_pixels.extend_from_slice(row_pixels);
             }
             imgref::Img::new(rgba_pixels, w, h)
-        };
-
-        self.submit_frame(img)
+        }
     }
 
-    pub fn add_frame_owned(
-        &mut self,
-        frame_data: Vec<u8>,
-        bytes_per_row: usize,
-    ) -> Result<(), GifEncodingError> {
-        if self.finished {
-            return Err(GifEncodingError::EncoderFinished);
-        }
-
-        self.validate_frame(frame_data.len(), bytes_per_row)?;
-
+    fn owned_to_img(&self, mut frame_data: Vec<u8>, bytes_per_row: usize) -> imgref::ImgVec<RGBA8> {
         if bytes_per_row % 4 != 0 || frame_data.len() % 4 != 0 || frame_data.capacity() % 4 != 0 {
-            return self.add_frame(&frame_data, bytes_per_row);
+            return self.slice_to_img(&frame_data, bytes_per_row);
         }
 
         let w = self.width as usize;
         let h = self.height as usize;
 
-        let mut frame_data = frame_data;
         let (ptr, len, capacity) = (
             frame_data.as_mut_ptr(),
             frame_data.len(),
@@ -166,7 +348,7 @@ impl GifEncoderWrapper {
         // validate_frame guarantees the buffer covers every row at this stride.
         let pixels = unsafe { Vec::from_raw_parts(ptr.cast::<RGBA8>(), len / 4, capacity / 4) };
 
-        self.submit_frame(imgref::Img::new_stride(pixels, w, h, bytes_per_row / 4))
+        imgref::Img::new_stride(pixels, w, h, bytes_per_row / 4)
     }
 
     fn validate_frame(
@@ -187,35 +369,54 @@ impl GifEncoderWrapper {
         Ok(())
     }
 
-    fn submit_frame(&mut self, img: imgref::ImgVec<RGBA8>) -> Result<(), GifEncodingError> {
+    fn submit_frame_at_cs(
+        &mut self,
+        img: imgref::ImgVec<RGBA8>,
+        pts_cs: u64,
+    ) -> Result<(), GifEncodingError> {
         let collector = self
             .collector
             .as_mut()
             .ok_or(GifEncodingError::EncoderFinished)?;
 
-        let pts = (self.frame_index as f64) / (self.fps as f64);
-
+        let pts = (pts_cs as f64) / 100.0;
+        // gifski's internal ordered_channel requires contiguous frame indices 0, 1, 2, ...
         collector
-            .add_frame_rgba(self.frame_index as usize, img, pts)
+            .add_frame_rgba(self.submitted_frame_index, img, pts)
             .map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
 
-        self.frame_index += 1;
+        self.submitted_frame_index += 1;
+        self.has_submitted_frame = true;
+        self.min_next_cs = pts_cs + MIN_FRAME_DELAY_CS;
         Ok(())
     }
 
-    /// Finish encoding and close the GIF file
-    ///
-    /// This will wait for the encoding to complete and return any errors
-    /// that occurred during the writing process.
-    pub fn finish(mut self) -> Result<(), GifEncodingError> {
+    pub fn finish(self) -> Result<(), GifEncodingError> {
+        let target_cs = if self.logical_frame_count == 0 {
+            0
+        } else if self.used_explicit_pts {
+            self.last_seen_pts_cs
+                .saturating_add(frame_to_centiseconds(1, self.fps).max(MIN_FRAME_DELAY_CS))
+        } else {
+            frame_to_centiseconds(self.start_frame + self.logical_frame_count, self.fps)
+                .saturating_sub(self.start_cs)
+                .max(MIN_FRAME_DELAY_CS)
+        };
+        self.finish_inner(target_cs)
+    }
+
+    pub fn finish_with_duration_cs(self, target_duration_cs: u64) -> Result<(), GifEncodingError> {
+        self.finish_inner(target_duration_cs.max(MIN_FRAME_DELAY_CS))
+    }
+
+    fn finish_inner(mut self, target_cs: u64) -> Result<(), GifEncodingError> {
         if self.finished {
             return Ok(());
         }
 
-        // Drop the collector to signal that we're done adding frames
+        self.target_total_cs.store(target_cs, Ordering::Release);
         drop(self.collector.take());
 
-        // Wait for the writer thread to complete
         if let Some(writer_thread) = self.writer_thread.take() {
             match writer_thread.join() {
                 Ok(result) => result?,
@@ -231,55 +432,334 @@ impl GifEncoderWrapper {
         Ok(())
     }
 
-    /// Get the current frame count
     pub fn frame_count(&self) -> u32 {
-        self.frame_index
+        self.logical_frame_count
     }
 
-    /// Get the dimensions of the GIF
+    pub fn submitted_frame_count(&self) -> usize {
+        self.submitted_frame_index
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
-    /// Get the target FPS
     pub fn fps(&self) -> u32 {
         self.fps
     }
 }
 
-fn write_gif(
-    writer: gifski::Writer,
-    output: BufWriter<impl Write>,
-) -> Result<(), GifEncodingError> {
-    struct CheckedBuffer<W: Write> {
-        buffered: BufWriter<W>,
-        error: Option<std::io::Error>,
+fn active_pixels_eq(
+    previous_tight: &[u8],
+    frame_data: &[u8],
+    width: usize,
+    height: usize,
+    bytes_per_row: usize,
+) -> bool {
+    let row_bytes = width * 4;
+    if previous_tight.len() != row_bytes * height {
+        return false;
+    }
+    if bytes_per_row == row_bytes {
+        previous_tight == &frame_data[..row_bytes * height]
+    } else {
+        previous_tight
+            .chunks_exact(row_bytes)
+            .enumerate()
+            .all(|(y, prev_row)| {
+                let start = y * bytes_per_row;
+                prev_row == &frame_data[start..start + row_bytes]
+            })
+    }
+}
+
+fn copy_active_pixels(
+    dst: &mut Vec<u8>,
+    frame_data: &[u8],
+    width: usize,
+    height: usize,
+    bytes_per_row: usize,
+) {
+    let row_bytes = width * 4;
+    let total = row_bytes * height;
+    dst.resize(total, 0);
+    if bytes_per_row == row_bytes {
+        dst.copy_from_slice(&frame_data[..total]);
+    } else {
+        for (y, dst_row) in dst.chunks_exact_mut(row_bytes).enumerate() {
+            let start = y * bytes_per_row;
+            dst_row.copy_from_slice(&frame_data[start..start + row_bytes]);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AfterSkip {
+    BlockIntroducer,
+    SubBlockLen,
+    LzwMinCodeSize,
+}
+
+enum GifTrackState {
+    Header {
+        pos: usize,
+    },
+    Lsd {
+        pos: usize,
+        packed: u8,
+    },
+    SkipBytes {
+        remaining: usize,
+        next: AfterSkip,
+    },
+    BlockIntroducer,
+    ExtensionLabel,
+    GceHeader {
+        pos: usize,
+        buf: [u8; 6],
+        delay_offset: u64,
+    },
+    SubBlockLen,
+    ImageDescriptor {
+        pos: usize,
+    },
+    LzwMinCodeSize,
+    Trailer,
+    Invalid,
+}
+
+struct GifGceTracker {
+    state: GifTrackState,
+    offset: u64,
+    pending_gce: Option<(u64, u16)>,
+    last_frame_gce: Option<(u64, u16)>,
+    total_delay_cs: u64,
+}
+
+impl GifGceTracker {
+    fn new() -> Self {
+        Self {
+            state: GifTrackState::Header { pos: 0 },
+            offset: 0,
+            pending_gce: None,
+            last_frame_gce: None,
+            total_delay_cs: 0,
+        }
     }
 
-    impl<W: Write> Write for CheckedBuffer<W> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            match self.buffered.write(bytes) {
-                Err(error)
-                    if error.kind() != std::io::ErrorKind::Interrupted && self.error.is_none() =>
-                {
-                    self.error = Some(match error.raw_os_error() {
-                        Some(code) => std::io::Error::from_raw_os_error(code),
-                        None => std::io::Error::new(error.kind(), error.to_string()),
-                    });
-                    Err(error)
+    fn feed(&mut self, bytes: &[u8]) {
+        let mut idx = 0;
+        while idx < bytes.len() {
+            match self.state {
+                GifTrackState::SkipBytes { remaining, next } => {
+                    let take = remaining.min(bytes.len() - idx);
+                    idx += take;
+                    self.offset += take as u64;
+                    let left = remaining - take;
+                    self.state = if left == 0 {
+                        match next {
+                            AfterSkip::BlockIntroducer => GifTrackState::BlockIntroducer,
+                            AfterSkip::SubBlockLen => GifTrackState::SubBlockLen,
+                            AfterSkip::LzwMinCodeSize => GifTrackState::LzwMinCodeSize,
+                        }
+                    } else {
+                        GifTrackState::SkipBytes {
+                            remaining: left,
+                            next,
+                        }
+                    };
                 }
-                result => result,
+                GifTrackState::Trailer | GifTrackState::Invalid => {
+                    let rest = bytes.len() - idx;
+                    self.offset += rest as u64;
+                    break;
+                }
+                _ => {
+                    let byte = bytes[idx];
+                    let byte_offset = self.offset;
+                    idx += 1;
+                    self.offset += 1;
+                    self.step_byte(byte, byte_offset);
+                }
             }
         }
+    }
 
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.buffered.flush()
+    fn step_byte(&mut self, byte: u8, byte_offset: u64) {
+        self.state = match self.state {
+            GifTrackState::Header { pos } => {
+                if pos + 1 == 6 {
+                    GifTrackState::Lsd { pos: 0, packed: 0 }
+                } else {
+                    GifTrackState::Header { pos: pos + 1 }
+                }
+            }
+            GifTrackState::Lsd { pos, mut packed } => {
+                if pos == 4 {
+                    packed = byte;
+                }
+                if pos + 1 == 7 {
+                    if (packed & 0x80) != 0 {
+                        let gct_len = 3usize * (1usize << (usize::from(packed & 0x07) + 1));
+                        GifTrackState::SkipBytes {
+                            remaining: gct_len,
+                            next: AfterSkip::BlockIntroducer,
+                        }
+                    } else {
+                        GifTrackState::BlockIntroducer
+                    }
+                } else {
+                    GifTrackState::Lsd {
+                        pos: pos + 1,
+                        packed,
+                    }
+                }
+            }
+            GifTrackState::BlockIntroducer => match byte {
+                0x21 => GifTrackState::ExtensionLabel,
+                0x2C => {
+                    if let Some((offset, delay)) = self.pending_gce.take() {
+                        self.total_delay_cs += u64::from(delay);
+                        self.last_frame_gce = Some((offset, delay));
+                    }
+                    GifTrackState::ImageDescriptor { pos: 0 }
+                }
+                0x3B => GifTrackState::Trailer,
+                _ => GifTrackState::Invalid,
+            },
+            GifTrackState::ExtensionLabel => {
+                if byte == 0xF9 {
+                    GifTrackState::GceHeader {
+                        pos: 0,
+                        buf: [0; 6],
+                        delay_offset: 0,
+                    }
+                } else {
+                    if byte == 0x01 {
+                        self.pending_gce = None;
+                    }
+                    GifTrackState::SubBlockLen
+                }
+            }
+            GifTrackState::GceHeader {
+                pos,
+                mut buf,
+                mut delay_offset,
+            } => {
+                if pos == 0 && byte != 4 {
+                    if byte == 0 {
+                        GifTrackState::BlockIntroducer
+                    } else {
+                        GifTrackState::SkipBytes {
+                            remaining: usize::from(byte),
+                            next: AfterSkip::SubBlockLen,
+                        }
+                    }
+                } else {
+                    if pos == 0 {
+                        delay_offset = byte_offset + 2;
+                    }
+                    buf[pos] = byte;
+                    if pos + 1 == 6 {
+                        if byte == 0 {
+                            let delay = u16::from_le_bytes([buf[2], buf[3]]);
+                            self.pending_gce = Some((delay_offset, delay));
+                            GifTrackState::BlockIntroducer
+                        } else {
+                            GifTrackState::SkipBytes {
+                                remaining: usize::from(byte),
+                                next: AfterSkip::SubBlockLen,
+                            }
+                        }
+                    } else {
+                        GifTrackState::GceHeader {
+                            pos: pos + 1,
+                            buf,
+                            delay_offset,
+                        }
+                    }
+                }
+            }
+            GifTrackState::SubBlockLen => {
+                if byte == 0 {
+                    GifTrackState::BlockIntroducer
+                } else {
+                    GifTrackState::SkipBytes {
+                        remaining: usize::from(byte),
+                        next: AfterSkip::SubBlockLen,
+                    }
+                }
+            }
+            GifTrackState::ImageDescriptor { pos } => {
+                if pos + 1 == 9 {
+                    if (byte & 0x80) != 0 {
+                        let lct_len = 3usize * (1usize << (usize::from(byte & 0x07) + 1));
+                        GifTrackState::SkipBytes {
+                            remaining: lct_len,
+                            next: AfterSkip::LzwMinCodeSize,
+                        }
+                    } else {
+                        GifTrackState::LzwMinCodeSize
+                    }
+                } else {
+                    GifTrackState::ImageDescriptor { pos: pos + 1 }
+                }
+            }
+            GifTrackState::LzwMinCodeSize => GifTrackState::SubBlockLen,
+            GifTrackState::SkipBytes { .. } | GifTrackState::Trailer | GifTrackState::Invalid => {
+                GifTrackState::Invalid
+            }
+        };
+    }
+
+    fn last_frame_gce(&self) -> Option<(u64, u16)> {
+        self.last_frame_gce
+    }
+
+    fn total_delay_cs(&self) -> u64 {
+        self.total_delay_cs
+    }
+}
+
+struct CheckedBuffer<W: Write> {
+    buffered: BufWriter<W>,
+    error: Option<std::io::Error>,
+    tracker: GifGceTracker,
+}
+
+impl<W: Write> Write for CheckedBuffer<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.buffered.write(bytes) {
+            Ok(written) => {
+                self.tracker.feed(&bytes[..written]);
+                Ok(written)
+            }
+            Err(error)
+                if error.kind() != std::io::ErrorKind::Interrupted && self.error.is_none() =>
+            {
+                self.error = Some(match error.raw_os_error() {
+                    Some(code) => std::io::Error::from_raw_os_error(code),
+                    None => std::io::Error::new(error.kind(), error.to_string()),
+                });
+                Err(error)
+            }
+            Err(error) => Err(error),
         }
     }
 
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.buffered.flush()
+    }
+}
+
+fn write_gif_tracked<W: Write>(
+    writer: gifski::Writer,
+    output: BufWriter<W>,
+) -> Result<CheckedBuffer<W>, GifEncodingError> {
     let mut output = CheckedBuffer {
         buffered: output,
         error: None,
+        tracker: GifGceTracker::new(),
     };
     writer
         .write(&mut output, &mut gifski::progress::NoProgress {})
@@ -288,16 +768,55 @@ fn write_gif(
     if let Some(error) = output.error {
         return Err(GifEncodingError::Io(error));
     }
-    output.flush().map_err(GifEncodingError::Io)
+    output.flush().map_err(GifEncodingError::Io)?;
+    Ok(output)
+}
+
+#[cfg(test)]
+fn write_gif(
+    writer: gifski::Writer,
+    output: BufWriter<impl Write>,
+) -> Result<(), GifEncodingError> {
+    write_gif_tracked(writer, output).map(|_| ())
+}
+
+fn write_gif_seekable<W: Write + Seek>(
+    writer: gifski::Writer,
+    sink: W,
+    target_total_cs: &AtomicU64,
+) -> Result<(), GifEncodingError> {
+    let output = write_gif_tracked(writer, BufWriter::with_capacity(256 * 1024, sink))?;
+    let target_cs = target_total_cs.load(Ordering::Acquire);
+    if target_cs > 0
+        && let Some((delay_offset, last_delay)) = output.tracker.last_frame_gce()
+    {
+        let prefix_cs = output
+            .tracker
+            .total_delay_cs()
+            .saturating_sub(u64::from(last_delay));
+        let desired = target_cs
+            .saturating_sub(prefix_cs)
+            .clamp(MIN_FRAME_DELAY_CS, u64::from(u16::MAX)) as u16;
+        if desired != last_delay {
+            let mut sink = output
+                .buffered
+                .into_inner()
+                .map_err(|e| GifEncodingError::Io(e.into_error()))?;
+            sink.seek(SeekFrom::Start(delay_offset))
+                .map_err(GifEncodingError::Io)?;
+            sink.write_all(&desired.to_le_bytes())
+                .map_err(GifEncodingError::Io)?;
+            sink.flush().map_err(GifEncodingError::Io)?;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for GifEncoderWrapper {
     fn drop(&mut self) {
         if !self.finished && self.collector.is_some() {
-            // Drop the collector to signal completion
             drop(self.collector.take());
 
-            // Try to join the writer thread
             if let Some(thread) = self.writer_thread.take() {
                 let _ = thread.join();
             }
@@ -489,6 +1008,32 @@ mod tests {
         frame
     }
 
+    fn solid_frame(
+        width: usize,
+        height: usize,
+        bytes_per_row: usize,
+        rgba: [u8; 4],
+        pad: u8,
+    ) -> Vec<u8> {
+        let mut frame = vec![pad; bytes_per_row * height];
+        for y in 0..height {
+            for x in 0..width {
+                let start = y * bytes_per_row + x * 4;
+                frame[start..start + 4].copy_from_slice(&rgba);
+            }
+        }
+        frame
+    }
+
+    fn decode_delays(bytes: &[u8]) -> Vec<u16> {
+        let mut decoder = gif::DecodeOptions::new().read_info(bytes).unwrap();
+        let mut delays = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            delays.push(frame.delay);
+        }
+        delays
+    }
+
     fn encode_via_wrapper(owned: bool, bytes_per_row: usize) -> Vec<u8> {
         let (width, height) = (100usize, 77usize);
         let path = std::env::temp_dir().join(format!(
@@ -534,5 +1079,181 @@ mod tests {
             encode_via_wrapper(true, bytes_per_row),
             encode_via_wrapper(false, bytes_per_row)
         );
+    }
+
+    #[test]
+    fn duplicate_frames_coalesce_and_preserve_exact_duration_ignoring_row_padding() {
+        let (w, h) = (16usize, 16usize);
+        let bpr = (w * 4).next_multiple_of(256);
+        let path =
+            std::env::temp_dir().join(format!("cap-enc-gif-coalesce-{}.gif", std::process::id()));
+
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 30).unwrap();
+        for i in 0..30 {
+            encoder
+                .add_frame_owned(solid_frame(w, h, bpr, [220, 30, 30, 255], i as u8), bpr)
+                .unwrap();
+        }
+        for i in 0..30 {
+            encoder
+                .add_frame_owned(
+                    solid_frame(w, h, bpr, [30, 30, 220, 255], (i + 77) as u8),
+                    bpr,
+                )
+                .unwrap();
+        }
+        assert_eq!(encoder.frame_count(), 60);
+        assert_eq!(encoder.submitted_frame_count(), 2);
+        encoder.finish().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let delays = decode_delays(&bytes);
+        assert_eq!(delays, vec![100, 100]);
+    }
+
+    #[test]
+    fn fully_static_gif_encodes_one_frame_with_full_duration() {
+        let (w, h) = (16usize, 16usize);
+        let path =
+            std::env::temp_dir().join(format!("cap-enc-gif-static-{}.gif", std::process::id()));
+
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 30).unwrap();
+        for _ in 0..90 {
+            encoder
+                .add_frame_owned(solid_frame(w, h, w * 4, [10, 180, 90, 255], 0), w * 4)
+                .unwrap();
+        }
+        assert_eq!(encoder.frame_count(), 90);
+        assert_eq!(encoder.submitted_frame_count(), 1);
+        encoder.finish().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let delays = decode_delays(&bytes);
+        assert_eq!(delays, vec![300]);
+    }
+
+    #[test]
+    fn high_fps_over_50_preserves_exact_realtime_duration() {
+        let (w, h) = (16usize, 16usize);
+        for (fps, frames, expected_cs) in [(60u32, 60u32, 100u64), (120, 120, 100), (60, 180, 300)]
+        {
+            let path = std::env::temp_dir().join(format!(
+                "cap-enc-gif-highfps-{}-{fps}-{frames}.gif",
+                std::process::id()
+            ));
+            let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, fps).unwrap();
+            for i in 0..frames {
+                let c = [
+                    (i * 7 % 255) as u8,
+                    (i * 13 % 255) as u8,
+                    (i * 29 % 255) as u8,
+                    255,
+                ];
+                encoder
+                    .add_frame_owned(solid_frame(w, h, w * 4, c, 0), w * 4)
+                    .unwrap();
+            }
+            encoder.finish().unwrap();
+
+            let bytes = std::fs::read(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            let delays = decode_delays(&bytes);
+            assert!(delays.iter().all(|&d| d >= 2));
+            let total_cs: u64 = delays.iter().map(|&d| u64::from(d)).sum();
+            assert_eq!(
+                total_cs, expected_cs,
+                "fps={fps} frames={frames} delays={delays:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_pts_coalesces_duplicates_and_respects_finish_duration() {
+        let (w, h) = (16usize, 16usize);
+        let path = std::env::temp_dir().join(format!(
+            "cap-enc-gif-explicit-pts-{}.gif",
+            std::process::id()
+        ));
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 30).unwrap();
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [255, 0, 0, 255], 0), w * 4, 0.0)
+            .unwrap();
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [255, 0, 0, 255], 0), w * 4, 0.25)
+            .unwrap();
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [0, 255, 0, 255], 0), w * 4, 0.50)
+            .unwrap();
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [0, 255, 0, 255], 0), w * 4, 1.25)
+            .unwrap();
+        assert_eq!(encoder.submitted_frame_count(), 2);
+        encoder.finish_with_duration_cs(150).unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(decode_delays(&bytes), vec![50, 100]);
+    }
+
+    #[test]
+    fn explicit_pts_shifts_nonzero_origin_and_rejects_earlier_pts() {
+        let (w, h) = (16usize, 16usize);
+        let path = std::env::temp_dir().join(format!(
+            "cap-enc-gif-explicit-origin-{}.gif",
+            std::process::id()
+        ));
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 30).unwrap();
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [255, 0, 0, 255], 0), w * 4, 2.0)
+            .unwrap();
+        assert!(matches!(
+            encoder.add_frame_owned_with_pts(
+                solid_frame(w, h, w * 4, [0, 255, 0, 255], 0),
+                w * 4,
+                1.5,
+            ),
+            Err(GifEncodingError::InvalidFrameData)
+        ));
+        encoder
+            .add_frame_owned_with_pts(solid_frame(w, h, w * 4, [0, 255, 0, 255], 0), w * 4, 2.5)
+            .unwrap();
+        encoder.finish_with_duration_cs(120).unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(decode_delays(&bytes), vec![50, 70]);
+    }
+
+    #[test]
+    fn gce_tracker_finds_exact_offset_under_single_byte_writes() {
+        let (w, h) = (16usize, 16usize);
+        let path =
+            std::env::temp_dir().join(format!("cap-enc-gif-tracker-{}.gif", std::process::id()));
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 10).unwrap();
+        for i in 0..4u8 {
+            encoder
+                .add_frame_owned(
+                    solid_frame(w, h, w * 4, [i * 60, 100, 200 - i * 40, 255], 0),
+                    w * 4,
+                )
+                .unwrap();
+        }
+        encoder.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let mut tracker = GifGceTracker::new();
+        for b in bytes.chunks(1) {
+            tracker.feed(b);
+        }
+        let (offset, delay) = tracker.last_frame_gce().unwrap();
+        let offset = offset as usize;
+        assert_eq!(
+            u16::from_le_bytes([bytes[offset], bytes[offset + 1]]),
+            delay
+        );
+        assert_eq!(tracker.total_delay_cs(), 40);
     }
 }
