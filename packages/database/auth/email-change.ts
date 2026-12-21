@@ -432,15 +432,22 @@ export async function confirmEmailChange(
 
 /** The code was right, so a failure that is not a refusal leaves it usable. */
 async function releaseAttempt(requestId: string) {
-	await db()
-		.update(emailChangeRequests)
-		.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
-		.where(
-			and(
-				eq(emailChangeRequests.id, requestId),
-				gt(emailChangeRequests.attempts, 0),
-			),
-		);
+	try {
+		await db()
+			.update(emailChangeRequests)
+			.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
+			.where(
+				and(
+					eq(emailChangeRequests.id, requestId),
+					gt(emailChangeRequests.attempts, 0),
+				),
+			);
+	} catch (error) {
+		console.error("[email-change] Failed to release the attempt", {
+			requestId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
 }
 
 async function applyEmailChange(
