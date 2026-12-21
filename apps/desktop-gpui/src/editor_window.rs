@@ -20476,7 +20476,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn caption_download_tick_rebuilds_only_the_sidebar(cx: &mut gpui::TestAppContext) {
-        use std::cell::{Cell, RefCell};
+        use std::cell::Cell;
 
         let project = tempfile::tempdir().unwrap();
         let project_path = project.path().to_path_buf();
