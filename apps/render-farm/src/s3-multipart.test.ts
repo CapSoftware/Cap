@@ -651,7 +651,7 @@ describe("S3.uploadFile parallel multipart", () => {
 				{
 					partSize: MIN_S3_PART_BYTES,
 					concurrency: 3,
-					// Part 1 stays in its backoff until the upload cancels it.
+					// A real backoff can elapse before the abort on a busy runner.
 					retryWait: (_ms, signal) =>
 						new Promise((resolve) => {
 							signal?.addEventListener(
