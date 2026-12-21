@@ -29,6 +29,7 @@ import {
 import { getPublishedRecordingThumbnailKey } from "../Storage/recording-output.ts";
 import { Tinybird } from "../Tinybird/index.ts";
 import {
+	cleanupUncertainCopy,
 	forEachBoundedFailFast,
 	getDuplicateVideoMetadata,
 	getVideoDuplicateConcurrency,
@@ -531,7 +532,7 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 									`${bucket.bucketName}/${key}`,
 									newKey,
 								);
-					});
+					}).pipe(cleanupUncertainCopy(cleanupLateKey(key)));
 				yield* Effect.gen(function* () {
 					if (plan.publishedKeys.length > 0) {
 						yield* forEachBoundedFailFast(

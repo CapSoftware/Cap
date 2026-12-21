@@ -11,6 +11,8 @@ export const VIDEO_DUPLICATE_DRIVE_CONCURRENCY = 1;
 export const VIDEO_DUPLICATE_DELETE_BATCH_SIZE = 1000;
 export const VIDEO_DUPLICATE_S3_DELETE_CONCURRENCY = 4;
 export const VIDEO_DUPLICATE_SIBLING_DRAIN_TIMEOUT_MS = 15_000;
+// S3 can finish a copy after the client gave up on it.
+export const VIDEO_DUPLICATE_SETTLE_DELAY_MS = 60_000;
 
 export function getVideoDuplicateConcurrency(provider?: string): number {
 	return provider === "googleDrive"
@@ -72,10 +74,14 @@ export function forEachBoundedFailFast<A, E, R>(
 					const pending = Array.from(inFlight);
 					if (pending.length === 0) return;
 					if (waitForGrace && drainTimeoutMs > 0) {
-						yield* Effect.forEach(pending, ({ fiber }) => Fiber.await(fiber), {
-							concurrency: "unbounded",
-							discard: true,
-						}).pipe(Effect.timeoutOption(Duration.millis(drainTimeoutMs)));
+						// Interruptible, or the timeout would itself wait for a sibling that
+						// never settles. Cleanup is still scheduled if the caller cancels.
+						yield* Effect.interruptible(
+							Effect.forEach(pending, ({ fiber }) => Fiber.await(fiber), {
+								concurrency: "unbounded",
+								discard: true,
+							}).pipe(Effect.timeoutOption(Duration.millis(drainTimeoutMs))),
+						).pipe(Effect.exit);
 					}
 					for (const entry of Array.from(inFlight)) {
 						yield* scheduleLateCleanup(entry);
@@ -145,6 +151,26 @@ export function forEachBoundedFailFast<A, E, R>(
 		}),
 	);
 }
+
+/**
+ * Deletes the destination again once storage has had time to finish a write
+ * that failed, timed out or was cancelled on our side.
+ */
+export const cleanupUncertainCopy =
+	<R2>(
+		cleanup: Effect.Effect<void, never, R2>,
+		settleDelayMs = VIDEO_DUPLICATE_SETTLE_DELAY_MS,
+	) =>
+	<A, E, R>(copy: Effect.Effect<A, E, R>): Effect.Effect<A, E, R | R2> =>
+		copy.pipe(
+			Effect.onError(() =>
+				Effect.sleep(Duration.millis(settleDelayMs)).pipe(
+					Effect.zipRight(cleanup),
+					Effect.interruptible,
+					Effect.forkDaemon,
+				),
+			),
+		);
 
 type DuplicatedVideo = Parameters<typeof getPublishedRecordingCopyKeys>[0];
 

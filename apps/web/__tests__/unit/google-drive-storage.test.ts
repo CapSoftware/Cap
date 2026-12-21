@@ -2633,7 +2633,10 @@ describe("Google Drive storage quota", () => {
 			);
 		return harness;
 	};
-	const upload = (harness: RepoHarness) =>
+	const upload = (
+		harness: RepoHarness,
+		{ key = segmentKey, signal }: { key?: string; signal?: AbortSignal } = {},
+	) =>
 		Effect.runPromiseExit(
 			createGoogleDriveResumableUpload(
 				harness.repo,
@@ -2642,11 +2645,12 @@ describe("Google Drive storage quota", () => {
 					integrationId,
 					ownerId: integrationOwnerId,
 					videoId,
-					key: segmentKey,
+					key,
 					contentType: "video/mp4",
 				},
 				makeTokenStore(),
 			),
+			{ signal },
 		);
 	const fullDrive = () =>
 		vi.fn(async (input: string | URL | Request) =>
@@ -2802,6 +2806,37 @@ describe("Google Drive storage quota", () => {
 			"https://upload.test/segment",
 		);
 		expect(reads()).toBe(3);
+		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
+	});
+
+	it("releases a folder reservation when the caller is cancelled", async () => {
+		const harness = folderHarness();
+		const folderMapKey = objectMapKey(integrationId, segmentsFolderKey);
+		harness.objects.delete(folderMapKey);
+		const creating = Promise.withResolvers<void>();
+		const room = driveWithRoom();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: string | URL | Request, init?: RequestInit) => {
+				if (requestBody(init)?.mimeType === GOOGLE_DRIVE_FOLDER_MIME_TYPE) {
+					creating.resolve();
+					return new Promise<Response>(() => {});
+				}
+				return room(input);
+			}),
+		);
+		const cancel = new AbortController();
+		const cancelled = upload(harness, { signal: cancel.signal });
+		await creating.promise;
+		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("pending");
+		cancel.abort();
+		expect(Exit.isInterrupted(await cancelled)).toBe(true);
+		expect(harness.objects.has(folderMapKey)).toBe(false);
+
+		vi.stubGlobal("fetch", driveWithRoom());
+		const nextSegment = segmentKey.replace("init.mp4", "segment_001.m4s");
+		const next = await upload(harness, { key: nextSegment });
+		expect(Exit.isSuccess(next)).toBe(true);
 		expect(harness.objects.get(folderMapKey)?.uploadStatus).toBe("complete");
 	});
 });

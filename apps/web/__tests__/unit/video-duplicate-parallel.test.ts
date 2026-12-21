@@ -13,6 +13,7 @@ import { StorageRepo } from "@cap/web-backend/src/Storage/StorageRepo";
 import { Tinybird } from "@cap/web-backend/src/Tinybird";
 import { Videos } from "@cap/web-backend/src/Videos";
 import {
+	cleanupUncertainCopy,
 	forEachBoundedFailFast,
 	getVideoDuplicateConcurrency,
 	planVideoDuplicate,
@@ -1193,5 +1194,51 @@ describe("Videos.duplicate parallel S3 duplication", () => {
 		expect(startedItems).toEqual(["stalled-key", "failing-key"]);
 		await stalledAborted.promise;
 		await expect(lateCleanedUp.promise).resolves.toBe("stalled-key");
+	});
+
+	it("stops waiting at the grace deadline for a sibling that never responds", async () => {
+		const stalled = Promise.withResolvers<void>();
+		const lateCleanedUp = Promise.withResolvers<string>();
+		const exit = await Effect.runPromiseExit(
+			forEachBoundedFailFast(
+				["stalled-key", "failing-key"],
+				2,
+				(item) =>
+					item === "stalled-key"
+						? Effect.sync(() => stalled.resolve()).pipe(
+								Effect.zipRight(Effect.never),
+							)
+						: Effect.promise(() => stalled.promise).pipe(
+								Effect.zipRight(Effect.fail(new Error("boom"))),
+							),
+				{
+					drainTimeoutMs: 20,
+					onLateSettlement: (item) =>
+						Effect.sync(() => lateCleanedUp.resolve(item)),
+				},
+			),
+		);
+
+		expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain("boom");
+		await expect(lateCleanedUp.promise).resolves.toBe("stalled-key");
+	});
+
+	it("deletes a copy that storage finishes after the client gave up", async () => {
+		const stored = new Set<string>();
+		const cleaned = Promise.withResolvers<void>();
+		const cleanup = Effect.sync(() => {
+			stored.delete("copy");
+			cleaned.resolve();
+		});
+		const exit = await Effect.runPromiseExit(
+			Effect.fail(new Error("timed out")).pipe(
+				cleanupUncertainCopy(cleanup, 20),
+			),
+		);
+		stored.add("copy");
+
+		expect(Exit.isFailure(exit)).toBe(true);
+		await cleaned.promise;
+		expect(stored.size).toBe(0);
 	});
 });

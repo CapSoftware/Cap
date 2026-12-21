@@ -1046,50 +1046,61 @@ const getOrCreateGoogleDriveFolder = ({
 		}
 
 		const folderId = yield* generateGoogleDriveFileId(config, tokenStore);
-		const reserved = yield* repo.reserveObject({
-			integrationId: input.integrationId,
-			ownerId: input.ownerId,
-			videoId: input.videoId,
-			objectKey: folderObjectKey,
-			providerObjectId: folderId,
-			uploadStatus: "pending",
-			contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
-			metadata: {
-				videoId: input.videoId ?? undefined,
-				fileName: name,
-				contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
-			},
-		});
+		// Later uploads wait for a pending folder, so a cancelled caller must
+		// release its reservation or complete it.
+		const created = yield* Effect.uninterruptibleMask((restore) =>
+			Effect.gen(function* () {
+				const reserved = yield* repo.reserveObject({
+					integrationId: input.integrationId,
+					ownerId: input.ownerId,
+					videoId: input.videoId,
+					objectKey: folderObjectKey,
+					providerObjectId: folderId,
+					uploadStatus: "pending",
+					contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+					metadata: {
+						videoId: input.videoId ?? undefined,
+						fileName: name,
+						contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+					},
+				});
+				if (reserved.providerObjectId !== folderId) return false;
 
-		if (reserved.providerObjectId !== folderId) {
+				yield* restore(
+					Effect.gen(function* () {
+						const names = isVideoFolder
+							? yield* getVideoNamesForUpload(repo, input)
+							: null;
+						const displayName = names?.folderName ?? name;
+						if (displayName !== name) {
+							yield* repo.updateObjectFileName(reserved, displayName);
+						}
+						yield* createGoogleDriveFolderWithId(
+							config,
+							folderId,
+							displayName,
+							parentId,
+							tokenStore,
+						);
+					}),
+				).pipe(
+					Effect.onError(() =>
+						repo
+							.deleteObjectByKey(input.integrationId, folderObjectKey, folderId)
+							.pipe(Effect.ignore),
+					),
+				);
+				yield* repo.markObjectComplete(input.integrationId, folderObjectKey);
+				return true;
+			}),
+		);
+		if (!created) {
 			return yield* waitForReservedGoogleDriveObject(
 				repo,
 				input.integrationId,
 				folderObjectKey,
 			);
 		}
-
-		yield* Effect.gen(function* () {
-			const names = isVideoFolder
-				? yield* getVideoNamesForUpload(repo, input)
-				: null;
-			const displayName = names?.folderName ?? name;
-			if (displayName !== name) {
-				yield* repo.updateObjectFileName(reserved, displayName);
-			}
-			yield* createGoogleDriveFolderWithId(
-				config,
-				folderId,
-				displayName,
-				parentId,
-				tokenStore,
-			);
-		}).pipe(
-			Effect.tapError(() =>
-				repo.deleteObjectByKey(input.integrationId, folderObjectKey, folderId),
-			),
-		);
-		yield* repo.markObjectComplete(input.integrationId, folderObjectKey);
 		return Option.some(folderId);
 	}).pipe(retryAbandonedReservation);
 
