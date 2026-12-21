@@ -133,14 +133,28 @@ export interface RemoteRecordingBytesResult {
 	remoteSha256: string;
 }
 
-interface DecodedStream {
+const TIMELINE_BATCH_CAPACITY = 32_768;
+const FRAME_UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
+
+const FRAME_DIGIT0 = new Uint8Array(100);
+const FRAME_DIGIT1 = new Uint8Array(100);
+for (let i = 0; i < 100; i++) {
+	FRAME_DIGIT0[i] = 48 + Math.floor(i / 10);
+	FRAME_DIGIT1[i] = 48 + (i % 10);
+}
+
+export interface DecodedStream {
 	kind?: "video" | "audio";
 	timeBase?: number;
+	timeBaseNum?: number;
+	timeBaseDen?: number;
+	timeBaseHalfDen?: number;
+	maxSafeVideoDelta?: number;
 	timeBaseNumerator?: bigint;
 	timeBaseDenominator?: bigint;
-	firstVideoPts?: bigint;
-	lastVideoPts?: bigint;
-	lastVideoEndPts?: bigint;
+	firstVideoPtsNum?: number;
+	lastVideoPtsNum?: number;
+	lastVideoTicksNum?: number;
 	terminalVideoFrameCount?: number;
 	sampleRate?: number;
 	frameCount: number;
@@ -150,7 +164,9 @@ interface DecodedStream {
 	endTime: number;
 	previousTime: number;
 	maximumGap: number;
-	timeline: Hash;
+	timeline?: Hash;
+	timelineBuf?: Uint8Array;
+	timelinePos: number;
 	contentSha256?: string;
 	format: string[];
 	previousAudioOffset: number;
@@ -169,21 +185,233 @@ function streamEvidence(stream: DecodedStream): DecodedVideoEvidence {
 	};
 }
 
+function writeUint32Ascii(buf: Uint8Array, pos: number, value: number): number {
+	const v = value | 0;
+	if (v < 100) {
+		if (v < 10) {
+			buf[pos] = 48 + v;
+			return pos + 1;
+		}
+		buf[pos] = FRAME_DIGIT0[v];
+		buf[pos + 1] = FRAME_DIGIT1[v];
+		return pos + 2;
+	}
+	if (v < 10_000) {
+		const hi = (v / 100) | 0;
+		const lo = v - hi * 100;
+		if (hi < 10) {
+			buf[pos] = 48 + hi;
+			buf[pos + 1] = FRAME_DIGIT0[lo];
+			buf[pos + 2] = FRAME_DIGIT1[lo];
+			return pos + 3;
+		}
+		buf[pos] = FRAME_DIGIT0[hi];
+		buf[pos + 1] = FRAME_DIGIT1[hi];
+		buf[pos + 2] = FRAME_DIGIT0[lo];
+		buf[pos + 3] = FRAME_DIGIT1[lo];
+		return pos + 4;
+	}
+	if (v < 1_000_000) {
+		const hi = (v / 10_000) | 0;
+		const rem = v - hi * 10_000;
+		const mid = (rem / 100) | 0;
+		const lo = rem - mid * 100;
+		if (hi < 10) {
+			buf[pos] = 48 + hi;
+			buf[pos + 1] = FRAME_DIGIT0[mid];
+			buf[pos + 2] = FRAME_DIGIT1[mid];
+			buf[pos + 3] = FRAME_DIGIT0[lo];
+			buf[pos + 4] = FRAME_DIGIT1[lo];
+			return pos + 5;
+		}
+		buf[pos] = FRAME_DIGIT0[hi];
+		buf[pos + 1] = FRAME_DIGIT1[hi];
+		buf[pos + 2] = FRAME_DIGIT0[mid];
+		buf[pos + 3] = FRAME_DIGIT1[mid];
+		buf[pos + 4] = FRAME_DIGIT0[lo];
+		buf[pos + 5] = FRAME_DIGIT1[lo];
+		return pos + 6;
+	}
+	const hi = (v / 1_000_000) | 0;
+	const rem = v - hi * 1_000_000;
+	const cursor = writeUint32Ascii(buf, pos, hi);
+	const p1 = (rem / 10_000) | 0;
+	const r2 = rem - p1 * 10_000;
+	const p2 = (r2 / 100) | 0;
+	const p3 = r2 - p2 * 100;
+	buf[cursor] = FRAME_DIGIT0[p1];
+	buf[cursor + 1] = FRAME_DIGIT1[p1];
+	buf[cursor + 2] = FRAME_DIGIT0[p2];
+	buf[cursor + 3] = FRAME_DIGIT1[p2];
+	buf[cursor + 4] = FRAME_DIGIT0[p3];
+	buf[cursor + 5] = FRAME_DIGIT1[p3];
+	return cursor + 6;
+}
+
+function writeZeroPadded9Ascii(
+	buf: Uint8Array,
+	pos: number,
+	value: number,
+): number {
+	const v = value | 0;
+	const d0 = (v / 100_000_000) | 0;
+	const r1 = v - d0 * 100_000_000;
+	const p1 = (r1 / 1_000_000) | 0;
+	const r2 = r1 - p1 * 1_000_000;
+	const p2 = (r2 / 10_000) | 0;
+	const r3 = r2 - p2 * 10_000;
+	const p3 = (r3 / 100) | 0;
+	const p4 = r3 - p3 * 100;
+	buf[pos] = 48 + d0;
+	buf[pos + 1] = FRAME_DIGIT0[p1];
+	buf[pos + 2] = FRAME_DIGIT1[p1];
+	buf[pos + 3] = FRAME_DIGIT0[p2];
+	buf[pos + 4] = FRAME_DIGIT1[p2];
+	buf[pos + 5] = FRAME_DIGIT0[p3];
+	buf[pos + 6] = FRAME_DIGIT1[p3];
+	buf[pos + 7] = FRAME_DIGIT0[p4];
+	buf[pos + 8] = FRAME_DIGIT1[p4];
+	return pos + 9;
+}
+
+function writeSafeIntAscii(
+	buf: Uint8Array,
+	pos: number,
+	value: number,
+): number {
+	let cursor = pos;
+	let remaining = value;
+	if (remaining < 0) {
+		buf[cursor++] = 45;
+		remaining = -remaining;
+	}
+	if (remaining <= 0x7fffffff) {
+		return writeUint32Ascii(buf, cursor, remaining);
+	}
+	const start = cursor;
+	while (remaining > 0) {
+		const next = Math.floor(remaining / 10);
+		buf[cursor++] = 48 + (remaining - next * 10);
+		remaining = next;
+	}
+	let left = start;
+	let right = cursor - 1;
+	while (left < right) {
+		const tmp = buf[left];
+		buf[left] = buf[right];
+		buf[right] = tmp;
+		left++;
+		right--;
+	}
+	return cursor;
+}
+
+function flushTimeline(stream: DecodedStream): void {
+	if (stream.timeline && stream.timelineBuf && stream.timelinePos > 0) {
+		stream.timeline.update(stream.timelineBuf.subarray(0, stream.timelinePos));
+		stream.timelinePos = 0;
+	}
+}
+
 function relativeVideoNanoseconds(
 	stream: DecodedStream,
 	timestamp: bigint,
 ): bigint {
-	const { firstVideoPts, timeBaseNumerator, timeBaseDenominator } = stream;
+	const { firstVideoPtsNum, timeBaseNumerator, timeBaseDenominator } = stream;
 	if (
-		firstVideoPts === undefined ||
+		firstVideoPtsNum === undefined ||
 		!timeBaseNumerator ||
 		!timeBaseDenominator
 	) {
 		throw new Error("Decoded recording frame has no stream metadata");
 	}
 	const scaled =
-		(timestamp - firstVideoPts) * timeBaseNumerator * 1_000_000_000n;
+		(timestamp - BigInt(firstVideoPtsNum)) * timeBaseNumerator * 1_000_000_000n;
 	return (scaled + timeBaseDenominator / 2n) / timeBaseDenominator;
+}
+
+function appendVideoTimelineEntry(
+	stream: DecodedStream,
+	pts: number,
+	bytes: number,
+): void {
+	const timeline = stream.timeline;
+	const buf = stream.timelineBuf;
+	if (!timeline || !buf) return;
+	const first = stream.firstVideoPtsNum;
+	const num = stream.timeBaseNum;
+	const den = stream.timeBaseDen;
+	const halfDen = stream.timeBaseHalfDen;
+	const maxDelta = stream.maxSafeVideoDelta;
+	if (
+		first !== undefined &&
+		num !== undefined &&
+		den !== undefined &&
+		halfDen !== undefined &&
+		maxDelta !== undefined
+	) {
+		const delta = pts - first;
+		if (delta >= 0 && delta <= maxDelta && den <= 8_000_000) {
+			const scaledTicks = delta * num;
+			let wholeSeconds = Math.floor(scaledTicks / den);
+			if (wholeSeconds <= 8_000_000) {
+				let rem = scaledTicks - wholeSeconds * den;
+				if (rem < 0) {
+					wholeSeconds--;
+					rem += den;
+				} else if (rem >= den) {
+					wholeSeconds++;
+					rem -= den;
+				}
+				const fracNum = rem * 1_000_000_000 + halfDen;
+				let frac = Math.floor(fracNum / den);
+				if (frac * den > fracNum) frac--;
+				if (frac >= 1_000_000_000) {
+					wholeSeconds++;
+					frac -= 1_000_000_000;
+				}
+				if (stream.timelinePos > buf.length - 48) {
+					timeline.update(buf.subarray(0, stream.timelinePos));
+					stream.timelinePos = 0;
+				}
+				let pos = stream.timelinePos;
+				if (wholeSeconds === 0) {
+					pos = writeUint32Ascii(buf, pos, frac);
+				} else {
+					pos = writeUint32Ascii(buf, pos, wholeSeconds);
+					pos = writeZeroPadded9Ascii(buf, pos, frac);
+				}
+				buf[pos++] = 44;
+				pos = writeSafeIntAscii(buf, pos, bytes);
+				buf[pos++] = 10;
+				stream.timelinePos = pos;
+				return;
+			}
+		}
+	}
+	flushTimeline(stream);
+	timeline.update(
+		`${relativeVideoNanoseconds(stream, BigInt(pts))},${bytes}\n`,
+	);
+}
+
+function appendAudioTimelineEntry(
+	stream: DecodedStream,
+	sampleCount: number,
+	offset: number,
+): void {
+	const timeline = stream.timeline;
+	const buf = stream.timelineBuf;
+	if (!timeline || !buf) return;
+	if (stream.timelinePos > buf.length - 48) {
+		timeline.update(buf.subarray(0, stream.timelinePos));
+		stream.timelinePos = 0;
+	}
+	let pos = writeSafeIntAscii(buf, stream.timelinePos, sampleCount);
+	buf[pos++] = 44;
+	pos = writeSafeIntAscii(buf, pos, offset);
+	buf[pos++] = 10;
+	stream.timelinePos = pos;
 }
 
 function videoTailIntegrity(
@@ -191,21 +419,24 @@ function videoTailIntegrity(
 	timing: RecordingVideoTiming | undefined,
 ): string {
 	const {
-		firstVideoPts,
-		lastVideoPts,
-		lastVideoEndPts,
+		firstVideoPtsNum,
+		lastVideoPtsNum,
+		lastVideoTicksNum,
 		timeBaseNumerator,
 		timeBaseDenominator,
 	} = stream;
 	if (
-		firstVideoPts === undefined ||
-		lastVideoPts === undefined ||
-		lastVideoEndPts === undefined ||
+		firstVideoPtsNum === undefined ||
+		lastVideoPtsNum === undefined ||
+		lastVideoTicksNum === undefined ||
 		!timeBaseNumerator ||
 		!timeBaseDenominator
 	) {
 		throw new Error("Decoded recording video endpoint is missing");
 	}
+	const firstVideoPts = BigInt(firstVideoPtsNum);
+	const lastVideoPts = BigInt(lastVideoPtsNum);
+	const lastVideoEndPts = lastVideoPts + BigInt(lastVideoTicksNum);
 	if (!timing) {
 		return `end:${relativeVideoNanoseconds(stream, lastVideoEndPts)}\n`;
 	}
@@ -246,44 +477,425 @@ function videoTailIntegrity(
 	return `${packets}tail:${timing.lastDurationTicks / numerator}/${timeScale / numerator}\n`;
 }
 
+export function finalizeDecodedStreamTimeline(
+	stream: DecodedStream,
+	videoTiming?: RecordingVideoTiming,
+): string {
+	if (!stream.timeline) {
+		throw new Error("Decoded recording timeline hash is unavailable");
+	}
+	flushTimeline(stream);
+	if (stream.kind === "video") {
+		stream.timeline.update(videoTailIntegrity(stream, videoTiming));
+	}
+	return stream.timeline.digest("hex");
+}
+
+interface ParsedFrame {
+	index: number;
+	dts: number;
+	pts: number;
+	ticks: number;
+	bytes: number;
+}
+
+const PARSE_EMPTY = 0;
+const PARSE_FRAME = 1;
+const PARSE_FALLBACK = 2;
+
+function isAsciiSpace(c: number): boolean {
+	return c === 32 || c === 9 || c === 13 || c === 11 || c === 12;
+}
+
+function isAsciiHex(c: number): boolean {
+	return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+function swarAnyHexBad4(w: number): number {
+	const hi = w & 0x80808080;
+	const d = ((w ^ 0x30303030) + 0x76767676) | 0;
+	const a = (w | 0x20202020) ^ 0x60606060;
+	const notAlpha = (a + 0x79797979) | ~(a + 0x7f7f7f7f) | 0;
+	return (hi | (d & notAlpha)) & 0x80808080;
+}
+
+function parseFrameLineBytes(
+	buf: Uint8Array,
+	dv: DataView,
+	lineStart: number,
+	lineEnd: number,
+	out: ParsedFrame,
+): number {
+	let pos = lineStart;
+	let index = 0;
+	if (pos + 2 <= lineEnd && buf[pos + 1] === 44) {
+		const b0 = buf[pos];
+		if (b0 === 48) {
+			pos += 2;
+		} else if (b0 === 49) {
+			index = 1;
+			pos += 2;
+		} else {
+			return PARSE_FALLBACK;
+		}
+	} else {
+		while (pos < lineEnd && buf[pos] === 32) pos++;
+		if (pos === lineEnd) return PARSE_EMPTY;
+		const firstByte = buf[pos];
+		if (firstByte === 35 || firstByte < 48 || firstByte > 57)
+			return PARSE_FALLBACK;
+		index = firstByte - 48;
+		pos++;
+		let digits = 1;
+		while (pos < lineEnd) {
+			const d = buf[pos] - 48;
+			if (d >= 0 && d <= 9) {
+				index = index * 10 + d;
+				digits++;
+				pos++;
+				if (digits > 15) return PARSE_FALLBACK;
+			} else {
+				break;
+			}
+		}
+		while (pos < lineEnd && buf[pos] === 32) pos++;
+		if (pos >= lineEnd || buf[pos] !== 44) return PARSE_FALLBACK;
+		pos++;
+	}
+
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	let neg = false;
+	if (pos < lineEnd && buf[pos] === 45) {
+		neg = true;
+		pos++;
+	}
+	let dts = 0;
+	let digits = 0;
+	while (pos < lineEnd) {
+		const d = buf[pos] - 48;
+		if (d >= 0 && d <= 9) {
+			dts = dts * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return PARSE_FALLBACK;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0) return PARSE_FALLBACK;
+	if (neg && dts !== 0) dts = -dts;
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos >= lineEnd || buf[pos] !== 44) return PARSE_FALLBACK;
+	pos++;
+
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	neg = false;
+	if (pos < lineEnd && buf[pos] === 45) {
+		neg = true;
+		pos++;
+	}
+	let pts = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = buf[pos] - 48;
+		if (d >= 0 && d <= 9) {
+			pts = pts * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return PARSE_FALLBACK;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0) return PARSE_FALLBACK;
+	if (neg && pts !== 0) pts = -pts;
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos >= lineEnd || buf[pos] !== 44) return PARSE_FALLBACK;
+	pos++;
+
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	let ticks = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = buf[pos] - 48;
+		if (d >= 0 && d <= 9) {
+			ticks = ticks * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return PARSE_FALLBACK;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0 || ticks <= 0) return PARSE_FALLBACK;
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos >= lineEnd || buf[pos] !== 44) return PARSE_FALLBACK;
+	pos++;
+
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	let bytes = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = buf[pos] - 48;
+		if (d >= 0 && d <= 9) {
+			bytes = bytes * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return PARSE_FALLBACK;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0 || bytes <= 0) return PARSE_FALLBACK;
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos >= lineEnd || buf[pos] !== 44) return PARSE_FALLBACK;
+	pos++;
+
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos + 10 > lineEnd) return PARSE_FALLBACK;
+	if (buf[pos] !== 48 || (buf[pos + 1] !== 120 && buf[pos + 1] !== 88))
+		return PARSE_FALLBACK;
+	if (
+		(swarAnyHexBad4(dv.getInt32(pos + 2, true)) |
+			swarAnyHexBad4(dv.getInt32(pos + 6, true))) !==
+		0
+	) {
+		return PARSE_FALLBACK;
+	}
+	pos += 10;
+	while (pos < lineEnd && buf[pos] === 32) pos++;
+	if (pos !== lineEnd && buf[pos] !== 44) return PARSE_FALLBACK;
+
+	out.index = index;
+	out.dts = dts;
+	out.pts = pts;
+	out.ticks = ticks;
+	out.bytes = bytes;
+	return PARSE_FRAME;
+}
+
+function parseFrameTailString(
+	line: string,
+	startPos: number,
+	out: ParsedFrame,
+): boolean {
+	const lineEnd = line.length;
+	let pos = startPos;
+
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	let neg = false;
+	if (pos < lineEnd && line.charCodeAt(pos) === 45) {
+		neg = true;
+		pos++;
+	}
+	let dts = 0;
+	let digits = 0;
+	while (pos < lineEnd) {
+		const d = line.charCodeAt(pos) - 48;
+		if (d >= 0 && d <= 9) {
+			dts = dts * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return false;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0) return false;
+	if (neg && dts !== 0) dts = -dts;
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos >= lineEnd || line.charCodeAt(pos) !== 44) return false;
+	pos++;
+
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	neg = false;
+	if (pos < lineEnd && line.charCodeAt(pos) === 45) {
+		neg = true;
+		pos++;
+	}
+	let pts = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = line.charCodeAt(pos) - 48;
+		if (d >= 0 && d <= 9) {
+			pts = pts * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return false;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0) return false;
+	if (neg && pts !== 0) pts = -pts;
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos >= lineEnd || line.charCodeAt(pos) !== 44) return false;
+	pos++;
+
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	let ticks = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = line.charCodeAt(pos) - 48;
+		if (d >= 0 && d <= 9) {
+			ticks = ticks * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return false;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0 || ticks <= 0) return false;
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos >= lineEnd || line.charCodeAt(pos) !== 44) return false;
+	pos++;
+
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	let bytes = 0;
+	digits = 0;
+	while (pos < lineEnd) {
+		const d = line.charCodeAt(pos) - 48;
+		if (d >= 0 && d <= 9) {
+			bytes = bytes * 10 + d;
+			digits++;
+			pos++;
+			if (digits > 15) return false;
+		} else {
+			break;
+		}
+	}
+	if (digits === 0 || bytes <= 0) return false;
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos >= lineEnd || line.charCodeAt(pos) !== 44) return false;
+	pos++;
+
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos + 10 > lineEnd) return false;
+	const c0 = line.charCodeAt(pos);
+	const c1 = line.charCodeAt(pos + 1);
+	if (c0 !== 48 || (c1 !== 120 && c1 !== 88)) return false;
+	for (let i = pos + 2; i < pos + 10; i++) {
+		if (!isAsciiHex(line.charCodeAt(i))) return false;
+	}
+	pos += 10;
+	while (pos < lineEnd && isAsciiSpace(line.charCodeAt(pos))) pos++;
+	if (pos !== lineEnd && line.charCodeAt(pos) !== 44) return false;
+
+	out.dts = dts;
+	out.pts = pts;
+	out.ticks = ticks;
+	out.bytes = bytes;
+	return true;
+}
+
+function recordDecodedFrame(
+	stream: DecodedStream | undefined,
+	pts: number,
+	ticks: number,
+	bytes: number,
+	allowVideoTies: boolean,
+): void {
+	if (!stream?.kind || !stream.timeBase) {
+		throw new Error("Decoded recording frame has no stream metadata");
+	}
+	const startTime = pts * stream.timeBase;
+	const duration = ticks * stream.timeBase;
+	const endTime = startTime + duration;
+	if (
+		!Number.isFinite(endTime) ||
+		startTime < stream.previousTime ||
+		((stream.kind === "audio" || !allowVideoTies) &&
+			startTime === stream.previousTime)
+	) {
+		throw new Error("Decoded recording timestamps are invalid");
+	}
+	if (stream.frameCount !== 0) {
+		const gap = startTime - stream.endTime;
+		if (gap > stream.maximumGap) stream.maximumGap = gap;
+	}
+	if (startTime < stream.startTime) stream.startTime = startTime;
+	if (endTime > stream.endTime) stream.endTime = endTime;
+	stream.previousTime = startTime;
+	stream.frameCount++;
+	const nextBytes = stream.decodedBytes + bytes;
+	if (nextBytes > Number.MAX_SAFE_INTEGER) {
+		throw new Error("Decoded recording byte count exceeded its limit");
+	}
+	stream.decodedBytes = nextBytes;
+	if (stream.kind === "video") {
+		if (stream.lastVideoPtsNum !== undefined && pts < stream.lastVideoPtsNum) {
+			throw new Error("Decoded recording timestamps are invalid");
+		}
+		if (stream.firstVideoPtsNum === undefined) stream.firstVideoPtsNum = pts;
+		stream.terminalVideoFrameCount =
+			stream.lastVideoPtsNum === pts
+				? (stream.terminalVideoFrameCount ?? 0) + 1
+				: 1;
+		stream.lastVideoPtsNum = pts;
+		stream.lastVideoTicksNum = ticks;
+		if (stream.timeline) {
+			appendVideoTimelineEntry(stream, pts, bytes);
+		}
+	} else {
+		if (!stream.sampleRate) {
+			throw new Error("Decoded recording audio has no sample rate");
+		}
+		const samples = duration * stream.sampleRate;
+		const roundedSamples = Math.round(samples);
+		if (
+			Math.abs(samples - roundedSamples) > 0.000_001 ||
+			stream.sampleCount + roundedSamples > Number.MAX_SAFE_INTEGER
+		) {
+			throw new Error("Invalid decoded recording sample count");
+		}
+		const offset = Math.round(
+			(startTime - stream.startTime) * stream.sampleRate - stream.sampleCount,
+		);
+		if (offset !== stream.previousAudioOffset) {
+			if (stream.timeline) {
+				appendAudioTimelineEntry(stream, stream.sampleCount, offset);
+			}
+			stream.previousAudioOffset = offset;
+		}
+		stream.sampleCount += roundedSamples;
+	}
+}
+
 function decodeLine(
 	line: string,
 	streams: Map<number, DecodedStream>,
 	allowVideoTies = false,
+	trackTimeline = true,
 ): void {
 	if (!line) return;
-	const digest = line.match(/^(\d+),(v|a),SHA256=([a-f0-9]{64})$/);
-	if (digest) {
-		const stream = streams.get(Number(digest[1]));
-		if (
-			!stream ||
-			stream.contentSha256 ||
-			stream.kind !== (digest[2] === "v" ? "video" : "audio")
-		) {
-			throw new Error("Invalid decoded recording content digest");
-		}
-		stream.contentSha256 = digest[3];
-		return;
-	}
-	const metadata = line.match(
-		/^#(tb|media_type|sample_rate|dimensions|sar|channel_layout_name) (\d+):\s*(.+)$/,
-	);
-	if (metadata) {
+	if (line.charCodeAt(0) === 35) {
+		const metadata = line.match(
+			/^#(tb|media_type|sample_rate|dimensions|sar|channel_layout_name) (\d+):\s*(.+)$/,
+		);
+		if (!metadata) return;
 		const index = Number(metadata[2]);
 		if (index > 1) throw new Error("Unexpected decoded recording stream");
-		const stream = streams.get(index) ?? {
-			frameCount: 0,
-			sampleCount: 0,
-			decodedBytes: 0,
-			startTime: Number.POSITIVE_INFINITY,
-			endTime: Number.NEGATIVE_INFINITY,
-			previousTime: Number.NEGATIVE_INFINITY,
-			maximumGap: 0,
-			timeline: createHash("sha256"),
-			format: [],
-			previousAudioOffset: 0,
-		};
-		streams.set(index, stream);
+		let stream = streams.get(index);
+		if (!stream) {
+			stream = {
+				frameCount: 0,
+				sampleCount: 0,
+				decodedBytes: 0,
+				startTime: Number.POSITIVE_INFINITY,
+				endTime: Number.NEGATIVE_INFINITY,
+				previousTime: Number.NEGATIVE_INFINITY,
+				maximumGap: 0,
+				timeline: trackTimeline ? createHash("sha256") : undefined,
+				timelineBuf: trackTimeline
+					? Buffer.allocUnsafe(TIMELINE_BATCH_CAPACITY)
+					: undefined,
+				timelinePos: 0,
+				format: [],
+				previousAudioOffset: 0,
+			};
+			streams.set(index, stream);
+		}
 		if (metadata[1] === "tb") {
 			const ratio = metadata[3].split("/").map(Number);
 			if (
@@ -293,6 +905,10 @@ function decodeLine(
 				throw new Error("Invalid decoded recording timebase");
 			}
 			stream.timeBase = ratio[0] / ratio[1];
+			stream.timeBaseNum = ratio[0];
+			stream.timeBaseDen = ratio[1];
+			stream.timeBaseHalfDen = Math.floor(ratio[1] / 2);
+			stream.maxSafeVideoDelta = Math.floor(Number.MAX_SAFE_INTEGER / ratio[0]);
 			stream.timeBaseNumerator = BigInt(ratio[0]);
 			stream.timeBaseDenominator = BigInt(ratio[1]);
 		} else if (metadata[1] === "media_type") {
@@ -310,7 +926,25 @@ function decodeLine(
 		}
 		return;
 	}
-	if (line.startsWith("#")) return;
+	const firstComma = line.indexOf(",");
+	if (firstComma > 0) {
+		const afterComma = line.charCodeAt(firstComma + 1);
+		if (afterComma === 118 || afterComma === 97) {
+			const digest = line.match(/^(\d+),(v|a),SHA256=([a-f0-9]{64})$/);
+			if (digest) {
+				const stream = streams.get(Number(digest[1]));
+				if (
+					!stream ||
+					stream.contentSha256 ||
+					stream.kind !== (digest[2] === "v" ? "video" : "audio")
+				) {
+					throw new Error("Invalid decoded recording content digest");
+				}
+				stream.contentSha256 = digest[3];
+				return;
+			}
+		}
+	}
 	const columns = line.split(",").map((value) => value.trim());
 	const [index, dts, pts, ticks, bytes] = columns.slice(0, 5).map(Number);
 	if (
@@ -322,97 +956,252 @@ function decodeLine(
 	) {
 		throw new Error("Invalid decoded recording frame");
 	}
-	const stream = streams.get(index);
-	if (!stream?.kind || !stream.timeBase) {
-		throw new Error("Decoded recording frame has no stream metadata");
+	recordDecodedFrame(streams.get(index), pts, ticks, bytes, allowVideoTies);
+}
+
+function hasHighByte(buf: Uint8Array, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		if (buf[i] >= 0x80) return true;
 	}
-	const startTime = pts * stream.timeBase;
-	const duration = ticks * stream.timeBase;
-	const endTime = startTime + duration;
-	if (
-		!Number.isFinite(endTime) ||
-		startTime < stream.previousTime ||
-		((stream.kind === "audio" || !allowVideoTies) &&
-			startTime === stream.previousTime)
-	) {
-		throw new Error("Decoded recording timestamps are invalid");
+	return false;
+}
+
+function checkDecoderLineBound(
+	buf: Uint8Array,
+	start: number,
+	end: number,
+	isFirstLine: boolean,
+): void {
+	const byteLen = end - start;
+	if (byteLen <= MAX_OUTPUT_LINE_LENGTH) return;
+	if (byteLen > MAX_OUTPUT_LINE_LENGTH * 3 || !hasHighByte(buf, start, end)) {
+		throw new Error("Recording decoder output exceeded its limit");
 	}
-	stream.maximumGap = Math.max(
-		stream.maximumGap,
-		stream.frameCount === 0 ? 0 : startTime - stream.endTime,
+	const decoded = (isFirstLine ? new TextDecoder() : FRAME_UTF8_DECODER).decode(
+		buf.subarray(start, end),
 	);
-	stream.startTime = Math.min(stream.startTime, startTime);
-	stream.endTime = Math.max(stream.endTime, endTime);
-	stream.previousTime = startTime;
-	stream.frameCount++;
-	if (!Number.isSafeInteger(stream.decodedBytes + bytes)) {
-		throw new Error("Decoded recording byte count exceeded its limit");
-	}
-	stream.decodedBytes += bytes;
-	if (stream.kind === "video") {
-		const timestamp = BigInt(pts);
-		if (stream.lastVideoPts !== undefined && timestamp < stream.lastVideoPts) {
-			throw new Error("Decoded recording timestamps are invalid");
-		}
-		stream.firstVideoPts ??= timestamp;
-		stream.terminalVideoFrameCount =
-			stream.lastVideoPts === timestamp
-				? (stream.terminalVideoFrameCount ?? 0) + 1
-				: 1;
-		stream.lastVideoPts = timestamp;
-		stream.lastVideoEndPts = timestamp + BigInt(ticks);
-		stream.timeline.update(
-			`${relativeVideoNanoseconds(stream, timestamp)},${bytes}\n`,
-		);
-	}
-	if (stream.kind === "audio") {
-		if (!stream.sampleRate) {
-			throw new Error("Decoded recording audio has no sample rate");
-		}
-		const samples = duration * stream.sampleRate;
-		if (
-			Math.abs(samples - Math.round(samples)) > 0.000_001 ||
-			!Number.isSafeInteger(stream.sampleCount + Math.round(samples))
-		) {
-			throw new Error("Invalid decoded recording sample count");
-		}
-		const offset = Math.round(
-			(startTime - stream.startTime) * stream.sampleRate - stream.sampleCount,
-		);
-		if (offset !== stream.previousAudioOffset) {
-			stream.timeline.update(`${stream.sampleCount},${offset}\n`);
-			stream.previousAudioOffset = offset;
-		}
-		stream.sampleCount += Math.round(samples);
+	if (decoded.length > MAX_OUTPUT_LINE_LENGTH) {
+		throw new Error("Recording decoder output exceeded its limit");
 	}
 }
 
-async function readFrameEvidence(
+function processFrameEvidenceChunk(
+	chunk: Uint8Array,
+	chunkDv: DataView,
+	initialStart: number,
+	initialNewline: number,
+	streams: Map<number, DecodedStream>,
+	stream0: DecodedStream | undefined,
+	stream1: DecodedStream | undefined,
+	parsed: ParsedFrame,
+	allowVideoTies: boolean,
+): number {
+	let start = initialStart;
+	let newline = initialNewline;
+	while (newline !== -1) {
+		if (newline - start > MAX_OUTPUT_LINE_LENGTH) break;
+		const end =
+			newline > start && chunk[newline - 1] === 13 ? newline - 1 : newline;
+		const status = parseFrameLineBytes(chunk, chunkDv, start, end, parsed);
+		if (status === PARSE_FRAME) {
+			const target =
+				parsed.index === 0
+					? stream0
+					: parsed.index === 1
+						? stream1
+						: streams.get(parsed.index);
+			recordDecodedFrame(
+				target,
+				parsed.pts,
+				parsed.ticks,
+				parsed.bytes,
+				allowVideoTies,
+			);
+			start = newline + 1;
+			newline = chunk.indexOf(10, start);
+			continue;
+		}
+		if (status === PARSE_EMPTY) {
+			start = newline + 1;
+			newline = chunk.indexOf(10, start);
+			continue;
+		}
+		break;
+	}
+	return start;
+}
+
+export async function readFrameEvidence(
 	stream: AsyncIterable<Uint8Array>,
 	streams: Map<number, DecodedStream>,
 	allowVideoTies: boolean,
 	onProgress?: () => void,
+	trackTimeline = true,
 ): Promise<void> {
-	const decoder = new TextDecoder();
-	let pending = "";
-	for await (const chunk of stream) {
-		pending += decoder.decode(chunk, { stream: true });
-		let newline = pending.indexOf("\n");
-		while (newline !== -1) {
-			if (newline > MAX_OUTPUT_LINE_LENGTH) {
-				throw new Error("Recording decoder output exceeded its limit");
-			}
-			decodeLine(pending.slice(0, newline).trim(), streams, allowVideoTies);
-			pending = pending.slice(newline + 1);
-			newline = pending.indexOf("\n");
+	let pendingBuf = Buffer.allocUnsafe(4096);
+	let pendingDv = new DataView(
+		pendingBuf.buffer,
+		pendingBuf.byteOffset,
+		pendingBuf.byteLength,
+	);
+	let pendingLen = 0;
+	let isFirstLine = true;
+	let stream0 = streams.get(0);
+	let stream1 = streams.get(1);
+	const parsed: ParsedFrame = { index: 0, dts: 0, pts: 0, ticks: 0, bytes: 0 };
+
+	const processLineBytes = (
+		buf: Uint8Array,
+		dv: DataView,
+		start: number,
+		end: number,
+	) => {
+		const firstLine = isFirstLine;
+		isFirstLine = false;
+		const status = parseFrameLineBytes(buf, dv, start, end, parsed);
+		if (status === PARSE_EMPTY) return;
+		if (status === PARSE_FRAME) {
+			const target =
+				parsed.index === 0
+					? stream0
+					: parsed.index === 1
+						? stream1
+						: streams.get(parsed.index);
+			recordDecodedFrame(
+				target,
+				parsed.pts,
+				parsed.ticks,
+				parsed.bytes,
+				allowVideoTies,
+			);
+			return;
 		}
-		onProgress?.();
-		if (pending.length > MAX_OUTPUT_LINE_LENGTH) {
+		const text = (firstLine ? new TextDecoder() : FRAME_UTF8_DECODER).decode(
+			buf.subarray(start, end),
+		);
+		decodeLine(text.trim(), streams, allowVideoTies, trackTimeline);
+		stream0 = streams.get(0);
+		stream1 = streams.get(1);
+	};
+
+	const appendPending = (src: Uint8Array, start: number, end: number) => {
+		const addLen = end - start;
+		if (addLen === 0) return;
+		const nextLen = pendingLen + addLen;
+		if (nextLen > MAX_OUTPUT_LINE_LENGTH * 3) {
 			throw new Error("Recording decoder output exceeded its limit");
 		}
+		if (nextLen > pendingBuf.length) {
+			const nextBuf = Buffer.allocUnsafe(
+				Math.min(
+					MAX_OUTPUT_LINE_LENGTH * 3,
+					Math.max(nextLen, pendingBuf.length * 2),
+				),
+			);
+			if (pendingLen > 0) {
+				nextBuf.set(pendingBuf.subarray(0, pendingLen), 0);
+			}
+			pendingBuf = nextBuf;
+			pendingDv = new DataView(
+				pendingBuf.buffer,
+				pendingBuf.byteOffset,
+				pendingBuf.byteLength,
+			);
+		}
+		pendingBuf.set(src.subarray(start, end), pendingLen);
+		pendingLen = nextLen;
+	};
+
+	const checkPendingBound = () => {
+		if (pendingLen <= MAX_OUTPUT_LINE_LENGTH) return;
+		if (!hasHighByte(pendingBuf, 0, pendingLen)) {
+			throw new Error("Recording decoder output exceeded its limit");
+		}
+		const decoded = (
+			isFirstLine ? new TextDecoder() : FRAME_UTF8_DECODER
+		).decode(pendingBuf.subarray(0, pendingLen), { stream: true });
+		if (decoded.length > MAX_OUTPUT_LINE_LENGTH) {
+			throw new Error("Recording decoder output exceeded its limit");
+		}
+	};
+
+	for await (const chunk of stream) {
+		if (chunk.byteLength === 0) {
+			onProgress?.();
+			checkPendingBound();
+			continue;
+		}
+		let start = 0;
+		let newline = chunk.indexOf(10);
+		if (newline === -1) {
+			const nextLen = pendingLen + chunk.byteLength;
+			if (nextLen > MAX_OUTPUT_LINE_LENGTH * 3) {
+				onProgress?.();
+				throw new Error("Recording decoder output exceeded its limit");
+			}
+			appendPending(chunk, 0, chunk.byteLength);
+			onProgress?.();
+			checkPendingBound();
+			continue;
+		}
+		const chunkDv = new DataView(
+			chunk.buffer,
+			chunk.byteOffset,
+			chunk.byteLength,
+		);
+		if (pendingLen > 0) {
+			if (newline > 0) {
+				appendPending(chunk, 0, newline);
+			}
+			if (pendingLen > MAX_OUTPUT_LINE_LENGTH) {
+				checkDecoderLineBound(pendingBuf, 0, pendingLen, isFirstLine);
+			}
+			const end =
+				pendingBuf[pendingLen - 1] === 13 ? pendingLen - 1 : pendingLen;
+			pendingLen = 0;
+			processLineBytes(pendingBuf, pendingDv, 0, end);
+			start = newline + 1;
+			newline = chunk.indexOf(10, start);
+		}
+		while (newline !== -1) {
+			if (!isFirstLine) {
+				start = processFrameEvidenceChunk(
+					chunk,
+					chunkDv,
+					start,
+					newline,
+					streams,
+					stream0,
+					stream1,
+					parsed,
+					allowVideoTies,
+				);
+				newline = chunk.indexOf(10, start);
+				if (newline === -1) break;
+			}
+			if (newline - start > MAX_OUTPUT_LINE_LENGTH) {
+				checkDecoderLineBound(chunk, start, newline, isFirstLine);
+			}
+			const end =
+				newline > start && chunk[newline - 1] === 13 ? newline - 1 : newline;
+			processLineBytes(chunk, chunkDv, start, end);
+			start = newline + 1;
+			newline = chunk.indexOf(10, start);
+		}
+		if (start < chunk.byteLength) {
+			const rem = chunk.byteLength - start;
+			if (rem > MAX_OUTPUT_LINE_LENGTH * 3) {
+				onProgress?.();
+				throw new Error("Recording decoder output exceeded its limit");
+			}
+			appendPending(chunk, start, chunk.byteLength);
+		}
+		onProgress?.();
+		checkPendingBound();
 	}
-	pending += decoder.decode();
-	decodeLine(pending.trim(), streams, allowVideoTies);
+	if (pendingLen > 0) {
+		processLineBytes(pendingBuf, pendingDv, 0, pendingLen);
+	}
 }
 
 async function readDecoderErrors(
@@ -554,14 +1343,9 @@ function validateEvidence(
 		if (!stream.contentSha256) {
 			throw new Error("Decoded recording content digest is missing");
 		}
-		if (stream.kind === "video") {
-			// Remuxing can change a fragment's nominal packet duration without changing
-			// presentation timestamps. FFmpeg 7 can also omit the true final duration.
-			stream.timeline.update(videoTailIntegrity(stream, videoTiming));
-		}
 		return {
 			contentSha256: stream.contentSha256,
-			timelineSha256: stream.timeline.digest("hex"),
+			timelineSha256: finalizeDecodedStreamTimeline(stream, videoTiming),
 			format: stream.format.join(";"),
 		};
 	};
@@ -701,8 +1485,15 @@ class ChunkedDecodeUnavailable extends Error {}
 const DECODED_STREAM_METADATA =
 	/^#(tb|media_type|sample_rate|dimensions|sar|channel_layout_name) (\d+):/;
 
-const metadataOf = (lines: string[]) =>
-	lines.filter((line) => DECODED_STREAM_METADATA.test(line)).join("\n");
+const metadataOf = (lines: string[]) => {
+	const metadata: string[] = [];
+	for (const line of lines) {
+		if (line.charCodeAt(0) === 35 && DECODED_STREAM_METADATA.test(line)) {
+			metadata.push(line);
+		}
+	}
+	return metadata.join("\n");
+};
 
 function describeHeaderChange(first: string, other: string): string {
 	const fields = (header: string) =>
@@ -726,35 +1517,80 @@ function describeHeaderChange(first: string, other: string): string {
 	return changes.join("; ").slice(0, 200) || "unknown";
 }
 
-async function collectDecoderLines(
+export async function collectDecoderLines(
 	stream: AsyncIterable<Uint8Array>,
 	lines: string[],
 	onLine: () => void,
 ): Promise<void> {
 	const decoder = new TextDecoder();
 	let pending = "";
-	const take = (line: string) => {
-		const trimmed = line.trim();
-		if (!trimmed) return;
+	const takeSlice = (source: string, start: number, end: number) => {
+		let s = start;
+		let e = end;
+		while (s < e) {
+			const c = source.charCodeAt(s);
+			if (c === 32 || c === 9 || c === 13) s++;
+			else if (c < 32 || c >= 127) {
+				const trimmed = source.slice(s, e).trim();
+				if (!trimmed) return;
+				lines.push(trimmed);
+				if (trimmed.charCodeAt(0) !== 35) onLine();
+				return;
+			} else break;
+		}
+		while (e > s) {
+			const c = source.charCodeAt(e - 1);
+			if (c === 32 || c === 9 || c === 13) e--;
+			else if (c < 32 || c >= 127) {
+				const trimmed = source.slice(s, e).trim();
+				if (!trimmed) return;
+				lines.push(trimmed);
+				if (trimmed.charCodeAt(0) !== 35) onLine();
+				return;
+			} else break;
+		}
+		if (s === e) return;
+		const trimmed = source.slice(s, e);
 		lines.push(trimmed);
-		if (!trimmed.startsWith("#")) onLine();
+		if (trimmed.charCodeAt(0) !== 35) onLine();
 	};
 	for await (const chunk of stream) {
-		pending += decoder.decode(chunk, { stream: true });
-		let newline = pending.indexOf("\n");
-		while (newline !== -1) {
-			if (newline > MAX_OUTPUT_LINE_LENGTH) {
+		const text = decoder.decode(chunk, { stream: true });
+		let start = 0;
+		let newline = text.indexOf("\n");
+		if (newline === -1) {
+			if (pending.length + text.length > MAX_OUTPUT_LINE_LENGTH) {
 				throw new Error("Recording decoder output exceeded its limit");
 			}
-			take(pending.slice(0, newline));
-			pending = pending.slice(newline + 1);
-			newline = pending.indexOf("\n");
+			pending += text;
+			continue;
 		}
-		if (pending.length > MAX_OUTPUT_LINE_LENGTH) {
+		if (pending.length > 0) {
+			if (pending.length + newline > MAX_OUTPUT_LINE_LENGTH) {
+				throw new Error("Recording decoder output exceeded its limit");
+			}
+			const combined = pending + text.slice(0, newline);
+			pending = "";
+			takeSlice(combined, 0, combined.length);
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		while (newline !== -1) {
+			if (newline - start > MAX_OUTPUT_LINE_LENGTH) {
+				throw new Error("Recording decoder output exceeded its limit");
+			}
+			takeSlice(text, start, newline);
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		const remaining = text.length - start;
+		if (remaining > MAX_OUTPUT_LINE_LENGTH) {
 			throw new Error("Recording decoder output exceeded its limit");
 		}
+		if (remaining > 0) pending = text.slice(start);
 	}
-	take(pending + decoder.decode());
+	const tail = pending + decoder.decode();
+	if (tail.length > 0) takeSlice(tail, 0, tail.length);
 }
 
 async function concatFiles(
@@ -803,10 +1639,24 @@ async function countOutputLines(
 	let pending = "";
 	child.stdout.setEncoding("utf8");
 	child.stdout.on("data", (text: string) => {
-		pending += text;
-		const lines = pending.split("\n");
-		pending = lines.pop() ?? "";
-		for (const line of lines) if (pattern.test(line)) count++;
+		let start = 0;
+		let newline = text.indexOf("\n");
+		if (newline === -1) {
+			pending += text;
+			return;
+		}
+		if (pending.length > 0) {
+			if (pattern.test(pending + text.slice(0, newline))) count++;
+			pending = "";
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		while (newline !== -1) {
+			if (pattern.test(text.slice(start, newline))) count++;
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		if (start < text.length) pending = text.slice(start);
 	});
 	const code = await new Promise<number | null>((resolve) => {
 		child.once("error", () => resolve(null));
@@ -1128,9 +1978,10 @@ async function decodePacketProvenChunks(
 	}, 1000);
 	const onFrame = () => {
 		decodedFrames++;
-		lastAdvance = performance.now();
-		if (performance.now() - lastReport >= 1000) {
-			lastReport = performance.now();
+		const now = performance.now();
+		lastAdvance = now;
+		if (now - lastReport >= 1000) {
+			lastReport = now;
 			options.onProgress?.({
 				frames: decodedFrames,
 				totalFrames: knownVideoPackets,
@@ -1202,12 +2053,16 @@ async function decodePacketProvenChunks(
 			decoders.push(decoder);
 			const lines: string[] = [];
 			outputs.push(lines);
+			let headerChecked = false;
 			const frames = collectDecoderLines(
 				decoder.stdout,
 				lines,
 				index < chunkPaths.length
 					? () => {
-							checkHeader(index, lines);
+							if (!headerChecked) {
+								headerChecked = true;
+								checkHeader(index, lines);
+							}
 							onFrame();
 						}
 					: onFrame,
@@ -1237,7 +2092,15 @@ async function decodePacketProvenChunks(
 			...outputs.slice(0, chunkPaths.length),
 		];
 		const videoMetadata = metadataOf(videoOutputs[0] ?? []);
+		const parsedFrame: ParsedFrame = {
+			index: 0,
+			dts: 0,
+			pts: 0,
+			ticks: 0,
+			bytes: 0,
+		};
 		let offset = 0;
+		let videoStream: DecodedStream | undefined;
 		for (const [index, lines] of videoOutputs.entries()) {
 			const metadata = metadataOf(lines);
 			if (index > 0 && metadata !== videoMetadata)
@@ -1246,8 +2109,32 @@ async function decodePacketProvenChunks(
 				);
 			let frames = 0;
 			for (const line of lines) {
-				if (line.startsWith("#")) {
-					if (index === 0) decodeLine(line, streams, true);
+				if (line.charCodeAt(0) === 35) {
+					if (index === 0) {
+						decodeLine(line, streams, true, false);
+						videoStream = streams.get(0);
+					}
+					continue;
+				}
+				const firstComma = line.indexOf(",");
+				if (
+					firstComma > 0 &&
+					line.charCodeAt(0) === 48 &&
+					(firstComma === 1 || line.slice(0, firstComma).trim() === "0") &&
+					parseFrameTailString(line, firstComma + 1, parsedFrame)
+				) {
+					if (parsedFrame.dts !== frames || parsedFrame.pts !== frames)
+						throw new ChunkedDecodeUnavailable(
+							"chunk frames are not contiguous",
+						);
+					recordDecodedFrame(
+						videoStream,
+						parsedFrame.pts + offset,
+						parsedFrame.ticks,
+						parsedFrame.bytes,
+						true,
+					);
+					frames++;
 					continue;
 				}
 				const columns = line.split(",").map((value) => value.trim());
@@ -1259,7 +2146,7 @@ async function decodePacketProvenChunks(
 					throw new ChunkedDecodeUnavailable("chunk frames are not contiguous");
 				columns[1] = String(dts + offset);
 				columns[2] = String(pts + offset);
-				decodeLine(columns.join(", "), streams, true);
+				decodeLine(columns.join(", "), streams, true, false);
 				frames++;
 			}
 			offset += frames;
@@ -1268,16 +2155,34 @@ async function decodePacketProvenChunks(
 		if (offset !== packetProof.videoPackets)
 			throw new ChunkedDecodeUnavailable("chunk frame count differs");
 		if (packetProof.hasAudio) {
+			let audioStream: DecodedStream | undefined;
 			for (const line of outputs[chunkPaths.length]) {
-				if (line.startsWith("#")) {
+				if (line.charCodeAt(0) === 35) {
 					const metadata = line.match(DECODED_STREAM_METADATA);
-					if (metadata?.[2] === "0")
-						decodeLine(line.replace(/^(#\w+) 0:/, "$1 1:"), streams, true);
+					if (metadata?.[2] === "0") {
+						decodeLine(
+							line.replace(/^(#\w+) 0:/, "$1 1:"),
+							streams,
+							true,
+							false,
+						);
+						audioStream = streams.get(1);
+					}
 					continue;
 				}
 				if (!line.startsWith("0,"))
 					throw new ChunkedDecodeUnavailable("unexpected audio stream");
-				decodeLine(`1${line.slice(1)}`, streams, true);
+				if (parseFrameTailString(line, 2, parsedFrame)) {
+					recordDecodedFrame(
+						audioStream,
+						parsedFrame.pts,
+						parsedFrame.ticks,
+						parsedFrame.bytes,
+						true,
+					);
+				} else {
+					decodeLine(`1${line.slice(1)}`, streams, true, false);
+				}
 			}
 		}
 		return validateEvidence(
@@ -1313,10 +2218,24 @@ async function scanStderr(
 	let pending = "";
 	child.stderr.setEncoding("utf8");
 	child.stderr.on("data", (text: string) => {
-		pending += text;
-		const lines = pending.split("\n");
-		pending = lines.pop() ?? "";
-		for (const line of lines) onLine(line);
+		let start = 0;
+		let newline = text.indexOf("\n");
+		if (newline === -1) {
+			pending += text;
+			return;
+		}
+		if (pending.length > 0) {
+			onLine(pending + text.slice(0, newline));
+			pending = "";
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		while (newline !== -1) {
+			onLine(text.slice(start, newline));
+			start = newline + 1;
+			newline = text.indexOf("\n", start);
+		}
+		if (start < text.length) pending = text.slice(start);
 	});
 	const code = await new Promise<number | null>((resolve) => {
 		child.once("error", () => resolve(null));
@@ -1817,16 +2736,15 @@ async function decodeRecording(
 	let lastReport = 0;
 	const progress = () => {
 		const count = streams.get(0)?.frameCount ?? 0;
-		const decodedFrames = [...streams.values()].reduce(
-			(total, stream) => total + stream.frameCount,
-			0,
-		);
+		let decodedFrames = 0;
+		for (const stream of streams.values()) decodedFrames += stream.frameCount;
+		const now = performance.now();
 		if (decodedFrames > lastDecodedFrames) {
 			lastDecodedFrames = decodedFrames;
-			lastAdvance = performance.now();
+			lastAdvance = now;
 		}
-		if (performance.now() - lastReport >= 1000) {
-			lastReport = performance.now();
+		if (now - lastReport >= 1000) {
+			lastReport = now;
 			options.onProgress?.({
 				frames: count,
 				totalFrames: packetProof?.videoPackets,
@@ -1849,6 +2767,7 @@ async function decodeRecording(
 		streams,
 		videoTiming !== undefined,
 		progress,
+		hashContent,
 	);
 	const errors = readDecoderErrors(proc.stderr, input);
 	frames.catch(stop);
