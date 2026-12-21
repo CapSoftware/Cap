@@ -31,6 +31,12 @@ impl ExporterBase {
             ));
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel::<(RenderedFrame, u32)>(4);
+        let needs_preroll = crate::mp4::turbo::needs_camera_blur_preroll(
+            &self.project_config,
+            self.segments
+                .iter()
+                .any(|segment| segment.decoders.has_camera()),
+        );
         let render = cap_rendering::render_video_to_channel(
             &self.render_constants,
             &self.project_config,
@@ -52,7 +58,8 @@ impl ExporterBase {
             &self.recordings,
             Some(FrameWindows::new(
                 std::iter::once(
-                    frame_number - crate::mp4::turbo::preroll_frames(fps, frame_number)
+                    frame_number
+                        - crate::mp4::turbo::preroll_frames(fps, frame_number, needs_preroll)
                         ..frame_number + 1,
                 )
                 .collect(),

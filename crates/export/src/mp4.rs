@@ -220,6 +220,17 @@ impl Mp4ExportSettings {
         options: turbo::TurboOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        self.export_prepared_turbo_with_hardware(base, options, None, on_progress)
+            .await
+    }
+
+    pub async fn export_prepared_turbo_with_hardware(
+        self,
+        base: Mp4ExporterBase,
+        options: turbo::TurboOptions,
+        prefer_hardware: Option<bool>,
+        on_progress: impl FnMut(u32) -> bool + Send + 'static,
+    ) -> Result<PathBuf, String> {
         if base.0.reserved_encoder_path.is_some() {
             if options.strict {
                 return Err("Turbo export requires its own temporary output".into());
@@ -234,7 +245,15 @@ impl Mp4ExportSettings {
             .as_ref()
             .map(|control| control.user.clone());
         base.stage_mp4_output()?;
-        match turbo::export(self, &mut base, options, on_progress.clone()).await {
+        match turbo::export_with_hardware_preference(
+            self,
+            &mut base,
+            options,
+            prefer_hardware,
+            on_progress.clone(),
+        )
+        .await
+        {
             Ok(path) => base.finish_mp4_output(path),
             Err(turbo::TurboError::Cancelled) => Err("Export cancelled".to_string()),
             Err(turbo::TurboError::Failed(error)) if options.strict => Err(error),
