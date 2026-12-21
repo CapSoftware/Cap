@@ -1135,21 +1135,20 @@ impl RgbaToNv12Converter {
         let required_buffers = self.max_in_flight + 1;
         let stride = self.aligned_stride(width);
         let needs_nv12_buffer = !self.plane_writes();
-        if self.cached_width == width
+        let dimensions_match = self.cached_width == width
             && self.cached_height == height
             && self.cached_stride == stride
-            && self.nv12_buffer.is_some() == needs_nv12_buffer
+            && self.nv12_buffer.is_some() == needs_nv12_buffer;
+        #[cfg(target_os = "macos")]
+        if dimensions_match && self.surface_output {
+            self.readback_buffers.fill(None);
+            return;
+        }
+        if dimensions_match
+            && self.readback_buffers.len() == required_buffers
+            && self.readback_buffers.iter().all(Option::is_some)
         {
-            #[cfg(target_os = "macos")]
-            if self.surface_output {
-                self.readback_buffers.fill(None);
-                return;
-            }
-            if self.readback_buffers.len() == required_buffers
-                && self.readback_buffers.iter().all(Option::is_some)
-            {
-                return;
-            }
+            return;
         }
 
         let nv12_size = self.nv12_size(width, height);
@@ -3263,11 +3262,17 @@ mod readback_output_tests {
         let submission = queue.submit([]);
         let (tx, mut rx) = oneshot::channel();
         tx.send(()).unwrap();
-        let started = Instant::now();
-        wait_for_work_done(&device, &submission, &mut rx, started, 101, timeout)
-            .await
-            .expect("pre-signaled oneshot completes immediately");
-        assert!(started.elapsed() < std::time::Duration::from_millis(20));
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let fut = wait_for_work_done(&device, &submission, &mut rx, Instant::now(), 101, timeout);
+        let mut fut = std::pin::pin!(fut);
+        assert!(
+            matches!(
+                std::future::Future::poll(fut.as_mut(), &mut cx),
+                std::task::Poll::Ready(Ok(()))
+            ),
+            "pre-signaled oneshot must resolve synchronously on first poll"
+        );
 
         let encoder = device.create_command_encoder(&Default::default());
         let submission = queue.submit([encoder.finish()]);
@@ -3385,6 +3390,32 @@ mod readback_output_tests {
             .await,
             Err(RenderingError::BufferMapWaitingFailed)
         ));
+    }
+
+    fn assert_rgba_active_pixels_eq(expected: &RenderedFrame, actual: &RenderedFrame, ctx: &str) {
+        assert_eq!(actual.frame_number, expected.frame_number, "{ctx}");
+        assert_eq!(actual.target_time_ns, expected.target_time_ns, "{ctx}");
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height),
+            "{ctx}"
+        );
+        assert_eq!(
+            actual.padded_bytes_per_row, expected.padded_bytes_per_row,
+            "{ctx}"
+        );
+        // WebGPU copy_texture_to_buffer leaves per-row alignment padding
+        // unwritten; DX12 sub-allocation reuse retains prior buffer bytes there.
+        let row_bytes = (expected.width * 4) as usize;
+        let stride = expected.padded_bytes_per_row as usize;
+        for row in 0..expected.height as usize {
+            let start = row * stride;
+            assert_eq!(
+                &actual.data[start..start + row_bytes],
+                &expected.data[start..start + row_bytes],
+                "{ctx} row={row}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3513,16 +3544,13 @@ mod readback_output_tests {
                         .await;
                 assert_eq!(candidate.len(), baseline.len());
                 for (expected, actual) in baseline.iter().zip(&candidate) {
-                    assert_eq!(actual.frame_number, expected.frame_number);
-                    assert_eq!(actual.target_time_ns, expected.target_time_ns);
-                    assert_eq!(actual.width, expected.width);
-                    assert_eq!(actual.height, expected.height);
-                    assert_eq!(actual.padded_bytes_per_row, expected.padded_bytes_per_row);
-                    assert_eq!(
-                        actual.data.as_slice(),
-                        expected.data.as_slice(),
-                        "RGBA mismatch count={count} depth={depth} frame={}",
-                        expected.frame_number
+                    assert_rgba_active_pixels_eq(
+                        expected,
+                        actual,
+                        &format!(
+                            "RGBA mismatch count={count} depth={depth} frame={}",
+                            expected.frame_number
+                        ),
                     );
                 }
             }
@@ -3655,13 +3683,14 @@ mod readback_output_tests {
             let candidate = run_resized(&device, &queue, &sizes, depth).await;
             assert_eq!(candidate.len(), baseline.len());
             for (expected, actual) in baseline.iter().zip(&candidate) {
-                assert_eq!(actual.frame_number, expected.frame_number);
-                assert_eq!(
-                    (actual.width, actual.height),
-                    (expected.width, expected.height)
+                assert_rgba_active_pixels_eq(
+                    expected,
+                    actual,
+                    &format!(
+                        "RGBA resize mismatch depth={depth} frame={}",
+                        expected.frame_number
+                    ),
                 );
-                assert_eq!(actual.padded_bytes_per_row, expected.padded_bytes_per_row);
-                assert_eq!(actual.data.as_slice(), expected.data.as_slice());
             }
         }
     }

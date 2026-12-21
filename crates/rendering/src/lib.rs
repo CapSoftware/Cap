@@ -1509,7 +1509,6 @@ pub async fn render_video_to_channel(
 
     let mut next_frame = frame_windows.first();
     let mut frames_rendered = 0u32;
-    let mut last_frame_number = 0u32;
 
     let mut frame_renderer = FrameRenderer::new(constants);
     frame_renderer.use_export_deadlines();
@@ -1577,7 +1576,6 @@ pub async fn render_video_to_channel(
             .find(|v| v.index as usize == segment_clip_index);
 
         next_frame = frame_windows.next_after(current_frame_number);
-        last_frame_number = current_frame_number;
         frames_rendered += 1;
 
         let render_segment = render_segments.get(segment_clip_index).ok_or(
@@ -1785,9 +1783,10 @@ pub async fn render_video_to_channel(
 
             match render_result {
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
-                    in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    let frame_number = frame.frame_number;
+                    in_flight.rendered(current_frame_number, Some(frame_number))?;
                     last_successful_frame = Some(frame.clone());
-                    sender.send((frame, current_frame_number)).await?;
+                    sender.send((frame, frame_number)).await?;
                 }
                 Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
                     return Err(RenderingError::ExportFrameLost {
@@ -1795,14 +1794,12 @@ pub async fn render_video_to_channel(
                     });
                 }
                 Ok(Some(frame)) => {
-                    in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
-                    tracing::warn!(
-                        frame_number = frame.frame_number,
-                        "Rendered frame has zero dimensions"
-                    );
+                    let frame_number = frame.frame_number;
+                    in_flight.rendered(current_frame_number, Some(frame_number))?;
+                    tracing::warn!(frame_number, "Rendered frame has zero dimensions");
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
+                        let fallback = last_frame.held_as(frame_number, fps);
+                        sender.send((fallback, frame_number)).await?;
                     }
                 }
                 Ok(None) => in_flight.rendered(current_frame_number, None)?,
@@ -1814,7 +1811,7 @@ pub async fn render_video_to_channel(
                         error = %e,
                         "Frame rendering failed"
                     );
-                    if last_successful_frame.is_none() {
+                    if last_successful_frame.is_none() && in_flight.is_empty() {
                         return Err(e);
                     }
                     // A substitute must not overtake frames still in the GPU.
@@ -1822,14 +1819,16 @@ pub async fn render_video_to_channel(
                         in_flight.drain(frame_renderer.flush_pipeline().await)?
                     {
                         if frame.width > 0 && frame.height > 0 {
+                            let frame_number = frame.frame_number;
                             last_successful_frame = Some(frame.clone());
-                            sender.send((frame, current_frame_number)).await?;
+                            sender.send((frame, frame_number)).await?;
                         }
                     }
-                    if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
-                    }
+                    let Some(ref last_frame) = last_successful_frame else {
+                        return Err(e);
+                    };
+                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    sender.send((fallback, current_frame_number)).await?;
                 }
             }
         } else {
@@ -1878,8 +1877,9 @@ pub async fn render_video_to_channel(
                 // A substitute must not overtake frames still in the GPU.
                 while let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)? {
                     if frame.width > 0 && frame.height > 0 {
+                        let frame_number = frame.frame_number;
                         last_successful_frame = Some(frame.clone());
-                        sender.send((frame, current_frame_number)).await?;
+                        sender.send((frame, frame_number)).await?;
                     }
                 }
                 if let Some(ref last_frame) = last_successful_frame {
@@ -1904,7 +1904,8 @@ pub async fn render_video_to_channel(
 
     while let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline().await)? {
         if final_frame.width > 0 && final_frame.height > 0 {
-            sender.send((final_frame, last_frame_number)).await?;
+            let frame_number = final_frame.frame_number;
+            sender.send((final_frame, frame_number)).await?;
         }
     }
 
@@ -2120,7 +2121,6 @@ pub async fn render_video_to_channel_nv12(
 
     let mut next_frame = frame_windows.first();
     let mut frames_rendered = 0u32;
-    let mut last_frame_number = 0u32;
 
     let pipeline_depth = if stop_after_frames_sent.is_some_and(|m| m <= 1) {
         frame_pipeline::DEFAULT_MAX_IN_FLIGHT
@@ -2213,7 +2213,6 @@ pub async fn render_video_to_channel_nv12(
             .find(|v| v.index as usize == segment_clip_index);
 
         next_frame = frame_windows.next_after(current_frame_number);
-        last_frame_number = current_frame_number;
         frames_rendered += 1;
 
         let render_segment = render_segments.get(segment_clip_index).ok_or(
@@ -2548,7 +2547,8 @@ pub async fn render_video_to_channel_nv12(
 
             match render_result {
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
-                    in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    let frame_number = frame.frame_number;
+                    in_flight.rendered(current_frame_number, Some(frame_number))?;
                     if record_first_frame_nv12_phases {
                         if let Some(ref slot) = startup_breakdown_ms
                             && let Ok(mut guard) = slot.lock()
@@ -2568,7 +2568,7 @@ pub async fn render_video_to_channel_nv12(
                     }
                     last_successful_frame = Some(frame.clone_metadata_with_data());
                     let send_started = Instant::now();
-                    sender.send((frame, current_frame_number)).await?;
+                    sender.send((frame, frame_number)).await?;
                     loop_stats::add(&loop_stats::SEND, send_started.elapsed());
                     if loop_stats::enabled() {
                         loop_stats::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2580,14 +2580,12 @@ pub async fn render_video_to_channel_nv12(
                     }
                 }
                 Ok(Some(frame)) => {
-                    in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
-                    tracing::warn!(
-                        frame_number = frame.frame_number,
-                        "Rendered NV12 frame has zero dimensions"
-                    );
+                    let frame_number = frame.frame_number;
+                    in_flight.rendered(current_frame_number, Some(frame_number))?;
+                    tracing::warn!(frame_number, "Rendered NV12 frame has zero dimensions");
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
+                        let fallback = last_frame.held_as(frame_number, fps);
+                        sender.send((fallback, frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
                             stopped_after_frame_limit = true;
@@ -2603,7 +2601,7 @@ pub async fn render_video_to_channel_nv12(
                         error = %e,
                         "NV12 frame rendering failed"
                     );
-                    if last_successful_frame.is_none() {
+                    if last_successful_frame.is_none() && in_flight.is_empty() {
                         return Err(e);
                     }
                     // A substitute must not overtake frames still in the GPU.
@@ -2611,8 +2609,9 @@ pub async fn render_video_to_channel_nv12(
                         in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                     {
                         if frame.width > 0 && frame.height > 0 {
+                            let frame_number = frame.frame_number;
                             last_successful_frame = Some(frame.clone_metadata_with_data());
-                            sender.send((frame, current_frame_number)).await?;
+                            sender.send((frame, frame_number)).await?;
                             channel_frames_sent += 1;
                             if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
                                 stopped_after_frame_limit = true;
@@ -2623,14 +2622,15 @@ pub async fn render_video_to_channel_nv12(
                     if stopped_after_frame_limit {
                         break;
                     }
-                    if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
-                        channel_frames_sent += 1;
-                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
-                            stopped_after_frame_limit = true;
-                            break;
-                        }
+                    let Some(ref last_frame) = last_successful_frame else {
+                        return Err(e);
+                    };
+                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    sender.send((fallback, current_frame_number)).await?;
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
                     }
                 }
             }
@@ -2682,8 +2682,9 @@ pub async fn render_video_to_channel_nv12(
                     in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                 {
                     if frame.width > 0 && frame.height > 0 {
+                        let frame_number = frame.frame_number;
                         last_successful_frame = Some(frame.clone_metadata_with_data());
-                        sender.send((frame, current_frame_number)).await?;
+                        sender.send((frame, frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
                             stopped_after_frame_limit = true;
@@ -2720,9 +2721,15 @@ pub async fn render_video_to_channel_nv12(
     }
 
     if !stopped_after_frame_limit {
-        while let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)? {
+        while stop_after_frames_sent.is_none_or(|m| channel_frames_sent < m) {
+            let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+            else {
+                break;
+            };
             if final_frame.width > 0 && final_frame.height > 0 {
-                sender.send((final_frame, last_frame_number)).await?;
+                let frame_number = final_frame.frame_number;
+                sender.send((final_frame, frame_number)).await?;
+                channel_frames_sent += 1;
             }
         }
     }
@@ -9034,6 +9041,113 @@ mod export_order_tests {
             assert!(in_flight.drain::<RenderedFrame>(None).unwrap().is_none());
             assert!(in_flight.is_empty());
         }
+    }
+
+    #[test]
+    fn nv12_stop_after_frames_sent_respects_limit_during_eof_drain_and_reports_frame_numbers() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let Some(constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for EOF limit test");
+                            return;
+                        };
+                        let project = ProjectConfiguration {
+                            timeline: Some(
+                                serde_json::from_value(serde_json::json!({
+                                    "segments": [{
+                                        "recordingSegment": 0,
+                                        "timescale": 1.0,
+                                        "start": 0.0,
+                                        "end": 3.0 / FPS as f64
+                                    }],
+                                    "zoomSegments": []
+                                }))
+                                .expect("timeline"),
+                            ),
+                            ..Default::default()
+                        };
+                        let make_segments = || {
+                            vec![RenderSegment {
+                                cursor: Arc::new(CursorEvents::default()),
+                                hover_changes: Arc::default(),
+                                keyboard: Arc::default(),
+                                decoders: RecordingSegmentDecoders {
+                                    screen: scripted_decoder(None, None),
+                                    display_placeholder: false,
+                                    camera: None,
+                                    source_video: None,
+                                    segment_offset: 0.0,
+                                    transition_readers: None,
+                                },
+                                render_display: true,
+                            }]
+                        };
+                        let recordings = ProjectRecordingsMeta { segments: vec![] };
+
+                        let (sender, mut receiver) = mpsc::channel(8);
+                        let render = render_video_to_channel_nv12(
+                            &constants,
+                            &project,
+                            sender,
+                            &constants.recording_meta,
+                            &constants.meta,
+                            make_segments(),
+                            FPS,
+                            XY::new(SIZE, SIZE),
+                            &recordings,
+                            None,
+                            Some(2),
+                            None,
+                        );
+                        let collect = async {
+                            let mut seen = Vec::new();
+                            while let Some((frame, tuple_frame_number)) = receiver.recv().await {
+                                seen.push((frame.frame_number, tuple_frame_number));
+                            }
+                            seen
+                        };
+                        let (result, seen) = tokio::join!(render, collect);
+                        result.unwrap();
+                        assert_eq!(seen, vec![(0, 0), (1, 1)]);
+
+                        let (sender, mut receiver) = mpsc::channel(8);
+                        let render = render_video_to_channel(
+                            &constants,
+                            &project,
+                            sender,
+                            &constants.recording_meta,
+                            &constants.meta,
+                            make_segments(),
+                            FPS,
+                            XY::new(SIZE, SIZE),
+                            &recordings,
+                            FrameSelection::Export(None),
+                            false,
+                        );
+                        let collect = async {
+                            let mut seen = Vec::new();
+                            while let Some((frame, tuple_frame_number)) = receiver.recv().await {
+                                seen.push((frame.frame_number, tuple_frame_number));
+                            }
+                            seen
+                        };
+                        let (result, seen) = tokio::join!(render, collect);
+                        result.unwrap();
+                        assert_eq!(seen, vec![(0, 0), (1, 1), (2, 2)]);
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }
 
