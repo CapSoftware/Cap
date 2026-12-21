@@ -2,8 +2,10 @@
 
 import { act, createElement, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditVideoClient } from "@/app/s/[videoId]/edit/EditVideoClient";
+import { createEditTranscript } from "@/lib/edit-transcript";
 import * as timelineDrafts from "@/lib/video-edit-drafts";
 import { createTimelineState, deleteTimelineRanges } from "@/lib/video-edits";
 
@@ -30,8 +32,24 @@ vi.mock("@/app/s/[videoId]/_components/CapVideoPlayer", () => ({
 vi.mock("@/app/s/[videoId]/_components/VideoDownloadMenu", () => ({
 	VideoDownloadMenu: () => null,
 }));
-vi.mock("@/app/s/[videoId]/edit/TranscriptSidebar", () => ({
-	TranscriptSidebar: () => null,
+vi.mock("@/actions/videos/get-edit-transcript", () => ({
+	getEditTranscript: async () => ({
+		status: "ready",
+		transcript: createEditTranscript(
+			{ words: [{ text: "um", start: 80, end: 1920 }] },
+			10_000,
+		),
+	}),
+	requestEditTranscript: vi.fn(),
+}));
+vi.mock("@virtual-grid/react", () => ({
+	useVirtualizer: () => ({
+		getTotalSize: () => 0,
+		getVirtualItems: () => [],
+	}),
+}));
+vi.mock("sonner", () => ({
+	toast: { info: vi.fn(), success: vi.fn(), error: vi.fn() },
 }));
 
 describe("web editor preview playback", () => {
@@ -90,7 +108,11 @@ describe("web editor preview playback", () => {
 		vi.unstubAllGlobals();
 	});
 
-	async function mount(cutEnd: number, muted = false) {
+	async function mount(
+		cutEnd: number,
+		muted = false,
+		transcriptionStatus: "COMPLETE" | null = null,
+	) {
 		const videoId = "video-1";
 		timelineDrafts.writeTimelineDraft(
 			storage,
@@ -110,7 +132,7 @@ describe("web editor preview playback", () => {
 						duration: 10,
 						width: 1920,
 						height: 1080,
-						transcriptionStatus: null,
+						transcriptionStatus,
 					},
 					hasExistingEdits: false,
 				}),
@@ -139,6 +161,28 @@ describe("web editor preview playback", () => {
 			}
 		});
 	}
+
+	async function removeFiller(cutEnd: number) {
+		await mount(cutEnd, false, "COMPLETE");
+		const button = Array.from(container.querySelectorAll("button")).find(
+			(button) => button.textContent?.includes("Remove fillers"),
+		);
+		if (!button) throw new Error("Expected Remove fillers button");
+		await act(async () => button.click());
+	}
+
+	it("keeps the filler when removing it would empty the timeline", async () => {
+		await removeFiller(10);
+		expect(toast.success).not.toHaveBeenCalled();
+		expect(toast.info).toHaveBeenCalledWith("No video was removed.");
+		expect(container.textContent).toContain("Remove fillers");
+	});
+
+	it("confirms filler removal when playable video remains", async () => {
+		await removeFiller(5);
+		expect(toast.success).toHaveBeenCalledWith("Removed 1 filler.");
+		expect(container.textContent).not.toContain("Remove fillers");
+	});
 
 	it.each(["frame", "timeupdate"] as const)(
 		"restores audio after a short cut using %s updates",

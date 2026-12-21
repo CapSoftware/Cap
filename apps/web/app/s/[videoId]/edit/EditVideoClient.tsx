@@ -926,8 +926,12 @@ export function EditVideoClient({
 
 	const handleTranscriptDelete = useCallback(
 		(ranges: { start: number; end: number }[]) => {
-			const nextState = deleteTimelineRanges(stateRef.current, ranges);
+			const nextState = deleteTimelineRanges(state, ranges);
 			const nextEditSpec = getTimelineEditSpec(nextState);
+			if (areEditSpecsEquivalent(editSpec, nextEditSpec)) {
+				toast.info("No video was removed.");
+				return false;
+			}
 			const nextPlayableTime =
 				findNextPlayableTime(playheadRef.current, nextEditSpec) ??
 				nextEditSpec.keepRanges.at(-1)?.end ??
@@ -935,8 +939,9 @@ export function EditVideoClient({
 			commitState(nextState);
 			setPlayheadOnFrame(nextPlayableTime, true);
 			setVideoTimeOnFrame(nextPlayableTime, true);
+			return true;
 		},
-		[commitState, setPlayheadOnFrame, setVideoTimeOnFrame],
+		[commitState, editSpec, setPlayheadOnFrame, setVideoTimeOnFrame, state],
 	);
 
 	// Loom-style: cut the clip at the current playhead into two independent clips.

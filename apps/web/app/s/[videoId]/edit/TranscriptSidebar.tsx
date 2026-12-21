@@ -47,7 +47,7 @@ type TranscriptSidebarProps = {
 	videoId: Video.VideoId;
 	videoRef: RefObject<HTMLVideoElement | null>;
 	keepRanges: VideoEditRange[];
-	onDeleteRanges: (ranges: VideoEditRange[]) => void;
+	onDeleteRanges: (ranges: VideoEditRange[]) => boolean;
 };
 
 const SIDEBAR_CLASS_NAME =
@@ -398,7 +398,7 @@ export function TranscriptSidebar({
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges([plan]));
+		if (!onDeleteRanges(toVideoRanges([plan]))) return;
 		clearSelection();
 		const nextWord = transcript.words[selection.endIndex + 1];
 		if (nextWord) seekToWord(selection.endIndex + 1);
@@ -415,7 +415,7 @@ export function TranscriptSidebar({
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges(activeRanges));
+		if (!onDeleteRanges(toVideoRanges(activeRanges))) return;
 		let activeRangeIndex = 0;
 		let removedCount = 0;
 		for (const word of transcript.words) {
