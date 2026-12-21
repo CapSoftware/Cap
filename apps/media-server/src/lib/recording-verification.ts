@@ -1117,9 +1117,10 @@ export async function readFrameEvidence(
 		if (!hasHighByte(pendingBuf, 0, pendingLen)) {
 			throw new Error("Recording decoder output exceeded its limit");
 		}
-		const decoded = (
-			isFirstLine ? new TextDecoder() : FRAME_UTF8_DECODER
-		).decode(pendingBuf.subarray(0, pendingLen), { stream: true });
+		// A streaming decode keeps a split character, so it cannot share a decoder.
+		const decoded = new TextDecoder("utf-8", {
+			ignoreBOM: !isFirstLine,
+		}).decode(pendingBuf.subarray(0, pendingLen), { stream: true });
 		if (decoded.length > MAX_OUTPUT_LINE_LENGTH) {
 			throw new Error("Recording decoder output exceeded its limit");
 		}

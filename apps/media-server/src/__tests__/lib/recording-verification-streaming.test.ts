@@ -578,6 +578,25 @@ describe("recording-verification streaming parity", () => {
 		expect(giantFrames).toBe(15_000);
 	});
 
+	test("accepts a line at the limit whose last character is split across chunks", async () => {
+		const first = Buffer.from("#first\n", "utf8");
+		const line = Buffer.from(`#${"é".repeat(16_383)}\n`, "utf8");
+		const split = line.byteLength - 2;
+		for (let run = 0; run < 2; run++) {
+			await expect(
+				readFrameEvidence(
+					chunkBytes(Buffer.concat([first, line]), [
+						first.byteLength,
+						split,
+						2,
+					]),
+					new Map<number, DecodedStream>(),
+					false,
+				),
+			).resolves.toBeUndefined();
+		}
+	});
+
 	test("matches reference errors on line limits, malformed frames, SWAR CRC hex boundaries, and invalid timestamps", async () => {
 		const exactLimitLine = Buffer.from(`#${"x".repeat(16_383)}\n`, "ascii");
 		const okStreams = new Map<number, DecodedStream>();
