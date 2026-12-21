@@ -215,9 +215,14 @@ impl ClipSamples {
     }
 
     pub fn drop_readahead_on_idle(&mut self) {
-        if self.has_readahead() {
+        if !self.readahead.is_empty() || self.readahead_error.is_some() {
             self.clear_readahead();
             self.decoder_diverged = true;
+        } else if self.readahead_eof {
+            // Logical cursor did not move past any unconsumed frames; keep EOF
+            // so resuming past EOF still returns the retained last frame.
+            self.eof = true;
+            self.readahead_eof = false;
         }
         while self.keep_from_index > 0 && self.frames.len() > 1 {
             self.frames.pop_front();
@@ -309,12 +314,38 @@ impl ClipSamples {
             self.readahead_error = Some("Corrupt or out-of-order video sample".to_string());
             return;
         }
+        let can_preconvert = can_preconvert_cpu(&frame);
         let mut cache_frame = CachedFrame::Raw {
             frame,
             number: (secs * f64::from(fps)).round() as u32,
             presentation_secs: secs,
         };
-        cache_frame.produce(converter);
+        if can_preconvert {
+            cache_frame.produce(converter);
+        }
+        let actual_bytes = cache_frame.estimated_bytes();
+        while self.keep_from_index > 0
+            && self.frames.len() > 1
+            && self
+                .frames_bytes()
+                .saturating_add(self.readahead_bytes())
+                .saturating_add(actual_bytes)
+                > self.readahead_config.max_bytes
+        {
+            self.frames.pop_front();
+            self.keep_from_index -= 1;
+            self.at_start = false;
+        }
+        if self
+            .frames_bytes()
+            .saturating_add(self.readahead_bytes())
+            .saturating_add(actual_bytes)
+            > self.readahead_config.max_bytes
+        {
+            self.decoder_diverged = true;
+            self.readahead_paused = true;
+            return;
+        }
         self.readahead.push_back(PrefetchedClipSample {
             secs,
             frame: cache_frame,
@@ -563,6 +594,21 @@ impl ClipSamples {
             )?;
         }
         Ok(())
+    }
+}
+
+fn can_preconvert_cpu(frame: &ffmpeg::frame::Video) -> bool {
+    let format = frame.format();
+    if frame.width() == 0 || frame.height() == 0 || format == ffmpeg::format::Pixel::None {
+        return false;
+    }
+    let raw_fmt: ffmpeg::ffi::AVPixelFormat = format.into();
+    unsafe {
+        let desc = ffmpeg::ffi::av_pix_fmt_desc_get(raw_fmt);
+        if desc.is_null() || ((*desc).flags & (ffmpeg::ffi::AV_PIX_FMT_FLAG_HWACCEL as u64)) != 0 {
+            return false;
+        }
+        ffmpeg::ffi::sws_isSupportedInput(raw_fmt) != 0
     }
 }
 
