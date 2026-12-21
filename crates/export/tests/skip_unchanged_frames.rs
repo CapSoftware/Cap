@@ -109,6 +109,7 @@ async fn run_mp4_export(
         ExporterBase::builder(project.to_path_buf())
             .with_config(ProjectConfiguration::default())
             .with_output_path(output.to_path_buf())
+            .with_force_ffmpeg_decoder(force_ffmpeg_decoder)
             .build(),
     )
     .await
