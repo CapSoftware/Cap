@@ -14,8 +14,7 @@ use decoder::{AsyncVideoDecoderHandle, spawn_decoder};
 #[cfg(target_os = "macos")]
 use frame_pipeline::finish_encoder_bgra_surface;
 use frame_pipeline::{
-    NV12BufferPool, RenderSession, finish_encoder_nv12_pooled, finish_encoder_timed,
-    flush_pending_readback,
+    RenderSession, finish_encoder_nv12_pooled, finish_encoder_timed, flush_pending_readback,
 };
 use futures::future::OptionFuture;
 use layer_build::{GlContextLock, join_layer, with_layer_scope};
@@ -88,7 +87,9 @@ pub use decoder::{DecodedFrame, DecoderStatus, DecoderType, PixelFormat};
 pub use frame_pipeline::Nv12Surface;
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::SurfaceFrame;
-pub use frame_pipeline::{GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer};
+pub use frame_pipeline::{
+    GpuOutputFormat, NV12BufferPool, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer,
+};
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::{PendingSurface, RgbaToBgraSurfaceConverter};
 pub use frame_windows::FrameWindows;

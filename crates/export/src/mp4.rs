@@ -7,7 +7,8 @@ use cap_enc_ffmpeg::{AudioEncoder, PacketQueue, aac::AACEncoder, h264::H264Encod
 use cap_media_info::{RawVideoFormat, VideoInfo};
 use cap_project::XY;
 use cap_rendering::{
-    GpuOutputFormat, Nv12RenderedFrame, ProjectUniforms, RenderSegment, SharedNv12Buffer,
+    GpuOutputFormat, NV12BufferPool, Nv12RenderedFrame, ProjectUniforms, RenderSegment,
+    SharedNv12Buffer,
 };
 use futures::FutureExt;
 use image::ImageBuffer;
@@ -956,7 +957,10 @@ struct FirstFrameNv12 {
     y_stride: u32,
 }
 
-fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
+fn nv12_from_rendered_frame(
+    frame: Nv12RenderedFrame,
+    pool: Option<&NV12BufferPool>,
+) -> ExportFrame {
     #[cfg(target_os = "macos")]
     if let Some(surface) = frame.surface {
         return ExportFrame {
@@ -987,86 +991,69 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
 
     let width = frame.width;
     let height = frame.height;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let nv12_size = width_usize * height_usize + width_usize * (height_usize / 2);
 
-    let mut rgba_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
-    let stride = rgba_frame.stride(0);
-    let src_stride = frame.y_stride as usize;
-    for row in 0..height as usize {
-        let src_start = row * src_stride;
-        let dst_start = row * stride;
-        let copy_width = (width as usize * 4).min(stride).min(src_stride);
-        if src_start + copy_width <= frame.data.len()
-            && dst_start + copy_width <= rgba_frame.data_mut(0).len()
+    let mut nv12_buf = match pool {
+        Some(pool) => pool.acquire_sized(nv12_size),
+        None => vec![0u8; nv12_size],
+    };
+
+    if width_usize > 0 && height_usize > 0 {
+        if !width_usize.is_multiple_of(2) {
+            nv12_buf.fill(0);
+        }
+        let src_stride = frame.y_stride as usize;
+        let row_bytes = width_usize.checked_mul(4);
+        let src_fits = row_bytes.is_some_and(|row_bytes| {
+            src_stride >= row_bytes
+                && (height_usize - 1)
+                    .checked_mul(src_stride)
+                    .and_then(|offset| offset.checked_add(row_bytes))
+                    .is_some_and(|need| need <= frame.data.len())
+        });
+
+        if src_fits {
+            cap_rendering::cpu_yuv::rgba_to_nv12(
+                &frame.data,
+                src_stride,
+                width_usize,
+                height_usize,
+                &mut nv12_buf,
+            );
+        } else if let Some(row_bytes) = row_bytes
+            && let Some(packed_len) = row_bytes.checked_mul(height_usize)
         {
-            rgba_frame.data_mut(0)[dst_start..dst_start + copy_width]
-                .copy_from_slice(&frame.data[src_start..src_start + copy_width]);
+            let mut packed = vec![0u8; packed_len];
+            for row in 0..height_usize {
+                let src_start = row * src_stride;
+                let copy_width = row_bytes.min(src_stride);
+                if src_start + copy_width <= frame.data.len() {
+                    let dst_start = row * row_bytes;
+                    packed[dst_start..dst_start + copy_width]
+                        .copy_from_slice(&frame.data[src_start..src_start + copy_width]);
+                }
+            }
+            cap_rendering::cpu_yuv::rgba_to_nv12(
+                &packed,
+                row_bytes,
+                width_usize,
+                height_usize,
+                &mut nv12_buf,
+            );
+        } else {
+            nv12_buf.fill(0);
         }
     }
 
-    if let Ok(mut converter) = ffmpeg::software::scaling::Context::get(
-        ffmpeg::format::Pixel::RGBA,
-        width,
-        height,
-        ffmpeg::format::Pixel::NV12,
-        width,
-        height,
-        ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR,
-    ) && cap_enc_ffmpeg::colour::use_bt709_for_rgb_input(
-        &mut converter,
-        ffmpeg::format::Pixel::RGBA,
-        ffmpeg::format::Pixel::NV12,
-    )
-    .is_ok()
-    {
-        let mut nv12_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
-        if converter.run(&rgba_frame, &mut nv12_frame).is_ok() {
-            let y_size = nv12_frame.stride(0) * height as usize;
-            let uv_size = nv12_frame.stride(1) * (height as usize / 2);
-            let y_data = &nv12_frame.data(0)[..y_size];
-            let uv_data = &nv12_frame.data(1)[..uv_size];
-            let mut result = Vec::with_capacity(width as usize * height as usize * 3 / 2);
+    let payload = match pool {
+        Some(pool) => pool.wrap(nv12_buf),
+        None => SharedNv12Buffer::from_vec(nv12_buf),
+    };
 
-            if nv12_frame.stride(0) == width as usize {
-                result.extend_from_slice(y_data);
-            } else {
-                for row in 0..height as usize {
-                    let start = row * nv12_frame.stride(0);
-                    result.extend_from_slice(&y_data[start..start + width as usize]);
-                }
-            }
-
-            if nv12_frame.stride(1) == width as usize {
-                result.extend_from_slice(uv_data);
-            } else {
-                for row in 0..(height as usize / 2) {
-                    let start = row * nv12_frame.stride(1);
-                    result.extend_from_slice(&uv_data[start..start + width as usize]);
-                }
-            }
-
-            return ExportFrame {
-                payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(result)),
-                width,
-                height,
-                y_stride: width,
-                frame_number: frame.frame_number,
-                timeline_frame: frame.frame_number,
-            };
-        }
-    }
-
-    tracing::error!(
-        frame_number = frame.frame_number,
-        "swscale RGBA to NV12 conversion failed, using zeroed NV12"
-    );
     ExportFrame {
-        payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(vec![
-            0u8;
-            width as usize
-                * height as usize
-                * 3
-                / 2
-        ])),
+        payload: ExportFramePayload::Cpu(payload),
         width,
         height,
         y_stride: width,
@@ -1938,6 +1925,7 @@ async fn export_render_to_channel(
             let mut frame_count = 0u32;
             let mut consecutive_timeouts = 0u32;
             let mut encoder_blocked = Duration::ZERO;
+            let rgba_fallback_pool = NV12BufferPool::new(6);
 
             loop {
                 let timeout_secs = if frame_count == 0 {
@@ -1983,7 +1971,7 @@ async fn export_render_to_channel(
                     ));
                 }
 
-                let mut export_frame = nv12_from_rendered_frame(frame);
+                let mut export_frame = nv12_from_rendered_frame(frame, Some(&rgba_fallback_pool));
                 if sampling {
                     export_frame.frame_number = frame_count;
                 }
@@ -2748,11 +2736,281 @@ mod tests {
             gpu: None,
         };
 
-        let result = nv12_from_rendered_frame(frame);
+        let result = nv12_from_rendered_frame(frame, None);
         let ExportFramePayload::Cpu(nv12_data) = &result.payload else {
             panic!("CPU frame must stay a CPU payload");
         };
         assert_eq!(&**nv12_data, data.as_slice());
+    }
+
+    #[test]
+    fn nv12_from_rendered_frame_converts_rgba_bt709_with_stride_and_pooling() {
+        ffmpeg::init().unwrap();
+
+        let width = 34u32;
+        let height = 18u32;
+        let stride = (width as usize * 4) + 28;
+        let mut rgba = vec![0xA5u8; stride * height as usize];
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                let off = row * stride + col * 4;
+                let pixel = if row < 4 {
+                    [220, 40, 40, 255]
+                } else {
+                    [
+                        (col * 7 + row * 13) as u8,
+                        (col * 11 + row * 5) as u8,
+                        (col * 3 + row * 17) as u8,
+                        255,
+                    ]
+                };
+                rgba[off..off + 4].copy_from_slice(&pixel);
+            }
+        }
+
+        let mut expected = vec![0u8; (width * height) as usize * 3 / 2];
+        cap_rendering::cpu_yuv::rgba_to_nv12(
+            &rgba,
+            stride,
+            width as usize,
+            height as usize,
+            &mut expected,
+        );
+
+        let pool = NV12BufferPool::new(2);
+        let make_frame = |frame_number| Nv12RenderedFrame {
+            data: SharedNv12Buffer::from_vec(rgba.clone()),
+            width,
+            height,
+            y_stride: stride as u32,
+            frame_number,
+            target_time_ns: 0,
+            format: GpuOutputFormat::Rgba,
+            #[cfg(target_os = "macos")]
+            surface: None,
+            #[cfg(target_os = "linux")]
+            gpu: None,
+        };
+
+        let first = nv12_from_rendered_frame(make_frame(1), Some(&pool));
+        assert_eq!(first.width, width);
+        assert_eq!(first.height, height);
+        assert_eq!(first.y_stride, width);
+        let ExportFramePayload::Cpu(first_buf) = &first.payload else {
+            panic!("expected CPU NV12 payload");
+        };
+        assert_eq!(&**first_buf, expected.as_slice());
+        assert_eq!(first_buf[0], 83);
+        let uv_start = (width * height) as usize;
+        assert_eq!(&first_buf[uv_start..uv_start + 2], &[110, 207]);
+
+        let first_ptr = first_buf.as_ptr();
+        drop(first);
+
+        let second = nv12_from_rendered_frame(make_frame(2), Some(&pool));
+        let ExportFramePayload::Cpu(second_buf) = &second.payload else {
+            panic!("expected CPU NV12 payload");
+        };
+        assert_eq!(&**second_buf, expected.as_slice());
+        assert_eq!(
+            second_buf.as_ptr(),
+            first_ptr,
+            "NV12BufferPool must reuse backing buffer across RGBA fallback frames"
+        );
+
+        let mut rgba_ff = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
+        let ff_stride = rgba_ff.stride(0);
+        for row in 0..height as usize {
+            rgba_ff.data_mut(0)[row * ff_stride..row * ff_stride + width as usize * 4]
+                .copy_from_slice(&rgba[row * stride..row * stride + width as usize * 4]);
+        }
+        let mut sws = ffmpeg::software::scaling::Context::get(
+            ffmpeg::format::Pixel::RGBA,
+            width,
+            height,
+            ffmpeg::format::Pixel::NV12,
+            width,
+            height,
+            ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR,
+        )
+        .unwrap();
+        cap_enc_ffmpeg::colour::use_bt709_for_rgb_input(
+            &mut sws,
+            ffmpeg::format::Pixel::RGBA,
+            ffmpeg::format::Pixel::NV12,
+        )
+        .unwrap();
+        let mut nv12_ff = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+        sws.run(&rgba_ff, &mut nv12_ff).unwrap();
+        assert!(second_buf[0].abs_diff(nv12_ff.data(0)[0]) <= 1);
+        assert!(second_buf[uv_start].abs_diff(nv12_ff.data(1)[0]) <= 1);
+        assert!(second_buf[uv_start + 1].abs_diff(nv12_ff.data(1)[1]) <= 1);
+
+        let truncated = Nv12RenderedFrame {
+            data: SharedNv12Buffer::from_vec(vec![255u8; 16]),
+            width: 8,
+            height: 4,
+            y_stride: 32,
+            frame_number: 3,
+            target_time_ns: 0,
+            format: GpuOutputFormat::Rgba,
+            #[cfg(target_os = "macos")]
+            surface: None,
+            #[cfg(target_os = "linux")]
+            gpu: None,
+        };
+        let safe_out = nv12_from_rendered_frame(truncated, None);
+        let ExportFramePayload::Cpu(safe_buf) = &safe_out.payload else {
+            panic!("expected CPU NV12 payload");
+        };
+        assert_eq!(safe_buf.len(), 8 * 4 * 3 / 2);
+    }
+
+    #[test]
+    #[ignore = "benchmark; run with --release --ignored --nocapture"]
+    fn benchmark_nv12_from_rendered_frame() {
+        use std::time::{Duration, Instant};
+
+        ffmpeg::init().unwrap();
+
+        fn legacy_swscale_nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
+            let width = frame.width;
+            let height = frame.height;
+            let mut rgba_frame =
+                ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
+            let stride = rgba_frame.stride(0);
+            let src_stride = frame.y_stride as usize;
+            for row in 0..height as usize {
+                let src_start = row * src_stride;
+                let dst_start = row * stride;
+                let copy_width = (width as usize * 4).min(stride).min(src_stride);
+                if src_start + copy_width <= frame.data.len()
+                    && dst_start + copy_width <= rgba_frame.data_mut(0).len()
+                {
+                    rgba_frame.data_mut(0)[dst_start..dst_start + copy_width]
+                        .copy_from_slice(&frame.data[src_start..src_start + copy_width]);
+                }
+            }
+            let mut converter = ffmpeg::software::scaling::Context::get(
+                ffmpeg::format::Pixel::RGBA,
+                width,
+                height,
+                ffmpeg::format::Pixel::NV12,
+                width,
+                height,
+                ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR,
+            )
+            .unwrap();
+            cap_enc_ffmpeg::colour::use_bt709_for_rgb_input(
+                &mut converter,
+                ffmpeg::format::Pixel::RGBA,
+                ffmpeg::format::Pixel::NV12,
+            )
+            .unwrap();
+            let mut nv12_frame =
+                ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
+            converter.run(&rgba_frame, &mut nv12_frame).unwrap();
+            let y_size = nv12_frame.stride(0) * height as usize;
+            let uv_size = nv12_frame.stride(1) * (height as usize / 2);
+            let y_data = &nv12_frame.data(0)[..y_size];
+            let uv_data = &nv12_frame.data(1)[..uv_size];
+            let mut result = Vec::with_capacity(width as usize * height as usize * 3 / 2);
+            if nv12_frame.stride(0) == width as usize {
+                result.extend_from_slice(y_data);
+            } else {
+                for row in 0..height as usize {
+                    let start = row * nv12_frame.stride(0);
+                    result.extend_from_slice(&y_data[start..start + width as usize]);
+                }
+            }
+            if nv12_frame.stride(1) == width as usize {
+                result.extend_from_slice(uv_data);
+            } else {
+                for row in 0..(height as usize / 2) {
+                    let start = row * nv12_frame.stride(1);
+                    result.extend_from_slice(&uv_data[start..start + width as usize]);
+                }
+            }
+            ExportFrame {
+                payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(result)),
+                width,
+                height,
+                y_stride: width,
+                frame_number: frame.frame_number,
+                timeline_frame: frame.frame_number,
+            }
+        }
+
+        const ROUNDS: usize = 5;
+        const ITERS: usize = 5;
+
+        fn median_ms(samples: &mut [Duration]) -> f64 {
+            samples.sort_unstable();
+            samples[samples.len() / 2].as_secs_f64() * 1000.0
+        }
+
+        println!("\n=== mp4::nv12_from_rendered_frame (5 alternating rounds) ===");
+        println!("| size | old swscale ms | new pooled cpu_yuv ms | speedup |");
+        println!("| --- | ---: | ---: | ---: |");
+
+        for (width, height) in [(1920u32, 1080u32), (3840, 2160)] {
+            let stride = ((width * 4).div_ceil(256) * 256) as usize;
+            let rgba: Vec<u8> = (0..stride * height as usize)
+                .map(|i| (i.wrapping_mul(29).wrapping_add(17)) as u8)
+                .collect();
+            let shared_rgba = SharedNv12Buffer::from_vec(rgba);
+            let pool = NV12BufferPool::new(4);
+
+            let make_frame = || Nv12RenderedFrame {
+                data: shared_rgba.clone(),
+                width,
+                height,
+                y_stride: stride as u32,
+                frame_number: 0,
+                target_time_ns: 0,
+                format: GpuOutputFormat::Rgba,
+                #[cfg(target_os = "macos")]
+                surface: None,
+                #[cfg(target_os = "linux")]
+                gpu: None,
+            };
+
+            for _ in 0..3 {
+                std::hint::black_box(nv12_from_rendered_frame(make_frame(), Some(&pool)));
+                std::hint::black_box(legacy_swscale_nv12_from_rendered_frame(make_frame()));
+            }
+
+            let mut old_rounds = Vec::with_capacity(ROUNDS);
+            let mut new_rounds = Vec::with_capacity(ROUNDS);
+            for _ in 0..ROUNDS {
+                let mut old_iters = Vec::with_capacity(ITERS);
+                for _ in 0..ITERS {
+                    let start = Instant::now();
+                    let out = legacy_swscale_nv12_from_rendered_frame(make_frame());
+                    std::hint::black_box(&out.width);
+                    old_iters.push(start.elapsed());
+                }
+                old_iters.sort_unstable();
+                old_rounds.push(old_iters[ITERS / 2]);
+
+                let mut new_iters = Vec::with_capacity(ITERS);
+                for _ in 0..ITERS {
+                    let start = Instant::now();
+                    let out = nv12_from_rendered_frame(make_frame(), Some(&pool));
+                    std::hint::black_box(&out.width);
+                    new_iters.push(start.elapsed());
+                }
+                new_iters.sort_unstable();
+                new_rounds.push(new_iters[ITERS / 2]);
+            }
+
+            let old_ms = median_ms(&mut old_rounds);
+            let new_ms = median_ms(&mut new_rounds);
+            println!(
+                "| {width}x{height} | {old_ms:.3} | {new_ms:.3} | {:.2}x |",
+                old_ms / new_ms
+            );
+        }
     }
 
     #[test]
