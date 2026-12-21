@@ -5777,7 +5777,6 @@ async fn setup_audio_sources(
         if required_scope.is_some() {
             audio_mixer = audio_mixer.with_required_inputs(stop_token.clone());
         }
-        let stop_flag = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         for audio_source_setup in audio_sources {
@@ -5794,11 +5793,11 @@ async fn setup_audio_sources(
                 Some(audio_mixer.track_instant_audio_stop(setup_ctx.instant_content.clone()));
         }
         setup_ctx.tasks().spawn_thread("audio-mixer", {
-            let stop_flag = stop_flag.clone();
+            let mixer_stop = stop_token.child_token();
             move || {
                 #[cfg(windows)]
                 let _mmcss = cap_mediafoundation_utils::MmcssAudioHandle::register_audio();
-                let result = audio_mixer.run(audio_tx, ready_tx, stop_flag);
+                let result = audio_mixer.run(audio_tx, ready_tx, mixer_stop);
                 if let Some(scope) = required_scope {
                     if let Err(error) = &result {
                         scope.fail_required(format!("Required audio mixer failed: {error:#}"));
@@ -5811,14 +5810,6 @@ async fn setup_audio_sources(
                 }
             }
         });
-
-        setup_ctx.tasks().spawn(
-            "audio-mixer-stop",
-            stop_token.child_token().cancelled_owned().map(move |_| {
-                stop_flag.store(true, atomic::Ordering::Relaxed);
-                Ok(())
-            }),
-        );
 
         ready_rx
             .await
