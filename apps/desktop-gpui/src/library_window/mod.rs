@@ -914,6 +914,21 @@ fn filter_visible(items: &[Item], indexes: Vec<u32>, folded_query: &str) -> Vec<
         .collect()
 }
 
+fn refine_visible(
+    items: &[Item],
+    visible: &[u32],
+    previous: &str,
+    query: &str,
+) -> Option<Vec<u32>> {
+    (!previous.is_empty() && query.starts_with(previous)).then(|| {
+        visible
+            .iter()
+            .copied()
+            .filter(|i| items[*i as usize].matches_query(query))
+            .collect()
+    })
+}
+
 fn empty_state(
     section: &Section,
     recording_filter: RecordingModeFilter,
@@ -997,8 +1012,7 @@ impl LibraryWindow {
                 window,
                 |this, input, event: &TextInputEvent, window, cx| match event {
                     TextInputEvent::Changed => {
-                        this.query = text::fold(input.read(cx).text());
-                        this.refilter(cx);
+                        this.update_query(text::fold(input.read(cx).text()), cx);
                     }
                     TextInputEvent::Cancelled => {
                         window.focus(&this.focus, cx);
@@ -1581,6 +1595,19 @@ impl LibraryWindow {
             &self.membership,
             &self.smart_members,
         )
+    }
+
+    fn update_query(&mut self, query: String, cx: &mut Context<Self>) {
+        // All changes to the active section or its items run a full refilter
+        // before input events can reuse the previous query's results.
+        let narrowed = refine_visible(&self.scan.items, &self.visible, &self.query, &query);
+        self.query = query;
+        if let Some(visible) = narrowed {
+            self.visible = Rc::new(visible);
+            cx.notify();
+        } else {
+            self.refilter(cx);
+        }
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -5373,6 +5400,55 @@ mod save_tests {
         assert!(visible(RecordingModeFilter::Studio, "legacy").is_empty());
         assert!(visible(RecordingModeFilter::Instant, "legacy").is_empty());
         assert_eq!(visible(RecordingModeFilter::Studio, "standup"), vec![3]);
+    }
+
+    #[test]
+    fn library_query_extensions_preserve_full_search_results_and_order() {
+        let mut first = recording_item("/r/0.cap", "José Straße", None, false);
+        first.set_heard(&["Mía Pérez".into()]);
+        let items = [
+            first,
+            recording_item("/r/1.cap", "José Standup", None, false),
+            recording_item("/r/2.cap", "Straße notes", None, false),
+            recording_item("/r/3.cap", "Launch   Replay", None, false),
+            recording_item("/r/4.cap", "Mia demo", None, false),
+        ];
+        let ordered = [3, 4, 1, 0, 2];
+        let mut previous = String::new();
+        let mut visible = ordered.to_vec();
+        for raw in [
+            "J",
+            "Jo",
+            "Jose",
+            "José ",
+            "José S",
+            "José Straß",
+            "José Straße",
+            "José",
+            "",
+            "Stra",
+            "Straße",
+            "José",
+            "M",
+            "Mía",
+            "Mía P",
+            "Mía Pérez",
+            "Mía\0",
+            "Mía\0P",
+            "Launch R",
+            "Launch  Re",
+        ] {
+            let query = text::fold(raw);
+            let expected = filter_visible(&items, ordered.to_vec(), &query);
+            let narrowed = refine_visible(&items, &visible, &previous, &query);
+            if !previous.is_empty() && query.starts_with(&previous) {
+                assert_eq!(narrowed, Some(expected.clone()), "{raw:?}");
+            } else {
+                assert_eq!(narrowed, None, "{raw:?}");
+            }
+            visible = narrowed.unwrap_or(expected);
+            previous = query;
+        }
     }
 
     #[test]
