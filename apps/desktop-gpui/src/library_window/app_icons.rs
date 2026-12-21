@@ -332,16 +332,11 @@ pub(crate) mod freedesktop {
         }
     }
 
-    struct IndexedIcon {
-        icon: String,
-        source_path: PathBuf,
-        source_stamp: Option<FsStamp>,
-    }
-
     pub struct DesktopIndex {
         by_id: HashMap<String, usize>,
         by_name: HashMap<String, usize>,
-        icons: Vec<IndexedIcon>,
+        icons: Vec<String>,
+        desktop_files: Vec<(PathBuf, Option<FsStamp>)>,
     }
 
     impl DesktopIndex {
@@ -349,6 +344,7 @@ pub(crate) mod freedesktop {
             let mut by_id = HashMap::new();
             let mut by_name = HashMap::new();
             let mut icons = Vec::new();
+            let mut desktop_files = Vec::new();
             let mut seen_dirs = HashSet::new();
             let mut text = String::with_capacity(4096);
             let mut key_buf = String::with_capacity(64);
@@ -369,9 +365,12 @@ pub(crate) mod freedesktop {
                 entries.sort();
                 for path in entries {
                     let Ok(mut file) = std::fs::File::open(&path) else {
+                        let source_stamp = FsStamp::of(&path);
+                        desktop_files.push((path, source_stamp));
                         continue;
                     };
                     let source_stamp = file.metadata().ok().map(FsStamp::from_metadata);
+                    desktop_files.push((path.clone(), source_stamp));
                     text.clear();
                     if file.read_to_string(&mut text).is_err() {
                         continue;
@@ -393,11 +392,7 @@ pub(crate) mod freedesktop {
                         inserted |= insert_key(&mut by_name, name, rank, &mut key_buf);
                     }
                     if inserted {
-                        icons.push(IndexedIcon {
-                            icon: icon.to_string(),
-                            source_path: path,
-                            source_stamp,
-                        });
+                        icons.push(icon.to_string());
                     }
                 }
             }
@@ -406,6 +401,7 @@ pub(crate) mod freedesktop {
                 by_id,
                 by_name,
                 icons,
+                desktop_files,
             }
         }
 
@@ -423,15 +419,15 @@ pub(crate) mod freedesktop {
             lookup_key(&self.by_name, display, &mut key_buf)
         }
 
-        fn entry_is_fresh(&self, rank: usize) -> bool {
-            self.icons
-                .get(rank)
-                .is_some_and(|entry| FsStamp::of(&entry.source_path) == entry.source_stamp)
+        fn all_desktop_files_fresh(&self) -> bool {
+            self.desktop_files
+                .iter()
+                .all(|(path, stamp)| FsStamp::of(path) == *stamp)
         }
 
         pub fn desktop_icon(&self, names: &[&str], display: &str) -> Option<&str> {
             let rank = self.desktop_icon_rank(names, display)?;
-            self.icons.get(rank).map(|entry| entry.icon.as_str())
+            self.icons.get(rank).map(String::as_str)
         }
 
         pub fn icon_path(
@@ -471,18 +467,16 @@ pub(crate) mod freedesktop {
 
         pub fn get_or_build(&self, dirs: &Dirs) -> Arc<DesktopIndex> {
             let dir_stamps = Self::dir_stamps(dirs);
-            if let Ok(guard) = self.inner.lock()
-                && let Some(cached) = guard.as_ref()
-                && cached.roots == dirs.data
-                && cached.dir_stamps == dir_stamps
+            let cached = self.inner.lock().ok().and_then(|guard| {
+                let cached = guard.as_ref()?;
+                (cached.roots == dirs.data && cached.dir_stamps == dir_stamps)
+                    .then(|| Arc::clone(&cached.index))
+            });
+            if let Some(index) = cached
+                && index.all_desktop_files_fresh()
             {
-                return Arc::clone(&cached.index);
+                return index;
             }
-            self.build_and_store(dirs, dir_stamps)
-        }
-
-        fn rebuild(&self, dirs: &Dirs) -> Arc<DesktopIndex> {
-            let dir_stamps = Self::dir_stamps(dirs);
             self.build_and_store(dirs, dir_stamps)
         }
 
@@ -509,13 +503,8 @@ pub(crate) mod freedesktop {
             display: &str,
             size: u32,
         ) -> Option<PathBuf> {
-            let mut index = self.get_or_build(dirs);
-            let mut rank = index.desktop_icon_rank(names, display)?;
-            if !index.entry_is_fresh(rank) {
-                index = self.rebuild(dirs);
-                rank = index.desktop_icon_rank(names, display)?;
-            }
-            resolve_icon(dirs, &index.icons[rank].icon, size)
+            let index = self.get_or_build(dirs);
+            index.icon_path(dirs, names, display, size)
         }
 
         pub fn batch_icon_paths<'a>(
@@ -527,15 +516,7 @@ pub(crate) mod freedesktop {
             if queries.is_empty() {
                 return Vec::new();
             }
-            let mut index = self.get_or_build(dirs);
-            let any_stale = queries.iter().any(|&(names, display)| {
-                index
-                    .desktop_icon_rank(names, display)
-                    .is_some_and(|rank| !index.entry_is_fresh(rank))
-            });
-            if any_stale {
-                index = self.rebuild(dirs);
-            }
+            let index = self.get_or_build(dirs);
             queries
                 .iter()
                 .map(|&(names, display)| index.icon_path(dirs, names, display, size))
@@ -1268,6 +1249,70 @@ mod tests {
 
             std::fs::remove_file(system_share.join("applications/slack.desktop")).unwrap();
             assert_eq!(cache.icon_path(&dirs, &["slack"], "Slack", 64), None);
+
+            png(
+                &user_share.join("icons/hicolor/64x64/apps/teams-added-inplace.png"),
+                64,
+            );
+            png(
+                &user_share.join("icons/hicolor/64x64/apps/zoom-outrank-inplace.png"),
+                64,
+            );
+
+            write(
+                &user_share.join("applications/00-dormant.desktop"),
+                b"[Desktop Entry]\nName=Dormant\nExec=dormant\n",
+            );
+            assert_eq!(
+                cache.icon_path(&dirs, &["teams"], "Microsoft Teams", 64),
+                None
+            );
+            assert_eq!(
+                cache.batch_icon_paths(&dirs, &[(&["teams"], "Microsoft Teams")], 64),
+                vec![None]
+            );
+
+            std::fs::write(
+                user_share.join("applications/00-dormant.desktop"),
+                b"[Desktop Entry]\nName=Microsoft Teams\nExec=teams %U\nIcon=teams-added-inplace\n",
+            )
+            .unwrap();
+            assert!(
+                cache
+                    .icon_path(&dirs, &["teams"], "Microsoft Teams", 64)
+                    .unwrap()
+                    .ends_with("teams-added-inplace.png")
+            );
+            assert!(
+                cache.batch_icon_paths(&dirs, &[(&["teams"], "Microsoft Teams")], 64)[0]
+                    .as_ref()
+                    .unwrap()
+                    .ends_with("teams-added-inplace.png")
+            );
+
+            std::fs::write(
+                user_share.join("applications/00-dormant.desktop"),
+                b"[Desktop Entry]\nName=Zoom Override\nExec=/opt/zoom/zoom %U\nIcon=zoom-outrank-inplace\n",
+            )
+            .unwrap();
+            assert!(
+                cache
+                    .icon_path(&dirs, &["zoom"], "Zoom", 64)
+                    .unwrap()
+                    .ends_with("zoom-outrank-inplace.png")
+            );
+            let batch_after = cache.batch_icon_paths(
+                &dirs,
+                &[(&["zoom"], "Zoom"), (&["teams"], "Microsoft Teams")],
+                64,
+            );
+            assert!(
+                batch_after[0]
+                    .as_ref()
+                    .unwrap()
+                    .ends_with("zoom-outrank-inplace.png")
+            );
+            assert_eq!(batch_after[1], None);
         }
     }
 
