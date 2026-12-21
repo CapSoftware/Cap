@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -45,8 +45,15 @@ pub struct CursorActorResponse {
 pub struct CursorActor {
     stop: Option<DropGuard>,
     stop_wakeup: Option<std::sync::mpsc::Sender<()>>,
+    skip_final_fold: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     pub rx: Shared<oneshot::Receiver<CursorActorResponse>>,
+}
+
+impl CursorActor {
+    pub(crate) fn defer_final_persist(&self) {
+        self.skip_final_fold.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone)]
@@ -896,6 +903,17 @@ impl IncrementalFiles {
         }
     }
 
+    fn close_without_folding(&mut self) {
+        if let Some(cursor) = &mut self.cursor {
+            cursor.file = None;
+            cursor.pending.clear();
+        }
+        if let Some(keyboard) = &mut self.keyboard {
+            keyboard.file = None;
+            keyboard.pending.clear();
+        }
+    }
+
     fn finish(&mut self, delta: Option<IncrementalDelta>) {
         if let Some(cursor) = &mut self.cursor {
             let final_delta = delta
@@ -931,6 +949,7 @@ enum WriterMessage {
     },
     Delta(IncrementalDelta),
     Finish(Option<IncrementalDelta>),
+    CloseWithoutFold,
 }
 
 struct CursorFileWriter {
@@ -980,6 +999,11 @@ impl CursorFileWriter {
                             finalized = true;
                             break;
                         }
+                        Some(WriterMessage::CloseWithoutFold) => {
+                            files.close_without_folding();
+                            finalized = true;
+                            break;
+                        }
                         None if !had_failures => break,
                         None => {}
                     }
@@ -1022,6 +1046,27 @@ impl CursorFileWriter {
             tracing::error!("Cursor writer thread panicked");
             Vec::new()
         })
+    }
+
+    fn close_without_folding(self) -> Vec<PathBuf> {
+        let _ = self.tx.send(WriterMessage::CloseWithoutFold);
+        drop(self.tx);
+        self.thread.join().unwrap_or_else(|_| {
+            tracing::error!("Cursor writer thread panicked");
+            Vec::new()
+        })
+    }
+}
+
+pub(crate) fn remove_cursor_journal_for_output(cursor_output_path: &Path) {
+    if let Some(dir) = cursor_output_path.parent() {
+        remove_journal(&dir.join(CURSOR_JOURNAL_FILE_NAME));
+    }
+}
+
+pub(crate) fn remove_keyboard_journal_for_output(keyboard_output_path: &Path) {
+    if let Some(dir) = keyboard_output_path.parent() {
+        remove_journal(&dir.join(KEYBOARD_JOURNAL_FILE_NAME));
     }
 }
 
@@ -1225,6 +1270,7 @@ pub fn spawn_cursor_recorder(
         return CursorActor {
             stop: None,
             stop_wakeup: None,
+            skip_final_fold: Arc::new(AtomicBool::new(false)),
             thread: None,
             rx: rx.shared(),
         };
@@ -1237,6 +1283,8 @@ pub fn spawn_cursor_recorder(
     let stop_token = CancellationToken::new();
     let (tx, rx) = oneshot::channel();
     let (stop_wakeup_tx, stop_wakeup_rx) = std::sync::mpsc::channel();
+    let skip_final_fold = Arc::new(AtomicBool::new(false));
+    let skip_final_fold_child = Arc::clone(&skip_final_fold);
 
     let scope = crate::output_pipeline::PipelineBuildScope::current();
     if let Some(scope) = &scope {
@@ -1578,16 +1626,26 @@ pub fn spawn_cursor_recorder(
             response.moves.push(confirmation);
         }
 
-        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
+        let defer_persist = skip_final_fold_child.load(Ordering::Acquire);
+        let delta = (!defer_persist && has_incremental_outputs)
+            .then(|| flushed.take(&incremental_outputs, &response));
         match writer {
             Some(writer) => {
-                let unsaved = writer.finish(delta);
+                let unsaved = if defer_persist {
+                    writer.close_without_folding()
+                } else {
+                    writer.finish(delta)
+                };
                 response.cursors.retain(|_, cursor| {
                     !unsaved.iter().any(|path| path.ends_with(&cursor.file_name))
                 });
             }
             None => {
-                inline_files.finish(delta);
+                if defer_persist {
+                    inline_files.close_without_folding();
+                } else {
+                    inline_files.finish(delta);
+                }
             }
         }
 
@@ -1597,6 +1655,7 @@ pub fn spawn_cursor_recorder(
     CursorActor {
         stop: Some(stop_token.drop_guard()),
         stop_wakeup: Some(stop_wakeup_tx),
+        skip_final_fold,
         thread: Some(thread),
         rx: rx.shared(),
     }

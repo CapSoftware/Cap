@@ -251,6 +251,8 @@ pub fn spawn_wayland_cursor_recorder(
     let stop_token = CancellationToken::new();
     let (tx, rx) = oneshot::channel();
     let (stop_wakeup_tx, stop_wakeup_rx) = std::sync::mpsc::channel::<()>();
+    let skip_final_fold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let skip_final_fold_child = std::sync::Arc::clone(&skip_final_fold);
 
     let scope = crate::output_pipeline::PipelineBuildScope::current();
     if let Some(scope) = &scope {
@@ -343,16 +345,26 @@ pub fn spawn_wayland_cursor_recorder(
             response.moves.push(confirmation);
         }
 
-        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
+        let defer_persist = skip_final_fold_child.load(std::sync::atomic::Ordering::Acquire);
+        let delta = (!defer_persist && has_incremental_outputs)
+            .then(|| flushed.take(&incremental_outputs, &response));
         match writer {
             Some(writer) => {
-                let unsaved = writer.finish(delta);
+                let unsaved = if defer_persist {
+                    writer.close_without_folding()
+                } else {
+                    writer.finish(delta)
+                };
                 response.cursors.retain(|_, cursor| {
                     !unsaved.iter().any(|path| path.ends_with(&cursor.file_name))
                 });
             }
             None => {
-                inline_files.finish(delta);
+                if defer_persist {
+                    inline_files.close_without_folding();
+                } else {
+                    inline_files.finish(delta);
+                }
             }
         }
 
@@ -362,6 +374,7 @@ pub fn spawn_wayland_cursor_recorder(
     CursorActor {
         stop: Some(stop_token.drop_guard()),
         stop_wakeup: Some(stop_wakeup_tx),
+        skip_final_fold,
         thread: Some(thread),
         rx: rx.shared(),
     }

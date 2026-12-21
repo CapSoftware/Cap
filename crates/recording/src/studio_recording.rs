@@ -186,22 +186,30 @@ fn persist_segment_input_events(
             crate::cursor::write_atomically(path, &[events.as_bytes()]).map_err(anyhow::Error::from)
         })
         .with_context(|| format!("Could not save cursor events to {}", path.display()));
+        if result.is_ok() {
+            crate::cursor::remove_cursor_journal_for_output(path);
+        }
         accumulate_finalization_error(failure, result);
     }
 
-    if !response.keyboard_presses.is_empty()
-        && let Some(path) = keyboard_path
-    {
-        let result = KeyboardEvents {
-            presses: response.keyboard_presses,
+    if let Some(path) = keyboard_path {
+        if !response.keyboard_presses.is_empty() {
+            let result = KeyboardEvents {
+                presses: response.keyboard_presses,
+            }
+            .to_bytes()
+            .map_err(anyhow::Error::msg)
+            .and_then(|bytes| {
+                crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
+            })
+            .with_context(|| format!("Could not save keyboard events to {}", path.display()));
+            if result.is_ok() {
+                crate::cursor::remove_keyboard_journal_for_output(path);
+            }
+            accumulate_finalization_error(failure, result);
+        } else {
+            crate::cursor::remove_keyboard_journal_for_output(path);
         }
-        .to_bytes()
-        .map_err(anyhow::Error::msg)
-        .and_then(|bytes| {
-            crate::cursor::write_atomically(path, &[&bytes]).map_err(anyhow::Error::from)
-        })
-        .with_context(|| format!("Could not save keyboard events to {}", path.display()));
-        accumulate_finalization_error(failure, result);
     }
 
     (response.cursors, response.next_cursor_id)
@@ -720,6 +728,9 @@ impl Actor {
                 camera: self.segment_factory.base_inputs.camera_feed.take(),
                 camera_input: self.segment_factory.live_camera.take(),
             });
+        }
+        if let Some(cursor) = pipeline.cursor.as_ref() {
+            cursor.actor.defer_final_persist();
         }
         #[cfg(windows)]
         let stopped = pipeline
