@@ -75,10 +75,67 @@ function hmac(key: Buffer | string, value: string) {
 	return createHmac("sha256", key).update(value).digest();
 }
 
+export const DEFAULT_UPLOAD_PART_SIZE = 16 << 20;
+export const DEFAULT_UPLOAD_CONCURRENCY = 8;
+const MIN_UPLOAD_PART_SIZE = 5 << 20;
+const MAX_UPLOAD_PARTS = 10_000;
+
+export type UploadFileOptions = {
+	ifNoneMatch?: boolean;
+	concurrency?: number;
+	partSize?: number;
+};
+
+export function uploadPartSize(
+	fileSize: number,
+	requestedPartSize?: number,
+): number {
+	const base =
+		requestedPartSize !== undefined &&
+		Number.isFinite(requestedPartSize) &&
+		requestedPartSize > 0
+			? Math.max(MIN_UPLOAD_PART_SIZE, Math.floor(requestedPartSize))
+			: DEFAULT_UPLOAD_PART_SIZE;
+	if (fileSize <= base * MAX_UPLOAD_PARTS) return base;
+	return Math.ceil(fileSize / MAX_UPLOAD_PARTS);
+}
+
+function resolveUploadConcurrency(value: number | undefined): number {
+	const raw =
+		value ??
+		(process.env.RF_UPLOAD_CONCURRENCY !== undefined
+			? Number(process.env.RF_UPLOAD_CONCURRENCY)
+			: DEFAULT_UPLOAD_CONCURRENCY);
+	if (!Number.isFinite(raw) || raw < 1) return DEFAULT_UPLOAD_CONCURRENCY;
+	return Math.floor(raw);
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+	if (signal?.aborted) return Promise.resolve(false);
+	if (!signal) return Bun.sleep(ms).then(() => true);
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve(true);
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 export class S3 {
 	private expiresAt = 0;
 	private fetchedAt = 0;
 	private refreshing: Promise<void> | null = null;
+	private cachedSigningKey: {
+		date: string;
+		secretAccessKey: string;
+		region: string;
+		key: Buffer;
+	} | null = null;
 
 	constructor(readonly config: S3Config) {}
 
@@ -165,6 +222,7 @@ export class S3 {
 			this.config.accessKeyId = credentials.AccessKeyId;
 			this.config.secretAccessKey = credentials.SecretAccessKey;
 			this.config.sessionToken = credentials.Token;
+			this.cachedSigningKey = null;
 			this.expiresAt = expiresAt;
 			this.fetchedAt = Date.now();
 		})().finally(() => {
@@ -190,10 +248,26 @@ export class S3 {
 	}
 
 	private signingKey(date: string) {
+		const cached = this.cachedSigningKey;
+		if (
+			cached &&
+			cached.date === date &&
+			cached.secretAccessKey === this.config.secretAccessKey &&
+			cached.region === this.config.region
+		) {
+			return cached.key;
+		}
 		const kDate = hmac(`AWS4${this.config.secretAccessKey}`, date);
 		const kRegion = hmac(kDate, this.config.region);
 		const kService = hmac(kRegion, "s3");
-		return hmac(kService, "aws4_request");
+		const key = hmac(kService, "aws4_request");
+		this.cachedSigningKey = {
+			date,
+			secretAccessKey: this.config.secretAccessKey,
+			region: this.config.region,
+			key,
+		};
+		return key;
 	}
 
 	private canonicalQuery(query: Record<string, string>) {
@@ -316,6 +390,7 @@ export class S3 {
 			headers?: Record<string, string>;
 			body?: Uint8Array | string;
 			expect?: number[];
+			retrySignal?: AbortSignal;
 		} = {},
 	) {
 		const payloadHash =
@@ -343,10 +418,13 @@ export class S3 {
 			} catch (error) {
 				// Object stores drop connections under bursty fan-out; back off
 				// with jitter rather than failing the chunk.
-				if (attempt < 8) {
-					await Bun.sleep(
+				if (
+					attempt < 8 &&
+					(await sleepAbortable(
 						Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
-					);
+						options.retrySignal,
+					))
+				) {
 					continue;
 				}
 				throw error;
@@ -358,11 +436,12 @@ export class S3 {
 				(response.status >= 500 ||
 					response.status === 429 ||
 					response.status === 408) &&
-				attempt < 8
-			) {
-				await Bun.sleep(
+				attempt < 8 &&
+				(await sleepAbortable(
 					Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
-				);
+					options.retrySignal,
+				))
+			) {
 				continue;
 			}
 			throw new Error(
@@ -441,11 +520,14 @@ export class S3 {
 		uploadId: string,
 		partNumber: number,
 		body: Uint8Array,
+		retrySignal?: AbortSignal,
 	) {
 		const response = await this.send("PUT", key, {
 			query: { partNumber: String(partNumber), uploadId },
 			body,
+			retrySignal,
 		});
+		await response.arrayBuffer();
 		const etag = response.headers.get("etag");
 		if (!etag) throw new Error(`no ETag for part ${partNumber}`);
 		return etag;
@@ -547,41 +629,86 @@ export class S3 {
 	}
 
 	/**
-	 * Streams a local file into `key` in 64 MiB parts. With `ifNoneMatch` an
-	 * object already there wins and is kept. Returns the stored object's size.
+	 * Uploads a local file into `key` via bounded-concurrency multipart parts
+	 * (default 16 MiB, scaling up to stay within S3's 10,000-part limit). With
+	 * `ifNoneMatch` an object already there wins and is kept. Returns the stored
+	 * object's size.
 	 */
 	async uploadFile(
 		key: string,
 		path: string,
 		contentType: string,
-		options: { ifNoneMatch?: boolean } = {},
+		options: UploadFileOptions = {},
 	) {
 		const file = Bun.file(path);
-		const partSize = 64 << 20;
+		const size = (await file.stat()).size;
+		const partSize = uploadPartSize(size, options.partSize);
+		const concurrency = resolveUploadConcurrency(options.concurrency);
+		const partCount = size === 0 ? 1 : Math.ceil(size / partSize);
 		const uploadId = await this.createMultipart(key, contentType);
+		const retryController = new AbortController();
+		let failed = false;
+		let firstError: unknown;
+		const parts: { partNumber: number; etag: string }[] = new Array(partCount);
+		let nextIndex = 0;
+
+		const uploadWorker = async () => {
+			while (!failed) {
+				const index = nextIndex++;
+				if (index >= partCount) return;
+				try {
+					const start = index * partSize;
+					const end = Math.min(size, start + partSize);
+					const body = new Uint8Array(
+						await file.slice(start, end).arrayBuffer(),
+					);
+					if (body.byteLength !== end - start) {
+						throw new Error(
+							`short read ${path} ${start}-${end}: ${body.byteLength}`,
+						);
+					}
+					if (failed) return;
+					const partNumber = index + 1;
+					const etag = await this.uploadPart(
+						key,
+						uploadId,
+						partNumber,
+						body,
+						retryController.signal,
+					);
+					parts[index] = { partNumber, etag };
+				} catch (error) {
+					if (!failed) {
+						failed = true;
+						firstError = error;
+						retryController.abort();
+					}
+					return;
+				}
+			}
+		};
+
 		try {
-			const parts: { partNumber: number; etag: string }[] = [];
-			for (let start = 0; start === 0 || start < file.size; start += partSize) {
-				const body = new Uint8Array(
-					await file.slice(start, start + partSize).arrayBuffer(),
-				);
-				const partNumber = parts.length + 1;
-				parts.push({
-					partNumber,
-					etag: await this.uploadPart(key, uploadId, partNumber, body),
-				});
+			const workerCount = Math.min(concurrency, partCount);
+			await Promise.all(
+				Array.from({ length: workerCount }, () => uploadWorker()),
+			);
+			if (failed) throw firstError;
+			if (
+				await this.completeMultipart(key, uploadId, parts, {
+					ifNoneMatch: options.ifNoneMatch,
+				})
+			) {
+				return size;
 			}
-			if (await this.completeMultipart(key, uploadId, parts, options)) {
-				return file.size;
-			}
-			await this.abortMultipart(key, uploadId).catch(() => {});
-			const existing = await this.head(key);
-			if (!existing) throw new Error(`${key} was being written concurrently`);
-			return existing.size;
 		} catch (error) {
 			await this.abortMultipart(key, uploadId).catch(() => {});
 			throw error;
 		}
+		await this.abortMultipart(key, uploadId).catch(() => {});
+		const existing = await this.head(key);
+		if (!existing) throw new Error(`${key} was being written concurrently`);
+		return existing.size;
 	}
 
 	async abortMultipart(key: string, uploadId: string) {
