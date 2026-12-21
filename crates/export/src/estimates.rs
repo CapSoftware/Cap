@@ -254,22 +254,7 @@ async fn estimate(
         return Err("Recording sources changed during export estimation".into());
     }
     let plan = if turbo {
-        match settings {
-            ExportSettings::Mp4(mp4)
-                if crate::mp4::turbo::uses_videotoolbox_hw(
-                    &mp4,
-                    render_constants.is_software_adapter,
-                    cap_rendering::ProjectUniforms::get_output_size(
-                        &render_constants.options,
-                        &project,
-                        mp4.resolution_base,
-                    ),
-                ) =>
-            {
-                sample_plan(settings)
-            }
-            _ => turbo_sample_plan(settings),
-        }
+        turbo_sample_plan(settings)
     } else {
         sample_plan(settings)
     };
@@ -482,6 +467,8 @@ fn sample_plan(settings: ExportSettings) -> SamplePlan {
     }
 }
 
+/// The turbo encoder may run libx264 (including on hardware fallback), so every
+/// turbo sample spans a GOP the way an optimized one does.
 fn turbo_sample_plan(settings: ExportSettings) -> SamplePlan {
     let keyframe_interval = keyframe_interval_frames(settings);
     SamplePlan {

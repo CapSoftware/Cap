@@ -186,17 +186,6 @@ fn should_prefer_videotoolbox_hw(cores: usize, engines: usize) -> bool {
     cores < 12 || engines >= 4
 }
 
-pub(crate) fn uses_videotoolbox_hw(
-    settings: &Mp4ExportSettings,
-    is_software_adapter: bool,
-    output_size: (u32, u32),
-) -> bool {
-    let cores = std::thread::available_parallelism()
-        .map(|cores| cores.get())
-        .unwrap_or(4);
-    uses_videotoolbox_hw_with_options(settings, is_software_adapter, output_size, cores, None)
-}
-
 fn uses_videotoolbox_hw_with_options(
     settings: &Mp4ExportSettings,
     is_software_adapter: bool,
@@ -790,6 +779,7 @@ struct StitchInput {
     path: PathBuf,
     settings: EncoderSettings,
     total_frames: u32,
+    initial_first_frame: Option<ExportFrame>,
     first_chunk: mpsc::Receiver<ExportFrame>,
     later_chunks: Vec<(u32, mpsc::Receiver<Result<SpooledChunk, String>>)>,
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
@@ -805,6 +795,7 @@ fn stitch<F: FnMut(u32) -> bool>(
         path,
         settings,
         total_frames,
+        initial_first_frame,
         first_chunk,
         later_chunks,
         audio,
@@ -821,7 +812,7 @@ fn stitch<F: FnMut(u32) -> bool>(
     };
     let failure = |error: String| Mp4PipelineError::Failure(error);
 
-    let first_frame = first_chunk.recv().ok();
+    let first_frame = initial_first_frame.or_else(|| first_chunk.recv().ok());
     stopped()?;
     let mut path = path;
     path.set_extension("mp4");
@@ -1139,6 +1130,7 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
     };
     #[cfg(not(target_os = "macos"))]
     let (plan, mut preopened_detached) = {
+        let _ = prefer_hardware;
         let sw_plan = plan(total_frames, fps, cores, requested_chunks);
         let empty = (1..sw_plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
         (sw_plan, empty)
@@ -1160,7 +1152,7 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         "Exporting mp4 with turbo"
     );
 
-    let encoder_settings = EncoderSettings {
+    let mut encoder_settings = EncoderSettings {
         video_info,
         bpp,
         optimize_filesize: settings.optimize_filesize,
@@ -1299,6 +1291,34 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
             .iter()
             .any(|segment| segment.decoders.has_camera()),
     );
+    #[cfg(target_os = "macos")]
+    let initial_first_frame = if encoder_settings.use_videotoolbox_hw {
+        let first_frame = tokio::task::spawn_blocking(move || {
+            let first = first_chunk.recv().ok();
+            (first, first_chunk)
+        })
+        .await
+        .map_err(|error| TurboError::Failed(error.to_string()))?;
+        let (first, returned_rx) = first_frame;
+        if !matches!(
+            first.as_ref().map(|frame| &frame.payload),
+            Some(ExportFramePayload::Surface(_))
+        ) {
+            info!(
+                "First turbo frame is CPU-backed instead of IOSurface; switching all chunks to libx264"
+            );
+            preopened_detached.clear();
+            encoder_settings.use_videotoolbox_hw = false;
+            encoder_settings.tuning.threads = (cores / plan.chunks.len().max(1)).max(1);
+        }
+        (first, returned_rx)
+    } else {
+        (None, first_chunk)
+    };
+    #[cfg(target_os = "macos")]
+    let (initial_first_frame, first_chunk) = initial_first_frame;
+    #[cfg(not(target_os = "macos"))]
+    let initial_first_frame = None;
     let mut preopened = preopened_detached.drain(..);
     for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
         #[cfg(feature = "test-hooks")]
@@ -1358,6 +1378,7 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         path: encoder_output_path,
         settings: encoder_settings,
         total_frames,
+        initial_first_frame,
         first_chunk,
         later_chunks,
         audio,
