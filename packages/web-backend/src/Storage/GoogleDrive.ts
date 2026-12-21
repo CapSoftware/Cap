@@ -1793,48 +1793,52 @@ export const copyGoogleDriveFile = ({
 			tokenStore,
 		);
 		const fileName = yield* getNewDriveFileName(repo, input);
-		const response = yield* driveFetch(
-			config,
-			appendSharedDriveCreateParams(
-				`${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFileId)}/copy?fields=id,name,mimeType,size`,
-			),
-			{
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					name: fileName,
-					parents: [parentId],
-					appProperties: getGoogleDriveObjectKeyProperties(input.key, true),
-				}),
-			},
-			tokenStore,
-		);
-		const copied = yield* Effect.tryPromise({
-			try: () => parseDriveJson<GoogleDriveFile>(response),
-			catch: (cause) => new Storage.StorageError({ cause }),
-		});
-		if (!copied.id) {
-			return yield* Effect.fail(
-				new Storage.StorageError({
-					cause: new Error("Google Drive copy did not return an id"),
-				}),
+		// Drive finishes a copy even if we stop waiting for it. Recording it in the
+		// background keeps the file reachable by key, so a rollback can delete it.
+		yield* Effect.gen(function* () {
+			const response = yield* driveFetch(
+				config,
+				appendSharedDriveCreateParams(
+					`${DRIVE_API_BASE}/files/${encodeURIComponent(sourceFileId)}/copy?fields=id,name,mimeType,size`,
+				),
+				{
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						name: fileName,
+						parents: [parentId],
+						appProperties: getGoogleDriveObjectKeyProperties(input.key, true),
+					}),
+				},
+				tokenStore,
 			);
-		}
-		yield* repo.upsertObject({
-			integrationId: input.integrationId,
-			ownerId: input.ownerId,
-			videoId: input.videoId,
-			objectKey: input.key,
-			providerObjectId: copied.id,
-			uploadStatus: "complete",
-			contentType: copied.mimeType ?? input.contentType,
-			contentLength: copied.size ? Number(copied.size) : null,
-			metadata: {
-				videoId: input.videoId ?? undefined,
-				fileName: copied.name ?? fileName,
+			const copied = yield* Effect.tryPromise({
+				try: () => parseDriveJson<GoogleDriveFile>(response),
+				catch: (cause) => new Storage.StorageError({ cause }),
+			});
+			if (!copied.id) {
+				return yield* Effect.fail(
+					new Storage.StorageError({
+						cause: new Error("Google Drive copy did not return an id"),
+					}),
+				);
+			}
+			yield* repo.upsertObject({
+				integrationId: input.integrationId,
+				ownerId: input.ownerId,
+				videoId: input.videoId,
+				objectKey: input.key,
+				providerObjectId: copied.id,
+				uploadStatus: "complete",
 				contentType: copied.mimeType ?? input.contentType,
-			},
-		});
+				contentLength: copied.size ? Number(copied.size) : null,
+				metadata: {
+					videoId: input.videoId ?? undefined,
+					fileName: copied.name ?? fileName,
+					contentType: copied.mimeType ?? input.contentType,
+				},
+			});
+		}).pipe(Effect.uninterruptible, Effect.disconnect);
 	});
 
 export const syncGoogleDriveVideoNames = (

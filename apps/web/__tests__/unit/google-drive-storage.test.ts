@@ -1340,6 +1340,60 @@ describe("Google Drive upload updates and copies", () => {
 			},
 		});
 	});
+
+	it("records a copy that Drive finishes after the caller stopped waiting", async () => {
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(".cap-folders/video-1", "folder-id", {
+				contentType: GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+			}),
+		);
+		harness.putObject(
+			storedObjectInput(
+				".cap-warnings/video-1/DO_NOT_EDIT_OR_DELETE.txt",
+				"warning-id",
+				{ contentType: "text/plain" },
+			),
+		);
+		const requested = Promise.withResolvers<void>();
+		const finished = Promise.withResolvers<Response>();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => {
+				requested.resolve();
+				return finished.promise;
+			}),
+		);
+		const cancel = new AbortController();
+		const copy = Effect.runPromiseExit(
+			copyGoogleDriveFile({
+				repo: harness.repo,
+				config: makeConfig(),
+				sourceFileId: "source-file-id",
+				input: {
+					integrationId,
+					ownerId: integrationOwnerId,
+					videoId,
+					key: resultKey,
+					contentType: "video/mp4",
+				},
+				tokenStore: makeTokenStore(),
+			}),
+			{ signal: cancel.signal },
+		);
+		await requested.promise;
+		cancel.abort();
+		expect(Exit.isInterrupted(await copy)).toBe(true);
+		expect(harness.upserts).toHaveLength(0);
+
+		finished.resolve(jsonResponse({ id: "late-file-id", size: "1234" }));
+		await vi.waitFor(() =>
+			expect(harness.upserts.at(-1)).toMatchObject({
+				objectKey: resultKey,
+				providerObjectId: "late-file-id",
+			}),
+		);
+	});
 });
 
 describe("Google Drive bounded object identity", () => {
