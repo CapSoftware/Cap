@@ -1162,6 +1162,8 @@ pub enum RenderingError {
     ReadbackAllocationFailed { frame_number: u32 },
     #[error("Sending frame to channel failed")]
     ChannelSendFrameFailed(#[from] mpsc::error::SendError<(RenderedFrame, u32)>),
+    #[error("Sending video frame to channel failed")]
+    ChannelSendVideoFrameFailed(#[from] mpsc::error::SendError<(RenderedVideoFrame, u32)>),
     #[error("Sending NV12 frame to channel failed")]
     ChannelSendNv12FrameFailed(#[from] mpsc::error::SendError<(Nv12RenderedFrame, u32)>),
     #[error("Failed to load image: {0}")]
@@ -1418,11 +1420,235 @@ impl FrameSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone)]
+pub enum RenderedVideoFrame {
+    Full(RenderedFrame),
+    DirtyRect {
+        frame: RenderedFrame,
+        dirty_rect: DirtyRect,
+    },
+    RepeatPrevious {
+        frame_number: u32,
+    },
+    EmptyTransparent {
+        frame_number: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CursorOnlyDrawSignature {
+    output_size: (u32, u32),
+    cursor_texture: Option<layers::CursorTextureKey>,
+    cursor_uniforms: Vec<u8>,
+    ripple_uniforms: Vec<u8>,
+}
+
+enum CursorOnlyInspection {
+    EmptyTransparent,
+    Visible {
+        signature: CursorOnlyDrawSignature,
+        dirty_rect: Option<DirtyRect>,
+    },
+}
+
+fn is_pure_cursor_only_frame(
+    constants: &RenderVideoConstants,
+    uniforms: &ProjectUniforms,
+    render_display: bool,
+    has_transition: bool,
+) -> bool {
+    if render_display || has_transition {
+        return false;
+    }
+    if uniforms.timeline_tail {
+        return true;
+    }
+    if uniforms.black_background
+        || uniforms.screen_color_grade.is_active()
+        || uniforms.project.background.blur != 0.0
+    {
+        return false;
+    }
+    let transparent_bg = match &uniforms.project.background.source {
+        cap_project::BackgroundSource::Color {
+            value: [0, 0, 0],
+            alpha: 0,
+        } => true,
+        source if constants.options.preserve_screen_alpha => match source {
+            cap_project::BackgroundSource::Color { alpha: 0, .. } => true,
+            cap_project::BackgroundSource::Image { path }
+            | cap_project::BackgroundSource::Wallpaper { path } => {
+                path.as_deref().is_none_or(str::is_empty)
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if !transparent_bg {
+        return false;
+    }
+    if uniforms.camera3d.is_some()
+        || !uniforms.audio_visualizer.is_empty()
+        || !uniforms.masks.is_empty()
+        || !uniforms.shapes.is_empty()
+        || !uniforms.texts.is_empty()
+        || uniforms.project.captions.is_some()
+        || uniforms.project.keyboard.is_some()
+    {
+        return false;
+    }
+    if let Some(timeline) = &uniforms.project.timeline
+        && (!timeline.caption_segments.is_empty() || !timeline.keyboard_segments.is_empty())
+    {
+        return false;
+    }
+    true
+}
+
+enum RgbaChannelSink {
+    Raw(mpsc::Sender<(RenderedFrame, u32)>),
+    Video(mpsc::Sender<(RenderedVideoFrame, u32)>),
+}
+
+impl RgbaChannelSink {
+    fn supports_cursor_only_shortcuts(&self) -> bool {
+        matches!(self, Self::Video(_))
+    }
+
+    async fn send_rendered(
+        &self,
+        frame: RenderedFrame,
+        dirty_rect: Option<DirtyRect>,
+        current_frame_number: u32,
+    ) -> Result<(), RenderingError> {
+        match self {
+            Self::Raw(sender) => sender.send((frame, current_frame_number)).await?,
+            Self::Video(sender) => {
+                let item = match dirty_rect {
+                    Some(dirty_rect) => RenderedVideoFrame::DirtyRect { frame, dirty_rect },
+                    None => RenderedVideoFrame::Full(frame),
+                };
+                sender.send((item, current_frame_number)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_empty_transparent(&self, frame_number: u32) -> Result<(), RenderingError> {
+        if let Self::Video(sender) = self {
+            sender
+                .send((
+                    RenderedVideoFrame::EmptyTransparent { frame_number },
+                    frame_number,
+                ))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn send_repeat_previous(&self, frame_number: u32) -> Result<(), RenderingError> {
+        if let Self::Video(sender) = self {
+            sender
+                .send((
+                    RenderedVideoFrame::RepeatPrevious { frame_number },
+                    frame_number,
+                ))
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn take_pending_dirty_rect(
+    pending: &mut std::collections::VecDeque<(u32, Option<DirtyRect>)>,
+    frame_number: u32,
+) -> Option<DirtyRect> {
+    while let Some(&(queued, rect)) = pending.front() {
+        if queued < frame_number {
+            pending.pop_front();
+        } else if queued == frame_number {
+            pending.pop_front();
+            return rect;
+        } else {
+            break;
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
     project: &ProjectConfiguration,
     sender: mpsc::Sender<(RenderedFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    selection: impl Into<FrameSelection>,
+    owned_frames: bool,
+) -> Result<(), RenderingError> {
+    Box::pin(render_video_to_channel_inner(
+        constants,
+        project,
+        RgbaChannelSink::Raw(sender),
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        selection,
+        owned_frames,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn render_video_to_channel_with_hints(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sender: mpsc::Sender<(RenderedVideoFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    selection: impl Into<FrameSelection>,
+    owned_frames: bool,
+) -> Result<(), RenderingError> {
+    Box::pin(render_video_to_channel_inner(
+        constants,
+        project,
+        RgbaChannelSink::Video(sender),
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        selection,
+        owned_frames,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_video_to_channel_inner(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sink: RgbaChannelSink,
     recording_meta: &RecordingMeta,
     meta: &StudioRecordingMeta,
     render_segments: Vec<RenderSegment>,
@@ -1543,6 +1769,9 @@ pub async fn render_video_to_channel(
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
     let mut in_flight = InFlightFrame::default();
+    let mut last_cursor_only_signature: Option<CursorOnlyDrawSignature> = None;
+    let mut pending_dirty_rects: std::collections::VecDeque<(u32, Option<DirtyRect>)> =
+        std::collections::VecDeque::new();
 
     loop {
         let Some(current_frame_number) = next_frame else {
@@ -1674,6 +1903,66 @@ pub async fn render_video_to_channel(
             )
             .with_quality(RenderQuality::Export);
 
+            let mut next_cursor_only_signature: Option<CursorOnlyDrawSignature> = None;
+            if sink.supports_cursor_only_shortcuts()
+                && is_pure_cursor_only_frame(
+                    constants,
+                    &uniforms,
+                    render_segment.render_display,
+                    transition_mapping.is_some(),
+                )
+            {
+                match layers.inspect_cursor_only_frame(
+                    &segment_frames,
+                    &render_segment.cursor,
+                    &uniforms,
+                    constants,
+                ) {
+                    CursorOnlyInspection::EmptyTransparent => {
+                        if let Some(frame) =
+                            in_flight.drain(frame_renderer.flush_pipeline().await)?
+                            && frame.width > 0
+                            && frame.height > 0
+                        {
+                            let dirty = take_pending_dirty_rect(
+                                &mut pending_dirty_rects,
+                                frame.frame_number,
+                            );
+                            last_successful_frame = Some(frame.clone());
+                            sink.send_rendered(frame, dirty, current_frame_number)
+                                .await?;
+                        }
+                        last_cursor_only_signature = None;
+                        sink.send_empty_transparent(current_frame_number).await?;
+                        continue;
+                    }
+                    CursorOnlyInspection::Visible {
+                        signature,
+                        dirty_rect,
+                    } => {
+                        if last_cursor_only_signature.as_ref() == Some(&signature) {
+                            if let Some(frame) =
+                                in_flight.drain(frame_renderer.flush_pipeline().await)?
+                                && frame.width > 0
+                                && frame.height > 0
+                            {
+                                let dirty = take_pending_dirty_rect(
+                                    &mut pending_dirty_rects,
+                                    frame.frame_number,
+                                );
+                                last_successful_frame = Some(frame.clone());
+                                sink.send_rendered(frame, dirty, current_frame_number)
+                                    .await?;
+                            }
+                            sink.send_repeat_previous(current_frame_number).await?;
+                            continue;
+                        }
+                        pending_dirty_rects.push_back((current_frame_number, dirty_rect));
+                        next_cursor_only_signature = Some(signature);
+                    }
+                }
+            }
+
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
             let prefetch_future = if let Some(next_frame_number) = next_frame
                 && next_frame_number == current_frame_number + 1
@@ -1785,8 +2074,12 @@ pub async fn render_video_to_channel(
             match render_result {
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    let dirty =
+                        take_pending_dirty_rect(&mut pending_dirty_rects, frame.frame_number);
+                    last_cursor_only_signature = next_cursor_only_signature;
                     last_successful_frame = Some(frame.clone());
-                    sender.send((frame, current_frame_number)).await?;
+                    sink.send_rendered(frame, dirty, current_frame_number)
+                        .await?;
                 }
                 Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
                     return Err(RenderingError::ExportFrameLost {
@@ -1795,16 +2088,22 @@ pub async fn render_video_to_channel(
                 }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_cursor_only_signature = None;
+                    let _ = take_pending_dirty_rect(&mut pending_dirty_rects, frame.frame_number);
                     tracing::warn!(
                         frame_number = frame.frame_number,
                         "Rendered frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(frame.frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
+                        sink.send_rendered(fallback, None, current_frame_number)
+                            .await?;
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(None) => {
+                    in_flight.rendered(current_frame_number, None)?;
+                    last_cursor_only_signature = next_cursor_only_signature;
+                }
                 Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
@@ -1816,17 +2115,23 @@ pub async fn render_video_to_channel(
                     if last_successful_frame.is_none() {
                         return Err(e);
                     }
+                    last_cursor_only_signature = None;
                     // A substitute must not overtake the frame still in the GPU.
                     if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
                         && frame.width > 0
                         && frame.height > 0
                     {
+                        let dirty =
+                            take_pending_dirty_rect(&mut pending_dirty_rects, frame.frame_number);
                         last_successful_frame = Some(frame.clone());
-                        sender.send((frame, current_frame_number)).await?;
+                        sink.send_rendered(frame, dirty, current_frame_number)
+                            .await?;
                     }
+                    pending_dirty_rects.clear();
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(current_frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
+                        sink.send_rendered(fallback, None, current_frame_number)
+                            .await?;
                     }
                 }
             }
@@ -1872,17 +2177,23 @@ pub async fn render_video_to_channel(
                     },
                     "Frame decode failed after retries - using previous frame"
                 );
+                last_cursor_only_signature = None;
                 // A substitute must not overtake the frame still in the GPU.
                 if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline().await)?
                     && frame.width > 0
                     && frame.height > 0
                 {
+                    let dirty =
+                        take_pending_dirty_rect(&mut pending_dirty_rects, frame.frame_number);
                     last_successful_frame = Some(frame.clone());
-                    sender.send((frame, current_frame_number)).await?;
+                    sink.send_rendered(frame, dirty, current_frame_number)
+                        .await?;
                 }
+                pending_dirty_rects.clear();
                 if let Some(ref last_frame) = last_successful_frame {
                     let fallback = last_frame.held_as(current_frame_number, fps);
-                    sender.send((fallback, current_frame_number)).await?;
+                    sink.send_rendered(fallback, None, current_frame_number)
+                        .await?;
                 }
             } else {
                 tracing::error!(
@@ -1904,7 +2215,9 @@ pub async fn render_video_to_channel(
         && final_frame.width > 0
         && final_frame.height > 0
     {
-        sender.send((final_frame, last_frame_number)).await?;
+        let dirty = take_pending_dirty_rect(&mut pending_dirty_rects, final_frame.frame_number);
+        sink.send_rendered(final_frame, dirty, last_frame_number)
+            .await?;
     }
 
     let total_time = start_time.elapsed();
@@ -10428,6 +10741,59 @@ impl RendererLayers {
         readiness::measure("layers.cursor", || {
             CursorLayer::new(device, software_gl_preview)
         })
+    }
+
+    fn inspect_cursor_only_frame(
+        &mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) -> CursorOnlyInspection {
+        if uniforms.timeline_tail {
+            return CursorOnlyInspection::EmptyTransparent;
+        }
+
+        let (ripple_uniforms, mut bounds) = ClickRippleLayer::inspect_draw(uniforms);
+
+        let mut cursor_texture = None;
+        let mut cursor_uniforms = Vec::new();
+        let cursor_potentially_visible = !uniforms.project.cursor.hide
+            && uniforms.cursor_clip_visibility.clamp(0.0, 1.0) > f32::EPSILON
+            && uniforms.interpolated_cursor.is_some();
+        if cursor_potentially_visible
+            && let Some(draw) = self
+                .cursor
+                .get_or_insert_with(|| Self::new_cursor(&constants.device, false))
+                .inspect_draw(segment_frames, cursor, uniforms, constants)
+            && draw.bounds != layers::LayerPixelBounds::Empty
+        {
+            bounds = bounds.union(draw.bounds);
+            cursor_texture = Some(draw.texture_key);
+            cursor_uniforms.extend_from_slice(bytemuck::bytes_of(&draw.uniforms));
+        }
+
+        match bounds {
+            layers::LayerPixelBounds::Empty => CursorOnlyInspection::EmptyTransparent,
+            layers::LayerPixelBounds::Rect(rect) => CursorOnlyInspection::Visible {
+                signature: CursorOnlyDrawSignature {
+                    output_size: uniforms.output_size,
+                    cursor_texture,
+                    cursor_uniforms,
+                    ripple_uniforms,
+                },
+                dirty_rect: Some(rect),
+            },
+            layers::LayerPixelBounds::FullFrame => CursorOnlyInspection::Visible {
+                signature: CursorOnlyDrawSignature {
+                    output_size: uniforms.output_size,
+                    cursor_texture,
+                    cursor_uniforms,
+                    ripple_uniforms,
+                },
+                dirty_rect: None,
+            },
+        }
     }
 
     fn prepare_cursor(
