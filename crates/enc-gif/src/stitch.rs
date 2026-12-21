@@ -23,11 +23,13 @@ struct GifHeader {
     gct_sort_flag: bool,
 }
 
+#[derive(Clone)]
 struct RawExtension {
     label: u8,
     sub_blocks: Vec<u8>,
 }
 
+#[derive(Clone)]
 struct RawFrame {
     gce: Option<[u8; 8]>,
     image_descriptor: [u8; 10],
@@ -68,12 +70,16 @@ impl RawFrame {
         gce[5] = hi;
     }
 
-    fn set_disposal_restore_background(&mut self) {
+    fn set_disposal(&mut self, disposal: u8) {
         let gce = self
             .gce
             .get_or_insert([0x21, 0xF9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
-        // Disposal method 2 (Restore to Background) lives in bits 4..=2 of GCE packed byte.
-        gce[3] = (gce[3] & !0x1C) | (2 << 2);
+        // Disposal method lives in bits 4..=2 of GCE packed byte.
+        gce[3] = (gce[3] & !0x1C) | ((disposal & 0x07) << 2);
+    }
+
+    fn set_disposal_restore_background(&mut self) {
+        self.set_disposal(2);
     }
 
     fn write_to(&self, out: &mut impl Write) -> std::io::Result<()> {
@@ -396,6 +402,11 @@ pub fn stitch_gif_readers<R: BufRead, W: Write>(
                             // transparency or does not cover the full screen, force the previous
                             // chunk's last frame to restore to background so nothing bleeds across.
                             if needs_clear {
+                                if !prev_last.covers_canvas(width_0, height_0) {
+                                    return Err(GifEncodingError::InvalidGif(
+                                        "cannot seamlessly clear a cropped frame before a transparent or partial chunk start".to_string(),
+                                    ));
+                                }
                                 prev_last.set_disposal_restore_background();
                             }
                             prev_last
@@ -422,10 +433,24 @@ pub fn stitch_gif_readers<R: BufRead, W: Write>(
 
         if let Some(target_cs) = chunk.target_duration_cs {
             cumulative_target_cs += target_cs;
-            let before_last_cs = cumulative_emitted_cs + chunk_prefix_cs;
-            let desired = cumulative_target_cs
+            let mut before_last_cs = cumulative_emitted_cs + chunk_prefix_cs;
+            let mut remaining_cs = cumulative_target_cs
                 .saturating_sub(before_last_cs)
-                .clamp(MIN_FRAME_DELAY_CS, u64::from(u16::MAX)) as u16;
+                .max(MIN_FRAME_DELAY_CS);
+            while remaining_cs > u64::from(u16::MAX) {
+                let step = if remaining_cs - u64::from(u16::MAX) < MIN_FRAME_DELAY_CS {
+                    u64::from(u16::MAX) - MIN_FRAME_DELAY_CS
+                } else {
+                    u64::from(u16::MAX)
+                };
+                let mut hold = last_frame.clone();
+                hold.set_disposal(1);
+                hold.set_delay_cs(step as u16);
+                hold.write_to(&mut output).map_err(GifEncodingError::Io)?;
+                before_last_cs += step;
+                remaining_cs -= step;
+            }
+            let desired = remaining_cs as u16;
             if last_frame.delay_cs() != desired {
                 last_frame.set_delay_cs(desired);
             }
@@ -441,6 +466,11 @@ pub fn stitch_gif_readers<R: BufRead, W: Write>(
 
     if let Some(mut final_frame) = pending_prev_chunk_last.take() {
         if chunk_count > 1 && first_frame_needs_clear {
+            if !final_frame.covers_canvas(width_0, height_0) {
+                return Err(GifEncodingError::InvalidGif(
+                    "cannot seamlessly clear a cropped final frame before a transparent or partial loop start".to_string(),
+                ));
+            }
             final_frame.set_disposal_restore_background();
         }
         final_frame
@@ -745,5 +775,90 @@ mod tests {
             ),
             Err(GifEncodingError::InvalidGif(_))
         ));
+    }
+
+    #[test]
+    fn cropped_final_frame_before_transparent_seam_is_rejected() {
+        let mut chunk0 = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut chunk0, 4, 4, &[255, 0, 0, 0, 255, 0]).unwrap();
+            let mut full = gif::Frame::from_indexed_pixels(4, 4, vec![0; 16], None);
+            full.delay = 10;
+            enc.write_frame(&full).unwrap();
+            let mut cropped = gif::Frame::from_indexed_pixels(2, 2, vec![1; 4], None);
+            cropped.left = 1;
+            cropped.top = 1;
+            cropped.delay = 10;
+            enc.write_frame(&cropped).unwrap();
+        }
+
+        let mut chunk1 = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut chunk1, 4, 4, &[0, 0, 255, 0, 0, 0]).unwrap();
+            let mut transparent = gif::Frame::from_indexed_pixels(4, 4, vec![1; 16], Some(1));
+            transparent.delay = 10;
+            enc.write_frame(&transparent).unwrap();
+        }
+
+        let mut out = Vec::new();
+        assert!(matches!(
+            stitch_gif_chunks(
+                &[
+                    GifChunk {
+                        bytes: &chunk0,
+                        target_duration_cs: None,
+                    },
+                    GifChunk {
+                        bytes: &chunk1,
+                        target_duration_cs: None,
+                    },
+                ],
+                &mut out,
+            ),
+            Err(GifEncodingError::InvalidGif(_))
+        ));
+
+        out.clear();
+        assert!(matches!(
+            stitch_gif_chunks(
+                &[
+                    GifChunk {
+                        bytes: &chunk1,
+                        target_duration_cs: None,
+                    },
+                    GifChunk {
+                        bytes: &chunk0,
+                        target_duration_cs: None,
+                    },
+                ],
+                &mut out,
+            ),
+            Err(GifEncodingError::InvalidGif(_))
+        ));
+    }
+
+    #[test]
+    fn stitched_chunk_target_duration_exceeding_u16_max_preserves_full_time() {
+        let c0 = make_gct_only_gif(4, 4, &[255, 0, 0, 0, 0, 0], &[0; 16], 10);
+        let c1 = make_gct_only_gif(4, 4, &[0, 255, 0, 0, 0, 0], &[0; 16], 10);
+        let mut out = Vec::new();
+        stitch_gif_chunks(
+            &[
+                GifChunk {
+                    bytes: &c0,
+                    target_duration_cs: Some(70_000),
+                },
+                GifChunk {
+                    bytes: &c1,
+                    target_duration_cs: Some(25),
+                },
+            ],
+            &mut out,
+        )
+        .unwrap();
+
+        let (_, _, frames) = decode_gif_rgba(&out);
+        let total_cs: u64 = frames.iter().map(|(d, _)| u64::from(*d)).sum();
+        assert_eq!(total_cs, 70_025);
     }
 }

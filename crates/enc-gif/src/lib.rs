@@ -16,6 +16,8 @@ pub use stitch::{
 
 // GIF89a players normalize 0-1 cs delays to 10 cs, matching gifski's 2 cs floor (50 fps max).
 pub(crate) const MIN_FRAME_DELAY_CS: u64 = 2;
+// Split duplicate-coalesced holds below u16::MAX (65535 cs) so long stills never clamp.
+const MAX_COALESCE_HOLD_CS: u64 = 60_000;
 
 #[derive(Error, Debug)]
 pub enum GifEncodingError {
@@ -67,6 +69,7 @@ pub struct GifEncoderWrapper {
     used_explicit_pts: bool,
     explicit_pts_origin_cs: Option<u64>,
     last_seen_pts_cs: u64,
+    last_submitted_pts_cs: u64,
     last_submitted_pixels: Vec<u8>,
     has_submitted_frame: bool,
     coalesce_duplicates: bool,
@@ -137,6 +140,7 @@ impl GifEncoderWrapper {
             used_explicit_pts: false,
             explicit_pts_origin_cs: None,
             last_seen_pts_cs: 0,
+            last_submitted_pts_cs: 0,
             last_submitted_pixels: Vec::new(),
             has_submitted_frame: false,
             coalesce_duplicates: true,
@@ -234,7 +238,7 @@ impl GifEncoderWrapper {
         };
 
         self.last_seen_pts_cs = self.last_seen_pts_cs.max(pts_cs);
-        if self.should_skip_duplicate(frame_data, bytes_per_row) {
+        if self.should_skip_duplicate(frame_data, bytes_per_row, pts_cs) {
             return Ok(None);
         }
         Ok(Some(pts_cs))
@@ -275,19 +279,25 @@ impl GifEncoderWrapper {
             rel_pts_cs
         };
 
-        if self.should_skip_duplicate(frame_data, bytes_per_row) {
+        if self.should_skip_duplicate(frame_data, bytes_per_row, pts_cs) {
             return Ok(None);
         }
         Ok(Some(pts_cs))
     }
 
-    fn should_skip_duplicate(&mut self, frame_data: &[u8], bytes_per_row: usize) -> bool {
+    fn should_skip_duplicate(
+        &mut self,
+        frame_data: &[u8],
+        bytes_per_row: usize,
+        pts_cs: u64,
+    ) -> bool {
         if !self.coalesce_duplicates {
             return false;
         }
         let w = self.width as usize;
         let h = self.height as usize;
         if self.has_submitted_frame
+            && pts_cs.saturating_sub(self.last_submitted_pts_cs) < MAX_COALESCE_HOLD_CS
             && active_pixels_eq(&self.last_submitted_pixels, frame_data, w, h, bytes_per_row)
         {
             return true;
@@ -387,6 +397,7 @@ impl GifEncoderWrapper {
 
         self.submitted_frame_index += 1;
         self.has_submitted_frame = true;
+        self.last_submitted_pts_cs = pts_cs;
         self.min_next_cs = pts_cs + MIN_FRAME_DELAY_CS;
         Ok(())
     }
@@ -412,6 +423,15 @@ impl GifEncoderWrapper {
     fn finish_inner(mut self, target_cs: u64) -> Result<(), GifEncodingError> {
         if self.finished {
             return Ok(());
+        }
+
+        if self.has_submitted_frame && !self.last_submitted_pixels.is_empty() {
+            let stride = self.width as usize * 4;
+            while target_cs.saturating_sub(self.last_submitted_pts_cs) > u64::from(u16::MAX) {
+                let next_pts_cs = self.last_submitted_pts_cs + MAX_COALESCE_HOLD_CS;
+                let img = self.slice_to_img(&self.last_submitted_pixels, stride);
+                self.submit_frame_at_cs(img, next_pts_cs)?;
+            }
         }
 
         self.target_total_cs.store(target_cs, Ordering::Release);
@@ -531,8 +551,8 @@ enum GifTrackState {
 struct GifGceTracker {
     state: GifTrackState,
     offset: u64,
-    pending_gce: Option<(u64, u16)>,
-    last_frame_gce: Option<(u64, u16)>,
+    pending_gce: Option<(u64, u16, u8)>,
+    last_frame_gce: Option<(u64, u16, u8)>,
     total_delay_cs: u64,
 }
 
@@ -618,9 +638,9 @@ impl GifGceTracker {
             GifTrackState::BlockIntroducer => match byte {
                 0x21 => GifTrackState::ExtensionLabel,
                 0x2C => {
-                    if let Some((offset, delay)) = self.pending_gce.take() {
+                    if let Some((offset, delay, packed)) = self.pending_gce.take() {
                         self.total_delay_cs += u64::from(delay);
-                        self.last_frame_gce = Some((offset, delay));
+                        self.last_frame_gce = Some((offset, delay, packed));
                     }
                     GifTrackState::ImageDescriptor { pos: 0 }
                 }
@@ -663,7 +683,7 @@ impl GifGceTracker {
                     if pos + 1 == 6 {
                         if byte == 0 {
                             let delay = u16::from_le_bytes([buf[2], buf[3]]);
-                            self.pending_gce = Some((delay_offset, delay));
+                            self.pending_gce = Some((delay_offset, delay, buf[1]));
                             GifTrackState::BlockIntroducer
                         } else {
                             GifTrackState::SkipBytes {
@@ -714,6 +734,11 @@ impl GifGceTracker {
 
     fn last_frame_gce(&self) -> Option<(u64, u16)> {
         self.last_frame_gce
+            .map(|(offset, delay, _)| (offset, delay))
+    }
+
+    fn last_frame_gce_packed(&self) -> u8 {
+        self.last_frame_gce.map_or(0, |(_, _, packed)| packed)
     }
 
     fn total_delay_cs(&self) -> u64 {
@@ -780,6 +805,21 @@ fn write_gif(
     write_gif_tracked(writer, output).map(|_| ())
 }
 
+fn append_transparent_hold_frame(
+    sink: &mut impl Write,
+    delay_cs: u16,
+    disposal: u8,
+) -> std::io::Result<()> {
+    let [lo, hi] = delay_cs.to_le_bytes();
+    let packed = ((disposal & 0x07) << 2) | 0x01;
+    // Minimal 1x1 transparent GIF89a frame (min_code_size=2: Clear=4, pixel=0, EOI=5 -> 0x44, 0x01).
+    let frame: [u8; 30] = [
+        0x21, 0xF9, 0x04, packed, lo, hi, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+    ];
+    sink.write_all(&frame[..29])
+}
+
 fn write_gif_seekable<W: Write + Seek>(
     writer: gifski::Writer,
     sink: W,
@@ -794,18 +834,66 @@ fn write_gif_seekable<W: Write + Seek>(
             .tracker
             .total_delay_cs()
             .saturating_sub(u64::from(last_delay));
-        let desired = target_cs
-            .saturating_sub(prefix_cs)
-            .clamp(MIN_FRAME_DELAY_CS, u64::from(u16::MAX)) as u16;
-        if desired != last_delay {
+        let desired_total = target_cs.saturating_sub(prefix_cs).max(MIN_FRAME_DELAY_CS);
+        if desired_total <= u64::from(u16::MAX) {
+            let desired = desired_total as u16;
+            if desired != last_delay {
+                let mut sink = output
+                    .buffered
+                    .into_inner()
+                    .map_err(|e| GifEncodingError::Io(e.into_error()))?;
+                sink.seek(SeekFrom::Start(delay_offset))
+                    .map_err(GifEncodingError::Io)?;
+                sink.write_all(&desired.to_le_bytes())
+                    .map_err(GifEncodingError::Io)?;
+                sink.flush().map_err(GifEncodingError::Io)?;
+            }
+        } else {
             let mut sink = output
                 .buffered
                 .into_inner()
                 .map_err(|e| GifEncodingError::Io(e.into_error()))?;
-            sink.seek(SeekFrom::Start(delay_offset))
+            let first_step = if desired_total - u64::from(u16::MAX) < MIN_FRAME_DELAY_CS {
+                u64::from(u16::MAX) - MIN_FRAME_DELAY_CS
+            } else {
+                u64::from(u16::MAX)
+            };
+            // Preserve the last frame's canvas during appended transparent holds by
+            // forcing DoNotDispose (1) on the patched frame.
+            let packed_offset = delay_offset.saturating_sub(1);
+            sink.seek(SeekFrom::Start(packed_offset))
                 .map_err(GifEncodingError::Io)?;
-            sink.write_all(&desired.to_le_bytes())
+            let original_packed = output.tracker.last_frame_gce_packed();
+            let original_disposal = (original_packed >> 2) & 0x07;
+            let hold_packed = (original_packed & !0x1C) | (1 << 2);
+            let [lo, hi] = (first_step as u16).to_le_bytes();
+            sink.write_all(&[hold_packed, lo, hi])
                 .map_err(GifEncodingError::Io)?;
+
+            let end_pos = sink.seek(SeekFrom::End(0)).map_err(GifEncodingError::Io)?;
+            let trailer_pos = end_pos.saturating_sub(1);
+            sink.seek(SeekFrom::Start(trailer_pos))
+                .map_err(GifEncodingError::Io)?;
+
+            let mut remaining = desired_total - first_step;
+            while remaining > u64::from(u16::MAX) {
+                let step = if remaining - u64::from(u16::MAX) < MIN_FRAME_DELAY_CS {
+                    u64::from(u16::MAX) - MIN_FRAME_DELAY_CS
+                } else {
+                    u64::from(u16::MAX)
+                };
+                append_transparent_hold_frame(&mut sink, step as u16, 1)
+                    .map_err(GifEncodingError::Io)?;
+                remaining -= step;
+            }
+            let final_disposal = if original_disposal == 2 || original_disposal == 3 {
+                original_disposal
+            } else {
+                1
+            };
+            append_transparent_hold_frame(&mut sink, remaining as u16, final_disposal)
+                .map_err(GifEncodingError::Io)?;
+            sink.write_all(&[0x3B]).map_err(GifEncodingError::Io)?;
             sink.flush().map_err(GifEncodingError::Io)?;
         }
     }
@@ -1255,5 +1343,28 @@ mod tests {
             delay
         );
         assert_eq!(tracker.total_delay_cs(), 40);
+    }
+
+    #[test]
+    fn long_static_hold_exceeding_u16_max_preserves_exact_duration() {
+        let (w, h) = (16usize, 16usize);
+        let path =
+            std::env::temp_dir().join(format!("cap-enc-gif-long-still-{}.gif", std::process::id()));
+        let frame = solid_frame(w, h, w * 4, [24, 96, 180, 255], 0);
+        let mut encoder = GifEncoderWrapper::new(&path, w as u32, h as u32, 1).unwrap();
+        for _ in 0..700 {
+            encoder.add_frame(&frame, w * 4).unwrap();
+        }
+        encoder.finish().unwrap();
+
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let delays = decode_delays(&bytes);
+        assert!(
+            delays.len() >= 2,
+            "700s static hold must split across frames"
+        );
+        let total_cs: u64 = delays.iter().map(|&d| u64::from(d)).sum();
+        assert_eq!(total_cs, 70_000);
     }
 }

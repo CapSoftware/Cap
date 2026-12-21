@@ -96,7 +96,7 @@ impl GifExportSettings {
 
     async fn export_inner(
         self,
-        base: ExporterBase,
+        mut base: ExporterBase,
         requested_chunks: Option<usize>,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
@@ -174,8 +174,8 @@ impl GifExportSettings {
                         chunks = plan.len(),
                         total_frames, fps, camera_blur, "Exporting GIF with parallel chunks"
                     );
-                    Box::pin(self.export_parallel_chunks(
-                        &base,
+                    match Box::pin(self.export_parallel_chunks(
+                        &mut base,
                         ParallelGifPlan {
                             encoder_path: &encoder_path,
                             output_size,
@@ -187,8 +187,13 @@ impl GifExportSettings {
                         },
                         on_progress,
                     ))
-                    .await?;
-                    return base.finish_video_output(gif_output_path, temporary_output);
+                    .await
+                    {
+                        Ok(()) => {
+                            return base.finish_video_output(gif_output_path, temporary_output);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 Err(error) => {
                     warn!(
@@ -200,7 +205,7 @@ impl GifExportSettings {
         }
 
         Box::pin(self.export_single_chunk(
-            &base,
+            &mut base,
             &encoder_path,
             output_size,
             quality,
@@ -213,7 +218,7 @@ impl GifExportSettings {
 
     async fn export_single_chunk(
         self,
-        base: &ExporterBase,
+        base: &mut ExporterBase,
         encoder_path: &Path,
         output_size: (u32, u32),
         quality: cap_enc_gif::GifQuality,
@@ -308,7 +313,7 @@ impl GifExportSettings {
 
     async fn export_parallel_chunks(
         self,
-        base: &ExporterBase,
+        base: &mut ExporterBase,
         run: ParallelGifPlan<'_>,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<(), String> {
@@ -421,6 +426,7 @@ impl GifExportSettings {
                 .name(format!("gif-encode-{index}"))
                 .spawn(move || -> Result<Option<EncodedGifChunk>, String> {
                     let mut encoder: Option<cap_enc_gif::GifEncoderWrapper> = None;
+                    let mut expected_frame = chunk_range.start;
 
                     while let Some((frame, _)) = rx.blocking_recv() {
                         if encode_progress.stopped() {
@@ -431,6 +437,15 @@ impl GifExportSettings {
                         {
                             continue;
                         }
+                        if frame.frame_number != expected_frame {
+                            let message = format!(
+                                "GIF chunk {index} received frame {} out of order (expected {expected_frame})",
+                                frame.frame_number
+                            );
+                            encode_progress.fail(message.clone());
+                            return Err(message);
+                        }
+                        expected_frame += 1;
                         if !encode_progress.frame_rendered() {
                             return Ok(None);
                         }
@@ -474,10 +489,27 @@ impl GifExportSettings {
                         return Ok(None);
                     }
 
+                    let expected_count = chunk_range.end - chunk_range.start;
+                    if expected_frame != chunk_range.end {
+                        let received = expected_frame - chunk_range.start;
+                        let message = format!(
+                            "GIF chunk {index} rendered {received} of {expected_count} expected frames"
+                        );
+                        encode_progress.fail(message.clone());
+                        return Err(message);
+                    }
+
                     let Some(gif_encoder) = encoder else {
                         return Ok(None);
                     };
                     let frames_encoded = gif_encoder.frame_count();
+                    if frames_encoded != expected_count {
+                        let message = format!(
+                            "GIF chunk {index} encoded {frames_encoded} of {expected_count} expected frames"
+                        );
+                        encode_progress.fail(message.clone());
+                        return Err(message);
+                    }
                     if let Err(e) = gif_encoder.finish() {
                         let message = format!("Failed to finish GIF chunk: {e}");
                         encode_progress.fail(message.clone());
@@ -509,6 +541,7 @@ impl GifExportSettings {
         let reserved_encoder_path = base.reserved_encoder_path.clone();
         let stitch_output_guard = temporary_output;
         let stitch_progress = Arc::clone(&progress);
+        let expected_chunks = plan.len();
 
         let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let _output_guard = stitch_output_guard;
@@ -559,6 +592,12 @@ impl GifExportSettings {
             }
             if let Some(err) = stitch_progress.take_failure().or(first_error) {
                 return Err(err);
+            }
+            if chunks.len() != expected_chunks {
+                return Err(format!(
+                    "GIF export produced {} of {expected_chunks} expected chunks",
+                    chunks.len()
+                ));
             }
             if chunks.is_empty() {
                 return Err("No frames were rendered during GIF export".to_string());
