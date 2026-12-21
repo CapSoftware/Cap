@@ -1328,6 +1328,8 @@ mod tests {
     #[test]
     #[ignore = "needs an X server; run under Xvfb"]
     fn a_monitor_keeps_its_name_when_an_earlier_one_goes_away() {
+        use x11rb::protocol::randr::ConnectionExt as _;
+
         let _x11_display = lock_shared_x11_display();
         let (conn, screen_num) = x11rb::connect(None).expect("X11 connection");
         let root = conn.setup().roots[screen_num].root;
@@ -1353,7 +1355,7 @@ mod tests {
             .check()
             .expect("monitor accepted");
         }
-        let find = |name: Atom| {
+        let find = |name: u32| {
             DisplayImpl::list()
                 .into_iter()
                 .find(|display| display.x11_monitor() == Some(name))
