@@ -442,6 +442,7 @@ pub fn refine_blocking(
     };
     let aligner = || {
         invalidate_whisper_cache_for_path(&model_file);
+        super::release_idle_parakeet_for_aligner();
         load_word_aligner(runtime.as_ref())
     };
     let pass = Pass {

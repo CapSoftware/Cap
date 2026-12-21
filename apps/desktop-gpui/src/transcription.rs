@@ -1695,6 +1695,26 @@ fn with_refinement_parakeet<R>(
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn release_idle_parakeet_for_aligner() {
+    if LIVE_MEETINGS.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let evicted = {
+        let mut guard = PARAKEET_CONTEXT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.take()
+    };
+    if evicted.is_some() {
+        drop(evicted);
+        return_freed_memory();
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn release_idle_parakeet_for_aligner() {}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn invalidate_parakeet_cache_for_dir(model_dir: &Path) {
     let mut guard = PARAKEET_CONTEXT
         .lock()
@@ -3289,9 +3309,9 @@ fn preload_parakeet(_model_dir: &str) -> Result<(), String> {
 }
 
 pub(crate) fn release_live_models() {
-    clear_recent_transcription_audio();
     {
         let _guard = lock_transcription_worker_slot();
+        clear_recent_transcription_audio();
         release_whisper_context_after_transcription();
         release_parakeet_now();
         nano::release();
