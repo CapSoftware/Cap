@@ -454,6 +454,8 @@ pub struct LibraryWindow {
     bench_main_us: f64,
     people_task: Option<Task<()>>,
     thumbs: thumbs::Thumbs,
+    thumb_queue: Option<thumbs::ViewportQueue>,
+    thumb_collection: Option<(Section, Layout, String, RecordingModeFilter)>,
     app_icons: app_icons::AppIcons,
     texts: SharedTextCache,
     list_scroll: gpui::UniformListScrollHandle,
@@ -1113,6 +1115,10 @@ impl LibraryWindow {
             bench_main_us: 0.,
             people_task: None,
             thumbs: thumbs::Thumbs::default(),
+            thumb_queue: std::env::var_os("CAP_LIBRARY_VIEWPORT_THUMBS")
+                .filter(|value| value == "1")
+                .map(|_| thumbs::ViewportQueue::default()),
+            thumb_collection: None,
             app_icons: app_icons::AppIcons::default(),
             texts: TextCache::shared(),
             list_scroll: gpui::UniformListScrollHandle::new(),
@@ -1462,14 +1468,59 @@ impl LibraryWindow {
         cx.notify();
     }
 
+    fn dispatch_viewport_thumbs(
+        &mut self,
+        generation: u64,
+        visible_paths: impl FnOnce() -> Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(queue) = self
+            .thumb_queue
+            .as_mut()
+            .filter(|queue| queue.generation == generation)
+        else {
+            return;
+        };
+        queue.enqueue(self.thumbs.take_viewport_wanted());
+        let limit = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .min(crate::library::MAX_DECODE_WORKERS);
+        if !queue.can_dispatch(limit) {
+            return;
+        }
+        let visible = visible_paths();
+        let mut jobs = Vec::new();
+        while queue.can_dispatch(limit) {
+            for path in queue.next_batch(&visible, limit) {
+                if self.thumbs.reserve_viewport(&path) {
+                    jobs.push(path);
+                } else {
+                    queue.complete(1);
+                }
+            }
+        }
+        self.decode_thumbs(jobs, cx);
+    }
+
     /// Decodes the thumbnails the last render asked for, off the main thread,
     /// and draws again as they land (in batches, not one frame per picture).
     fn load_thumbs(&mut self, cx: &mut Context<Self>) {
         self.load_app_icons(cx);
-        let jobs = self.thumbs.take_wanted();
+        if self.thumb_queue.is_none() {
+            let jobs = self.thumbs.take_wanted();
+            self.decode_thumbs(jobs, cx);
+        }
+    }
+
+    fn decode_thumbs(&mut self, jobs: Vec<PathBuf>, cx: &mut Context<Self>) {
         if jobs.is_empty() {
             return;
         }
+        let mut outstanding = self.thumb_queue.as_ref().map(|_| {
+            jobs.iter()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>()
+        });
         cx.spawn(async move |this, cx| {
             let (_workers, results) = crate::library::spawn_decode_pool(
                 cx.background_executor(),
@@ -1482,11 +1533,20 @@ impl LibraryWindow {
             while let Ok(first) = results.recv_async().await {
                 let mut batch = vec![first];
                 batch.extend(results.try_iter());
+                if let Some(outstanding) = &mut outstanding {
+                    batch.retain(|(path, _)| outstanding.remove(path));
+                }
                 let alive = this
                     .update(cx, |this, cx| {
+                        if let Some(queue) = &mut this.thumb_queue {
+                            queue.complete(batch.len());
+                        }
                         for (path, image) in batch {
                             match image {
                                 Some(image) => this.thumbs.insert(path, image),
+                                None if this.thumb_queue.is_some() => {
+                                    this.thumbs.fail_viewport(path)
+                                }
                                 None => this.thumbs.fail(path),
                             }
                         }
@@ -1496,6 +1556,17 @@ impl LibraryWindow {
                 if !alive {
                     return;
                 }
+            }
+            if let Some(outstanding) = outstanding.filter(|paths| !paths.is_empty()) {
+                let _ = this.update(cx, |this, cx| {
+                    let Some(queue) = &mut this.thumb_queue else {
+                        return;
+                    };
+                    queue.release_abandoned(&mut this.thumbs, outstanding);
+                    let generation = queue.generation;
+                    this.dispatch_viewport_thumbs(generation, Vec::new, cx);
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -3786,6 +3857,17 @@ impl LibraryWindow {
             .children(row.iter().map(|&i| self.card(i, tile, tile * 0.6, cx)))
     }
 
+    fn thumb_viewport(&self, cols: usize, cx: &Context<Self>) -> Option<ThumbViewport> {
+        let queue = self.thumb_queue.as_ref()?;
+        Some(ThumbViewport {
+            owner: cx.entity().downgrade(),
+            generation: queue.generation,
+            visible: self.visible.clone(),
+            scan: self.scan.clone(),
+            cols,
+        })
+    }
+
     fn render_collection(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.content_width(window);
         match self.layout {
@@ -3804,6 +3886,9 @@ impl LibraryWindow {
                         rows
                     }),
                 )
+                .when_some(self.thumb_viewport(1, cx), |list, viewport| {
+                    list.with_decoration(viewport)
+                })
                 .track_scroll(&self.list_scroll)
                 .flex_1()
                 .min_h_0()
@@ -3832,6 +3917,9 @@ impl LibraryWindow {
                         rows
                     }),
                 )
+                .when_some(self.thumb_viewport(cols, cx), |list, viewport| {
+                    list.with_decoration(viewport)
+                })
                 .track_scroll(&self.grid_scroll)
                 .flex_1()
                 .min_h_0()
@@ -4455,6 +4543,50 @@ impl LibraryWindow {
     }
 }
 
+struct ThumbViewport {
+    owner: gpui::WeakEntity<LibraryWindow>,
+    generation: u64,
+    visible: Rc<Vec<u32>>,
+    scan: Rc<Scan>,
+    cols: usize,
+}
+
+impl gpui::UniformListDecoration for ThumbViewport {
+    fn compute(
+        &self,
+        range: std::ops::Range<usize>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: gpui::Point<gpui::Pixels>,
+        _: gpui::Pixels,
+        _: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let owner = self.owner.clone();
+        let generation = self.generation;
+        let visible = self.visible.clone();
+        let scan = self.scan.clone();
+        let cols = self.cols;
+        window.defer(cx, move |_, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.dispatch_viewport_thumbs(
+                    generation,
+                    || {
+                        let first = range.start.saturating_mul(cols).min(visible.len());
+                        let last = range.end.saturating_mul(cols).min(visible.len());
+                        visible[first..last]
+                            .iter()
+                            .filter_map(|&index| scan.items.get(index as usize)?.thumbnail.clone())
+                            .collect()
+                    },
+                    cx,
+                );
+            });
+        });
+        div().into_any_element()
+    }
+}
+
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
@@ -4487,14 +4619,45 @@ impl Render for LibraryWindow {
         } else {
             style::PLAIN_WINDOW_RADIUS
         };
-        let body = match (&self.section, self.layout) {
-            _ if self.visible.is_empty()
-                && (self.section != Section::Home
-                    || !self.query.is_empty()
-                    || self.up_next.is_none()) =>
-            {
-                self.render_empty()
+        let empty_collection = self.visible.is_empty()
+            && (self.section != Section::Home || !self.query.is_empty() || self.up_next.is_none());
+        let uses_virtual_viewport =
+            !self.visible.is_empty() && (self.section != Section::Home || !self.query.is_empty());
+        if let Some(queue) = &mut self.thumb_queue {
+            let collection_matches =
+                self.thumb_collection
+                    .as_ref()
+                    .is_some_and(|(section, layout, query, filter)| {
+                        *section == self.section
+                            && *layout == self.layout
+                            && *query == self.query
+                            && *filter == self.recording_filter
+                    });
+            if !collection_matches {
+                self.thumb_collection = Some((
+                    self.section.clone(),
+                    self.layout,
+                    self.query.clone(),
+                    self.recording_filter,
+                ));
             }
+            if !collection_matches || empty_collection {
+                queue.clear_pending();
+                self.thumbs.clear_viewport_wanted();
+            }
+            queue.generation = queue.generation.wrapping_add(1);
+            if !uses_virtual_viewport {
+                let owner = cx.entity().downgrade();
+                let generation = queue.generation;
+                window.defer(cx, move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.dispatch_viewport_thumbs(generation, Vec::new, cx);
+                    });
+                });
+            }
+        }
+        let body = match (&self.section, self.layout) {
+            _ if empty_collection => self.render_empty(),
             (Section::Home, Layout::Grid) if self.query.is_empty() => {
                 self.render_home_gallery(window, cx)
             }

@@ -44,6 +44,73 @@ pub struct Thumbs {
     stale: HashSet<PathBuf>,
 }
 
+#[derive(Default)]
+pub(crate) struct ViewportQueue {
+    pending: VecDeque<PathBuf>,
+    pending_keys: HashSet<PathBuf>,
+    busy: usize,
+    foreground_streak: usize,
+    pub(crate) generation: u64,
+}
+
+impl ViewportQueue {
+    pub(crate) fn enqueue(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if !self.pending_keys.contains(&path) {
+                self.pending_keys.insert(path.clone());
+                self.pending.push_back(path);
+            }
+        }
+    }
+
+    pub(crate) fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_keys.clear();
+        self.foreground_streak = 0;
+    }
+
+    pub(crate) fn can_dispatch(&self, limit: usize) -> bool {
+        self.busy < limit && !self.pending.is_empty()
+    }
+
+    pub(crate) fn next_batch(&mut self, visible: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+        let mut jobs = Vec::new();
+        while self.can_dispatch(limit) {
+            let index = if self.foreground_streak >= 3 {
+                0
+            } else {
+                visible
+                    .iter()
+                    .filter(|&path| self.pending_keys.contains(path))
+                    .find_map(|path| self.pending.iter().position(|pending| pending == path))
+                    .unwrap_or(0)
+            };
+            self.foreground_streak = if index == 0 {
+                0
+            } else {
+                self.foreground_streak + 1
+            };
+            if let Some(path) = self.pending.remove(index) {
+                self.pending_keys.remove(&path);
+                jobs.push(path);
+                self.busy += 1;
+            }
+        }
+        jobs
+    }
+
+    pub(crate) fn release_abandoned(&mut self, thumbs: &mut Thumbs, paths: HashSet<PathBuf>) {
+        self.complete(paths.len());
+        for path in paths {
+            thumbs.fail_viewport(path);
+        }
+    }
+
+    pub(crate) fn complete(&mut self, count: usize) {
+        self.busy -= count;
+    }
+}
+
 impl Thumbs {
     /// The decoded picture, or `None` while it loads (queued on first ask).
     #[cfg(test)]
@@ -101,6 +168,41 @@ impl Thumbs {
             true
         });
         wanted
+    }
+
+    pub(crate) fn clear_viewport_wanted(&mut self) {
+        self.wanted.get_mut().clear();
+    }
+
+    pub(crate) fn take_viewport_wanted(&mut self) -> Vec<PathBuf> {
+        let mut wanted = std::mem::take(self.wanted.get_mut());
+        wanted.sort();
+        wanted.dedup();
+        wanted.retain(|path| self.can_load_viewport(path));
+        wanted
+    }
+
+    fn can_load_viewport(&self, path: &Path) -> bool {
+        !(self.failed.contains(path)
+            || self.loading.contains_key(path)
+            || (self.ready.contains_key(path) && !self.stale.contains(path)))
+    }
+
+    pub(crate) fn reserve_viewport(&mut self, path: &Path) -> bool {
+        if !self.can_load_viewport(path) {
+            return false;
+        }
+        self.loading
+            .insert(path.to_path_buf(), self.versions.get(path).copied());
+        true
+    }
+
+    pub(crate) fn fail_viewport(&mut self, path: PathBuf) {
+        if let Some(version) = self.loading.remove(&path)
+            && version == self.versions.get(&path).copied()
+        {
+            self.failed.insert(path);
+        }
     }
 
     pub fn insert(&mut self, path: PathBuf, image: Arc<RenderImage>) {
@@ -274,5 +376,136 @@ mod tests {
                 .is_some()
         );
         assert!(thumbs.get(Path::new("/0.png")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod viewport_queue_tests {
+    use super::*;
+
+    #[test]
+    fn clear_drops_only_unstarted_work_and_pending_dedup_resets() {
+        let mut queue = ViewportQueue::default();
+        queue.enqueue(["running", "old", "old"].map(PathBuf::from).to_vec());
+        assert_eq!(queue.next_batch(&[], 1), ["running"].map(PathBuf::from));
+        queue.clear_pending();
+        assert!(queue.next_batch(&[], 1).is_empty());
+        queue.enqueue(["new", "old"].map(PathBuf::from).to_vec());
+        assert!(queue.next_batch(&[], 1).is_empty());
+        queue.complete(1);
+        assert_eq!(queue.next_batch(&[], 2), ["new", "old"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn stale_failure_does_not_poison_next_reservation() {
+        let p = PathBuf::from("thumb");
+        let mut thumbs = Thumbs::default();
+        thumbs.set_versions(HashMap::from([(p.clone(), 1)]));
+        assert!(matches!(thumbs.picture(&p), Picture::Loading));
+        assert_eq!(thumbs.take_viewport_wanted(), [p.clone()]);
+        assert!(thumbs.loading.is_empty());
+        assert!(thumbs.reserve_viewport(&p));
+        thumbs.set_versions(HashMap::from([(p.clone(), 2)]));
+        thumbs.fail_viewport(p.clone());
+        assert!(thumbs.reserve_viewport(&p));
+        thumbs.fail_viewport(p.clone());
+        assert!(matches!(thumbs.picture(&p), Picture::Failed));
+    }
+
+    #[test]
+    fn worker_eof_releases_only_unreturned_slots_and_reservations() {
+        let [finished, abandoned] = ["finished", "abandoned"].map(PathBuf::from);
+        let mut thumbs = Thumbs::default();
+        let mut queue = ViewportQueue::default();
+        queue.enqueue(vec![finished.clone(), abandoned.clone()]);
+        for path in queue.next_batch(&[], 2) {
+            assert!(thumbs.reserve_viewport(&path));
+        }
+        thumbs.fail_viewport(finished.clone());
+        queue.complete(1);
+        queue.release_abandoned(&mut thumbs, HashSet::from([abandoned.clone()]));
+        assert_eq!(queue.busy, 0);
+        assert!(matches!(thumbs.picture(&abandoned), Picture::Failed));
+        assert!(matches!(thumbs.picture(&finished), Picture::Failed));
+        assert!(!thumbs.reserve_viewport(&abandoned));
+    }
+
+    #[test]
+    fn worker_eof_does_not_poison_a_newer_version() {
+        let path = PathBuf::from("rewritten");
+        let mut thumbs = Thumbs::default();
+        let mut queue = ViewportQueue::default();
+        thumbs.set_versions(HashMap::from([(path.clone(), 1)]));
+        queue.enqueue(vec![path.clone()]);
+        assert_eq!(queue.next_batch(&[], 1), [path.clone()]);
+        assert!(thumbs.reserve_viewport(&path));
+        thumbs.set_versions(HashMap::from([(path.clone(), 2)]));
+
+        queue.release_abandoned(&mut thumbs, HashSet::from([path.clone()]));
+        assert_eq!(queue.busy, 0);
+        assert!(matches!(thumbs.picture(&path), Picture::Loading));
+        assert_eq!(thumbs.take_viewport_wanted(), [path.clone()]);
+        assert!(thumbs.reserve_viewport(&path));
+    }
+
+    #[test]
+    fn eof_from_all_workers_can_advance_already_pending_work() {
+        let [first, waiting] = ["first", "waiting"].map(PathBuf::from);
+        let mut thumbs = Thumbs::default();
+        let mut queue = ViewportQueue::default();
+        queue.enqueue(vec![first.clone(), waiting.clone()]);
+        assert_eq!(queue.next_batch(&[], 1), [first.clone()]);
+        assert!(thumbs.reserve_viewport(&first));
+        assert!(!queue.can_dispatch(1));
+
+        queue.release_abandoned(&mut thumbs, HashSet::from([first.clone()]));
+
+        assert!(queue.can_dispatch(1));
+        assert_eq!(queue.next_batch(&[], 1), [waiting]);
+        assert!(!thumbs.loading.contains_key(&first));
+    }
+
+    #[test]
+    fn occupied_slots_use_latest_visible_order_on_completion() {
+        let mut queue = ViewportQueue::default();
+        queue.enqueue(["a", "b", "c", "d", "e"].map(PathBuf::from).to_vec());
+        assert_eq!(
+            queue.next_batch(&["not-pending"].map(PathBuf::from), 2),
+            ["a", "b"].map(PathBuf::from)
+        );
+        assert!(queue.next_batch(&["d"].map(PathBuf::from), 2).is_empty());
+        queue.complete(1);
+        assert_eq!(
+            queue.next_batch(&["e", "c"].map(PathBuf::from), 2),
+            ["e"].map(PathBuf::from)
+        );
+        queue.complete(1);
+        assert_eq!(queue.next_batch(&[], 2), ["c"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn repeated_viewport_priority_leaves_room_for_oldest_request() {
+        let mut queue = ViewportQueue::default();
+        queue.enqueue(
+            ["background", "a", "b", "c", "d"]
+                .map(PathBuf::from)
+                .to_vec(),
+        );
+        for path in ["a", "b", "c"] {
+            assert_eq!(
+                queue.next_batch(&[path].map(PathBuf::from), 1),
+                [path].map(PathBuf::from)
+            );
+            queue.complete(1);
+        }
+        assert_eq!(
+            queue.next_batch(&["d"].map(PathBuf::from), 1),
+            ["background"].map(PathBuf::from)
+        );
+        queue.complete(1);
+        assert_eq!(queue.next_batch(&[], 1), ["d"].map(PathBuf::from));
+        assert!(!queue.can_dispatch(1));
+        queue.complete(1);
+        assert!(!queue.can_dispatch(1));
     }
 }
