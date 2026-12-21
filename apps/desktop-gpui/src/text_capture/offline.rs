@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -68,15 +69,15 @@ struct LoadedModels {
     detector: Session,
     latin: RecPool,
     cjk: RecPool,
-    /// The widest text for which growing the pools added no worker, because
-    /// the existing ones had already claimed every line.
-    no_growth_width: usize,
+    /// For each worker target, the widest text for which growing the pools
+    /// added no worker, because the existing ones could take every line left.
+    no_growth_widths: HashMap<usize, usize>,
 }
 
 impl LoadedModels {
     fn wants_growth(&self, target: usize, text_width: usize) -> bool {
         let smallest = self.latin.sessions.len().min(self.cjk.sessions.len());
-        should_grow(smallest, target, text_width, self.no_growth_width)
+        should_grow(smallest, target, text_width, &self.no_growth_widths)
     }
 
     fn workers(&self) -> usize {
@@ -84,8 +85,14 @@ impl LoadedModels {
     }
 }
 
-fn should_grow(sessions: usize, target: usize, text_width: usize, no_growth_width: usize) -> bool {
-    target > 1 && sessions < target && text_width > no_growth_width
+fn should_grow(
+    sessions: usize,
+    target: usize,
+    text_width: usize,
+    no_growth_widths: &HashMap<usize, usize>,
+) -> bool {
+    let fruitless = no_growth_widths.get(&target).copied().unwrap_or(0);
+    target > 1 && sessions < target && text_width > fruitless
 }
 
 impl OfflineEngine {
@@ -141,7 +148,8 @@ impl OfflineEngine {
         let inputs = line_inputs(&image, &regions)
             .map_err(|error| format!("Offline text recognition failed: {error}"))?;
         let text_width = inputs.iter().map(|line| line.stride).sum();
-        let expansion = if loaded.wants_growth(max_rec_workers().min(regions.len()), text_width) {
+        let target = max_rec_workers().min(regions.len());
+        let expansion = if loaded.wants_growth(target, text_width) {
             match super::model_files::load_verified_with_stamp(dir) {
                 Ok(([_, latin_bytes, cjk_bytes], stamps)) if stamps == loaded.stamps => {
                     Some((latin_bytes, cjk_bytes))
@@ -196,7 +204,7 @@ impl OfflineEngine {
         )
         .map_err(|error| format!("Offline text recognition failed: {error}"))?;
         if expansion.is_some() && loaded.workers() == workers {
-            loaded.no_growth_width = text_width;
+            loaded.no_growth_widths.insert(target, text_width);
         }
         Ok(recognized)
     }
@@ -365,7 +373,7 @@ fn load_models_with_detect(
                 detector,
                 latin,
                 cjk,
-                no_growth_width: 0,
+                no_growth_widths: HashMap::new(),
             },
             regions,
         ))
@@ -776,17 +784,21 @@ fn read_lines(
                             if failed_ref.load(Ordering::Relaxed) {
                                 break;
                             }
-                            if next_ref.load(Ordering::Relaxed) >= total {
+                            // Setting a session up would only delay lines the
+                            // running workers are about to take.
+                            let remaining = total.saturating_sub(next_ref.load(Ordering::Relaxed));
+                            if remaining <= existing + spawned.len() {
                                 break;
                             }
                             let mut session = match recognizer_session(bytes, 1, weights) {
                                 Ok(session) => session,
+                                // The running workers can finish without it.
                                 Err(error) => {
-                                    failed_ref.store(true, Ordering::Relaxed);
-                                    return Err(error.into());
+                                    eprintln!("Could not add a recognizer: {error}");
+                                    break;
                                 }
                             };
-                            let handle = thread::Builder::new()
+                            let worker = thread::Builder::new()
                                 .stack_size(REC_WORKER_STACK_BYTES)
                                 .spawn_scoped(scope, move || {
                                     let result = recognition_work_loop(
@@ -798,8 +810,14 @@ fn read_lines(
                                         keys,
                                     );
                                     (session, result)
-                                })?;
-                            spawned.push(handle);
+                                });
+                            match worker {
+                                Ok(handle) => spawned.push(handle),
+                                Err(error) => {
+                                    eprintln!("Could not start a recognizer: {error}");
+                                    break;
+                                }
+                            }
                         }
                         let mut new_sessions = Vec::with_capacity(spawned.len());
                         let mut new_preds = Vec::new();
@@ -1116,12 +1134,16 @@ mod tests {
     }
 
     #[test]
-    fn pools_grow_again_only_for_wider_text_than_a_fruitless_try() {
-        assert!(!should_grow(1, 1, 320, 0));
-        assert!(!should_grow(6, 6, 9_000, 0));
-        assert!(should_grow(1, 2, 640, 0));
-        assert!(!should_grow(1, 2, 640, 640));
-        assert!(should_grow(1, 2, 4_000, 640));
+    fn pools_grow_again_only_for_wider_text_or_another_target_than_a_fruitless_try() {
+        let untried = HashMap::new();
+        assert!(!should_grow(1, 1, 320, &untried));
+        assert!(!should_grow(6, 6, 9_000, &untried));
+        assert!(should_grow(1, 2, 640, &untried));
+
+        let two_wide_lines = HashMap::from([(2, 2_048)]);
+        assert!(!should_grow(1, 2, 2_048, &two_wide_lines));
+        assert!(should_grow(1, 2, 4_000, &two_wide_lines));
+        assert!(should_grow(1, 6, 1_920, &two_wide_lines));
     }
 
     #[test]
