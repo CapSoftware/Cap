@@ -39,6 +39,8 @@ struct RawFrame {
     trailing_extensions: Vec<RawExtension>,
 }
 
+const DISPOSE_TO_PREVIOUS: u8 = 3;
+
 impl RawFrame {
     fn delay_cs(&self) -> u16 {
         self.gce
@@ -68,6 +70,10 @@ impl RawFrame {
             .get_or_insert([0x21, 0xF9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
         gce[4] = lo;
         gce[5] = hi;
+    }
+
+    fn disposal(&self) -> u8 {
+        self.gce.map_or(0, |gce| (gce[3] >> 2) & 0x07)
     }
 
     fn set_disposal(&mut self, disposal: u8) {
@@ -444,7 +450,11 @@ pub fn stitch_gif_readers<R: BufRead, W: Write>(
                     u64::from(u16::MAX)
                 };
                 let mut hold = last_frame.clone();
-                hold.set_disposal(1);
+                // Redrawing after `Previous` starts from the canvas it restores;
+                // keeping that disposal leaves the loop start unchanged.
+                if hold.disposal() != DISPOSE_TO_PREVIOUS {
+                    hold.set_disposal(1);
+                }
                 hold.set_delay_cs(step as u16);
                 hold.write_to(&mut output).map_err(GifEncodingError::Io)?;
                 before_last_cs += step;
@@ -835,6 +845,51 @@ mod tests {
             ),
             Err(GifEncodingError::InvalidGif(_))
         ));
+    }
+
+    #[test]
+    fn a_long_hold_keeps_the_canvas_that_a_previous_disposal_restores() {
+        let mut chunk = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 0, 255];
+            let mut encoder = gif::Encoder::new(&mut chunk, 4, 4, &palette).unwrap();
+            for (index, size, dispose) in [
+                (0, 4, gif::DisposalMethod::Keep),
+                (1, 2, gif::DisposalMethod::Previous),
+            ] {
+                encoder
+                    .write_frame(&gif::Frame {
+                        width: size,
+                        height: size,
+                        delay: 10,
+                        dispose,
+                        buffer: vec![index; usize::from(size * size)].into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let mut stitched = Vec::new();
+        stitch_gif_chunks(
+            &[GifChunk {
+                bytes: &chunk,
+                target_duration_cs: Some(70_000),
+            }],
+            &mut stitched,
+        )
+        .unwrap();
+
+        let (_, _, frames) = decode_gif_rgba(&stitched);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1].1, frames[2].1);
+        assert_eq!(frames.iter().map(|f| u32::from(f.0)).sum::<u32>(), 70_000);
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(stitched.as_slice()).unwrap();
+        decoder.read_next_frame().unwrap();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            assert_eq!(frame.dispose, gif::DisposalMethod::Previous);
+        }
     }
 
     #[test]
