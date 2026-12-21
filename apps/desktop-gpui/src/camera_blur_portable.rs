@@ -510,11 +510,12 @@ mod tests {
                 cap_camera_effects::BlurMode::Heavy,
             ),
         ] {
+            let old_frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 5);
             let frame = test_frame(dimensions.0 as u32, dimensions.1 as u32, 1);
-            reused.reset_mask_history();
             reused
-                .process_with_status(&frame, dimensions, first_mode)
+                .process_with_status(&old_frame, dimensions, first_mode)
                 .expect("first blur mode processed");
+            reused.reset_mask_history();
             let (actual, actual_status) = reused
                 .process_with_status(&frame, dimensions, second_mode)
                 .expect("switched blur mode processed on reused processor");
@@ -616,160 +617,53 @@ mod tests {
     fn bench_portable_blur_switches_interleaved() {
         use std::time::Instant;
 
-        fn stats(samples: &[f64]) -> (f64, f64, f64) {
-            let mut sorted = samples.to_vec();
-            sorted.sort_by(f64::total_cmp);
-            let median = sorted[sorted.len() / 2];
-            (median, sorted[0], sorted[sorted.len() - 1])
-        }
+        const ROUNDS: usize = 15;
+        const MODE: cap_camera_effects::BlurMode = cap_camera_effects::BlurMode::Heavy;
 
-        let dims = (640usize, 360usize);
-        let frame_a = test_frame(dims.0 as u32, dims.1 as u32, 1);
-        let frame_b = test_frame(dims.0 as u32, dims.1 as u32, 5);
+        let dimensions = (640, 360);
+        let frame = test_frame(640, 360, 5);
+        let rebuild = || {
+            let started = Instant::now();
+            let image = PortableCameraBlur::new()
+                .unwrap()
+                .process(&frame, dimensions, MODE)
+                .unwrap();
+            (started.elapsed(), image)
+        };
+        let mut reused = PortableCameraBlur::new().unwrap();
+        let mut reuse = || {
+            let started = Instant::now();
+            reused.reset_mask_history();
+            let image = reused.process(&frame, dimensions, MODE).unwrap();
+            (started.elapsed(), image)
+        };
+        rebuild();
+        reuse();
 
-        // Warmup
-        {
-            let mut p = PortableCameraBlur::new().expect("warmup init");
-            p.process(&frame_a, dims, cap_camera_effects::BlurMode::Light)
-                .expect("warmup light");
-            p.process(&frame_a, dims, cap_camera_effects::BlurMode::Heavy)
-                .expect("warmup heavy");
-        }
-
-        const ROUNDS: usize = 7;
-
-        let mut light_to_heavy_before = Vec::with_capacity(ROUNDS);
-        let mut light_to_heavy_after = Vec::with_capacity(ROUNDS);
-        let mut off_to_on_before = Vec::with_capacity(ROUNDS);
-        let mut off_to_on_after = Vec::with_capacity(ROUNDS);
-        let mut steady_frame_ms = Vec::with_capacity(ROUNDS);
-
-        let mut reused = PortableCameraBlur::new().expect("reused init");
-        reused
-            .process(&frame_a, dims, cap_camera_effects::BlurMode::Light)
-            .expect("prime reused");
-
+        let (mut rebuilds, mut reuses) = (Vec::new(), Vec::new());
         for round in 0..ROUNDS {
-            // Interleaved Light -> Heavy switch
-            let (before_l2h, after_l2h) = if round % 2 == 0 {
-                let t0 = Instant::now();
-                let mut fresh = PortableCameraBlur::new().expect("fresh init");
-                let before_img = fresh
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("fresh heavy");
-                let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-                reused.reset_mask_history();
-                reused
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Light)
-                    .expect("prime light");
-                let t1 = Instant::now();
-                let after_img = reused
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("reused heavy");
-                let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-                assert_eq!(before_img.as_bytes(0), after_img.as_bytes(0));
-                (before_ms, after_ms)
+            let (before, after) = if round % 2 == 0 {
+                let before = rebuild();
+                (before, reuse())
             } else {
-                reused.reset_mask_history();
-                reused
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Light)
-                    .expect("prime light");
-                let t1 = Instant::now();
-                let after_img = reused
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("reused heavy");
-                let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-                let t0 = Instant::now();
-                let mut fresh = PortableCameraBlur::new().expect("fresh init");
-                let before_img = fresh
-                    .process(&frame_a, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("fresh heavy");
-                let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-                assert_eq!(before_img.as_bytes(0), after_img.as_bytes(0));
-                (before_ms, after_ms)
+                let after = reuse();
+                (rebuild(), after)
             };
-            light_to_heavy_before.push(before_l2h);
-            light_to_heavy_after.push(after_l2h);
-
-            // Interleaved Off -> On within TTL (new frame B)
-            let (before_o2o, after_o2o) = if round % 2 == 0 {
-                let t0 = Instant::now();
-                let mut fresh = PortableCameraBlur::new().expect("fresh init");
-                let before_img = fresh
-                    .process(&frame_b, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("fresh heavy b");
-                let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-                let t1 = Instant::now();
-                reused.reset_mask_history();
-                let after_img = reused
-                    .process(&frame_b, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("reused heavy b");
-                let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-                assert_eq!(before_img.as_bytes(0), after_img.as_bytes(0));
-                (before_ms, after_ms)
-            } else {
-                let t1 = Instant::now();
-                reused.reset_mask_history();
-                let after_img = reused
-                    .process(&frame_b, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("reused heavy b");
-                let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-                let t0 = Instant::now();
-                let mut fresh = PortableCameraBlur::new().expect("fresh init");
-                let before_img = fresh
-                    .process(&frame_b, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("fresh heavy b");
-                let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-                assert_eq!(before_img.as_bytes(0), after_img.as_bytes(0));
-                (before_ms, after_ms)
-            };
-            off_to_on_before.push(before_o2o);
-            off_to_on_after.push(after_o2o);
-
-            // Steady-state per-frame Heavy blur (20 frames)
-            let t2 = Instant::now();
-            for _ in 0..20 {
-                let out = reused
-                    .process(&frame_b, dims, cap_camera_effects::BlurMode::Heavy)
-                    .expect("steady heavy");
-                std::hint::black_box(out);
-            }
-            steady_frame_ms.push(t2.elapsed().as_secs_f64() * 1000.0 / 20.0);
+            assert_eq!(before.1.as_bytes(0), after.1.as_bytes(0));
+            rebuilds.push(before.0);
+            reuses.push(after.0);
         }
-
-        let (l2h_b_med, l2h_b_min, l2h_b_max) = stats(&light_to_heavy_before);
-        let (l2h_a_med, l2h_a_min, l2h_a_max) = stats(&light_to_heavy_after);
-        let (o2o_b_med, o2o_b_min, o2o_b_max) = stats(&off_to_on_before);
-        let (o2o_a_med, o2o_a_min, o2o_a_max) = stats(&off_to_on_after);
-        let (sf_med, sf_min, sf_max) = stats(&steady_frame_ms);
-
-        let backend = std::env::var("CAP_CAMERA_SEGMENTATION").unwrap_or_else(|_| "vision".into());
-        eprintln!("=== BENCH [{backend}] 640x360 ({ROUNDS} interleaved rounds) ===");
+        rebuilds.sort();
+        reuses.sort();
         eprintln!(
-            "Light->Heavy BEFORE (rebuild+process): median={l2h_b_med:.2}ms (min={l2h_b_min:.2}ms, max={l2h_b_max:.2}ms)"
-        );
-        eprintln!(
-            "Light->Heavy AFTER  (reuse process):   median={l2h_a_med:.2}ms (min={l2h_a_min:.2}ms, max={l2h_a_max:.2}ms) | speedup={:.1}x",
-            l2h_b_med / l2h_a_med
-        );
-        eprintln!(
-            "Off->On(TTL) BEFORE (rebuild+process): median={o2o_b_med:.2}ms (min={o2o_b_min:.2}ms, max={o2o_b_max:.2}ms)"
-        );
-        eprintln!(
-            "Off->On(TTL) AFTER  (reset+process):   median={o2o_a_med:.2}ms (min={o2o_a_min:.2}ms, max={o2o_a_max:.2}ms) | speedup={:.1}x",
-            o2o_b_med / o2o_a_med
-        );
-        eprintln!(
-            "Steady Heavy per-frame:                median={sf_med:.2}ms (min={sf_min:.2}ms, max={sf_max:.2}ms) ({:.1} fps)",
-            1000.0 / sf_med
+            "{} 640x360, {ROUNDS} rounds, first frame after a switch: rebuild {:?} ({:?}-{:?}), reuse {:?} ({:?}-{:?})",
+            reused.processor.segmentation_backend(),
+            rebuilds[ROUNDS / 2],
+            rebuilds[0],
+            rebuilds[ROUNDS - 1],
+            reuses[ROUNDS / 2],
+            reuses[0],
+            reuses[ROUNDS - 1],
         );
     }
 
