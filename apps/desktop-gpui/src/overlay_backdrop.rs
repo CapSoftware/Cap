@@ -74,20 +74,54 @@ pub fn still_supported() -> bool {
 /// [`capture_display_bgra`] for every display. On Wayland one portal
 /// screenshot covers them all, so the picker waits for one round trip.
 pub async fn capture_displays_bgra(
-    displays: Vec<DisplayId>,
+    mut displays: Vec<DisplayId>,
     cx: &mut AsyncApp,
 ) -> Vec<(DisplayId, image::RgbaImage)> {
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal() {
         return capture_wayland_bgra(displays, cx).await;
     }
-    let mut grabbed = Vec::new();
-    for display in displays {
-        if let Some(image) = capture_display_bgra(display.clone(), cx).await {
-            grabbed.push((display, image));
-        }
+    if displays.len() <= 1 {
+        let Some(display) = displays.pop() else {
+            return Vec::new();
+        };
+        return match capture_display_bgra(display.clone(), cx).await {
+            Some(image) => vec![(display, image)],
+            None => Vec::new(),
+        };
     }
-    grabbed
+    if !still_supported() {
+        return Vec::new();
+    }
+    capture_displays_concurrently(displays, |display| spawn_capture_bgra(display.clone(), cx)).await
+}
+
+async fn capture_displays_concurrently<D, T, Fut>(
+    displays: Vec<D>,
+    mut spawn_capture: impl FnMut(&D) -> Fut,
+) -> Vec<(D, T)>
+where
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    if displays.len() <= 1 {
+        let Some(display) = displays.into_iter().next() else {
+            return Vec::new();
+        };
+        let capture = spawn_capture(&display);
+        drop(spawn_capture);
+        return match capture.await {
+            Some(image) => vec![(display, image)],
+            None => Vec::new(),
+        };
+    }
+    let captures: Vec<_> = displays.iter().map(&mut spawn_capture).collect();
+    drop(spawn_capture);
+    let results = futures_util::future::join_all(captures).await;
+    displays
+        .into_iter()
+        .zip(results)
+        .filter_map(|(display, image)| image.map(|image| (display, image)))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -249,23 +283,37 @@ pub async fn capture_display_bgra(
 
 /// The display's pixels in gpui's BGRA order. macOS hands them over in
 /// that order already; elsewhere the shared screenshot path is RGB.
-#[cfg(target_os = "macos")]
 async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
+    spawn_capture_bgra(display, cx).await
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_capture_bgra(
+    display: DisplayId,
+    cx: &AsyncApp,
+) -> impl std::future::Future<Output = Option<image::RgbaImage>> + use<> {
     let captured = cx
         .background_executor()
         .spawn(async move { mac::display_bgra(&display) });
     let timeout = cx.background_executor().timer(TIMEOUT);
-    match futures_util::future::select(std::pin::pin!(captured), std::pin::pin!(timeout)).await {
-        futures_util::future::Either::Left((image, _)) => image,
-        futures_util::future::Either::Right(_) => {
-            tracing::debug!("overlay backdrop: capture timed out");
-            None
+    async move {
+        match futures_util::future::select(std::pin::pin!(captured), std::pin::pin!(timeout)).await
+        {
+            futures_util::future::Either::Left((image, _)) => image,
+            futures_util::future::Either::Right(_) => {
+                tracing::debug!("overlay backdrop: capture timed out");
+                None
+            }
         }
     }
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
+fn spawn_capture_bgra(
+    display: DisplayId,
+    cx: &AsyncApp,
+) -> impl std::future::Future<Output = Option<image::RgbaImage>> + use<> {
+    let executor = cx.background_executor().clone();
     let captured = gpui_tokio::Tokio::spawn(cx, async move {
         tokio::time::timeout(
             TIMEOUT,
@@ -276,31 +324,33 @@ async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::Rg
             ),
         )
         .await
-    })
-    .await;
-    let image = match captured {
-        Ok(Ok(Ok(image))) => image,
-        Ok(Ok(Err(error))) => {
-            tracing::debug!("overlay backdrop: capture failed: {error:#}");
-            return None;
-        }
-        Ok(Err(_)) => {
-            tracing::debug!("overlay backdrop: capture timed out");
-            return None;
-        }
-        Err(error) => {
-            tracing::debug!(%error, "overlay backdrop: capture task failed");
-            return None;
-        }
-    };
-    cx.background_executor()
-        .spawn(async move {
-            let mut image = image.into_rgba8();
-            cap_gpui_kernels::frame::swap_red_blue(&mut image);
-            image
-        })
-        .await
-        .into()
+    });
+    async move {
+        let image = match captured.await {
+            Ok(Ok(Ok(image))) => image,
+            Ok(Ok(Err(error))) => {
+                tracing::debug!("overlay backdrop: capture failed: {error:#}");
+                return None;
+            }
+            Ok(Err(_)) => {
+                tracing::debug!("overlay backdrop: capture timed out");
+                return None;
+            }
+            Err(error) => {
+                tracing::debug!(%error, "overlay backdrop: capture task failed");
+                return None;
+            }
+        };
+        Some(
+            executor
+                .spawn(async move {
+                    let mut image = image.into_rgba8();
+                    cap_gpui_kernels::frame::swap_red_blue(&mut image);
+                    image
+                })
+                .await,
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -675,5 +725,131 @@ mod tests {
         assert!(!fits((1920, 1200), (1920., 1080.)));
         assert!(!fits((0, 1080), (1920., 1080.)));
         assert!(!fits((1920, 1080), (0., 1080.)));
+    }
+
+    #[test]
+    fn concurrent_display_capture_overlaps_preserves_order_and_skips_none() {
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let displays = vec![10u32, 20, 30, 40];
+            let spawned = Arc::new(AtomicUsize::new(0));
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak_active = Arc::new(AtomicUsize::new(0));
+            let enter_barrier = Arc::new(tokio::sync::Barrier::new(displays.len()));
+            let all_active_barrier = Arc::new(tokio::sync::Barrier::new(displays.len()));
+
+            let mut release_txs = Vec::with_capacity(displays.len());
+            let mut release_rxs = Vec::with_capacity(displays.len());
+            for _ in &displays {
+                let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+                release_txs.push(tx);
+                release_rxs.push(Some(rx));
+            }
+
+            let expected_count = displays.len();
+            let handle = tokio::spawn({
+                let spawned = Arc::clone(&spawned);
+                let active = Arc::clone(&active);
+                let peak_active = Arc::clone(&peak_active);
+                let enter_barrier = Arc::clone(&enter_barrier);
+                let all_active_barrier = Arc::clone(&all_active_barrier);
+                async move {
+                    let mut idx = 0usize;
+                    capture_displays_concurrently(displays, |&_display| {
+                        let my_idx = idx;
+                        idx += 1;
+                        let rx = release_rxs[my_idx].take().unwrap();
+                        spawned.fetch_add(1, Ordering::SeqCst);
+                        let spawned = Arc::clone(&spawned);
+                        let active = Arc::clone(&active);
+                        let peak_active = Arc::clone(&peak_active);
+                        let enter_barrier = Arc::clone(&enter_barrier);
+                        let all_active_barrier = Arc::clone(&all_active_barrier);
+                        let task = tokio::spawn(async move {
+                            enter_barrier.wait().await;
+                            assert_eq!(spawned.load(Ordering::SeqCst), expected_count);
+                            let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                            peak_active.fetch_max(now_active, Ordering::SeqCst);
+                            all_active_barrier.wait().await;
+                            let result = rx.await.unwrap();
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            result
+                        });
+                        async move { task.await.unwrap() }
+                    })
+                    .await
+                }
+            });
+
+            let mut release_txs = release_txs.into_iter();
+            let tx0 = release_txs.next().unwrap();
+            let tx1 = release_txs.next().unwrap();
+            let tx2 = release_txs.next().unwrap();
+            let tx3 = release_txs.next().unwrap();
+
+            tx3.send(Some("img-40".into())).unwrap();
+            tx2.send(None).unwrap();
+            tx1.send(Some("img-20".into())).unwrap();
+            tx0.send(Some("img-10".into())).unwrap();
+
+            let joined = tokio::time::timeout(Duration::from_secs(2), handle)
+                .await
+                .expect("concurrent capture must not deadlock")
+                .unwrap();
+
+            assert_eq!(peak_active.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                joined,
+                vec![
+                    (10, "img-10".to_string()),
+                    (20, "img-20".to_string()),
+                    (40, "img-40".to_string()),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn concurrent_display_capture_handles_empty_and_single_display() {
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let calls = AtomicUsize::new(0);
+            let empty: Vec<(u32, u32)> = capture_displays_concurrently(Vec::<u32>::new(), |&id| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move { Some(id * 2) }
+            })
+            .await;
+            assert!(empty.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            let single_some = capture_displays_concurrently(vec![7u32], |&id| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move { Some(id * 3) }
+            })
+            .await;
+            assert_eq!(single_some, vec![(7, 21)]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let single_none: Vec<(u32, u32)> = capture_displays_concurrently(vec![9u32], |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { None }
+            })
+            .await;
+            assert!(single_none.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
     }
 }

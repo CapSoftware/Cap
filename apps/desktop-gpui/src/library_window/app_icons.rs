@@ -65,6 +65,16 @@ pub fn lookup(app: &AppInfo, size: u32) -> Option<image::RgbaImage> {
     platform::lookup(app, size)
 }
 
+pub fn lookup_many<'a>(
+    apps: &[&'a AppInfo],
+    size: u32,
+) -> Vec<(&'a AppInfo, Option<image::RgbaImage>)> {
+    if let [app] = apps {
+        return vec![(*app, lookup(app, size))];
+    }
+    platform::lookup_many(apps, size)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use cap_meetings::apps::AppInfo;
@@ -81,6 +91,13 @@ mod platform {
             .iter()
             .filter(|id| !id.contains('*'))
             .find_map(|id| icon_for_bundle(id, size))
+    }
+
+    pub fn lookup_many<'a>(
+        apps: &[&'a AppInfo],
+        size: u32,
+    ) -> Vec<(&'a AppInfo, Option<image::RgbaImage>)> {
+        apps.iter().map(|&app| (app, lookup(app, size))).collect()
     }
 
     fn icon_for_bundle(bundle_id: &str, size: u32) -> Option<image::RgbaImage> {
@@ -162,6 +179,28 @@ mod platform {
         let path = super::freedesktop::icon_path(&dirs, app.linux_names, app.name, size)?;
         super::freedesktop::load(&path, size)
     }
+
+    pub fn lookup_many<'a>(
+        apps: &[&'a AppInfo],
+        size: u32,
+    ) -> Vec<(&'a AppInfo, Option<image::RgbaImage>)> {
+        if apps.is_empty() {
+            return Vec::new();
+        }
+        let dirs = super::freedesktop::Dirs::from_env();
+        let queries: Vec<_> = apps.iter().map(|app| (app.linux_names, app.name)).collect();
+        let paths = super::freedesktop::cached_batch_icon_paths(&dirs, &queries, size);
+        apps.iter()
+            .copied()
+            .zip(paths)
+            .map(|(app, path)| {
+                (
+                    app,
+                    path.and_then(|path| super::freedesktop::load(&path, size)),
+                )
+            })
+            .collect()
+    }
 }
 
 /// Windows: not read yet, so meetings show the meeting glyph there.
@@ -171,6 +210,13 @@ mod platform {
 
     pub fn lookup(_app: &AppInfo, _size: u32) -> Option<image::RgbaImage> {
         None
+    }
+
+    pub fn lookup_many<'a>(
+        apps: &[&'a AppInfo],
+        _size: u32,
+    ) -> Vec<(&'a AppInfo, Option<image::RgbaImage>)> {
+        apps.iter().map(|&app| (app, None)).collect()
     }
 }
 
@@ -192,7 +238,12 @@ fn unpremultiply(pixels: &mut [u8]) {
 /// the icon theme folders. Plain file reads, so it is tested on every OS.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod freedesktop {
-    use std::path::{Path, PathBuf};
+    use std::{
+        collections::{HashMap, HashSet},
+        io::Read,
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex, OnceLock},
+    };
 
     pub struct Dirs {
         /// `.../share` roots, most specific first.
@@ -230,75 +281,348 @@ pub(crate) mod freedesktop {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FsStamp {
+        len: u64,
+        #[cfg(unix)]
+        mtime: i64,
+        #[cfg(unix)]
+        mtime_nsec: i64,
+        #[cfg(unix)]
+        ctime: i64,
+        #[cfg(unix)]
+        ctime_nsec: i64,
+        #[cfg(unix)]
+        ino: u64,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        nlink: u64,
+        #[cfg(not(unix))]
+        modified: Option<std::time::SystemTime>,
+    }
+
+    impl FsStamp {
+        fn of(path: &Path) -> Option<Self> {
+            std::fs::metadata(path).ok().map(Self::from_metadata)
+        }
+
+        fn from_metadata(meta: std::fs::Metadata) -> Self {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                Self {
+                    len: meta.len(),
+                    mtime: meta.mtime(),
+                    mtime_nsec: meta.mtime_nsec(),
+                    ctime: meta.ctime(),
+                    ctime_nsec: meta.ctime_nsec(),
+                    ino: meta.ino(),
+                    dev: meta.dev(),
+                    nlink: meta.nlink(),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                Self {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                }
+            }
+        }
+    }
+
+    struct IndexedIcon {
+        icon: String,
+        source_path: PathBuf,
+        source_stamp: Option<FsStamp>,
+    }
+
+    pub struct DesktopIndex {
+        by_id: HashMap<String, usize>,
+        by_name: HashMap<String, usize>,
+        icons: Vec<IndexedIcon>,
+    }
+
+    impl DesktopIndex {
+        pub fn build(dirs: &Dirs) -> Self {
+            let mut by_id = HashMap::new();
+            let mut by_name = HashMap::new();
+            let mut icons = Vec::new();
+            let mut seen_dirs = HashSet::new();
+            let mut text = String::with_capacity(4096);
+            let mut key_buf = String::with_capacity(64);
+
+            for root in &dirs.data {
+                let app_dir = root.join("applications");
+                if !seen_dirs.insert(app_dir.clone()) {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(&app_dir) else {
+                    continue;
+                };
+                let mut entries: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+                    .collect();
+                entries.sort();
+                for path in entries {
+                    let Ok(mut file) = std::fs::File::open(&path) else {
+                        continue;
+                    };
+                    let source_stamp = file.metadata().ok().map(FsStamp::from_metadata);
+                    text.clear();
+                    if file.read_to_string(&mut text).is_err() {
+                        continue;
+                    }
+                    let entry = Entry::parse(&text);
+                    let Some(icon) = entry.icon else {
+                        continue;
+                    };
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    let rank = icons.len();
+                    let mut inserted = insert_key(&mut by_id, stem, rank, &mut key_buf);
+                    if let Some(exec) = entry.exec {
+                        inserted |= insert_key(&mut by_id, exec, rank, &mut key_buf);
+                    }
+                    if let Some(name) = entry.name {
+                        inserted |= insert_key(&mut by_name, name, rank, &mut key_buf);
+                    }
+                    if inserted {
+                        icons.push(IndexedIcon {
+                            icon: icon.to_string(),
+                            source_path: path,
+                            source_stamp,
+                        });
+                    }
+                }
+            }
+
+            Self {
+                by_id,
+                by_name,
+                icons,
+            }
+        }
+
+        fn desktop_icon_rank(&self, names: &[&str], display: &str) -> Option<usize> {
+            let mut key_buf = String::new();
+            let mut best_id: Option<usize> = None;
+            for name in names {
+                if let Some(rank) = lookup_key(&self.by_id, name, &mut key_buf) {
+                    best_id = Some(best_id.map_or(rank, |best| best.min(rank)));
+                }
+            }
+            if best_id.is_some() {
+                return best_id;
+            }
+            lookup_key(&self.by_name, display, &mut key_buf)
+        }
+
+        fn entry_is_fresh(&self, rank: usize) -> bool {
+            self.icons
+                .get(rank)
+                .is_some_and(|entry| FsStamp::of(&entry.source_path) == entry.source_stamp)
+        }
+
+        pub fn desktop_icon(&self, names: &[&str], display: &str) -> Option<&str> {
+            let rank = self.desktop_icon_rank(names, display)?;
+            self.icons.get(rank).map(|entry| entry.icon.as_str())
+        }
+
+        pub fn icon_path(
+            &self,
+            dirs: &Dirs,
+            names: &[&str],
+            display: &str,
+            size: u32,
+        ) -> Option<PathBuf> {
+            let icon = self.desktop_icon(names, display)?;
+            resolve_icon(dirs, icon, size)
+        }
+    }
+
+    struct CachedIndex {
+        roots: Vec<PathBuf>,
+        dir_stamps: Vec<Option<FsStamp>>,
+        index: Arc<DesktopIndex>,
+    }
+
+    #[derive(Default)]
+    pub struct DesktopIndexCache {
+        inner: Mutex<Option<CachedIndex>>,
+    }
+
+    impl DesktopIndexCache {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        fn dir_stamps(dirs: &Dirs) -> Vec<Option<FsStamp>> {
+            dirs.data
+                .iter()
+                .map(|root| FsStamp::of(&root.join("applications")))
+                .collect()
+        }
+
+        pub fn get_or_build(&self, dirs: &Dirs) -> Arc<DesktopIndex> {
+            let dir_stamps = Self::dir_stamps(dirs);
+            if let Ok(guard) = self.inner.lock()
+                && let Some(cached) = guard.as_ref()
+                && cached.roots == dirs.data
+                && cached.dir_stamps == dir_stamps
+            {
+                return Arc::clone(&cached.index);
+            }
+            self.build_and_store(dirs, dir_stamps)
+        }
+
+        fn rebuild(&self, dirs: &Dirs) -> Arc<DesktopIndex> {
+            let dir_stamps = Self::dir_stamps(dirs);
+            self.build_and_store(dirs, dir_stamps)
+        }
+
+        fn build_and_store(
+            &self,
+            dirs: &Dirs,
+            dir_stamps: Vec<Option<FsStamp>>,
+        ) -> Arc<DesktopIndex> {
+            let index = Arc::new(DesktopIndex::build(dirs));
+            if let Ok(mut guard) = self.inner.lock() {
+                *guard = Some(CachedIndex {
+                    roots: dirs.data.clone(),
+                    dir_stamps,
+                    index: Arc::clone(&index),
+                });
+            }
+            index
+        }
+
+        pub fn icon_path(
+            &self,
+            dirs: &Dirs,
+            names: &[&str],
+            display: &str,
+            size: u32,
+        ) -> Option<PathBuf> {
+            let mut index = self.get_or_build(dirs);
+            let mut rank = index.desktop_icon_rank(names, display)?;
+            if !index.entry_is_fresh(rank) {
+                index = self.rebuild(dirs);
+                rank = index.desktop_icon_rank(names, display)?;
+            }
+            resolve_icon(dirs, &index.icons[rank].icon, size)
+        }
+
+        pub fn batch_icon_paths<'a>(
+            &self,
+            dirs: &Dirs,
+            queries: &[(&'a [&'a str], &'a str)],
+            size: u32,
+        ) -> Vec<Option<PathBuf>> {
+            if queries.is_empty() {
+                return Vec::new();
+            }
+            let mut index = self.get_or_build(dirs);
+            let any_stale = queries.iter().any(|&(names, display)| {
+                index
+                    .desktop_icon_rank(names, display)
+                    .is_some_and(|rank| !index.entry_is_fresh(rank))
+            });
+            if any_stale {
+                index = self.rebuild(dirs);
+            }
+            queries
+                .iter()
+                .map(|&(names, display)| index.icon_path(dirs, names, display, size))
+                .collect()
+        }
+    }
+
+    fn desktop_index_cache() -> &'static DesktopIndexCache {
+        static CACHE: OnceLock<DesktopIndexCache> = OnceLock::new();
+        CACHE.get_or_init(DesktopIndexCache::new)
+    }
+
+    pub fn cached_icon_path(
+        dirs: &Dirs,
+        names: &[&str],
+        display: &str,
+        size: u32,
+    ) -> Option<PathBuf> {
+        desktop_index_cache().icon_path(dirs, names, display, size)
+    }
+
+    pub fn cached_batch_icon_paths<'a>(
+        dirs: &Dirs,
+        queries: &[(&'a [&'a str], &'a str)],
+        size: u32,
+    ) -> Vec<Option<PathBuf>> {
+        desktop_index_cache().batch_icon_paths(dirs, queries, size)
+    }
+
     /// The icon file for the first installed `.desktop` entry that matches
     /// one of the app's Linux names (file name or `Exec` binary), or failing
     /// that its display name.
     pub fn icon_path(dirs: &Dirs, names: &[&str], display: &str, size: u32) -> Option<PathBuf> {
-        let icon = desktop_icon(dirs, names, display)?;
-        let as_path = Path::new(&icon);
+        cached_icon_path(dirs, names, display, size)
+    }
+
+    fn resolve_icon(dirs: &Dirs, icon: &str, size: u32) -> Option<PathBuf> {
+        let as_path = Path::new(icon);
         if as_path.is_absolute() {
             return as_path.is_file().then(|| as_path.to_path_buf());
         }
-        themed(dirs, &icon, size)
+        themed(dirs, icon, size)
     }
 
-    fn desktop_icon(dirs: &Dirs, names: &[&str], display: &str) -> Option<String> {
-        let mut by_name = None;
-        for root in &dirs.data {
-            let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
-                continue;
-            };
-            let mut entries: Vec<PathBuf> = entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
-                .collect();
-            entries.sort();
-            for path in entries {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default();
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let entry = Entry::parse(&text);
-                let Some(icon) = entry.icon else {
-                    continue;
-                };
-                let matches_id = names.iter().any(|n| {
-                    stem.eq_ignore_ascii_case(n)
-                        || entry
-                            .exec
-                            .as_deref()
-                            .is_some_and(|exec| exec.eq_ignore_ascii_case(n))
-                });
-                if matches_id {
-                    return Some(icon);
-                }
-                if by_name.is_none()
-                    && entry
-                        .name
-                        .as_deref()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(display))
-                {
-                    by_name = Some(icon);
-                }
+    fn insert_key(
+        map: &mut HashMap<String, usize>,
+        raw: &str,
+        rank: usize,
+        buf: &mut String,
+    ) -> bool {
+        if !raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            if map.contains_key(raw) {
+                return false;
             }
+            map.insert(raw.to_string(), rank);
+            return true;
         }
-        by_name
+        buf.clear();
+        buf.push_str(raw);
+        buf.make_ascii_lowercase();
+        if map.contains_key(buf.as_str()) {
+            return false;
+        }
+        map.insert(buf.clone(), rank);
+        true
+    }
+
+    fn lookup_key(map: &HashMap<String, usize>, raw: &str, buf: &mut String) -> Option<usize> {
+        if !raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            return map.get(raw).copied();
+        }
+        buf.clear();
+        buf.push_str(raw);
+        buf.make_ascii_lowercase();
+        map.get(buf.as_str()).copied()
     }
 
     #[derive(Default)]
-    struct Entry {
-        name: Option<String>,
-        icon: Option<String>,
+    struct Entry<'a> {
+        name: Option<&'a str>,
+        icon: Option<&'a str>,
         /// The binary's file name from `Exec`, not the whole command line.
-        exec: Option<String>,
+        exec: Option<&'a str>,
     }
 
-    impl Entry {
-        fn parse(text: &str) -> Self {
+    impl<'a> Entry<'a> {
+        fn parse(text: &'a str) -> Self {
             let mut entry = Entry::default();
             let mut in_main = false;
             for line in text.lines() {
@@ -315,15 +639,14 @@ pub(crate) mod freedesktop {
                 };
                 let value = value.trim();
                 match key.trim() {
-                    "Name" if entry.name.is_none() => entry.name = Some(value.to_string()),
-                    "Icon" if !value.is_empty() => entry.icon = Some(value.to_string()),
+                    "Name" if entry.name.is_none() => entry.name = Some(value),
+                    "Icon" if !value.is_empty() => entry.icon = Some(value),
                     "Exec" => {
                         entry.exec = value
                             .split_whitespace()
                             .find(|w| !w.contains('='))
                             .map(|w| w.trim_matches('"'))
-                            .and_then(|w| w.rsplit('/').next())
-                            .map(str::to_string);
+                            .and_then(|w| w.rsplit('/').next());
                     }
                     _ => {}
                 }
@@ -345,6 +668,9 @@ pub(crate) mod freedesktop {
         }
         for root in &roots {
             let theme = root.join("hicolor");
+            if !theme.is_dir() {
+                continue;
+            }
             for s in &order {
                 let png = theme.join(format!("{s}x{s}/apps/{icon}.png"));
                 if png.is_file() {
@@ -357,8 +683,12 @@ pub(crate) mod freedesktop {
             }
         }
         for root in &dirs.data {
+            let pixmaps = root.join("pixmaps");
+            if !pixmaps.is_dir() {
+                continue;
+            }
             for ext in ["png", "svg"] {
-                let path = root.join(format!("pixmaps/{icon}.{ext}"));
+                let path = pixmaps.join(format!("{icon}.{ext}"));
                 if path.is_file() {
                     return Some(path);
                 }
@@ -433,8 +763,14 @@ mod tests {
     }
 
     mod freedesktop_lookup {
-        use super::super::freedesktop::{Dirs, icon_path, load};
-        use std::path::Path;
+        use super::super::freedesktop::{
+            DesktopIndex, DesktopIndexCache, Dirs, cached_batch_icon_paths, cached_icon_path,
+            icon_path, load,
+        };
+        use std::{
+            path::{Path, PathBuf},
+            sync::Arc,
+        };
 
         fn write(path: &Path, bytes: &[u8]) {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -446,6 +782,123 @@ mod tests {
             image::RgbaImage::from_pixel(side, side, image::Rgba([10, 140, 250, 255]))
                 .save(path)
                 .unwrap();
+        }
+
+        fn reference_desktop_icon(dirs: &Dirs, names: &[&str], display: &str) -> Option<String> {
+            let mut by_name = None;
+            for root in &dirs.data {
+                let Ok(entries) = std::fs::read_dir(root.join("applications")) else {
+                    continue;
+                };
+                let mut entries: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "desktop"))
+                    .collect();
+                entries.sort();
+                for path in entries {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let mut entry_name = None;
+                    let mut entry_icon = None;
+                    let mut entry_exec = None;
+                    let mut in_main = false;
+                    for line in text.lines() {
+                        let line = line.trim();
+                        if line.starts_with('[') {
+                            in_main = line == "[Desktop Entry]";
+                            continue;
+                        }
+                        if !in_main {
+                            continue;
+                        }
+                        let Some((key, value)) = line.split_once('=') else {
+                            continue;
+                        };
+                        let value = value.trim();
+                        match key.trim() {
+                            "Name" if entry_name.is_none() => entry_name = Some(value.to_string()),
+                            "Icon" if !value.is_empty() => entry_icon = Some(value.to_string()),
+                            "Exec" => {
+                                entry_exec = value
+                                    .split_whitespace()
+                                    .find(|w| !w.contains('='))
+                                    .map(|w| w.trim_matches('"'))
+                                    .and_then(|w| w.rsplit('/').next())
+                                    .map(str::to_string);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some(icon) = entry_icon else {
+                        continue;
+                    };
+                    let matches_id = names.iter().any(|n| {
+                        stem.eq_ignore_ascii_case(n)
+                            || entry_exec
+                                .as_deref()
+                                .is_some_and(|exec| exec.eq_ignore_ascii_case(n))
+                    });
+                    if matches_id {
+                        return Some(icon);
+                    }
+                    if by_name.is_none()
+                        && entry_name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(display))
+                    {
+                        by_name = Some(icon);
+                    }
+                }
+            }
+            by_name
+        }
+
+        fn reference_icon_path(
+            dirs: &Dirs,
+            names: &[&str],
+            display: &str,
+            size: u32,
+        ) -> Option<PathBuf> {
+            let icon = reference_desktop_icon(dirs, names, display)?;
+            let as_path = Path::new(&icon);
+            if as_path.is_absolute() {
+                return as_path.is_file().then(|| as_path.to_path_buf());
+            }
+            const SIZES: [u32; 9] = [16, 22, 24, 32, 48, 64, 96, 128, 256];
+            let mut order: Vec<u32> = SIZES.iter().copied().filter(|s| *s >= size).collect();
+            order.extend(SIZES.iter().rev().copied().filter(|s| *s < size));
+            let mut roots: Vec<PathBuf> = dirs.data.iter().map(|d| d.join("icons")).collect();
+            if let Some(home) = std::env::var_os("HOME") {
+                roots.insert(0, PathBuf::from(home).join(".icons"));
+            }
+            for root in &roots {
+                let theme = root.join("hicolor");
+                for s in &order {
+                    let png = theme.join(format!("{s}x{s}/apps/{icon}.png"));
+                    if png.is_file() {
+                        return Some(png);
+                    }
+                }
+                let svg = theme.join(format!("scalable/apps/{icon}.svg"));
+                if svg.is_file() {
+                    return Some(svg);
+                }
+            }
+            for root in &dirs.data {
+                for ext in ["png", "svg"] {
+                    let path = root.join(format!("pixmaps/{icon}.{ext}"));
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+            None
         }
 
         #[test]
@@ -514,6 +967,307 @@ mod tests {
             let image = load(&svg, 64).unwrap();
             assert_eq!(image.get_pixel(32, 32).0, [0x58, 0x65, 0xf2, 255]);
             assert_eq!(icon_path(&dirs, &["teams"], "Microsoft Teams", 64), None);
+        }
+
+        #[test]
+        fn desktop_index_matches_linear_scan_parity_across_realistic_xdg_tree() {
+            let tmp = tempfile::tempdir().unwrap();
+            let user_share = tmp.path().join("user-share");
+            let flatpak_share = tmp.path().join("flatpak-share");
+            let missing_share = tmp.path().join("missing-share");
+            let system_share = tmp.path().join("system-share");
+
+            let abs_valid = tmp.path().join("opt/custom/abs-icon.png");
+            png(&abs_valid, 64);
+            let abs_missing = tmp.path().join("opt/custom/does-not-exist.png");
+
+            for i in 0..320 {
+                let root = match i % 3 {
+                    0 => &system_share,
+                    1 => &flatpak_share,
+                    _ => &user_share,
+                };
+                write(
+                    &root.join(format!("applications/filler-{i:03}.desktop")),
+                    format!(
+                        "[Desktop Entry]\nType=Application\nName=Filler App {i}\nExec=ENV_A=1 /usr/bin/filler-{i} %U\nIcon=filler-{i}\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+
+            write(
+                &user_share.join("applications/00-no-icon-zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=zoom\n",
+            );
+            write(
+                &user_share.join("applications/01-shadow-zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=FOO=1 \"/opt/zoom/us.zoom.Zoom\" %U\nIcon=zoom-user-override\n",
+            );
+            write(
+                &system_share.join("applications/zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=/usr/bin/zoom %U\nIcon=zoom-system\n",
+            );
+            png(
+                &user_share.join("icons/hicolor/64x64/apps/zoom-user-override.png"),
+                64,
+            );
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/zoom-system.png"),
+                64,
+            );
+
+            write(
+                &system_share.join("applications/a-second-name-earlier.desktop"),
+                b"[Desktop Entry]\nName=Teams Alpha\nExec=teams-for-linux %U\nIcon=teams-earlier\n",
+            );
+            write(
+                &system_share.join("applications/z-first-name-later.desktop"),
+                b"[Desktop Entry]\nName=Teams Beta\nExec=teams %U\nIcon=teams-later\n",
+            );
+            png(
+                &system_share.join("icons/hicolor/128x128/apps/teams-earlier.png"),
+                128,
+            );
+            png(
+                &system_share.join("icons/hicolor/128x128/apps/teams-later.png"),
+                128,
+            );
+
+            write(
+                &flatpak_share.join("applications/00-name-first-webex.desktop"),
+                b"[Desktop Entry]\nName=Webex\nExec=/opt/other/wrapper\nIcon=webex-by-name\n",
+            );
+            write(
+                &system_share.join("applications/zz-exec-later-webex.desktop"),
+                b"[Desktop Entry]\nName=Cisco Client\nExec=BAR=2 \"/opt/Webex/bin/CiscoCollabHost\" %U\nIcon=webex-by-exec\n",
+            );
+            png(
+                &flatpak_share.join("icons/hicolor/48x48/apps/webex-by-name.png"),
+                48,
+            );
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/webex-by-exec.png"),
+                64,
+            );
+
+            write(
+                &flatpak_share.join("applications/name-only-signal.desktop"),
+                b"[Desktop Entry]\nName=Signal\nExec=/usr/bin/custom-wrapper\nIcon=signal-fallback\n",
+            );
+            png(&flatpak_share.join("pixmaps/signal-fallback.png"), 64);
+
+            write(
+                &user_share.join("applications/com.slack.Slack.desktop"),
+                format!(
+                    "[Desktop Entry]\nName=Slack\nExec=/usr/bin/slack %U\nIcon={}\n",
+                    abs_valid.display()
+                )
+                .as_bytes(),
+            );
+            write(
+                &user_share.join("applications/bluejeans.desktop"),
+                format!(
+                    "[Desktop Entry]\nName=BlueJeans\nExec=/usr/bin/bluejeans\nIcon={}\n",
+                    abs_missing.display()
+                )
+                .as_bytes(),
+            );
+            write(
+                &system_share.join("applications/bluejeans-fallback.desktop"),
+                b"[Desktop Entry]\nName=BlueJeans\nExec=bluejeans\nIcon=bluejeans-valid\n",
+            );
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/bluejeans-valid.png"),
+                64,
+            );
+
+            write(
+                &system_share.join("applications/com.discordapp.Discord.desktop"),
+                b"[Desktop Entry]\nName=Discord\nName=Ignored Second Name\nIcon=ignored-first\nIcon=discord-final\nIcon=\nExec=discord-old\nExec=QUOTED=1 \"/opt/discord/Discord\"\n[Desktop Action NewWindow]\nName=Wrong\nIcon=wrong-section\n",
+            );
+            write(
+                &system_share.join("icons/hicolor/scalable/apps/discord-final.svg"),
+                br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#5865f2"/></svg>"##,
+            );
+
+            let dirs = Dirs {
+                data: vec![
+                    user_share.clone(),
+                    flatpak_share.clone(),
+                    missing_share,
+                    system_share.clone(),
+                    system_share.clone(),
+                ],
+            };
+
+            let index = DesktopIndex::build(&dirs);
+            let cache = DesktopIndexCache::new();
+
+            let mut queries: Vec<(&[&str], &str)> = cap_meetings::apps::all_apps()
+                .iter()
+                .map(|app| (app.linux_names, app.name))
+                .collect();
+            queries.push((&["teams", "teams-for-linux"], "Microsoft Teams"));
+            queries.push((&["zoom", "us.zoom.Zoom"], "Zoom"));
+            queries.push((&["CiscoCollabHost", "webex"], "Webex"));
+            queries.push((&["not-a-match"], "Signal"));
+            queries.push((&["slack"], "Slack"));
+            queries.push((&["bluejeans"], "BlueJeans"));
+            queries.push((&["discord"], "Discord"));
+            queries.push((&["nonexistent-app"], "Does Not Exist"));
+
+            let batch_cached = cache.batch_icon_paths(&dirs, &queries, 64);
+            let global_batch = cached_batch_icon_paths(&dirs, &queries, 64);
+            assert_eq!(batch_cached.len(), queries.len());
+            assert_eq!(global_batch.len(), queries.len());
+
+            for (i, &(names, display)) in queries.iter().enumerate() {
+                let expected = reference_icon_path(&dirs, names, display, 64);
+                let from_index = index.icon_path(&dirs, names, display, 64);
+                let from_cache = cache.icon_path(&dirs, names, display, 64);
+                let from_global = cached_icon_path(&dirs, names, display, 64);
+                let from_compat = icon_path(&dirs, names, display, 64);
+                assert_eq!(from_index, expected, "DesktopIndex mismatch for {display}");
+                assert_eq!(
+                    from_cache, expected,
+                    "DesktopIndexCache mismatch for {display}"
+                );
+                assert_eq!(
+                    batch_cached[i], expected,
+                    "batch_icon_paths mismatch for {display}"
+                );
+                assert_eq!(
+                    global_batch[i], expected,
+                    "cached_batch_icon_paths mismatch for {display}"
+                );
+                assert_eq!(
+                    from_global, expected,
+                    "cached_icon_path mismatch for {display}"
+                );
+                assert_eq!(from_compat, expected, "icon_path mismatch for {display}");
+            }
+
+            assert!(
+                index
+                    .icon_path(&dirs, &["teams", "teams-for-linux"], "Microsoft Teams", 64)
+                    .unwrap()
+                    .ends_with("teams-earlier.png")
+            );
+            assert!(
+                index
+                    .icon_path(&dirs, &["zoom", "us.zoom.Zoom"], "Zoom", 64)
+                    .unwrap()
+                    .ends_with("zoom-user-override.png")
+            );
+            assert!(
+                index
+                    .icon_path(&dirs, &["CiscoCollabHost", "webex"], "Webex", 64)
+                    .unwrap()
+                    .ends_with("webex-by-exec.png")
+            );
+            assert!(
+                index
+                    .icon_path(&dirs, &["bluejeans"], "BlueJeans", 64)
+                    .is_none()
+            );
+            assert_eq!(
+                index.icon_path(&dirs, &["slack"], "Slack", 64),
+                Some(abs_valid)
+            );
+            assert!(
+                index
+                    .icon_path(&dirs, &["discord"], "Discord", 64)
+                    .unwrap()
+                    .ends_with("discord-final.svg")
+            );
+        }
+
+        #[test]
+        fn desktop_index_cache_reuses_index_and_invalidates_on_live_changes() {
+            let tmp = tempfile::tempdir().unwrap();
+            let user_share = tmp.path().join("user-share");
+            let system_share = tmp.path().join("system-share");
+            let dirs = Dirs {
+                data: vec![user_share.clone(), system_share.clone()],
+            };
+
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/zoom-v1.png"),
+                64,
+            );
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/zoom-v2-modified.png"),
+                64,
+            );
+            png(
+                &user_share.join("icons/hicolor/64x64/apps/zoom-user-shadow.png"),
+                64,
+            );
+            png(
+                &system_share.join("icons/hicolor/64x64/apps/slack-live.png"),
+                64,
+            );
+
+            write(
+                &system_share.join("applications/zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=zoom\nIcon=zoom-v1\n",
+            );
+
+            let cache = DesktopIndexCache::new();
+            let idx1 = cache.get_or_build(&dirs);
+            let idx2 = cache.get_or_build(&dirs);
+            assert!(Arc::ptr_eq(&idx1, &idx2));
+            assert!(
+                cache
+                    .icon_path(&dirs, &["zoom"], "Zoom", 64)
+                    .unwrap()
+                    .ends_with("zoom-v1.png")
+            );
+            assert_eq!(cache.icon_path(&dirs, &["slack"], "Slack", 64), None);
+
+            write(
+                &system_share.join("applications/slack.desktop"),
+                b"[Desktop Entry]\nName=Slack\nExec=slack\nIcon=slack-live\n",
+            );
+            assert!(
+                cache
+                    .icon_path(&dirs, &["slack"], "Slack", 64)
+                    .unwrap()
+                    .ends_with("slack-live.png")
+            );
+            let idx3 = cache.get_or_build(&dirs);
+            assert!(!Arc::ptr_eq(&idx1, &idx3));
+
+            std::fs::write(
+                system_share.join("applications/zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom Workplace\nExec=zoom %U\nIcon=zoom-v2-modified\n",
+            )
+            .unwrap();
+            assert!(
+                cache
+                    .icon_path(&dirs, &["zoom"], "Zoom", 64)
+                    .unwrap()
+                    .ends_with("zoom-v2-modified.png")
+            );
+            let idx4 = cache.get_or_build(&dirs);
+            assert!(!Arc::ptr_eq(&idx3, &idx4));
+
+            write(
+                &user_share.join("applications/zoom.desktop"),
+                b"[Desktop Entry]\nName=Zoom\nExec=zoom\nIcon=zoom-user-shadow\n",
+            );
+            assert!(
+                cache
+                    .icon_path(&dirs, &["zoom"], "Zoom", 64)
+                    .unwrap()
+                    .ends_with("zoom-user-shadow.png")
+            );
+            let idx5 = cache.get_or_build(&dirs);
+            assert!(!Arc::ptr_eq(&idx4, &idx5));
+
+            std::fs::remove_file(system_share.join("applications/slack.desktop")).unwrap();
+            assert_eq!(cache.icon_path(&dirs, &["slack"], "Slack", 64), None);
         }
     }
 

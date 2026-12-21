@@ -1512,12 +1512,9 @@ impl LibraryWindow {
             let started = Instant::now();
             let found = cx
                 .background_spawn(async move {
-                    apps.into_iter()
-                        .map(|app| {
-                            let image = app_icons::lookup(app, app_icons::ICON_PX)
-                                .map(crate::library::rgba_to_render_image);
-                            (app, image)
-                        })
+                    app_icons::lookup_many(&apps, app_icons::ICON_PX)
+                        .into_iter()
+                        .map(|(app, image)| (app, image.map(crate::library::rgba_to_render_image)))
                         .collect::<Vec<_>>()
                 })
                 .await;
