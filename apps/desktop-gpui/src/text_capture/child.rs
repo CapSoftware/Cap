@@ -267,9 +267,9 @@ mod downloaded_daemon {
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock, mpsc};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{ARG, MANAGED_ARG, Recognized};
 
@@ -349,21 +349,25 @@ mod downloaded_daemon {
     pub(super) fn run_from_args(args: &[String]) -> i32 {
         let idle = idle_timeout_from_args(args);
         let parent_pipe = args.iter().any(|arg| arg == MANAGED_ARG);
-        let protocol_out = match redirect_stdout_to_stderr() {
+        let mut protocol_out = match redirect_stdout_to_stderr() {
             Ok(file) => file,
             Err(error) => {
                 eprintln!("Could not prepare text recognition output: {error}");
                 return 1;
             }
         };
-        let mut engine = super::super::offline::OfflineEngine::new();
-        serve_daemon(
-            BufReader::new(io::stdin()),
-            protocol_out,
-            idle,
-            parent_pipe.then_some(exit_on_parent_eof),
-            |path, dir| engine.recognize(path, dir),
-        )
+        let code = {
+            let mut engine = super::super::offline::OfflineEngine::new();
+            serve_daemon(
+                BufReader::new(io::stdin()),
+                &mut protocol_out,
+                idle,
+                parent_pipe.then_some(exit_on_parent_eof),
+                |path, dir| engine.recognize(path, dir),
+            )
+        };
+        drop(protocol_out);
+        code
     }
 
     fn serve_daemon<R, W, F>(
@@ -457,37 +461,134 @@ mod downloaded_daemon {
         }
     }
 
+    const IDLE_EXIT_GRACE: Duration = Duration::from_millis(250);
+
     type CommandFactory = Box<dyn Fn() -> Result<Command, String> + Send + Sync>;
 
+    struct ClientState {
+        busy: bool,
+        child: Option<WarmChild>,
+    }
+
+    struct ClientSlot {
+        state: Mutex<ClientState>,
+        available: Condvar,
+    }
+
+    impl ClientSlot {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(ClientState {
+                    busy: false,
+                    child: None,
+                }),
+                available: Condvar::new(),
+            }
+        }
+    }
+
+    struct TurnGuard<'a> {
+        slot: &'a ClientSlot,
+    }
+
+    impl Drop for TurnGuard<'_> {
+        fn drop(&mut self) {
+            let mut state = self
+                .slot
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.busy = false;
+            self.slot.available.notify_one();
+        }
+    }
+
     struct DownloadedClient {
-        slot: Arc<Mutex<Option<WarmChild>>>,
+        slot: Arc<ClientSlot>,
         timeout: Duration,
         spawn_cmd: CommandFactory,
+    }
+
+    impl Drop for DownloadedClient {
+        fn drop(&mut self) {
+            let child = self
+                .slot
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .child
+                .take();
+            drop(child);
+        }
     }
 
     impl DownloadedClient {
         fn new(timeout: Duration, spawn_cmd: CommandFactory) -> Self {
             Self {
-                slot: Arc::new(Mutex::new(None)),
+                slot: Arc::new(ClientSlot::new()),
                 timeout,
                 spawn_cmd,
             }
         }
 
-        fn recognize(&self, path: &Path, dir: Option<&Path>) -> Result<Recognized, String> {
-            let mut slot = self
+        fn acquire_turn(
+            &self,
+            deadline: Instant,
+        ) -> Result<(TurnGuard<'_>, Option<WarmChild>), String> {
+            let mut state = self
                 .slot
+                .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while state.busy {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(format!(
+                        "Text recognition timed out after {:?}",
+                        self.timeout
+                    ));
+                }
+                let (guard, _) = self
+                    .slot
+                    .available
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = guard;
+            }
+            state.busy = true;
+            let child = state.child.take();
+            Ok((TurnGuard { slot: &self.slot }, child))
+        }
+
+        fn store_child(&self, child: WarmChild) {
+            let mut state = self
+                .slot
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.child = Some(child);
+        }
+
+        fn recognize(&self, path: &Path, dir: Option<&Path>) -> Result<Recognized, String> {
+            let deadline = Instant::now() + self.timeout;
+            let (_turn, cached) = self.acquire_turn(deadline)?;
             let request = DaemonRequest {
                 path: path.to_path_buf(),
                 dir: dir.map(Path::to_path_buf),
             };
-            if let Some(mut child) = slot.take() {
+            if let Some(mut child) = cached {
                 if child.is_alive() {
-                    match child.request(&request, self.timeout) {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        child.terminate(true);
+                        return Err(format!(
+                            "Text recognition timed out after {:?}",
+                            self.timeout
+                        ));
+                    }
+                    match child.request(&request, remaining) {
                         Ok(result) => {
-                            *slot = Some(child);
+                            self.store_child(child);
                             return result;
                         }
                         Err(TransportError::TimedOut) => {
@@ -505,11 +606,25 @@ mod downloaded_daemon {
                     child.terminate(false);
                 }
             }
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                return Err(format!(
+                    "Text recognition timed out after {:?}",
+                    self.timeout
+                ));
+            }
             let command = (self.spawn_cmd)()?;
-            let mut child = WarmChild::spawn(command, Arc::clone(&self.slot))?;
-            match child.request(&request, self.timeout) {
+            let mut child = WarmChild::spawn(command, Arc::downgrade(&self.slot))?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                child.terminate(true);
+                return Err(format!(
+                    "Text recognition timed out after {:?}",
+                    self.timeout
+                ));
+            }
+            match child.request(&request, remaining) {
                 Ok(result) => {
-                    *slot = Some(child);
+                    self.store_child(child);
                     result
                 }
                 Err(TransportError::TimedOut) => {
@@ -529,8 +644,10 @@ mod downloaded_daemon {
         #[cfg(test)]
         fn pid(&self) -> Option<u32> {
             self.slot
+                .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .child
                 .as_ref()
                 .map(WarmChild::pid)
         }
@@ -547,10 +664,7 @@ mod downloaded_daemon {
     }
 
     impl WarmChild {
-        fn spawn(
-            mut command: Command,
-            slot: Arc<Mutex<Option<WarmChild>>>,
-        ) -> Result<Self, String> {
+        fn spawn(mut command: Command, slot: Weak<ClientSlot>) -> Result<Self, String> {
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -585,12 +699,19 @@ mod downloaded_daemon {
                         }
                     }
                     drop(send);
-                    if let Ok(mut guard) = slot.try_lock()
-                        && guard.as_ref().is_some_and(|cached| cached.pid() == pid)
+                    if let Some(slot) = slot.upgrade()
+                        && let Ok(mut guard) = slot.state.try_lock()
+                        && !guard.busy
+                        && guard
+                            .child
+                            .as_ref()
+                            .is_some_and(|cached| cached.pid() == pid)
                     {
-                        let expired = guard.take();
+                        let expired = guard.child.take();
                         drop(guard);
-                        drop(expired);
+                        if let Some(expired) = expired {
+                            expired.reap_after_eof();
+                        }
                     }
                 }) {
                 Ok(handle) => handle,
@@ -697,6 +818,25 @@ mod downloaded_daemon {
             }
         }
 
+        fn reap_after_eof(mut self) {
+            self.stdin.take();
+            let deadline = Instant::now() + IDLE_EXIT_GRACE;
+            let exited = loop {
+                match self.child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break true,
+                    Ok(None) if Instant::now() >= deadline => break false,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            if !exited {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+            join_if_other(self.stdout_thread.take());
+            join_if_other(self.stderr_thread.take());
+            self.reaped = true;
+        }
+
         fn terminate(mut self, force: bool) -> String {
             self.stdin.take();
             if force {
@@ -768,22 +908,26 @@ mod downloaded_daemon {
             let (out_read, out_write) = io::pipe().unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
             let seen_calls = Arc::clone(&calls);
+            let last_handled = Arc::new(Mutex::new(None::<Instant>));
+            let seen_last = Arc::clone(&last_handled);
 
             let server = std::thread::spawn(move || {
-                serve_daemon(
+                let code = serve_daemon(
                     BufReader::new(in_read),
                     out_write,
                     Duration::from_millis(150),
                     None,
                     move |path, dir| {
                         let count = seen_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        *seen_last.lock().unwrap() = Some(Instant::now());
                         Ok(recognized(&format!(
                             "{}:{}:{count}",
                             path.display(),
                             dir.display()
                         )))
                     },
-                )
+                );
+                (code, Instant::now())
             });
 
             let mut out = BufReader::new(out_read);
@@ -809,10 +953,12 @@ mod downloaded_daemon {
                 }
             }
 
-            let started = Instant::now();
-            assert_eq!(server.join().unwrap(), 0);
-            assert!(started.elapsed() >= Duration::from_millis(120));
-            assert!(started.elapsed() < Duration::from_secs(3));
+            let (code, exited_at) = server.join().unwrap();
+            let idle_elapsed =
+                exited_at.saturating_duration_since(last_handled.lock().unwrap().unwrap());
+            assert_eq!(code, 0);
+            assert!(idle_elapsed >= Duration::from_millis(140));
+            assert!(idle_elapsed < Duration::from_secs(3));
             assert_eq!(calls.load(Ordering::SeqCst), 3);
             drop(in_write);
         }

@@ -68,7 +68,6 @@ struct LoadedModels {
     detector: Session,
     latin: RecPool,
     cjk: RecPool,
-    expanded_for: usize,
 }
 
 impl OfflineEngine {
@@ -105,8 +104,6 @@ impl OfflineEngine {
             let loaded = self.loaded.insert(loaded);
             let regions =
                 regions.map_err(|error| format!("Offline text recognition failed: {error}"))?;
-            let target = max_rec_workers().min(regions.len());
-            loaded.expanded_for = loaded.expanded_for.max(target);
             return recognize_regions(
                 &mut loaded.latin,
                 &mut loaded.cjk,
@@ -121,12 +118,11 @@ impl OfflineEngine {
         let regions = detect(&mut loaded.detector, &image)
             .map_err(|error| format!("Offline text recognition failed: {error}"))?;
         let target = max_rec_workers().min(regions.len());
-        let needs_more_workers = target > loaded.expanded_for
+        let needs_more_workers = target > 1
             && (loaded.latin.sessions.len() < target || loaded.cjk.sessions.len() < target);
         let expansion = if needs_more_workers {
             match super::model_files::load_verified_with_stamp(dir) {
                 Ok(([_, latin_bytes, cjk_bytes], stamps)) if stamps == loaded.stamps => {
-                    loaded.expanded_for = loaded.expanded_for.max(target);
                     Some((latin_bytes, cjk_bytes))
                 }
                 Ok(([detector, latin_bytes, cjk_bytes], stamps)) => {
@@ -143,8 +139,6 @@ impl OfflineEngine {
                     let reloaded = self.loaded.insert(reloaded);
                     let regions = regions
                         .map_err(|error| format!("Offline text recognition failed: {error}"))?;
-                    let target = max_rec_workers().min(regions.len());
-                    reloaded.expanded_for = reloaded.expanded_for.max(target);
                     return recognize_regions(
                         &mut reloaded.latin,
                         &mut reloaded.cjk,
@@ -335,7 +329,6 @@ fn load_models_with_detect(
         let cjk = cjk
             .join()
             .map_err(|_| anyhow::anyhow!("CJK model failed to load"))??;
-        let expanded_for = latin.sessions.len().min(cjk.sessions.len());
         Ok((
             LoadedModels {
                 dir: dir.to_path_buf(),
@@ -343,7 +336,6 @@ fn load_models_with_detect(
                 detector,
                 latin,
                 cjk,
-                expanded_for,
             },
             regions,
         ))
@@ -756,8 +748,7 @@ fn read_lines(
                             if failed_ref.load(Ordering::Relaxed) {
                                 break;
                             }
-                            let remaining = total.saturating_sub(next_ref.load(Ordering::Relaxed));
-                            if remaining <= existing + spawned.len() {
+                            if next_ref.load(Ordering::Relaxed) >= total {
                                 break;
                             }
                             let mut session = match recognizer_session(bytes, 1, weights) {
