@@ -1,12 +1,48 @@
 use super::{
     CachedFrame, DecoderInput, FRAME_CACHE_SIZE, FrameConverter, MAX_FRAME_CACHE_BYTES,
-    OutputFrame, restart_for_exact_frame,
+    ManagedVideoControl, OutputFrame, restart_for_exact_frame,
 };
 use crate::decoder::{
     DecodedFrame, matches_presentation_time, prefer_next_clip_sample, presented_by, pts_secs,
 };
 use cap_video_decode::FFmpegDecoder;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+
+pub(super) const DEFAULT_CLIP_READAHEAD_FRAMES: usize = 6;
+const MAX_CLIP_READAHEAD_FRAMES: usize = 16;
+pub(super) const CLIP_READAHEAD_MAX_BYTES: usize = 96 * 1024 * 1024;
+pub(super) const CLIP_READAHEAD_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy)]
+pub(super) struct ClipReadaheadConfig {
+    pub max_frames: usize,
+    pub max_bytes: usize,
+    pub idle_timeout: Duration,
+}
+
+impl Default for ClipReadaheadConfig {
+    fn default() -> Self {
+        Self {
+            max_frames: DEFAULT_CLIP_READAHEAD_FRAMES,
+            max_bytes: CLIP_READAHEAD_MAX_BYTES,
+            idle_timeout: CLIP_READAHEAD_IDLE_TIMEOUT,
+        }
+    }
+}
+
+impl ClipReadaheadConfig {
+    pub fn from_env() -> Self {
+        let max_frames = std::env::var("CAP_CLIP_READAHEAD")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_CLIP_READAHEAD_FRAMES)
+            .min(MAX_CLIP_READAHEAD_FRAMES);
+        Self {
+            max_frames,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ClipRequest {
@@ -53,21 +89,62 @@ struct ClipSample {
     frame: CachedFrame,
 }
 
+struct PrefetchedClipSample {
+    secs: f64,
+    frame: CachedFrame,
+}
+
 // A rounded frame number is not a sample identity. Keep a contiguous run of
 // samples in presentation order so a repeat can select either side of a cut.
-#[derive(Default)]
+// Speculative read-ahead stays staged in `readahead` and is consumed by
+// `advance` in exact presentation order so sample selection is bit-identical
+// to synchronous decoding.
 pub(super) struct ClipSamples {
     frames: VecDeque<ClipSample>,
+    readahead: VecDeque<PrefetchedClipSample>,
     opening_secs: Option<f64>,
     cut: Option<f64>,
+    last_clip_end: Option<f64>,
+    keep_from_index: usize,
+    readahead_config: ClipReadaheadConfig,
     at_start: bool,
     eof: bool,
+    readahead_eof: bool,
+    readahead_error: Option<String>,
     active: bool,
     needs_seek: bool,
+    readahead_paused: bool,
+    decoder_diverged: bool,
+}
+
+impl Default for ClipSamples {
+    fn default() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            readahead: VecDeque::new(),
+            opening_secs: None,
+            cut: None,
+            last_clip_end: None,
+            keep_from_index: 0,
+            readahead_config: ClipReadaheadConfig::default(),
+            at_start: false,
+            eof: false,
+            readahead_eof: false,
+            readahead_error: None,
+            active: false,
+            needs_seek: false,
+            readahead_paused: true,
+            decoder_diverged: false,
+        }
+    }
 }
 
 impl ClipSamples {
-    pub fn new(first: Option<&OutputFrame>, cached: Option<&CachedFrame>) -> Self {
+    pub fn new(
+        first: Option<&OutputFrame>,
+        cached: Option<&CachedFrame>,
+        readahead_config: ClipReadaheadConfig,
+    ) -> Self {
         let sample = first
             .and_then(|first| first.frame.presentation)
             .zip(cached)
@@ -84,16 +161,164 @@ impl ClipSamples {
             eof: sample.is_none(),
             frames: sample.into_iter().collect(),
             at_start: true,
+            readahead_config,
             ..Self::default()
         }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn idle_timeout(&self) -> Duration {
+        self.readahead_config.idle_timeout
+    }
+
+    pub fn has_readahead(&self) -> bool {
+        !self.readahead.is_empty() || self.readahead_eof || self.readahead_error.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_config(readahead_config: ClipReadaheadConfig) -> Self {
+        Self {
+            readahead_config,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn readahead_len(&self) -> usize {
+        self.readahead.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn frames_len(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_bytes(&self) -> usize {
+        self.frames_bytes().saturating_add(self.readahead_bytes())
     }
 
     pub fn leave(&mut self) -> bool {
         let was_active = self.active;
         self.frames.clear();
+        self.clear_readahead();
+        self.last_clip_end = None;
+        self.keep_from_index = 0;
         self.needs_seek = true;
         self.active = false;
+        self.readahead_paused = true;
+        self.decoder_diverged = false;
         was_active
+    }
+
+    pub fn drop_readahead_on_idle(&mut self) {
+        if self.has_readahead() {
+            self.clear_readahead();
+            self.decoder_diverged = true;
+        }
+        while self.keep_from_index > 0 && self.frames.len() > 1 {
+            self.frames.pop_front();
+            self.keep_from_index -= 1;
+            self.at_start = false;
+        }
+        self.readahead_paused = true;
+    }
+
+    pub fn can_readahead(&self) -> bool {
+        if !self.active
+            || self.readahead_config.max_frames == 0
+            || self.readahead_paused
+            || self.needs_seek
+            || self.decoder_diverged
+            || self.eof
+            || self.readahead_eof
+            || self.readahead_error.is_some()
+            || self.readahead.len() >= self.readahead_config.max_frames
+        {
+            return false;
+        }
+        let Some(clip_end) = self.last_clip_end else {
+            return false;
+        };
+        if clip_end.is_nan() {
+            return false;
+        }
+        let newest_secs = self
+            .readahead
+            .back()
+            .map(|sample| sample.secs)
+            .or_else(|| self.frames.back().map(|sample| sample.secs));
+        if newest_secs.is_some_and(|secs| secs >= clip_end) {
+            return false;
+        }
+        let min_bytes = self
+            .retained_frames_bytes()
+            .saturating_add(self.readahead_bytes())
+            .saturating_add(self.estimated_next_frame_bytes());
+        min_bytes <= self.readahead_config.max_bytes
+    }
+
+    pub fn readahead_one(
+        &mut self,
+        decoder: &mut FFmpegDecoder,
+        converter: &mut FrameConverter,
+        time_base: ffmpeg::Rational,
+        fps: u32,
+    ) {
+        if !self.can_readahead() {
+            return;
+        }
+        let est_next_bytes = self.estimated_next_frame_bytes();
+        while self.keep_from_index > 0
+            && self.frames.len() > 1
+            && self
+                .frames_bytes()
+                .saturating_add(self.readahead_bytes())
+                .saturating_add(est_next_bytes)
+                > self.readahead_config.max_bytes
+        {
+            self.frames.pop_front();
+            self.keep_from_index -= 1;
+            self.at_start = false;
+        }
+
+        let mut iter = decoder.frames();
+        if let Some(end) = self.cut {
+            iter.stop_before(time_base, end);
+        }
+        let Some(next) = iter.next() else {
+            self.readahead_eof = true;
+            return;
+        };
+        let frame = match next {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.readahead_error = Some(error.to_string());
+                return;
+            }
+        };
+        let Some(pts) = frame.pts() else {
+            self.readahead_error = Some("Missing video sample timestamp".to_string());
+            return;
+        };
+        let secs = pts_secs(pts, time_base);
+        if frame.is_corrupt() || !secs.is_finite() {
+            self.readahead_error = Some("Corrupt or out-of-order video sample".to_string());
+            return;
+        }
+        let mut cache_frame = CachedFrame::Raw {
+            frame,
+            number: (secs * f64::from(fps)).round() as u32,
+            presentation_secs: secs,
+        };
+        cache_frame.produce(converter);
+        self.readahead.push_back(PrefetchedClipSample {
+            secs,
+            frame: cache_frame,
+        });
     }
 
     pub fn read(
@@ -102,9 +327,11 @@ impl ClipSamples {
         input: &DecoderInput,
         decoder: &mut FFmpegDecoder,
         converter: &mut FrameConverter,
+        managed: Option<&Arc<ManagedVideoControl>>,
         request: ClipRequest,
     ) -> Result<DecodedFrame, String> {
         self.active = true;
+        self.readahead_paused = true;
         if self.needs_seek
             || self.cut.is_some_and(|end| request.end > end)
             || (!self.at_start
@@ -122,6 +349,7 @@ impl ClipSamples {
                         (f64::from(request.seek_time()) - secs) * f64::from(request.fps)
                             > FRAME_CACHE_SIZE as f64
                     }))
+            || (self.decoder_diverged && !self.frames_satisfy(request))
         {
             self.begin_seek();
             decoder
@@ -137,7 +365,7 @@ impl ClipSamples {
             restart_for_exact_frame(
                 name,
                 input,
-                None,
+                managed,
                 decoder,
                 &mut hardware,
                 request.seek_time(),
@@ -189,71 +417,150 @@ impl ClipSamples {
         }
         sample.verified_start = selected.verified_start;
         sample.verified_clip = true;
+        self.keep_from_index = current.unwrap_or(index);
+        self.last_clip_end = Some(request.end);
+        self.readahead_paused = false;
         Ok(answer)
+    }
+
+    fn clear_readahead(&mut self) {
+        self.readahead.clear();
+        self.readahead_eof = false;
+        self.readahead_error = None;
     }
 
     fn begin_seek(&mut self) {
         self.frames.clear();
+        self.clear_readahead();
+        self.keep_from_index = 0;
         self.at_start = false;
         self.cut = None;
         self.eof = false;
         self.needs_seek = true;
+        self.decoder_diverged = false;
+    }
+
+    fn frames_satisfy(&self, request: ClipRequest) -> bool {
+        self.eof
+            || self
+                .frames
+                .back()
+                .map(|sample| sample.secs)
+                .is_some_and(|last| {
+                    !request.includes(last)
+                        || matches_presentation_time(last, request.time, request.fps)
+                })
+    }
+
+    fn frames_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|sample| sample.frame.estimated_bytes())
+            .fold(0usize, usize::saturating_add)
+    }
+
+    fn retained_frames_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .skip(self.keep_from_index)
+            .map(|sample| sample.frame.estimated_bytes())
+            .fold(0usize, usize::saturating_add)
+    }
+
+    fn readahead_bytes(&self) -> usize {
+        self.readahead
+            .iter()
+            .map(|sample| sample.frame.estimated_bytes())
+            .fold(0usize, usize::saturating_add)
+    }
+
+    fn estimated_next_frame_bytes(&self) -> usize {
+        self.readahead
+            .back()
+            .map(|sample| sample.frame.estimated_bytes())
+            .or_else(|| {
+                self.frames
+                    .back()
+                    .map(|sample| sample.frame.estimated_bytes())
+            })
+            .unwrap_or(0)
+    }
+
+    fn push_sample(
+        &mut self,
+        mut secs: f64,
+        mut cached_frame: CachedFrame,
+        request: ClipRequest,
+    ) -> Result<(), String> {
+        if let Some(prev) = self.frames.back().map(|sample| sample.secs)
+            && prev > secs
+        {
+            if !is_tick_reorder(prev - secs, request.time_base, request.fps) {
+                return Err("Corrupt or out-of-order video sample".to_string());
+            }
+            // Keep `frames` sorted for the partition_point lookup in `read`.
+            secs = prev;
+            cached_frame.set_presentation((secs * f64::from(request.fps)).round() as u32, secs);
+        }
+        self.frames.push_back(ClipSample {
+            secs,
+            verified_start: self.frames.is_empty() && Some(secs) == self.opening_secs,
+            frame: cached_frame,
+        });
+        while self.frames.len() > 2
+            && (self.frames.len() > 8 || self.frames_bytes() > MAX_FRAME_CACHE_BYTES)
+        {
+            self.frames.pop_front();
+            self.keep_from_index = self.keep_from_index.saturating_sub(1);
+            self.at_start = false;
+        }
+        Ok(())
     }
 
     fn advance(&mut self, decoder: &mut FFmpegDecoder, request: ClipRequest) -> Result<(), String> {
+        while !self.eof && !self.frames_satisfy(request) {
+            if let Some(prefetched) = self.readahead.pop_front() {
+                self.push_sample(prefetched.secs, prefetched.frame, request)?;
+            } else if self.readahead_eof {
+                self.readahead_eof = false;
+                self.eof = true;
+                return Ok(());
+            } else if let Some(error) = self.readahead_error.take() {
+                return Err(error);
+            } else {
+                break;
+            }
+        }
+        if self.eof || self.frames_satisfy(request) {
+            return Ok(());
+        }
+
         // The software codec can reset its time base to 0/1 after the first packet.
         let time_base = request.time_base;
         let mut iter = decoder.frames();
         if let Some(end) = self.cut {
             iter.stop_before(time_base, end);
         }
-        while !self.eof {
-            if let Some(last) = self.frames.back().map(|sample| sample.secs)
-                && (!request.includes(last)
-                    || matches_presentation_time(last, request.time, request.fps))
-            {
-                break;
-            }
+        while !self.eof && !self.frames_satisfy(request) {
             let Some(next) = iter.next() else {
                 self.eof = true;
                 break;
             };
             let frame = next.map_err(|error| error.to_string())?;
             let pts = frame.pts().ok_or("Missing video sample timestamp")?;
-            let mut secs = pts_secs(pts, time_base);
+            let secs = pts_secs(pts, time_base);
             if frame.is_corrupt() || !secs.is_finite() {
                 return Err("Corrupt or out-of-order video sample".to_string());
             }
-            if let Some(prev) = self.frames.back().map(|sample| sample.secs)
-                && prev > secs
-            {
-                if !is_tick_reorder(prev - secs, time_base, request.fps) {
-                    return Err("Corrupt or out-of-order video sample".to_string());
-                }
-                // Keep `frames` sorted for the partition_point lookup in `read`.
-                secs = prev;
-            }
-            self.frames.push_back(ClipSample {
+            self.push_sample(
                 secs,
-                verified_start: self.frames.is_empty() && Some(secs) == self.opening_secs,
-                frame: CachedFrame::Raw {
+                CachedFrame::Raw {
                     frame,
                     number: (secs * f64::from(request.fps)).round() as u32,
                     presentation_secs: secs,
                 },
-            });
-            while self.frames.len() > 2
-                && (self.frames.len() > 8
-                    || self
-                        .frames
-                        .iter()
-                        .map(|sample| sample.frame.estimated_bytes())
-                        .sum::<usize>()
-                        > MAX_FRAME_CACHE_BYTES)
-            {
-                self.frames.pop_front();
-                self.at_start = false;
-            }
+                request,
+            )?;
         }
         Ok(())
     }
@@ -342,6 +649,7 @@ mod tests {
                     &input,
                     &mut decoder,
                     &mut converter,
+                    None,
                     ClipRequest {
                         time,
                         end: 10.0,
