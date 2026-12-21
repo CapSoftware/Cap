@@ -651,12 +651,19 @@ describe("S3.uploadFile parallel multipart", () => {
 				{
 					partSize: MIN_S3_PART_BYTES,
 					concurrency: 3,
-					onRetryBackoff: (_delayMs, signal) => {
-						signal?.addEventListener("abort", () => backoffAborted.resolve(), {
-							once: true,
-						});
-						part1InBackoff.resolve();
-					},
+					// Part 1 stays in its backoff until the upload cancels it.
+					retryWait: (_ms, signal) =>
+						new Promise((resolve) => {
+							signal?.addEventListener(
+								"abort",
+								() => {
+									backoffAborted.resolve();
+									resolve(false);
+								},
+								{ once: true },
+							);
+							part1InBackoff.resolve();
+						}),
 				},
 			);
 
@@ -684,16 +691,23 @@ describe("S3.uploadFile parallel multipart", () => {
 	});
 
 	test("uploadPart keeps authoritative ETag when response body stream ends early", async () => {
-		const { createServer } = await import("node:http");
-		const server = createServer((req, res) => {
-			req.resume();
-			req.on("end", () => {
-				res.writeHead(200, {
-					etag: '"authoritative-etag"',
-					"transfer-encoding": "chunked",
-				});
-				res.write("partial-body");
-				res.socket?.destroy();
+		const { createServer } = await import("node:net");
+		let requests = 0;
+		// A raw socket, so the headers and one chunk are certain to be sent
+		// before the connection ends without the terminating chunk.
+		const server = createServer((socket) => {
+			let received = "";
+			socket.on("error", () => {});
+			socket.on("data", (data) => {
+				received += data.toString("latin1");
+				const headerEnd = received.indexOf("\r\n\r\n");
+				if (headerEnd < 0 || received.length < headerEnd + 4 + 4) return;
+				received = "";
+				requests++;
+				socket.write(
+					'HTTP/1.1 200 OK\r\nETag: "authoritative-etag"\r\nTransfer-Encoding: chunked\r\n\r\nc\r\npartial-body\r\n',
+					() => socket.end(),
+				);
 			});
 		});
 		await new Promise<void>((resolve) =>
@@ -720,6 +734,7 @@ describe("S3.uploadFile parallel multipart", () => {
 				new Uint8Array([1, 2, 3, 4]),
 			);
 			expect(etag).toBe('"authoritative-etag"');
+			expect(requests).toBe(1);
 		} finally {
 			server.close();
 		}

@@ -80,11 +80,14 @@ export const DEFAULT_UPLOAD_CONCURRENCY = 8;
 const MIN_UPLOAD_PART_SIZE = 5 << 20;
 const MAX_UPLOAD_PARTS = 10_000;
 
+/** Resolves to false when `signal` aborts the wait. */
+export type RetryWait = (ms: number, signal?: AbortSignal) => Promise<boolean>;
+
 export type UploadFileOptions = {
 	ifNoneMatch?: boolean;
 	concurrency?: number;
 	partSize?: number;
-	onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void;
+	retryWait?: RetryWait;
 };
 
 export function uploadPartSize(
@@ -111,16 +114,9 @@ function resolveUploadConcurrency(value: number | undefined): number {
 	return Math.floor(raw);
 }
 
-function sleepAbortable(
-	ms: number,
-	signal?: AbortSignal,
-	onWait?: (delayMs: number, signal?: AbortSignal) => void,
-): Promise<boolean> {
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 	if (signal?.aborted) return Promise.resolve(false);
-	if (!signal) {
-		onWait?.(ms, undefined);
-		return Bun.sleep(ms).then(() => true);
-	}
+	if (!signal) return Bun.sleep(ms).then(() => true);
 	return new Promise((resolve) => {
 		const onAbort = () => {
 			clearTimeout(timer);
@@ -131,7 +127,6 @@ function sleepAbortable(
 			resolve(true);
 		}, ms);
 		signal.addEventListener("abort", onAbort, { once: true });
-		onWait?.(ms, signal);
 	});
 }
 
@@ -412,7 +407,7 @@ export class S3 {
 			body?: Uint8Array | string;
 			expect?: number[];
 			retrySignal?: AbortSignal;
-			onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void;
+			retryWait?: RetryWait;
 		} = {},
 	) {
 		const payloadHash =
@@ -421,6 +416,7 @@ export class S3 {
 				: typeof options.body === "string"
 					? createHash("sha256").update(options.body).digest("hex")
 					: "UNSIGNED-PAYLOAD";
+		const retryWait = options.retryWait ?? sleepAbortable;
 		await this.ready();
 		for (let attempt = 0; ; attempt++) {
 			const signed = this.sign(
@@ -442,10 +438,9 @@ export class S3 {
 				// with jitter rather than failing the chunk.
 				if (
 					attempt < 8 &&
-					(await sleepAbortable(
+					(await retryWait(
 						Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
 						options.retrySignal,
-						options.onRetryBackoff,
 					))
 				) {
 					continue;
@@ -460,10 +455,9 @@ export class S3 {
 					response.status === 429 ||
 					response.status === 408) &&
 				attempt < 8 &&
-				(await sleepAbortable(
+				(await retryWait(
 					Math.min(8000, 250 * 2 ** attempt) * (0.5 + Math.random()),
 					options.retrySignal,
-					options.onRetryBackoff,
 				))
 			) {
 				continue;
@@ -545,13 +539,13 @@ export class S3 {
 		partNumber: number,
 		body: Uint8Array,
 		retrySignal?: AbortSignal,
-		onRetryBackoff?: (delayMs: number, signal?: AbortSignal) => void,
+		retryWait?: RetryWait,
 	) {
 		const response = await this.send("PUT", key, {
 			query: { partNumber: String(partNumber), uploadId },
 			body,
 			retrySignal,
-			onRetryBackoff,
+			retryWait,
 		});
 		const etag = response.headers.get("etag");
 		await drainResponseBody(response);
@@ -701,7 +695,7 @@ export class S3 {
 						partNumber,
 						body,
 						retryController.signal,
-						options.onRetryBackoff,
+						options.retryWait,
 					);
 					parts[index] = { partNumber, etag };
 				} catch (error) {
