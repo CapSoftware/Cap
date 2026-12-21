@@ -62,13 +62,6 @@ const SKELETON_LINE_WIDTHS = [
 	["w-10/12", "w-1/2"],
 ];
 
-function isTimeKept(timeMs: number, keepRanges: readonly VideoEditRange[]) {
-	const timeSeconds = timeMs / 1000;
-	return keepRanges.some(
-		(range) => timeSeconds >= range.start && timeSeconds <= range.end,
-	);
-}
-
 function toVideoRanges(
 	ranges: readonly { startMs: number; endMs: number }[],
 ): VideoEditRange[] {
@@ -406,37 +399,18 @@ export function TranscriptSidebar({
 
 	const deleteFillers = useCallback(() => {
 		if (!transcript) return;
-		const plan = planFillerCuts(transcript.words, transcript.durationMs);
-		const activeRanges = plan.ranges.filter((range) =>
-			isTimeKept((range.startMs + range.endMs) / 2, keepRanges),
+		const { ranges, fillerCount, skippedCount } = planFillerCuts(
+			transcript.words,
+			transcript.durationMs,
+			deletedWordIds,
 		);
-		if (activeRanges.length === 0) {
+		if (ranges.length === 0) {
 			toast.info("No safe filler words remain.");
 			return;
 		}
 
-		onDeleteRanges(toVideoRanges(activeRanges));
-		let activeRangeIndex = 0;
-		let removedCount = 0;
-		for (const word of transcript.words) {
-			if (!isFillerWord(word.text) || deletedWordIds.has(word.id)) continue;
-			const midpointMs = (word.startMs + word.endMs) / 2;
-			while (
-				activeRangeIndex < activeRanges.length &&
-				(activeRanges[activeRangeIndex]?.endMs ?? 0) < midpointMs
-			) {
-				activeRangeIndex++;
-			}
-			const activeRange = activeRanges[activeRangeIndex];
-			if (
-				activeRange &&
-				midpointMs >= activeRange.startMs &&
-				midpointMs <= activeRange.endMs
-			) {
-				removedCount++;
-			}
-		}
-		const skippedCount = availableFillerCount - removedCount;
+		onDeleteRanges(toVideoRanges(ranges));
+		const removedCount = fillerCount - skippedCount;
 		clearSelection();
 		if (skippedCount > 0) {
 			toast.info(
@@ -447,14 +421,7 @@ export function TranscriptSidebar({
 				`Removed ${removedCount} filler${removedCount === 1 ? "" : "s"}.`,
 			);
 		}
-	}, [
-		availableFillerCount,
-		clearSelection,
-		deletedWordIds,
-		keepRanges,
-		onDeleteRanges,
-		transcript,
-	]);
+	}, [clearSelection, deletedWordIds, onDeleteRanges, transcript]);
 
 	const moveSearchMatch = useCallback(
 		(direction: -1 | 1) => {

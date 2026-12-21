@@ -596,6 +596,7 @@ export function planTranscriptCut(
 export function planFillerCuts(
 	words: readonly EditTranscriptWord[],
 	durationMs: number,
+	deletedWordIds?: ReadonlySet<string>,
 ): FillerCutPlan {
 	const ranges: TranscriptCutPlan[] = [];
 	let skippedCount = 0;
@@ -605,7 +606,7 @@ export function planFillerCuts(
 		const word = words[index];
 		if (!word) continue;
 
-		if (isFillerWord(word.text)) {
+		if (!deletedWordIds?.has(word.id) && isFillerWord(word.text)) {
 			const nextWord = words[index + 1];
 			const overlappingSpeech =
 				previousMaxEnd > word.startMs ||
