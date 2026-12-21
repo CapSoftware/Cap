@@ -145,6 +145,8 @@ unsafe extern "C" {
     static IMAGE_SOURCE_THUMBNAIL_MAX_PIXEL_SIZE: CFStringRef;
     #[link_name = "kCGImageDestinationLossyCompressionQuality"]
     static IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY: CFStringRef;
+    #[link_name = "kCGImageDestinationOptimizeColorForSharing"]
+    static IMAGE_DESTINATION_OPTIMIZE_COLOR_FOR_SHARING: CFStringRef;
 }
 
 #[cfg(test)]
@@ -546,10 +548,18 @@ pub fn convert_image_to_jpeg_within(
     )
     .ok_or_else(|| format!("failed to create JPEG destination: {}", output.display()))?;
     let compression = f64::from(quality.min(100)) / 100.0;
-    let dest_props = CFDictionary::from_CFType_pairs(&[(
-        cf_static_string(unsafe { IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY }).as_CFType(),
-        CFNumber::from(compression).as_CFType(),
-    )]);
+    let dest_props = CFDictionary::from_CFType_pairs(&[
+        (
+            cf_static_string(unsafe { IMAGE_DESTINATION_LOSSY_COMPRESSION_QUALITY }).as_CFType(),
+            CFNumber::from(compression).as_CFType(),
+        ),
+        // Converts to sRGB: the editor and exporter read these pixels as sRGB
+        // and ignore an embedded profile.
+        (
+            cf_static_string(unsafe { IMAGE_DESTINATION_OPTIMIZE_COLOR_FOR_SHARING }).as_CFType(),
+            CFBoolean::true_value().as_CFType(),
+        ),
+    ]);
     unsafe {
         cg_image_destination_add_image(
             dest.as_ptr(),
@@ -1103,6 +1113,44 @@ mod tests {
         let small_out = dir.path().join("small.jpg");
         convert_image_to_jpeg_within(&small_path, &small_out, 2560, 82).unwrap();
         assert_eq!(image::image_dimensions(&small_out).unwrap(), (64, 32));
+    }
+
+    #[test]
+    fn a_display_p3_wallpaper_is_saved_as_srgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let icc = std::fs::read("/System/Library/ColorSync/Profiles/Display P3.icc").unwrap();
+        let p3 = ImageMeta {
+            dpi: None,
+            colour: Colour::Profile(icc.into()),
+        };
+        let wallpaper = |size: (u32, u32), colour: [u8; 4]| {
+            let image = RgbaImage::from_pixel(size.0, size.1, image::Rgba(colour));
+            encode_rgba_heic(&image, &p3, Some(1.0)).unwrap()
+        };
+        for size in [(64, 32), (3000, 1500)] {
+            for colour in [[200, 100, 50, 255], [40, 120, 200, 255]] {
+                let heic = wallpaper(size, colour);
+                let source = dir.path().join("p3.heic");
+                let output = dir.path().join("p3.jpg");
+                std::fs::write(&source, &heic).unwrap();
+                convert_image_to_jpeg_within(&source, &output, 2560, 82).unwrap();
+
+                // The previous path: draw into an sRGB context, then encode.
+                let srgb = crate::image_open::decode(&heic).unwrap();
+                let previous = cap_gpui_kernels::codec::encode_jpeg_rgba_as_rgb(&srgb, 82).unwrap();
+                let pixel = |bytes: &[u8]| {
+                    let image = image::load_from_memory(bytes).unwrap();
+                    image.into_rgba8().get_pixel(8, 8).0
+                };
+                let expected = pixel(&previous);
+                let saved = pixel(&std::fs::read(&output).unwrap());
+                assert!(expected.iter().zip(colour).any(|(e, c)| e.abs_diff(c) > 8));
+                assert!(
+                    saved.iter().zip(expected).all(|(s, e)| s.abs_diff(e) <= 3),
+                    "{colour:?} at {size:?}: {saved:?} instead of {expected:?}"
+                );
+            }
+        }
     }
 
     #[test]
