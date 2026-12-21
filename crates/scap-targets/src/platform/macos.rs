@@ -1295,6 +1295,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live macOS desktop parity check"]
     fn macos_snapshots_match_legacy_per_window_queries() {
         let snapshots = WindowImpl::list_macos_snapshots();
         assert!(!snapshots.is_empty(), "expected live macOS windows");
@@ -1408,6 +1409,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live macOS desktop parity check"]
     fn macos_geometry_snapshots_match_full_snapshots() {
         let full = WindowImpl::list_macos_snapshots();
         let geom = WindowImpl::list_macos_geometry_snapshots();
@@ -1438,6 +1440,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live macOS desktop parity check"]
     fn macos_cursor_queries_match_legacy_per_window_scan() {
         let Some(cursor) = get_cursor_position() else {
             return;

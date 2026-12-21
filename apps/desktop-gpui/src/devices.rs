@@ -1219,6 +1219,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "live macOS desktop parity check"]
     fn macos_window_targets_and_hover_match_legacy_per_window_ipcs() {
         let own_pid = std::process::id() as i32;
         let legacy_option =

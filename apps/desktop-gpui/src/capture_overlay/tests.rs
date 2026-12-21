@@ -1190,6 +1190,7 @@ fn desktop_shortcuts_count_as_the_countdown_keys() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "live macOS desktop parity check"]
 fn macos_window_stacks_match_legacy_per_display_enumeration() {
     let displays: Vec<DisplayId> = scap_targets::Display::list()
         .into_iter()
