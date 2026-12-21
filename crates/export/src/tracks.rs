@@ -256,6 +256,8 @@ pub async fn export_tracks(
                 tx.send_replace(progress);
             };
             let reporter = ProgressReporter::new(video_total, total, &mut callback);
+            let mut video_progress = || reporter.advance(true);
+            let mut audio_progress = || reporter.advance(false);
             parallel_track_passes(
                 &cancelled,
                 || {
@@ -265,7 +267,7 @@ pub async fn export_tracks(
                         fps,
                         total_frames,
                         &cancelled,
-                        &reporter,
+                        &mut video_progress,
                     ))
                 },
                 || {
@@ -275,7 +277,7 @@ pub async fn export_tracks(
                         fps,
                         total_frames,
                         &cancelled,
-                        &reporter,
+                        &mut audio_progress,
                     ))
                 },
             )
@@ -293,12 +295,31 @@ pub async fn export_tracks(
             user: &cancel,
             peer: &peer,
         };
-        let reporter = ProgressReporter::new(video_total, total, &mut on_progress);
+        let mut done = 0;
+        let mut advance = || {
+            done = (done + 1).min(total);
+            on_progress(TrackProgress { done, total });
+        };
         if !video.is_empty() {
-            export_video_tracks(&prepared, &video, fps, total_frames, &cancelled, &reporter)
-                .await?;
+            export_video_tracks(
+                &prepared,
+                &video,
+                fps,
+                total_frames,
+                &cancelled,
+                &mut advance,
+            )
+            .await?;
         }
-        export_audio_tracks(&prepared, &staged, fps, total_frames, &cancelled, &reporter).await?;
+        export_audio_tracks(
+            &prepared,
+            &staged,
+            fps,
+            total_frames,
+            &cancelled,
+            &mut advance,
+        )
+        .await?;
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -958,13 +979,13 @@ fn source_frame(decoded: &DecodedFrame) -> Result<frame::Video, String> {
     }
 }
 
-async fn export_video_tracks<F: FnMut(TrackProgress)>(
+async fn export_video_tracks<F: FnMut()>(
     prepared: &Prepared,
     tracks: &[(TrackKind, PathBuf)],
     fps: u32,
     total_frames: u32,
     cancel: &TrackCancellation<'_>,
-    reporter: &ProgressReporter<'_, F>,
+    advance: &mut F,
 ) -> Result<(), TrackExportError> {
     let path_for = |kind| {
         tracks
@@ -1027,7 +1048,7 @@ async fn export_video_tracks<F: FnMut(TrackProgress)>(
                 fps,
                 total_frames,
                 cancel,
-                reporter,
+                advance,
                 screen.as_ref(),
                 camera.as_ref(),
             )
@@ -1084,12 +1105,12 @@ impl MissTracker {
     }
 }
 
-async fn run_video_pass<F: FnMut(TrackProgress)>(
+async fn run_video_pass<F: FnMut()>(
     prepared: &Prepared,
     fps: u32,
     total_frames: u32,
     cancel: &TrackCancellation<'_>,
-    reporter: &ProgressReporter<'_, F>,
+    advance: &mut F,
     screen: Option<&VideoTrackWriter>,
     camera: Option<&VideoTrackWriter>,
 ) -> Result<(), TrackExportError> {
@@ -1108,7 +1129,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                     VideoJob::Repeat
                 })?;
             }
-            reporter.advance(true);
+            advance();
             continue;
         };
         let segment = prepared
@@ -1164,7 +1185,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                 None => VideoJob::Black,
             })?;
         }
-        reporter.advance(true);
+        advance();
     }
     if screen.is_some() && screen_misses.decoded == 0 {
         return Err(TrackExportError::Failed(
@@ -1194,28 +1215,28 @@ pub fn track_audio_project(project: &ProjectConfiguration) -> ProjectConfigurati
     project
 }
 
-async fn export_audio_tracks<F: FnMut(TrackProgress)>(
+async fn export_audio_tracks<F: FnMut()>(
     prepared: &Prepared,
     tracks: &[(TrackKind, PathBuf)],
     fps: u32,
     total_frames: u32,
     cancel: &TrackCancellation<'_>,
-    reporter: &ProgressReporter<'_, F>,
+    advance: &mut F,
 ) -> Result<(), TrackExportError> {
     for (kind, path) in tracks.iter().filter(|(kind, _)| !kind.is_video()) {
-        export_audio_track(prepared, *kind, path, fps, total_frames, cancel, reporter).await?;
+        export_audio_track(prepared, *kind, path, fps, total_frames, cancel, advance).await?;
     }
     Ok(())
 }
 
-async fn export_audio_track<F: FnMut(TrackProgress)>(
+async fn export_audio_track<F: FnMut()>(
     prepared: &Prepared,
     kind: TrackKind,
     path: &Path,
     fps: u32,
     total_frames: u32,
     cancel: &TrackCancellation<'_>,
-    reporter: &ProgressReporter<'_, F>,
+    advance: &mut F,
 ) -> Result<(), TrackExportError> {
     let mut audio_segments = Vec::with_capacity(prepared.segments.len());
     for segment in &prepared.segments {
@@ -1264,7 +1285,7 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
                 };
                 wav.write_silence(samples - written)?;
             }
-            reporter.advance(false);
+            advance();
         }
         wav.finish()?;
         Ok(())
