@@ -1315,6 +1315,7 @@ mod bit_exact_tests {
                         let (nv12_on_stats, nv12_on) = run_nv12(true).await;
                         assert_eq!(nv12_off_stats.skipped_frames, 0);
                         assert_eq!(nv12_on.len(), nv12_off.len(), "NV12 frame count mismatch");
+                        let mut nv12_baseline_recheck: Option<Vec<CapturedFrame>> = None;
                         for (i, (off, on)) in nv12_off.iter().zip(&nv12_on).enumerate() {
                             assert_eq!(on.frame_number, off.frame_number, "NV12 frame_number {i}");
                             assert_eq!(
@@ -1323,6 +1324,34 @@ mod bit_exact_tests {
                             );
                             assert_eq!((on.width, on.height), (off.width, off.height));
                             let prev_on = i.checked_sub(1).map(|p| &nv12_on[p]);
+                            let same_as_prev =
+                                prev_on.is_some_and(|p| p.backing_addr == on.backing_addr);
+                            if on.bytes != off.bytes
+                                && constants.is_software_adapter
+                                && !same_as_prev
+                            {
+                                let recheck = match &nv12_baseline_recheck {
+                                    Some(frames) => frames,
+                                    None => {
+                                        let (_, frames) = run_nv12(false).await;
+                                        nv12_baseline_recheck.insert(frames)
+                                    }
+                                };
+                                let off2 = &recheck[i];
+                                // Software rasterizers (e.g. Windows DX12 WARP with glyphon) can
+                                // vary on isolated non-skipped pixels across identical baseline
+                                // runs; only excuse bytes where two skip=false baselines already
+                                // disagree, and still require exact match on every other byte.
+                                if off2.bytes != off.bytes
+                                    && on
+                                        .bytes
+                                        .iter()
+                                        .zip(off.bytes.iter().zip(off2.bytes.iter()))
+                                        .all(|(&a, (&b1, &b2))| a == b1 || a == b2 || b1 != b2)
+                                {
+                                    continue;
+                                }
+                            }
                             assert_frame_bytes_equal("NV12", i, off, on, prev_on, nv12_on_stats);
                         }
 
@@ -1330,6 +1359,7 @@ mod bit_exact_tests {
                         let (rgba_on_stats, rgba_on) = run_rgba(true).await;
                         assert_eq!(rgba_off_stats.skipped_frames, 0);
                         assert_eq!(rgba_on.len(), rgba_off.len(), "RGBA frame count mismatch");
+                        let mut rgba_baseline_recheck: Option<Vec<CapturedFrame>> = None;
                         for (i, (off, on)) in rgba_off.iter().zip(&rgba_on).enumerate() {
                             assert_eq!(on.frame_number, off.frame_number, "RGBA frame_number {i}");
                             assert_eq!(
@@ -1338,6 +1368,30 @@ mod bit_exact_tests {
                             );
                             assert_eq!((on.width, on.height), (off.width, off.height));
                             let prev_on = i.checked_sub(1).map(|p| &rgba_on[p]);
+                            let same_as_prev =
+                                prev_on.is_some_and(|p| p.backing_addr == on.backing_addr);
+                            if on.bytes != off.bytes
+                                && constants.is_software_adapter
+                                && !same_as_prev
+                            {
+                                let recheck = match &rgba_baseline_recheck {
+                                    Some(frames) => frames,
+                                    None => {
+                                        let (_, frames) = run_rgba(false).await;
+                                        rgba_baseline_recheck.insert(frames)
+                                    }
+                                };
+                                let off2 = &recheck[i];
+                                if off2.bytes != off.bytes
+                                    && on
+                                        .bytes
+                                        .iter()
+                                        .zip(off.bytes.iter().zip(off2.bytes.iter()))
+                                        .all(|(&a, (&b1, &b2))| a == b1 || a == b2 || b1 != b2)
+                                {
+                                    continue;
+                                }
+                            }
                             assert_frame_bytes_equal("RGBA", i, off, on, prev_on, rgba_on_stats);
                         }
 
