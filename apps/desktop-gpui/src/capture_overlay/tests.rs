@@ -1187,3 +1187,52 @@ fn desktop_shortcuts_count_as_the_countdown_keys() {
     assert!(!escape_held());
     assert!(!space_held());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_window_stacks_match_legacy_per_display_enumeration() {
+    let displays: Vec<DisplayId> = scap_targets::Display::list()
+        .into_iter()
+        .map(|display| display.id())
+        .collect();
+    assert!(!displays.is_empty());
+
+    let own_pid = std::process::id() as i32;
+    let legacy: HashMap<String, Vec<crate::target_overlay::HoveredWindow>> = displays
+        .iter()
+        .map(|display| {
+            let mut windows: Vec<_> = scap_targets::Window::list()
+                .into_iter()
+                .filter_map(|window| {
+                    let level = window.raw_handle().level()?;
+                    if level > 5 || window.raw_handle().owner_pid() == Some(own_pid) {
+                        return None;
+                    }
+                    let hovered = crate::target_overlay::HoveredWindow::from_window(&window)?;
+                    (&hovered.display_id == display).then_some((hovered, level))
+                })
+                .collect();
+            windows.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
+            (
+                display.to_string(),
+                windows.into_iter().map(|(window, _)| window).collect(),
+            )
+        })
+        .collect();
+
+    let fast = window_stacks_for_displays(&displays);
+    assert_eq!(fast.len(), legacy.len());
+    for display in &displays {
+        let key = display.to_string();
+        assert_eq!(
+            fast.get(&key),
+            legacy.get(&key),
+            "stack mismatch on display {key}"
+        );
+        assert_eq!(
+            window_stack(display),
+            legacy.get(&key).cloned().unwrap_or_default(),
+            "single-display window_stack mismatch on display {key}"
+        );
+    }
+}
