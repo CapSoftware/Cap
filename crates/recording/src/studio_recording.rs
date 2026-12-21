@@ -4503,7 +4503,13 @@ where
     }
 
     if let Some(error) = first_error {
-        stop_partial_segment_pipelines(screen, system_audio, camera, microphone).await;
+        Box::pin(stop_partial_segment_pipelines(
+            screen,
+            system_audio,
+            camera,
+            microphone,
+        ))
+        .await;
         return Err(error);
     }
 
@@ -4516,7 +4522,13 @@ where
             meta,
         }),
         (screen, _) => {
-            stop_partial_segment_pipelines(screen, system_audio, camera, microphone).await;
+            Box::pin(stop_partial_segment_pipelines(
+                screen,
+                system_audio,
+                camera,
+                microphone,
+            ))
+            .await;
             bail!("segment screen pipeline setup completed without screen output");
         }
     }
@@ -4800,7 +4812,13 @@ async fn create_segment_pipeline(
                 Err(error) => ScreenBranchOutcome::err(error),
             }
         };
-        build_segment_tracks_parallel(screen_fut, None, mic_fut, system_audio_fut).await?
+        Box::pin(build_segment_tracks_parallel(
+            screen_fut.boxed(),
+            None,
+            mic_fut,
+            system_audio_fut,
+        ))
+        .await?
     } else if camera_only {
         let camera_feed = base_inputs.camera_feed.clone().ok_or_else(|| {
             anyhow!(
@@ -4875,7 +4893,13 @@ async fn create_segment_pipeline(
                 Err(error) => ScreenBranchOutcome::err(error),
             }
         };
-        build_segment_tracks_parallel(screen_fut, None, mic_fut, None).await?
+        Box::pin(build_segment_tracks_parallel(
+            screen_fut.boxed(),
+            None,
+            mic_fut,
+            None,
+        ))
+        .await?
     } else {
         let capture_target = base_inputs.capture_target.clone();
         let (display, crop) =
@@ -4961,7 +4985,13 @@ async fn create_segment_pipeline(
                     Err(error) => ScreenBranchOutcome::err(error),
                 }
             };
-            build_segment_tracks_parallel(screen_fut, camera_fut, mic_fut, system_audio_fut).await?
+            Box::pin(build_segment_tracks_parallel(
+                screen_fut.boxed(),
+                camera_fut,
+                mic_fut,
+                system_audio_fut,
+            ))
+            .await?
         };
 
         #[cfg(not(target_os = "linux"))]
@@ -5104,7 +5134,13 @@ async fn create_segment_pipeline(
                 }
             };
 
-            build_segment_tracks_parallel(screen_fut, camera_fut, mic_fut, system_audio_fut).await?
+            Box::pin(build_segment_tracks_parallel(
+                screen_fut.boxed(),
+                camera_fut,
+                mic_fut,
+                system_audio_fut,
+            ))
+            .await?
         };
 
         tracks
