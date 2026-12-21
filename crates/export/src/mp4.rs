@@ -2842,9 +2842,32 @@ mod tests {
         .unwrap();
         let mut nv12_ff = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height);
         sws.run(&rgba_ff, &mut nv12_ff).unwrap();
-        assert!(second_buf[0].abs_diff(nv12_ff.data(0)[0]) <= 1);
-        assert!(second_buf[uv_start].abs_diff(nv12_ff.data(1)[0]) <= 1);
-        assert!(second_buf[uv_start + 1].abs_diff(nv12_ff.data(1)[1]) <= 1);
+        let sws_y_stride = nv12_ff.stride(0);
+        let sws_uv_stride = nv12_ff.stride(1);
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                let actual = second_buf[row * width as usize + col];
+                let expected = nv12_ff.data(0)[row * sws_y_stride + col];
+                assert!(
+                    actual.abs_diff(expected) <= 2,
+                    "Y mismatch at ({col}, {row}): actual={actual} sws={expected}"
+                );
+            }
+        }
+        for row in 0..(height as usize / 2) {
+            for col in 0..(width as usize / 2) {
+                let idx = uv_start + row * width as usize + col * 2;
+                let sws_idx = row * sws_uv_stride + col * 2;
+                let actual_u = second_buf[idx];
+                let expected_u = nv12_ff.data(1)[sws_idx];
+                let actual_v = second_buf[idx + 1];
+                let expected_v = nv12_ff.data(1)[sws_idx + 1];
+                assert!(
+                    actual_u.abs_diff(expected_u) <= 3 && actual_v.abs_diff(expected_v) <= 3,
+                    "UV mismatch at ({col}, {row}): actual=({actual_u}, {actual_v}) sws=({expected_u}, {expected_v})"
+                );
+            }
+        }
 
         let truncated = Nv12RenderedFrame {
             data: SharedNv12Buffer::from_vec(vec![255u8; 16]),
