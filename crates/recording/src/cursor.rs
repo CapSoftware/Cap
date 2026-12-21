@@ -338,6 +338,18 @@ fn prefers_wayland_portal_cursor() -> bool {
             .is_ok_and(|session| session.eq_ignore_ascii_case("wayland"))
 }
 
+pub const CURSOR_JOURNAL_FILE_NAME: &str = "cursor.jsonl";
+pub const KEYBOARD_JOURNAL_FILE_NAME: &str = "keyboard.jsonl";
+
+pub(crate) fn journal_path_for(output_path: &Path) -> PathBuf {
+    output_path.with_extension("jsonl")
+}
+
+pub(crate) fn segment_has_pending_journals(segment_dir: &Path) -> bool {
+    segment_dir.join(CURSOR_JOURNAL_FILE_NAME).exists()
+        || segment_dir.join(KEYBOARD_JOURNAL_FILE_NAME).exists()
+}
+
 /// Replaces `path` with `parts` through a temporary file and a rename, so a
 /// crash or kill mid-write leaves the previous complete file for recovery. A
 /// refused rename, such as a reader holding the file open on Windows, falls
@@ -345,22 +357,230 @@ fn prefers_wayland_portal_cursor() -> bool {
 pub(crate) fn write_atomically(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     use std::io::Write;
 
-    let write = |path: &Path| {
-        let mut file = std::fs::File::create(path)?;
+    write_atomically_with(path, |file| {
         parts.iter().try_for_each(|part| file.write_all(part))
-    };
+    })
+}
+
+fn write_atomically_with(
+    path: &Path,
+    mut write_contents: impl FnMut(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut temp_path = path.as_os_str().to_owned();
     temp_path.push(".tmp");
     let temp_path = PathBuf::from(temp_path);
-    if let Err(error) = write(&temp_path) {
+    if let Err(error) =
+        std::fs::File::create(&temp_path).and_then(|mut file| write_contents(&mut file))
+    {
         let _ = std::fs::remove_file(&temp_path);
         return Err(error);
     }
     std::fs::rename(&temp_path, path).or_else(|error| {
         let _ = std::fs::remove_file(&temp_path);
         tracing::warn!(path = %path.display(), %error, "Atomic replace failed, writing in place");
-        write(path)
+        std::fs::File::create(path).and_then(|mut file| write_contents(&mut file))
     })
+}
+
+#[derive(serde::Serialize)]
+struct CursorDeltaRecord<'a> {
+    clicks: &'a [CursorClickEvent],
+    moves: &'a [CursorMoveEvent],
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyboardDeltaRecord<'a> {
+    presses: &'a [KeyPressEvent],
+}
+
+fn write_cursor_events_atomically(
+    path: &Path,
+    clicks: &[CursorClickEvent],
+    moves: &[CursorMoveEvent],
+) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+
+    let record = CursorDeltaRecord { clicks, moves };
+    write_atomically_with(path, |file| {
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, &record).map_err(std::io::Error::from)?;
+        writer.flush()
+    })
+}
+
+fn write_keyboard_events_atomically(path: &Path, events: &KeyboardEvents) -> std::io::Result<()> {
+    let bytes = events.to_bytes().map_err(std::io::Error::other)?;
+    write_atomically(path, &[&bytes])
+}
+
+struct ParsedJournal<T> {
+    events: T,
+    valid_records: usize,
+}
+
+fn parse_cursor_journal(
+    mut reader: impl std::io::BufRead,
+    size_hint: Option<u64>,
+) -> std::io::Result<ParsedJournal<cap_project::CursorEvents>> {
+    let mut events = cap_project::CursorEvents::default();
+    if let Some(len) = size_hint {
+        events.moves.reserve((len / 128).min(1_000_000) as usize);
+    }
+    let mut valid_records = 0;
+    let mut line = Vec::with_capacity(64 * 1024);
+    loop {
+        line.clear();
+        let bytes_read = reader.read_until(b'\n', &mut line)?;
+        if bytes_read == 0 {
+            break;
+        }
+        // Each flush appends a complete `\n`-terminated JSON record; a trailing line
+        // without `\n` is an incomplete write from a crash or power loss.
+        if !line.ends_with(b"\n") {
+            tracing::warn!(
+                bytes = bytes_read,
+                "Skipping incomplete trailing cursor journal line"
+            );
+            break;
+        }
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<cap_project::CursorEvents>(trimmed) {
+            Ok(batch) => {
+                events.clicks.extend(batch.clicks);
+                events.moves.extend(batch.moves);
+                valid_records += 1;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Skipping malformed cursor journal line");
+            }
+        }
+    }
+    Ok(ParsedJournal {
+        events,
+        valid_records,
+    })
+}
+
+fn parse_keyboard_journal(
+    mut reader: impl std::io::BufRead,
+    size_hint: Option<u64>,
+) -> std::io::Result<ParsedJournal<KeyboardEvents>> {
+    let mut events = KeyboardEvents::default();
+    if let Some(len) = size_hint {
+        events.presses.reserve((len / 96).min(1_000_000) as usize);
+    }
+    let mut valid_records = 0;
+    let mut line = Vec::with_capacity(16 * 1024);
+    loop {
+        line.clear();
+        let bytes_read = reader.read_until(b'\n', &mut line)?;
+        if bytes_read == 0 {
+            break;
+        }
+        if !line.ends_with(b"\n") {
+            tracing::warn!(
+                bytes = bytes_read,
+                "Skipping incomplete trailing keyboard journal line"
+            );
+            break;
+        }
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<KeyboardEvents>(trimmed) {
+            Ok(batch) => {
+                events.presses.extend(batch.presses);
+                valid_records += 1;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Skipping malformed keyboard journal line");
+            }
+        }
+    }
+    Ok(ParsedJournal {
+        events,
+        valid_records,
+    })
+}
+
+fn remove_journal(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "Failed to remove input delta journal");
+    }
+}
+
+pub(crate) fn fold_cursor_journal_to_file(
+    journal_path: &Path,
+    output_path: &Path,
+) -> std::io::Result<()> {
+    let file = match std::fs::File::open(journal_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let size_hint = file.metadata().ok().map(|meta| meta.len());
+    let parsed = parse_cursor_journal(
+        std::io::BufReader::with_capacity(64 * 1024, file),
+        size_hint,
+    )?;
+    if parsed.valid_records == 0
+        && output_path.exists()
+        && cap_project::CursorEvents::load_from_file(output_path).is_ok()
+    {
+        remove_journal(journal_path);
+        return Ok(());
+    }
+    write_cursor_events_atomically(output_path, &parsed.events.clicks, &parsed.events.moves)?;
+    remove_journal(journal_path);
+    Ok(())
+}
+
+pub(crate) fn fold_keyboard_journal_to_file(
+    journal_path: &Path,
+    output_path: &Path,
+) -> std::io::Result<()> {
+    let file = match std::fs::File::open(journal_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let size_hint = file.metadata().ok().map(|meta| meta.len());
+    let parsed = parse_keyboard_journal(
+        std::io::BufReader::with_capacity(64 * 1024, file),
+        size_hint,
+    )?;
+    if parsed.valid_records == 0 {
+        let legacy_path = output_path.with_file_name(cap_project::LEGACY_KEYBOARD_EVENTS_FILE_NAME);
+        let existing_valid = [output_path, legacy_path.as_path()]
+            .into_iter()
+            .any(|path| path.exists() && KeyboardEvents::load_from_file(path).is_ok());
+        if existing_valid {
+            remove_journal(journal_path);
+            return Ok(());
+        }
+    }
+    write_keyboard_events_atomically(output_path, &parsed.events)?;
+    remove_journal(journal_path);
+    Ok(())
+}
+
+pub(crate) fn fold_segment_journals(segment_dir: &Path) -> std::io::Result<()> {
+    let cursor_output = segment_dir.join("cursor.json");
+    let cursor_journal = segment_dir.join(CURSOR_JOURNAL_FILE_NAME);
+    fold_cursor_journal_to_file(&cursor_journal, &cursor_output)?;
+
+    let keyboard_output = segment_dir.join(cap_project::KEYBOARD_EVENTS_FILE_NAME);
+    let keyboard_journal = segment_dir.join(KEYBOARD_JOURNAL_FILE_NAME);
+    fold_keyboard_journal_to_file(&keyboard_journal, &keyboard_output)?;
+
+    Ok(())
 }
 
 /// Events recorded since the previous periodic flush.
@@ -401,78 +621,136 @@ impl FlushedEvents {
     }
 }
 
-/// The incremental cursor and keyboard files, built up from deltas. Moves and
-/// clicks are kept serialized, so a flush serializes only its new events and
-/// writes the same compact JSON `serde_json::to_vec` gives for `CursorEvents`.
-/// A file is rewritten only when it has new events or its last write failed.
+struct DeltaJournal {
+    output_path: PathBuf,
+    journal_path: PathBuf,
+    file: Option<std::fs::File>,
+    committed_len: u64,
+    pending: Vec<u8>,
+    initialized: bool,
+    journal_created: bool,
+}
+
+impl DeltaJournal {
+    fn new(output_path: PathBuf) -> Self {
+        let journal_path = journal_path_for(&output_path);
+        Self {
+            output_path,
+            journal_path,
+            file: None,
+            committed_len: 0,
+            pending: Vec::new(),
+            initialized: false,
+            journal_created: false,
+        }
+    }
+
+    fn push_record(&mut self, record: &impl serde::Serialize) {
+        let start = self.pending.len();
+        if serde_json::to_writer(&mut self.pending, record).is_err() {
+            self.pending.truncate(start);
+        } else {
+            self.pending.push(b'\n');
+        }
+    }
+
+    fn flush_to_disk(&mut self, empty_record: &impl serde::Serialize) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+
+        if self.pending.is_empty() {
+            if self.initialized {
+                return Ok(());
+            }
+            self.push_record(empty_record);
+        }
+
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => {
+                let mut options = std::fs::OpenOptions::new();
+                options.create(true).write(true);
+                if !self.journal_created {
+                    options.truncate(true);
+                }
+                let mut opened = options.open(&self.journal_path)?;
+                if self.journal_created {
+                    opened.seek(SeekFrom::Start(self.committed_len))?;
+                }
+                self.journal_created = true;
+                self.file.insert(opened)
+            }
+        };
+
+        if let Err(error) = file.write_all(&self.pending).and_then(|()| file.flush()) {
+            // Rewind partial writes so retries do not concatenate onto an unterminated line.
+            let _ = file.set_len(self.committed_len);
+            let _ = file.seek(SeekFrom::Start(self.committed_len));
+            self.file = None;
+            return Err(error);
+        }
+
+        self.committed_len += self.pending.len() as u64;
+        self.pending.clear();
+        if self.pending.capacity() > 256 * 1024 {
+            self.pending.shrink_to(64 * 1024);
+        }
+        self.initialized = true;
+        Ok(())
+    }
+}
+
 struct IncrementalFiles {
-    outputs: IncrementalCaptureOutputs,
-    clicks_json: Vec<u8>,
-    moves_json: Vec<u8>,
-    keyboard: KeyboardEvents,
-    cursor_pending: bool,
-    keyboard_pending: bool,
+    cursor: Option<DeltaJournal>,
+    keyboard: Option<DeltaJournal>,
 }
 
 impl IncrementalFiles {
     fn new(outputs: IncrementalCaptureOutputs) -> Self {
         Self {
-            outputs,
-            clicks_json: Vec::new(),
-            moves_json: Vec::new(),
-            keyboard: KeyboardEvents::default(),
-            cursor_pending: true,
-            keyboard_pending: true,
+            cursor: outputs.cursor.map(DeltaJournal::new),
+            keyboard: outputs.keyboard.map(DeltaJournal::new),
         }
     }
 
     fn append(&mut self, delta: IncrementalDelta) {
-        if self.outputs.cursor.is_some() {
-            self.cursor_pending |= !delta.moves.is_empty() || !delta.clicks.is_empty();
-            for click in &delta.clicks {
-                append_json(&mut self.clicks_json, click);
-            }
-            for event in &delta.moves {
-                append_json(&mut self.moves_json, event);
-            }
+        if let Some(cursor) = &mut self.cursor
+            && (!delta.clicks.is_empty() || !delta.moves.is_empty())
+        {
+            cursor.push_record(&CursorDeltaRecord {
+                clicks: &delta.clicks,
+                moves: &delta.moves,
+            });
         }
-        if self.outputs.keyboard.is_some() {
-            self.keyboard_pending |= !delta.keyboard_presses.is_empty();
-            self.keyboard.presses.extend(delta.keyboard_presses);
+        if let Some(keyboard) = &mut self.keyboard
+            && !delta.keyboard_presses.is_empty()
+        {
+            keyboard.push_record(&KeyboardDeltaRecord {
+                presses: &delta.keyboard_presses,
+            });
         }
     }
 
     fn write(&mut self) {
-        if let Some(path) = &self.outputs.cursor
-            && self.cursor_pending
+        if let Some(cursor) = &mut self.cursor
+            && let Err(e) = cursor.flush_to_disk(&CursorDeltaRecord {
+                clicks: &[],
+                moves: &[],
+            })
         {
-            let parts: [&[u8]; 5] = [
-                b"{\"clicks\":[",
-                &self.clicks_json,
-                b"],\"moves\":[",
-                &self.moves_json,
-                b"]}",
-            ];
-            match write_atomically(path, &parts) {
-                Ok(()) => self.cursor_pending = false,
-                Err(e) => {
-                    tracing::error!("Failed to write cursor data to {}: {}", path.display(), e)
-                }
-            }
+            tracing::error!(
+                "Failed to write cursor journal to {}: {}",
+                cursor.journal_path.display(),
+                e
+            );
         }
-        if let Some(path) = &self.outputs.keyboard
-            && self.keyboard_pending
+        if let Some(keyboard) = &mut self.keyboard
+            && let Err(e) = keyboard.flush_to_disk(&KeyboardDeltaRecord { presses: &[] })
         {
-            match self
-                .keyboard
-                .to_bytes()
-                .and_then(|bytes| write_atomically(path, &[&bytes]).map_err(|e| e.to_string()))
-            {
-                Ok(()) => self.keyboard_pending = false,
-                Err(e) => {
-                    tracing::error!("Failed to write keyboard data to {}: {}", path.display(), e)
-                }
-            }
+            tracing::error!(
+                "Failed to write keyboard journal to {}: {}",
+                keyboard.journal_path.display(),
+                e
+            );
         }
     }
 
@@ -480,15 +758,169 @@ impl IncrementalFiles {
         self.append(delta);
         self.write();
     }
-}
 
-fn append_json(buffer: &mut Vec<u8>, event: &impl serde::Serialize) {
-    let start = buffer.len();
-    if start > 0 {
-        buffer.push(b',');
+    fn finalize_cursor(
+        cursor: &mut DeltaJournal,
+        final_delta: Option<(&[CursorClickEvent], &[CursorMoveEvent])>,
+    ) -> std::io::Result<()> {
+        if !cursor.journal_created && cursor.pending.is_empty() {
+            let (clicks, moves) = final_delta.unwrap_or((&[], &[]));
+            write_cursor_events_atomically(&cursor.output_path, clicks, moves)?;
+            remove_journal(&cursor.journal_path);
+            return Ok(());
+        }
+
+        if let Some((clicks, moves)) = final_delta
+            && (!clicks.is_empty() || !moves.is_empty())
+        {
+            cursor.push_record(&CursorDeltaRecord { clicks, moves });
+        }
+
+        if !cursor.journal_created {
+            let parsed = parse_cursor_journal(
+                std::io::Cursor::new(&cursor.pending),
+                Some(cursor.pending.len() as u64),
+            )?;
+            write_cursor_events_atomically(
+                &cursor.output_path,
+                &parsed.events.clicks,
+                &parsed.events.moves,
+            )?;
+            cursor.pending.clear();
+            remove_journal(&cursor.journal_path);
+            return Ok(());
+        }
+
+        let flush_err = if !cursor.pending.is_empty() {
+            cursor
+                .flush_to_disk(&CursorDeltaRecord {
+                    clicks: &[],
+                    moves: &[],
+                })
+                .err()
+        } else {
+            None
+        };
+        cursor.file = None;
+
+        if flush_err.is_none() {
+            fold_cursor_journal_to_file(&cursor.journal_path, &cursor.output_path)
+        } else {
+            let file = std::fs::File::open(&cursor.journal_path)?;
+            let size_hint = Some(
+                cursor
+                    .committed_len
+                    .saturating_add(cursor.pending.len() as u64),
+            );
+            let reader = std::io::BufReader::with_capacity(
+                64 * 1024,
+                std::io::Read::chain(
+                    std::io::Read::take(file, cursor.committed_len),
+                    std::io::Cursor::new(&cursor.pending),
+                ),
+            );
+            let parsed = parse_cursor_journal(reader, size_hint)?;
+            write_cursor_events_atomically(
+                &cursor.output_path,
+                &parsed.events.clicks,
+                &parsed.events.moves,
+            )?;
+            cursor.pending.clear();
+            remove_journal(&cursor.journal_path);
+            Ok(())
+        }
     }
-    if serde_json::to_writer(&mut *buffer, event).is_err() {
-        buffer.truncate(start);
+
+    fn finalize_keyboard(
+        keyboard: &mut DeltaJournal,
+        final_presses: Option<&[KeyPressEvent]>,
+    ) -> std::io::Result<()> {
+        if !keyboard.journal_created && keyboard.pending.is_empty() {
+            let events = KeyboardEvents {
+                presses: final_presses
+                    .map(<[KeyPressEvent]>::to_vec)
+                    .unwrap_or_default(),
+            };
+            write_keyboard_events_atomically(&keyboard.output_path, &events)?;
+            remove_journal(&keyboard.journal_path);
+            return Ok(());
+        }
+
+        if let Some(presses) = final_presses
+            && !presses.is_empty()
+        {
+            keyboard.push_record(&KeyboardDeltaRecord { presses });
+        }
+
+        if !keyboard.journal_created {
+            let parsed = parse_keyboard_journal(
+                std::io::Cursor::new(&keyboard.pending),
+                Some(keyboard.pending.len() as u64),
+            )?;
+            write_keyboard_events_atomically(&keyboard.output_path, &parsed.events)?;
+            keyboard.pending.clear();
+            remove_journal(&keyboard.journal_path);
+            return Ok(());
+        }
+
+        let flush_err = if !keyboard.pending.is_empty() {
+            keyboard
+                .flush_to_disk(&KeyboardDeltaRecord { presses: &[] })
+                .err()
+        } else {
+            None
+        };
+        keyboard.file = None;
+
+        if flush_err.is_none() {
+            fold_keyboard_journal_to_file(&keyboard.journal_path, &keyboard.output_path)
+        } else {
+            let file = std::fs::File::open(&keyboard.journal_path)?;
+            let size_hint = Some(
+                keyboard
+                    .committed_len
+                    .saturating_add(keyboard.pending.len() as u64),
+            );
+            let reader = std::io::BufReader::with_capacity(
+                64 * 1024,
+                std::io::Read::chain(
+                    std::io::Read::take(file, keyboard.committed_len),
+                    std::io::Cursor::new(&keyboard.pending),
+                ),
+            );
+            let parsed = parse_keyboard_journal(reader, size_hint)?;
+            write_keyboard_events_atomically(&keyboard.output_path, &parsed.events)?;
+            keyboard.pending.clear();
+            remove_journal(&keyboard.journal_path);
+            Ok(())
+        }
+    }
+
+    fn finish(&mut self, delta: Option<IncrementalDelta>) {
+        if let Some(cursor) = &mut self.cursor {
+            let final_delta = delta
+                .as_ref()
+                .map(|delta| (delta.clicks.as_slice(), delta.moves.as_slice()));
+            if let Err(e) = Self::finalize_cursor(cursor, final_delta) {
+                tracing::error!(
+                    "Failed to finalize cursor data to {}: {}",
+                    cursor.output_path.display(),
+                    e
+                );
+            }
+        }
+        if let Some(keyboard) = &mut self.keyboard {
+            let final_presses = delta
+                .as_ref()
+                .map(|delta| delta.keyboard_presses.as_slice());
+            if let Err(e) = Self::finalize_keyboard(keyboard, final_presses) {
+                tracing::error!(
+                    "Failed to finalize keyboard data to {}: {}",
+                    keyboard.output_path.display(),
+                    e
+                );
+            }
+        }
     }
 }
 
@@ -498,16 +930,9 @@ enum WriterMessage {
         image: image::RgbaImage,
     },
     Delta(IncrementalDelta),
+    Finish(Option<IncrementalDelta>),
 }
 
-/// Writes cursor images and the incremental cursor and keyboard files on a
-/// separate thread so a slow or stalled output volume cannot pause input
-/// sampling. The thread owns the accumulated files and receives only each
-/// flush's new events; deltas that queue up behind a slow write are folded
-/// into a single write. Cursor images that fail to save are retried, and any
-/// still missing at the end are reported so the recorder can drop them,
-/// matching the old inline behaviour of only registering images that reached
-/// disk.
 struct CursorFileWriter {
     tx: std::sync::mpsc::Sender<WriterMessage>,
     pending_deltas: Arc<AtomicUsize>,
@@ -525,6 +950,7 @@ impl CursorFileWriter {
             .name("cursor-writer".to_string())
             .spawn(move || {
                 let mut files = IncrementalFiles::new(outputs);
+                let mut finalized = false;
                 let mut failed_images: Vec<(PathBuf, image::RgbaImage)> = Vec::new();
                 loop {
                     let message = if failed_images.is_empty() {
@@ -549,12 +975,20 @@ impl CursorFileWriter {
                                 files.write();
                             }
                         }
+                        Some(WriterMessage::Finish(delta)) => {
+                            files.finish(delta);
+                            finalized = true;
+                            break;
+                        }
                         None if !had_failures => break,
                         None => {}
                     }
                     if had_failures {
                         failed_images.retain(|(path, image)| !save_cursor_image(path, image));
                     }
+                }
+                if !finalized {
+                    files.finish(None);
                 }
                 failed_images.retain(|(path, image)| !save_cursor_image(path, image));
                 failed_images.into_iter().map(|(path, _)| path).collect()
@@ -582,9 +1016,7 @@ impl CursorFileWriter {
     }
 
     fn finish(self, delta: Option<IncrementalDelta>) -> Vec<PathBuf> {
-        if let Some(delta) = delta {
-            self.flush(delta);
-        }
+        let _ = self.tx.send(WriterMessage::Finish(delta));
         drop(self.tx);
         self.thread.join().unwrap_or_else(|_| {
             tracing::error!("Cursor writer thread panicked");
@@ -1155,9 +1587,7 @@ pub fn spawn_cursor_recorder(
                 });
             }
             None => {
-                if let Some(delta) = delta {
-                    inline_files.flush(delta);
-                }
+                inline_files.finish(delta);
             }
         }
 
@@ -2370,37 +2800,98 @@ mod incremental_writer_tests {
     fn deltas_produce_the_compact_files_of_the_whole_recording() {
         let dir = tempfile::tempdir().unwrap();
         let outputs = outputs(dir.path(), "deltas");
+        let cursor = outputs.cursor.as_ref().unwrap();
+        let keyboard = outputs.keyboard.as_ref().unwrap();
+        let cursor_journal = journal_path_for(cursor);
+        let keyboard_journal = journal_path_for(keyboard);
         let mut files = IncrementalFiles::new(outputs.clone());
 
         files.flush(IncrementalDelta::default());
-        assert_files_hold(&outputs, 0);
-        assert_eq!(
-            std::fs::read(outputs.cursor.as_ref().unwrap()).unwrap(),
-            b"{\"clicks\":[],\"moves\":[]}"
-        );
+        assert!(cursor_journal.is_file());
+        assert!(keyboard_journal.is_file());
+        assert!(!cursor.exists());
+        assert!(!keyboard.exists());
 
         for range in [0..1, 1..40, 40..41, 41..400] {
             files.flush(delta(range.clone()));
-            assert_files_hold(&outputs, range.end);
+            assert!(!cursor.exists());
+            assert!(!keyboard.exists());
+            let parsed_cursor = parse_cursor_journal(
+                std::io::BufReader::new(std::fs::File::open(&cursor_journal).unwrap()),
+                None,
+            )
+            .unwrap();
+            let parsed_keyboard = parse_keyboard_journal(
+                std::io::BufReader::new(std::fs::File::open(&keyboard_journal).unwrap()),
+                None,
+            )
+            .unwrap();
+            let expected = delta(0..range.end);
+            assert_eq!(parsed_cursor.events.moves, expected.moves);
+            assert_eq!(parsed_cursor.events.clicks, expected.clicks);
+            assert_eq!(parsed_keyboard.events.presses, expected.keyboard_presses);
         }
+
+        files.finish(None);
+        assert_files_hold(&outputs, 400);
+        assert!(!cursor_journal.exists());
+        assert!(!keyboard_journal.exists());
         assert!(!dir.path().join("deltas-cursor.json.tmp").exists());
         assert!(!dir.path().join("deltas-keyboard.bin.tmp").exists());
+    }
+
+    #[test]
+    fn empty_recording_clean_stop_produces_valid_empty_files_without_journals() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let short = outputs(dir.path(), "short-empty");
+        let mut files = IncrementalFiles::new(short.clone());
+        files.finish(Some(IncrementalDelta::default()));
+        assert_files_hold(&short, 0);
+        assert_eq!(
+            std::fs::read(short.cursor.as_ref().unwrap()).unwrap(),
+            b"{\"clicks\":[],\"moves\":[]}"
+        );
+        assert!(!journal_path_for(short.cursor.as_ref().unwrap()).exists());
+        assert!(!journal_path_for(short.keyboard.as_ref().unwrap()).exists());
+
+        let flushed = outputs(dir.path(), "flushed-empty");
+        let mut files = IncrementalFiles::new(flushed.clone());
+        files.flush(IncrementalDelta::default());
+        files.finish(None);
+        assert_files_hold(&flushed, 0);
+        assert!(!journal_path_for(flushed.cursor.as_ref().unwrap()).exists());
+        assert!(!journal_path_for(flushed.keyboard.as_ref().unwrap()).exists());
     }
 
     #[test]
     fn idle_flushes_skip_the_rewrite_and_failed_writes_retry() {
         let dir = tempfile::tempdir().unwrap();
         let idle = outputs(dir.path(), "idle");
+        let cursor_journal = journal_path_for(idle.cursor.as_ref().unwrap());
+        let keyboard_journal = journal_path_for(idle.keyboard.as_ref().unwrap());
         let mut files = IncrementalFiles::new(idle.clone());
         files.flush(delta(0..50));
-        for path in [&idle.cursor, &idle.keyboard] {
-            std::fs::remove_file(path.as_ref().unwrap()).unwrap();
-        }
+        let cursor_len = std::fs::metadata(&cursor_journal).unwrap().len();
+        let keyboard_len = std::fs::metadata(&keyboard_journal).unwrap().len();
+
         files.flush(IncrementalDelta::default());
-        assert!(!idle.cursor.as_ref().unwrap().exists());
-        assert!(!idle.keyboard.as_ref().unwrap().exists());
+        assert_eq!(
+            std::fs::metadata(&cursor_journal).unwrap().len(),
+            cursor_len
+        );
+        assert_eq!(
+            std::fs::metadata(&keyboard_journal).unwrap().len(),
+            keyboard_len
+        );
+
         files.flush(delta(50..60));
+        assert!(std::fs::metadata(&cursor_journal).unwrap().len() > cursor_len);
+        assert!(std::fs::metadata(&keyboard_journal).unwrap().len() > keyboard_len);
+        files.finish(None);
         assert_files_hold(&idle, 60);
+        assert!(!cursor_journal.exists());
+        assert!(!keyboard_journal.exists());
 
         let missing = dir.path().join("missing");
         let retry = outputs(&missing, "retry");
@@ -2409,7 +2900,12 @@ mod incremental_writer_tests {
         assert!(!missing.exists());
         std::fs::create_dir(&missing).unwrap();
         files.flush(IncrementalDelta::default());
+        assert!(journal_path_for(retry.cursor.as_ref().unwrap()).exists());
+        assert!(journal_path_for(retry.keyboard.as_ref().unwrap()).exists());
+        files.finish(None);
         assert_files_hold(&retry, 20);
+        assert!(!journal_path_for(retry.cursor.as_ref().unwrap()).exists());
+        assert!(!journal_path_for(retry.keyboard.as_ref().unwrap()).exists());
     }
 
     #[test]
@@ -2419,7 +2915,7 @@ mod incremental_writer_tests {
         let inline = outputs(dir.path(), "inline");
         let mut files = IncrementalFiles::new(inline.clone());
         files.flush(delta(0..10));
-        files.flush(delta(10..500));
+        files.finish(Some(delta(10..500)));
 
         let threaded = outputs(dir.path(), "threaded");
         let writer = CursorFileWriter::spawn(threaded.clone()).unwrap();
@@ -2432,8 +2928,125 @@ mod incremental_writer_tests {
         ] {
             let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
             assert_eq!(std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+            assert!(!journal_path_for(a).exists());
+            assert!(!journal_path_for(b).exists());
         }
         assert_files_hold(&threaded, 500);
+    }
+
+    #[test]
+    fn truncated_and_corrupt_trailing_journal_lines_recover_prior_flushes() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = IncrementalCaptureOutputs {
+            cursor: Some(dir.path().join("cursor.json")),
+            keyboard: Some(dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+        };
+        let cursor = outputs.cursor.as_ref().unwrap();
+        let keyboard = outputs.keyboard.as_ref().unwrap();
+        let cursor_journal = journal_path_for(cursor);
+        let keyboard_journal = journal_path_for(keyboard);
+
+        let mut files = IncrementalFiles::new(outputs.clone());
+        for range in [0..30, 30..60, 60..90] {
+            files.flush(delta(range));
+        }
+        drop(files);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&cursor_journal)
+            .unwrap()
+            .write_all(b"{\"clicks\":[],\"moves\":[{\"active_modifiers\":[]")
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&keyboard_journal)
+            .unwrap()
+            .write_all(b"{\"presses\":[{\"key\":\"z\"")
+            .unwrap();
+
+        fold_segment_journals(dir.path()).unwrap();
+        assert_files_hold(&outputs, 90);
+        assert!(!cursor_journal.exists());
+        assert!(!keyboard_journal.exists());
+
+        let corrupt_dir = tempfile::tempdir().unwrap();
+        let corrupt_outputs = IncrementalCaptureOutputs {
+            cursor: Some(corrupt_dir.path().join("cursor.json")),
+            keyboard: Some(
+                corrupt_dir
+                    .path()
+                    .join(cap_project::KEYBOARD_EVENTS_FILE_NAME),
+            ),
+        };
+        let mut files = IncrementalFiles::new(corrupt_outputs.clone());
+        files.flush(delta(0..40));
+        drop(files);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(corrupt_dir.path().join(CURSOR_JOURNAL_FILE_NAME))
+            .unwrap()
+            .write_all(b"not-valid-json\n")
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(corrupt_dir.path().join(KEYBOARD_JOURNAL_FILE_NAME))
+            .unwrap()
+            .write_all(b"{corrupt\n")
+            .unwrap();
+
+        fold_segment_journals(corrupt_dir.path()).unwrap();
+        assert_files_hold(&corrupt_outputs, 40);
+        assert!(!corrupt_dir.path().join(CURSOR_JOURNAL_FILE_NAME).exists());
+        assert!(!corrupt_dir.path().join(KEYBOARD_JOURNAL_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn folding_with_existing_output_avoids_duplication_and_preserves_valid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let outputs = IncrementalCaptureOutputs {
+            cursor: Some(dir.path().join("cursor.json")),
+            keyboard: Some(dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+        };
+        let cursor = outputs.cursor.as_ref().unwrap();
+        let keyboard = outputs.keyboard.as_ref().unwrap();
+
+        let mut files = IncrementalFiles::new(outputs.clone());
+        files.flush(delta(0..25));
+        files.flush(delta(25..50));
+        drop(files);
+        let expected = delta(0..50);
+        write_cursor_events_atomically(cursor, &expected.clicks, &expected.moves).unwrap();
+        write_keyboard_events_atomically(
+            keyboard,
+            &KeyboardEvents {
+                presses: expected.keyboard_presses.clone(),
+            },
+        )
+        .unwrap();
+
+        fold_segment_journals(dir.path()).unwrap();
+        assert_files_hold(&outputs, 50);
+        assert!(!dir.path().join(CURSOR_JOURNAL_FILE_NAME).exists());
+        assert!(!dir.path().join(KEYBOARD_JOURNAL_FILE_NAME).exists());
+
+        std::fs::write(
+            dir.path().join(CURSOR_JOURNAL_FILE_NAME),
+            b"{\"clicks\":[],\"moves\":[{\"truncated",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(KEYBOARD_JOURNAL_FILE_NAME),
+            b"{\"presses\":[{\"truncated",
+        )
+        .unwrap();
+
+        fold_segment_journals(dir.path()).unwrap();
+        assert_files_hold(&outputs, 50);
+        assert!(!dir.path().join(CURSOR_JOURNAL_FILE_NAME).exists());
+        assert!(!dir.path().join(KEYBOARD_JOURNAL_FILE_NAME).exists());
     }
 
     #[cfg(unix)]
@@ -2452,12 +3065,16 @@ mod incremental_writer_tests {
         };
         // Opening a FIFO for writing blocks until a reader arrives, which
         // stands in for a stalled output volume.
-        let fifo = dir.path().join("cursor.json.tmp");
+        let fifo = dir.path().join("stalled.png");
         let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
 
         let writer = CursorFileWriter::spawn(outputs.clone()).unwrap();
         let started = Instant::now();
+        assert!(writer.save_image(
+            fifo.clone(),
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 80, 255])),
+        ));
         for range in [0..10, 10..20, 20..30, 30..40] {
             writer.flush(delta(range));
         }
@@ -2486,12 +3103,8 @@ mod incremental_writer_tests {
             })
         };
 
-        // The writer may have folded every queued delta into its stalled write,
-        // which renames the FIFO itself into place once a reader arrives. Wait
-        // for that rename before the last flush, so the last write always
-        // replaces it with a regular file.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !outputs.cursor.as_ref().unwrap().exists() || fifo.exists() {
+        while !dir.path().join("cursor_0.png").exists() {
             assert!(
                 Instant::now() < deadline,
                 "the stalled write never completed"
@@ -2505,14 +3118,15 @@ mod incremental_writer_tests {
         assert!(unsaved.is_empty());
         assert!(dir.path().join("cursor_0.png").exists());
         assert_files_hold(&outputs, 50);
+        assert!(!journal_path_for(outputs.cursor.as_ref().unwrap()).exists());
+        assert!(!journal_path_for(outputs.keyboard.as_ref().unwrap()).exists());
     }
 
     const KILL_CHILD_DIR: &str = "CAP_TEST_CURSOR_WRITER_KILL_DIR";
     const KILL_CHILD_BATCH: usize = 5_000;
 
-    /// Rewrites the incremental files in a child process that is killed at
-    /// arbitrary points, and checks that every kill leaves files the editor
-    /// and recovery can read in full.
+    /// Appends delta journals in a child process that is killed at arbitrary
+    /// points, and checks that every kill folds cleanly into complete files.
     #[test]
     fn a_writer_killed_mid_write_leaves_complete_files() {
         if let Some(dir) = std::env::var_os(KILL_CHILD_DIR) {
@@ -2528,9 +3142,13 @@ mod incremental_writer_tests {
         let outputs = outputs(dir.path(), "killed");
         let cursor = outputs.cursor.as_ref().unwrap();
         let keyboard = outputs.keyboard.as_ref().unwrap();
+        let cursor_journal = journal_path_for(cursor);
+        let keyboard_journal = journal_path_for(keyboard);
         for round in 0..12_u64 {
             let _ = std::fs::remove_file(cursor);
             let _ = std::fs::remove_file(keyboard);
+            let _ = std::fs::remove_file(&cursor_journal);
+            let _ = std::fs::remove_file(&keyboard_journal);
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -2542,13 +3160,11 @@ mod incremental_writer_tests {
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            // Wait for a few rewrites of over a megabyte, so the kill lands
-            // while a large file is being replaced.
             let deadline = Instant::now() + Duration::from_secs(60);
-            while !std::fs::metadata(cursor).is_ok_and(|meta| meta.len() >= 2_000_000) {
+            while !std::fs::metadata(&cursor_journal).is_ok_and(|meta| meta.len() >= 2_000_000) {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
-                    panic!("the child never wrote the cursor file");
+                    panic!("the child never wrote the cursor journal");
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -2556,13 +3172,19 @@ mod incremental_writer_tests {
             child.kill().unwrap();
             child.wait().unwrap();
 
+            fold_cursor_journal_to_file(&cursor_journal, cursor).unwrap();
+            fold_keyboard_journal_to_file(&keyboard_journal, keyboard).unwrap();
+            assert!(!cursor_journal.exists());
+            assert!(!keyboard_journal.exists());
+
             let events = CursorEvents::load_from_file(cursor).unwrap();
+            assert!(!events.moves.is_empty());
             assert_eq!(events.moves.len() % KILL_CHILD_BATCH, 0);
             let expected = delta(0..events.moves.len());
             assert_eq!(events.moves, expected.moves);
             assert_eq!(events.clicks, expected.clicks);
-            // The keyboard file is replaced after the cursor file, so a kill
-            // between the two leaves it one flush behind.
+            // The keyboard journal is flushed after the cursor journal, so a
+            // kill between the two leaves it at most one batch behind.
             let presses = KeyboardEvents::load_from_file(keyboard).unwrap().presses;
             let behind = expected.keyboard_presses.len() - presses.len();
             assert!(behind == 0 || behind == KILL_CHILD_BATCH / 10);

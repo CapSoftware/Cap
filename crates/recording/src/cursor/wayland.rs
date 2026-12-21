@@ -352,9 +352,7 @@ pub fn spawn_wayland_cursor_recorder(
                 });
             }
             None => {
-                if let Some(delta) = delta {
-                    inline_files.flush(delta);
-                }
+                inline_files.finish(delta);
             }
         }
 

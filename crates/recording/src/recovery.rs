@@ -429,6 +429,9 @@ impl RecoveryManager {
         };
         inner.segments.iter().any(|segment| {
             let display = segment.display.path.to_path(project_path);
+            let pending_journals = display
+                .parent()
+                .is_some_and(crate::cursor::segment_has_pending_journals);
             let restarted = display.is_dir()
                 && Self::respawn_directories(&display)
                     .iter()
@@ -438,7 +441,8 @@ impl RecoveryManager {
                                 || fragment_index_with_suffix(&name, ".m4s.tmp").is_some()
                         })
                     });
-            restarted
+            pending_journals
+                || restarted
                 || std::iter::once(display)
                     .chain(
                         segment
@@ -1648,7 +1652,8 @@ impl RecoveryManager {
         if path.exists() {
             Some(path.to_path_buf())
         } else {
-            None
+            let journal = crate::cursor::journal_path_for(path);
+            journal.exists().then_some(journal)
         }
     }
 
@@ -1899,6 +1904,7 @@ impl RecoveryManager {
                             Self::rescue_pending_tmp_fragments(&respawn, None, true);
                         }
                     }
+                    crate::cursor::fold_segment_journals(&entry.path())?;
                 }
             }
             let analyzing = Instant::now();

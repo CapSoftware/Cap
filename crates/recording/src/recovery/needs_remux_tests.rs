@@ -768,6 +768,19 @@ fn restart_groups_and_pending_fragments_are_footage_a_direct_read_misses() {
         &pending,
         &studio(&pending)
     ));
+
+    let journaled = needs_remux_project(temporary.path(), "journaled", 4);
+    fs::write(
+        journaled
+            .join("content/segments/segment-0")
+            .join(crate::cursor::CURSOR_JOURNAL_FILE_NAME),
+        b"{\"clicks\":[],\"moves\":[]}\n",
+    )
+    .unwrap();
+    assert!(RecoveryManager::has_media_beyond_direct_read(
+        &journaled,
+        &studio(&journaled)
+    ));
 }
 
 #[test]
@@ -790,4 +803,193 @@ fn recovering_a_restarted_recording_keeps_the_footage_of_every_muxer() {
         duration >= 34.0,
         "both muxers' footage, 36 s in all, is in the recovered recording: {duration}"
     );
+}
+
+#[test]
+fn crash_recovery_folds_delta_journals_and_preserves_legacy_sidecars() {
+    use cap_project::{
+        CursorClickEvent, CursorEvents, CursorMoveEvent, KEYBOARD_EVENTS_FILE_NAME, KeyPressEvent,
+        KeyboardEvents, LEGACY_KEYBOARD_EVENTS_FILE_NAME,
+    };
+
+    let temporary = tempfile::tempdir().unwrap();
+
+    let crashed = needs_remux_project(temporary.path(), "crashed-journals", 4);
+    let segment = crashed.join("content/segments/segment-0");
+    let mut meta = RecordingMeta::load_for_project(&crashed).unwrap();
+    if let RecordingMetaInner::Studio(studio) = &mut meta.inner
+        && let StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut()
+    {
+        inner.status = Some(StudioRecordingStatus::InProgress);
+        inner.segments.clear();
+    }
+    meta.save_for_project().unwrap();
+
+    let batch1_cursor = CursorEvents {
+        clicks: vec![CursorClickEvent {
+            active_modifiers: vec![],
+            cursor_num: 0,
+            cursor_id: "0".into(),
+            time_ms: 100.0,
+            down: true,
+        }],
+        moves: vec![
+            CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id: "0".into(),
+                time_ms: 16.0,
+                x: 0.25,
+                y: 0.5,
+            },
+            CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id: "0".into(),
+                time_ms: 32.0,
+                x: 0.35,
+                y: 0.55,
+            },
+        ],
+    };
+    let batch2_cursor = CursorEvents {
+        clicks: vec![CursorClickEvent {
+            active_modifiers: vec![],
+            cursor_num: 0,
+            cursor_id: "0".into(),
+            time_ms: 200.0,
+            down: false,
+        }],
+        moves: vec![CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "1".into(),
+            time_ms: 200.0,
+            x: 0.75,
+            y: 0.25,
+        }],
+    };
+    let batch1_keys = KeyboardEvents {
+        presses: vec![KeyPressEvent {
+            key: "a".into(),
+            key_code: "KeyA".into(),
+            time_ms: 50.0,
+            down: true,
+        }],
+    };
+    let batch2_keys = KeyboardEvents {
+        presses: vec![KeyPressEvent {
+            key: "a".into(),
+            key_code: "KeyA".into(),
+            time_ms: 120.0,
+            down: false,
+        }],
+    };
+
+    let mut cursor_jsonl = Vec::new();
+    cursor_jsonl.extend_from_slice(&serde_json::to_vec(&batch1_cursor).unwrap());
+    cursor_jsonl.push(b'\n');
+    cursor_jsonl.extend_from_slice(&serde_json::to_vec(&batch2_cursor).unwrap());
+    cursor_jsonl.push(b'\n');
+    cursor_jsonl.extend_from_slice(b"{\"clicks\":[],\"moves\":[{\"time_ms\":999");
+    fs::write(
+        segment.join(crate::cursor::CURSOR_JOURNAL_FILE_NAME),
+        &cursor_jsonl,
+    )
+    .unwrap();
+
+    let mut keyboard_jsonl = Vec::new();
+    keyboard_jsonl.extend_from_slice(&serde_json::to_vec(&batch1_keys).unwrap());
+    keyboard_jsonl.push(b'\n');
+    keyboard_jsonl.extend_from_slice(&serde_json::to_vec(&batch2_keys).unwrap());
+    keyboard_jsonl.push(b'\n');
+    keyboard_jsonl.extend_from_slice(b"{\"presses\":[{\"key\":\"truncated\"");
+    fs::write(
+        segment.join(crate::cursor::KEYBOARD_JOURNAL_FILE_NAME),
+        &keyboard_jsonl,
+    )
+    .unwrap();
+
+    let incomplete = RecoveryManager::inspect_recording(&crashed).unwrap();
+    assert_eq!(
+        incomplete.recoverable_segments[0].cursor_path,
+        Some(segment.join(crate::cursor::CURSOR_JOURNAL_FILE_NAME))
+    );
+
+    let recovered = RecoveryManager::recover(&incomplete).unwrap();
+    let StudioRecordingMeta::MultipleSegments { inner } = &recovered.meta else {
+        panic!("expected segmented metadata");
+    };
+    assert_eq!(
+        inner.segments[0].cursor.as_ref().map(|p| p.as_str()),
+        Some("content/segments/segment-0/cursor.json")
+    );
+    assert_eq!(
+        inner.segments[0].keyboard.as_ref().map(|p| p.as_str()),
+        Some("content/segments/segment-0/keyboard.bin")
+    );
+    assert!(
+        !segment
+            .join(crate::cursor::CURSOR_JOURNAL_FILE_NAME)
+            .exists()
+    );
+    assert!(
+        !segment
+            .join(crate::cursor::KEYBOARD_JOURNAL_FILE_NAME)
+            .exists()
+    );
+
+    let loaded_cursor = CursorEvents::load_from_file(&segment.join("cursor.json")).unwrap();
+    let expected_clicks = [batch1_cursor.clicks, batch2_cursor.clicks].concat();
+    let expected_moves = [batch1_cursor.moves, batch2_cursor.moves].concat();
+    assert_eq!(loaded_cursor.clicks, expected_clicks);
+    assert_eq!(loaded_cursor.moves, expected_moves);
+
+    let loaded_keys =
+        KeyboardEvents::load_from_file(&segment.join(KEYBOARD_EVENTS_FILE_NAME)).unwrap();
+    let expected_presses = [batch1_keys.presses, batch2_keys.presses].concat();
+    assert_eq!(loaded_keys.presses, expected_presses);
+
+    let legacy = needs_remux_project(temporary.path(), "legacy-sidecars", 4);
+    let legacy_segment = legacy.join("content/segments/segment-0");
+    let expected_legacy_cursor = CursorEvents {
+        clicks: expected_clicks,
+        moves: expected_moves,
+    };
+    let expected_legacy_keys = KeyboardEvents {
+        presses: expected_presses,
+    };
+    fs::write(
+        legacy_segment.join("cursor.json"),
+        serde_json::to_vec(&expected_legacy_cursor).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        legacy_segment.join(LEGACY_KEYBOARD_EVENTS_FILE_NAME),
+        serde_json::to_vec(&expected_legacy_keys).unwrap(),
+    )
+    .unwrap();
+
+    let incomplete_legacy = RecoveryManager::inspect_recording(&legacy).unwrap();
+    assert_eq!(
+        incomplete_legacy.recoverable_segments[0].cursor_path,
+        Some(legacy_segment.join("cursor.json"))
+    );
+    let recovered_legacy = RecoveryManager::recover(&incomplete_legacy).unwrap();
+    let StudioRecordingMeta::MultipleSegments { inner } = &recovered_legacy.meta else {
+        panic!("expected segmented metadata");
+    };
+    assert_eq!(
+        inner.segments[0].cursor.as_ref().map(|p| p.as_str()),
+        Some("content/segments/segment-0/cursor.json")
+    );
+    assert_eq!(
+        inner.segments[0].keyboard.as_ref().map(|p| p.as_str()),
+        Some("content/segments/segment-0/keyboard.json")
+    );
+    let loaded_legacy_cursor =
+        CursorEvents::load_from_file(&legacy_segment.join("cursor.json")).unwrap();
+    assert_eq!(loaded_legacy_cursor.clicks, expected_legacy_cursor.clicks);
+    assert_eq!(loaded_legacy_cursor.moves, expected_legacy_cursor.moves);
+    let loaded_legacy_keys =
+        KeyboardEvents::load_from_file(&legacy_segment.join(LEGACY_KEYBOARD_EVENTS_FILE_NAME))
+            .unwrap();
+    assert_eq!(loaded_legacy_keys.presses, expected_legacy_keys.presses);
 }
