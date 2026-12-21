@@ -953,8 +953,9 @@ fn resolve_owner_name(
 mod tests {
     use super::{
         DisplayImpl, PhysicalBounds, PhysicalPosition, PhysicalSize, ReplyOutcome, WindowImpl,
-        WindowReplies, cardinal_from_reply, display_for_bounds, internal_connector,
-        is_vanished_error_kind, parse_window_replies, property_text, resolve_owner_name,
+        WindowReplies, cardinal_from_reply, display_for_bounds, displays_on_connection,
+        internal_connector, is_vanished_error_kind, parse_window_replies, property_text,
+        resolve_owner_name,
     };
     use x11rb::protocol::{
         ErrorKind,
@@ -1325,6 +1326,24 @@ mod tests {
         let _ = conn.flush();
     }
 
+    struct TestMonitors<'a> {
+        conn: &'a RustConnection,
+        root: u32,
+        names: [u32; 2],
+    }
+
+    impl Drop for TestMonitors<'_> {
+        fn drop(&mut self) {
+            use x11rb::{protocol::randr::ConnectionExt as _, wrapper::ConnectionExt as _};
+            for name in self.names {
+                if let Ok(cookie) = self.conn.randr_delete_monitor(self.root, name) {
+                    cookie.ignore_error();
+                }
+            }
+            let _ = self.conn.sync();
+        }
+    }
+
     #[test]
     #[ignore = "needs an X server; run under Xvfb"]
     fn a_monitor_keeps_its_name_when_an_earlier_one_goes_away() {
@@ -1340,6 +1359,13 @@ mod tests {
                 .expect("atom")
                 .atom
         });
+        // Listing through `conn`, not `DisplayImpl::list`, asks this server even
+        // when the test runs inside a Wayland session.
+        let _cleanup = TestMonitors {
+            conn: &conn,
+            root,
+            names,
+        };
         for (name, x) in names.into_iter().zip([0, 100]) {
             conn.randr_set_monitor(
                 root,
@@ -1356,12 +1382,11 @@ mod tests {
             .expect("monitor accepted");
         }
         let find = |name: u32| {
-            DisplayImpl::list()
+            displays_on_connection(&conn, screen_num)
                 .into_iter()
                 .find(|display| display.x11_monitor() == Some(name))
         };
         let right = find(names[1]).expect("right monitor");
-        let stale_id = right.raw_id().to_string();
 
         conn.randr_delete_monitor(root, names[0])
             .expect("delete monitor")
@@ -1371,12 +1396,12 @@ mod tests {
         assert!(find(names[0]).is_none());
         assert_eq!(moved.x, right.x);
         assert_ne!(moved.id, right.id);
-        assert!(DisplayImpl::from_id(stale_id).is_none_or(|display| display.x != right.x));
-
-        conn.randr_delete_monitor(root, names[1])
-            .expect("delete monitor")
-            .check()
-            .expect("monitor deleted");
+        assert!(
+            displays_on_connection(&conn, screen_num)
+                .into_iter()
+                .find(|display| display.id == right.id)
+                .is_none_or(|display| display.x != right.x)
+        );
     }
 
     #[test]

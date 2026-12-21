@@ -1645,7 +1645,8 @@ struct Grabber {
     #[cfg(target_os = "linux")]
     x11: persistent::PersistentController<x11_grab::X11Grabber>,
     #[cfg(target_os = "linux")]
-    x11_pin: Arc<x11_grab::MonitorPin>,
+    /// `None` on the Wayland portal path, which never reads it.
+    x11_pin: Option<Arc<x11_grab::MonitorPin>>,
     #[cfg(target_os = "windows")]
     win: persistent::PersistentController<win_grab::WinGrabber>,
 }
@@ -1665,7 +1666,8 @@ impl Grabber {
                 persistent::PersistentController::new()
             },
             #[cfg(target_os = "linux")]
-            x11_pin: Arc::new(x11_grab::MonitorPin::new(display)),
+            x11_pin: (!cap_recording::screenshot::uses_wayland_portal())
+                .then(|| Arc::new(x11_grab::MonitorPin::new(display))),
             #[cfg(target_os = "windows")]
             win: persistent::PersistentController::new(),
         }
@@ -1730,13 +1732,14 @@ impl Grabber {
             let (width, height) = image.dimensions();
             return Frame::new(width, height, image.into_raw());
         }
+        let pin = Arc::clone(self.x11_pin.as_ref()?);
         let frame = {
             let Ok(_permit) = cap_recording::screenshot::CAPTURE_VISIBILITY.try_read() else {
                 return None;
             };
             self.x11.grab(
                 Instant::now,
-                || x11_grab::X11Grabber::new(target, &self.x11_pin),
+                || x11_grab::X11Grabber::new(target, &pin),
                 x11_grab::X11Grabber::grab,
                 "X11",
             )
@@ -1744,7 +1747,7 @@ impl Grabber {
         if let Some(frame) = frame {
             return Some(frame);
         }
-        self.grab_fallback(&self.x11_pin.target(target)?)
+        self.grab_fallback(&pin.target(target)?)
     }
 
     #[cfg(target_os = "windows")]
