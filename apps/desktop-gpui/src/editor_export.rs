@@ -11,7 +11,8 @@ use cap_export::gif::{GifExportSettings, GifQuality};
 use cap_export::mov::MovExportSettings;
 use cap_export::mp4::{ExportCompression, Mp4ExportSettings, turbo::TurboOptions};
 use cap_export::preview::{
-    ExportPreviewSettings, render_preview_with_config, render_preview_with_editor,
+    ExportPreviewSettings, NativeExportPreviewImage, render_native_preview_with_config,
+    render_native_preview_with_editor,
 };
 use cap_export::settings::ExportSettings;
 use cap_export::tracks::{self, TrackKind, TrackProgress};
@@ -945,6 +946,18 @@ fn decode_jpeg_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     ])))
 }
 
+enum PreparedExportPreviewImage {
+    Jpeg(Vec<u8>),
+    Gif(image::RgbaImage),
+}
+
+fn gif_preview_bgra(mut image: image::RgbaImage) -> image::RgbaImage {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    image
+}
+
 impl EditorWindow {
     /// The project's name as the export page draws it, never as it saves.
     fn shown_pretty_name(&self) -> Option<String> {
@@ -1239,12 +1252,32 @@ impl EditorWindow {
                 .await;
             let started = std::time::Instant::now();
             let result = gpui_tokio::Tokio::spawn(cx, async move {
-                match instance {
+                let preview = match instance {
                     Some(instance) => {
-                        render_preview_with_editor(&instance, project, time, settings).await
+                        render_native_preview_with_editor(&instance, project, time, settings).await
                     }
-                    None => render_preview_with_config(path, project, time, settings, force).await,
-                }
+                    None => {
+                        render_native_preview_with_config(path, project, time, settings, force)
+                            .await
+                    }
+                }?;
+                let image = match preview.image {
+                    NativeExportPreviewImage::Jpeg(bytes) => {
+                        PreparedExportPreviewImage::Jpeg(bytes)
+                    }
+                    NativeExportPreviewImage::QuantizedGif(pixels) => {
+                        PreparedExportPreviewImage::Gif(gif_preview_bgra(pixels))
+                    }
+                };
+                Ok::<_, cap_export::ExportError>((
+                    image,
+                    PreviewStats {
+                        width: preview.actual_width,
+                        height: preview.actual_height,
+                        total_frames: preview.total_frames,
+                        estimated_size_mb: preview.estimated_size_mb,
+                    },
+                ))
             })
             .await
             .ok();
@@ -1257,23 +1290,21 @@ impl EditorWindow {
                     return;
                 };
                 let updated = ui.update_preview(&request, |ui| match result {
-                    Some(Ok(preview)) => {
-                        let bytes = base64::Engine::decode(
-                            &base64::engine::general_purpose::STANDARD,
-                            preview.jpeg_base64.as_bytes(),
-                        )
-                        .ok();
-                        if let Some(image) = bytes.as_deref().and_then(decode_jpeg_bytes)
+                    Some(Ok((image, stats))) => {
+                        let image = match image {
+                            PreparedExportPreviewImage::Jpeg(bytes) => decode_jpeg_bytes(&bytes),
+                            PreparedExportPreviewImage::Gif(pixels) => {
+                                Some(Arc::new(RenderImage::new(smallvec::smallvec![
+                                    image::Frame::new(pixels)
+                                ])))
+                            }
+                        };
+                        if let Some(image) = image
                             && let Some(old) = ui.preview.replace(image)
                         {
                             let _ = window.drop_image(old);
                         }
-                        ui.preview_stats = Some(PreviewStats {
-                            width: preview.actual_width,
-                            height: preview.actual_height,
-                            total_frames: preview.total_frames,
-                            estimated_size_mb: preview.estimated_size_mb,
-                        });
+                        ui.preview_stats = Some(stats);
                         ui.preview_error = None;
                     }
                     Some(Err(error)) => {
@@ -5701,6 +5732,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gif_preview_swizzles_red_blue_and_preserves_alpha() {
+        let image = image::RgbaImage::from_raw(2, 1, vec![22, 32, 42, 255, 14, 24, 34, 0]).unwrap();
+        assert_eq!(
+            gif_preview_bgra(image).into_raw(),
+            [42, 32, 22, 255, 34, 24, 14, 0]
+        );
     }
 
     #[test]
