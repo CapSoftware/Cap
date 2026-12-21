@@ -68,6 +68,24 @@ struct LoadedModels {
     detector: Session,
     latin: RecPool,
     cjk: RecPool,
+    /// The widest text for which growing the pools added no worker, because
+    /// the existing ones had already claimed every line.
+    no_growth_width: usize,
+}
+
+impl LoadedModels {
+    fn wants_growth(&self, target: usize, text_width: usize) -> bool {
+        let smallest = self.latin.sessions.len().min(self.cjk.sessions.len());
+        should_grow(smallest, target, text_width, self.no_growth_width)
+    }
+
+    fn workers(&self) -> usize {
+        self.latin.sessions.len() + self.cjk.sessions.len()
+    }
+}
+
+fn should_grow(sessions: usize, target: usize, text_width: usize, no_growth_width: usize) -> bool {
+    target > 1 && sessions < target && text_width > no_growth_width
 }
 
 impl OfflineEngine {
@@ -104,10 +122,12 @@ impl OfflineEngine {
             let loaded = self.loaded.insert(loaded);
             let regions =
                 regions.map_err(|error| format!("Offline text recognition failed: {error}"))?;
+            let inputs = line_inputs(&image, &regions)
+                .map_err(|error| format!("Offline text recognition failed: {error}"))?;
             return recognize_regions(
                 &mut loaded.latin,
                 &mut loaded.cjk,
-                image,
+                inputs,
                 regions,
                 Some(&latin_bytes),
                 Some(&cjk_bytes),
@@ -117,10 +137,11 @@ impl OfflineEngine {
         let loaded = self.loaded.as_mut().expect("loaded models checked above");
         let regions = detect(&mut loaded.detector, &image)
             .map_err(|error| format!("Offline text recognition failed: {error}"))?;
-        let target = max_rec_workers().min(regions.len());
-        let needs_more_workers = target > 1
-            && (loaded.latin.sessions.len() < target || loaded.cjk.sessions.len() < target);
-        let expansion = if needs_more_workers {
+        // Rejects unsupported text before any model file is read again.
+        let inputs = line_inputs(&image, &regions)
+            .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+        let text_width = inputs.iter().map(|line| line.stride).sum();
+        let expansion = if loaded.wants_growth(max_rec_workers().min(regions.len()), text_width) {
             match super::model_files::load_verified_with_stamp(dir) {
                 Ok(([_, latin_bytes, cjk_bytes], stamps)) if stamps == loaded.stamps => {
                     Some((latin_bytes, cjk_bytes))
@@ -139,10 +160,12 @@ impl OfflineEngine {
                     let reloaded = self.loaded.insert(reloaded);
                     let regions = regions
                         .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+                    let inputs = line_inputs(&image, &regions)
+                        .map_err(|error| format!("Offline text recognition failed: {error}"))?;
                     return recognize_regions(
                         &mut reloaded.latin,
                         &mut reloaded.cjk,
-                        image,
+                        inputs,
                         regions,
                         Some(&latin_bytes),
                         Some(&cjk_bytes),
@@ -161,15 +184,21 @@ impl OfflineEngine {
             Some((latin, cjk)) => (Some(latin.as_slice()), Some(cjk.as_slice())),
             None => (None, None),
         };
-        recognize_regions(
+        drop(image);
+        let workers = loaded.workers();
+        let recognized = recognize_regions(
             &mut loaded.latin,
             &mut loaded.cjk,
-            image,
+            inputs,
             regions,
             latin_bytes,
             cjk_bytes,
         )
-        .map_err(|error| format!("Offline text recognition failed: {error}"))
+        .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+        if expansion.is_some() && loaded.workers() == workers {
+            loaded.no_growth_width = text_width;
+        }
+        Ok(recognized)
     }
 }
 
@@ -336,6 +365,7 @@ fn load_models_with_detect(
                 detector,
                 latin,
                 cjk,
+                no_growth_width: 0,
             },
             regions,
         ))
@@ -355,13 +385,11 @@ struct BuiltWorkers {
 fn recognize_regions(
     latin: &mut RecPool,
     cjk: &mut RecPool,
-    image: RgbImage,
+    inputs: Vec<LineInput>,
     regions: Vec<Region>,
     latin_bytes: Option<&[u8]>,
     cjk_bytes: Option<&[u8]>,
 ) -> Result<Recognized> {
-    let inputs = line_inputs(&image, &regions)?;
-    drop(image);
     let mut order: Vec<usize> = (0..inputs.len()).collect();
     order.sort_unstable_by(|&a, &b| inputs[b].stride.cmp(&inputs[a].stride));
     let (latin_preds, cjk_preds) = thread::scope(|scope| -> Result<_> {
@@ -1085,6 +1113,28 @@ mod tests {
         assert!(!result.transcript);
         assert!(result.codes.is_empty());
         assert_eq!(result.lines[0], TextLine::new("One", 10., 8., 200., 24.));
+    }
+
+    #[test]
+    fn pools_grow_again_only_for_wider_text_than_a_fruitless_try() {
+        assert!(!should_grow(1, 1, 320, 0));
+        assert!(!should_grow(6, 6, 9_000, 0));
+        assert!(should_grow(1, 2, 640, 0));
+        assert!(!should_grow(1, 2, 640, 640));
+        assert!(should_grow(1, 2, 4_000, 640));
+    }
+
+    #[test]
+    fn too_much_text_is_rejected_before_recognition() {
+        let image = RgbImage::from_pixel(2048, 48, image::Rgb([255; 3]));
+        let line = Region {
+            x: 0,
+            y: 0,
+            w: 2048,
+            h: 48,
+        };
+        assert!(line_inputs(&image, &vec![line; 12]).is_ok());
+        assert!(line_inputs(&image, &vec![line; 13]).is_err());
     }
 
     #[test]
