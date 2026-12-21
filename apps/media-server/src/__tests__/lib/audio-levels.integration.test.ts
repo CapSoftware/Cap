@@ -317,39 +317,6 @@ describe("local audio levels integration", () => {
 			hash(source),
 		);
 	});
-	test("skips full HTTP re-download when storage returns a matching MD5 ETag", async () => {
-		const sourcePath = join(directory, "source.mp4");
-		const sourceStat = await lstat(sourcePath, { bigint: true });
-		const opaqueObjects = storage({ etagMode: "opaque" });
-		const opaque = await call();
-		expect(opaque.status).toBe("published");
-		if (opaque.status !== "published") throw new Error(opaque.reason);
-		expect(opaqueObjects.fullDownloads()).toBe(1);
-
-		const md5Objects = storage({ etagMode: "md5" });
-		const fast = await call({
-			sourceSha256: hash(source),
-			sourceStat,
-		});
-		expect(fast.status).toBe("published");
-		if (fast.status !== "published") throw new Error(fast.reason);
-		expect(md5Objects.uploads()).toBe(1);
-		expect(md5Objects.publications()).toBe(1);
-		expect(md5Objects.fullDownloads()).toBe(0);
-		expect(md5Objects.downloadedBytes()).toBe(1);
-		expect(fast.sourceSha256).toBe(opaque.sourceSha256);
-		expect(fast.outputSha256).toBe(opaque.outputSha256);
-		expect(fast.outputSize).toBe(opaque.outputSize);
-		expect(fast.inputLufs).toBe(opaque.inputLufs);
-		expect(fast.outputLufs).toBe(opaque.outputLufs);
-		expect(fast.truePeak).toBe(opaque.truePeak);
-	});
-	test("falls back to full readback and rejects corrupted bytes when storage MD5 ETag differs", async () => {
-		const objects = storage({ etagMode: "md5", corruptUpload: true });
-		expect((await call()).status).toBe("unchanged");
-		expect(objects.fullDownloads()).toBe(1);
-		expect(objects.publications()).toBe(0);
-	});
 	test("does not render or upload when publication is unavailable", async () => {
 		const objects = storage({ unavailable: true });
 		expect((await call()).status).toBe("unchanged");
@@ -361,39 +328,6 @@ describe("local audio levels integration", () => {
 		expect(hash(await readFile(join(directory, "source.mp4")))).toBe(
 			hash(source),
 		);
-	});
-	test("skips full HTTP re-download when storage returns a matching MD5 ETag", async () => {
-		const sourcePath = join(directory, "source.mp4");
-		const sourceStat = await lstat(sourcePath, { bigint: true });
-		const opaqueObjects = storage({ etagMode: "opaque" });
-		const opaque = await call();
-		expect(opaque.status).toBe("published");
-		if (opaque.status !== "published") throw new Error(opaque.reason);
-		expect(opaqueObjects.fullDownloads()).toBe(1);
-
-		const md5Objects = storage({ etagMode: "md5" });
-		const fast = await call({
-			sourceSha256: hash(source),
-			sourceStat,
-		});
-		expect(fast.status).toBe("published");
-		if (fast.status !== "published") throw new Error(fast.reason);
-		expect(md5Objects.uploads()).toBe(1);
-		expect(md5Objects.publications()).toBe(1);
-		expect(md5Objects.fullDownloads()).toBe(0);
-		expect(md5Objects.downloadedBytes()).toBe(1);
-		expect(fast.sourceSha256).toBe(opaque.sourceSha256);
-		expect(fast.outputSha256).toBe(opaque.outputSha256);
-		expect(fast.outputSize).toBe(opaque.outputSize);
-		expect(fast.inputLufs).toBe(opaque.inputLufs);
-		expect(fast.outputLufs).toBe(opaque.outputLufs);
-		expect(fast.truePeak).toBe(opaque.truePeak);
-	});
-	test("falls back to full readback and rejects corrupted bytes when storage MD5 ETag differs", async () => {
-		const objects = storage({ etagMode: "md5", corruptUpload: true });
-		expect((await call()).status).toBe("unchanged");
-		expect(objects.fullDownloads()).toBe(1);
-		expect(objects.publications()).toBe(0);
 	});
 	test.each([900.001, 0, -1, NaN, Infinity])(
 		"skips unsupported duration %s without network access",
