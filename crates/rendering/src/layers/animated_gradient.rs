@@ -256,104 +256,120 @@ impl AnimatedGradientLayer {
             contents: bytemuck::bytes_of(&uniforms),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let uniform_entry = wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let surface_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Animated gradient surface layout"),
-            entries: &[uniform_entry],
-        });
-        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Animated gradient composite layout"),
-            entries: &[
-                uniform_entry,
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let cached = crate::pipeline_cache::for_device(device).animated_gradient(|| {
+            let uniform_entry = wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            let surface_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Animated gradient surface layout"),
+                    entries: &[uniform_entry],
+                });
+            let composite_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Animated gradient composite layout"),
+                    entries: &[
+                        uniform_entry,
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                });
+            let shader = device
+                .create_shader_module(wgpu::include_wgsl!("../shaders/animated-gradient.wgsl"));
+            let pipeline = |layout: &wgpu::BindGroupLayout, entry, format| {
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Animated gradient pipeline layout"),
+                    bind_group_layouts: &[layout],
+                    push_constant_ranges: &[],
+                });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let shader =
-            device.create_shader_module(wgpu::include_wgsl!("../shaders/animated-gradient.wgsl"));
-        let pipeline = |layout: &wgpu::BindGroupLayout, entry, format| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Animated gradient pipeline layout"),
-                bind_group_layouts: &[layout],
-                push_constant_ranges: &[],
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                })
+            };
+            let surface_pipeline = pipeline(
+                &surface_layout,
+                "fs_surface",
+                wgpu::TextureFormat::Rgba16Float,
+            );
+            let composite_pipeline = pipeline(
+                &composite_layout,
+                "fs_main",
+                wgpu::TextureFormat::Rgba8Unorm,
+            );
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Animated gradient sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
             });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview: None,
-                cache: None,
-            })
-        };
-        let surface_pipeline = pipeline(
-            &surface_layout,
-            "fs_surface",
-            wgpu::TextureFormat::Rgba16Float,
-        );
-        let composite_pipeline = pipeline(
-            &composite_layout,
-            "fs_main",
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
+            crate::pipeline_cache::AnimatedGradientPipelines {
+                surface_layout,
+                composite_layout,
+                surface_pipeline,
+                composite_pipeline,
+                sampler,
+            }
+        });
         let surface_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Animated gradient surface bind group"),
-            layout: &surface_layout,
+            layout: &cached.surface_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: buffer.as_entire_binding(),
             }],
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Animated gradient sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let surface_size = surface_size(project.output_size);
         let surface_view = Self::surface_view(device, surface_size);
-        let composite_bind_group =
-            Self::composite_bind_group(device, &composite_layout, &buffer, &surface_view, &sampler);
+        let composite_bind_group = Self::composite_bind_group(
+            device,
+            &cached.composite_layout,
+            &buffer,
+            &surface_view,
+            &cached.sampler,
+        );
         Self {
             config,
             motion_speed: f64::from(normalized.motion_speed) / 50.0,
@@ -361,14 +377,14 @@ impl AnimatedGradientLayer {
             base_phases,
             norm_amps,
             buffer,
-            surface_pipeline,
+            surface_pipeline: cached.surface_pipeline,
             surface_bind_group,
-            composite_pipeline,
-            composite_layout,
+            composite_pipeline: cached.composite_pipeline,
+            composite_layout: cached.composite_layout,
             composite_bind_group,
             surface_view,
             surface_size,
-            sampler,
+            sampler: cached.sampler,
             surface_dirty: true,
         }
     }

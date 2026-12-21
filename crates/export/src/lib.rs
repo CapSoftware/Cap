@@ -82,6 +82,9 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    shared_render_constants: Option<Arc<RenderVideoConstants>>,
+    shared_device: Option<cap_rendering::SharedWgpuDevice>,
+    shared_recordings: Option<Arc<ProjectRecordingsMeta>>,
 }
 
 impl ExporterBuilder {
@@ -139,6 +142,31 @@ impl ExporterBuilder {
     /// choice; a project loaded from disk is never enhanced.
     pub fn with_screen_enhancement(mut self, enhance: bool) -> Self {
         self.screen_enhancement = Some(enhance);
+        self
+    }
+
+    pub fn with_render_constants(mut self, render_constants: Arc<RenderVideoConstants>) -> Self {
+        self.shared_render_constants = Some(render_constants);
+        self
+    }
+
+    pub fn with_recordings(mut self, recordings: Arc<ProjectRecordingsMeta>) -> Self {
+        self.shared_recordings = Some(recordings);
+        self
+    }
+
+    pub fn with_shared_device(mut self, shared_device: cap_rendering::SharedWgpuDevice) -> Self {
+        self.shared_device = Some(shared_device);
+        self
+    }
+
+    pub fn with_shared_render_context(
+        mut self,
+        render_constants: Arc<RenderVideoConstants>,
+        recordings: Arc<ProjectRecordingsMeta>,
+    ) -> Self {
+        self.shared_render_constants = Some(render_constants);
+        self.shared_recordings = Some(recordings);
         self
     }
 
@@ -203,10 +231,27 @@ impl ExporterBuilder {
             .studio_meta()
             .ok_or(Error::NotStudioRecording)?;
 
-        let recordings = Arc::new(
-            ProjectRecordingsMeta::new(&recording_meta.project_path, studio_meta)
-                .map_err(Error::RecordingsMeta)?,
-        );
+        let shared_render_constants = self.shared_render_constants.take();
+        let shared_device = self.shared_device.take();
+        let shared_recordings = self.shared_recordings.take();
+
+        let recordings = if let Some(recordings) = shared_recordings.filter(|recordings| {
+            recordings.segments.len() == studio_meta_segment_count(studio_meta)
+                && shared_render_constants.as_ref().is_none_or(|constants| {
+                    constants.recording_meta.project_path == recording_meta.project_path
+                        && studio_meta_recordings_match(&constants.meta, studio_meta)
+                })
+        }) {
+            studio_meta
+                .ensure_ordinary_media_access(&recording_meta.project_path)
+                .map_err(Error::RecordingsMeta)?;
+            recordings
+        } else {
+            Arc::new(
+                ProjectRecordingsMeta::new(&recording_meta.project_path, studio_meta)
+                    .map_err(Error::RecordingsMeta)?,
+            )
+        };
 
         synthesize_default_timeline(&mut project_config, &recordings);
         fill_clip_offsets(
@@ -261,11 +306,13 @@ impl ExporterBuilder {
         } = prepare_output(&output_path, self.reserved_output, eligible)?;
 
         let render_constants = Arc::new(
-            RenderVideoConstants::new(
+            Box::pin(build_export_render_constants(
+                shared_render_constants.as_deref(),
+                shared_device,
                 &recordings.segments,
                 recording_meta.clone(),
                 studio_meta.clone(),
-            )
+            ))
             .await
             .map_err(Error::RendererSetup)?,
         );
@@ -358,6 +405,114 @@ impl ExporterBuilder {
             #[cfg(feature = "test-hooks")]
             turbo_chunk_failure: None,
         })
+    }
+}
+
+async fn build_export_render_constants(
+    shared_render_constants: Option<&RenderVideoConstants>,
+    shared_device: Option<cap_rendering::SharedWgpuDevice>,
+    segments: &[cap_rendering::SegmentRecordings],
+    recording_meta: RecordingMeta,
+    studio_meta: StudioRecordingMeta,
+) -> Result<RenderVideoConstants, cap_rendering::RenderingError> {
+    if let Some(constants) = shared_render_constants {
+        if cap_rendering::is_device_healthy(&constants.device) {
+            return RenderVideoConstants::new_with_device_and_background_cache(
+                constants.shared_device(),
+                Arc::clone(&constants.background_textures),
+                segments,
+                recording_meta,
+                studio_meta,
+            );
+        }
+        cap_rendering::evict_device_pipelines(&constants.device);
+        tracing::warn!("Shared editor GPU device is unavailable; creating a fresh export device");
+    }
+    if let Some(shared) = shared_device {
+        if cap_rendering::is_device_healthy(&shared.device) {
+            return RenderVideoConstants::new_with_device(
+                shared,
+                segments,
+                recording_meta,
+                studio_meta,
+            );
+        }
+        cap_rendering::evict_device_pipelines(&shared.device);
+        tracing::warn!("Shared GPU device is unavailable; creating a fresh export device");
+    }
+    RenderVideoConstants::new(segments, recording_meta, studio_meta).await
+}
+
+fn studio_meta_segment_count(meta: &StudioRecordingMeta) -> usize {
+    match meta {
+        StudioRecordingMeta::SingleSegment { .. } => 1,
+        StudioRecordingMeta::MultipleSegments { inner } => inner.segments.len(),
+    }
+}
+
+fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    a.map(f64::to_bits) == b.map(f64::to_bits)
+}
+
+fn video_meta_matches(a: &cap_project::VideoMeta, b: &cap_project::VideoMeta) -> bool {
+    a.path == b.path && a.fps == b.fps && opt_f64_bits_eq(a.start_time, b.start_time)
+}
+
+fn opt_video_meta_matches(
+    a: Option<&cap_project::VideoMeta>,
+    b: Option<&cap_project::VideoMeta>,
+) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => video_meta_matches(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn audio_meta_matches(a: &cap_project::AudioMeta, b: &cap_project::AudioMeta) -> bool {
+    a.path == b.path && opt_f64_bits_eq(a.start_time, b.start_time)
+}
+
+fn opt_audio_meta_matches(
+    a: Option<&cap_project::AudioMeta>,
+    b: Option<&cap_project::AudioMeta>,
+) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => audio_meta_matches(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn studio_meta_recordings_match(a: &StudioRecordingMeta, b: &StudioRecordingMeta) -> bool {
+    match (a, b) {
+        (
+            StudioRecordingMeta::SingleSegment { segment: a },
+            StudioRecordingMeta::SingleSegment { segment: b },
+        ) => {
+            video_meta_matches(&a.display, &b.display)
+                && opt_video_meta_matches(a.camera.as_ref(), b.camera.as_ref())
+                && opt_audio_meta_matches(a.audio.as_ref(), b.audio.as_ref())
+        }
+        (
+            StudioRecordingMeta::MultipleSegments { inner: a },
+            StudioRecordingMeta::MultipleSegments { inner: b },
+        ) => {
+            a.audio_only == b.audio_only
+                && a.blank == b.blank
+                && a.segments.len() == b.segments.len()
+                && a.segments.iter().zip(&b.segments).all(|(seg_a, seg_b)| {
+                    seg_a.audio_only == seg_b.audio_only
+                        && video_meta_matches(&seg_a.display, &seg_b.display)
+                        && opt_video_meta_matches(seg_a.camera.as_ref(), seg_b.camera.as_ref())
+                        && opt_audio_meta_matches(seg_a.mic.as_ref(), seg_b.mic.as_ref())
+                        && opt_audio_meta_matches(
+                            seg_a.usable_system_audio(),
+                            seg_b.usable_system_audio(),
+                        )
+                })
+        }
+        _ => false,
     }
 }
 
@@ -763,6 +918,9 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            shared_render_constants: None,
+            shared_device: None,
+            shared_recordings: None,
         }
     }
 }

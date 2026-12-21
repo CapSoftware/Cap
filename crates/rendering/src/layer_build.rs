@@ -92,23 +92,36 @@ pub(super) fn with_layer_scope<'env, T>(
     device: &wgpu::Device,
     build: impl for<'scope> FnOnce(LayerScope<'scope, 'env>) -> T,
 ) -> T {
-    build_layers(GlContextLock::for_device(device), build)
+    build_layers_with_inline(
+        GlContextLock::for_device(device),
+        crate::pipeline_cache::core_layers_warm(device),
+        build,
+    )
 }
 
+#[cfg(test)]
 fn build_layers<'env, T>(
     context: GlContextLock,
+    build: impl for<'scope> FnOnce(LayerScope<'scope, 'env>) -> T,
+) -> T {
+    build_layers_with_inline(context, false, build)
+}
+
+fn build_layers_with_inline<'env, T>(
+    context: GlContextLock,
+    inline: bool,
     build: impl for<'scope> FnOnce(LayerScope<'scope, 'env>) -> T,
 ) -> T {
     // Both shader compilation and the preparing preview's first draw can hold
     // the shared EGL context past wgpu's one-second timeout.
     let _guard = context.lock();
-    let gl = context.is_gl();
-    std::thread::scope(|scope| build(LayerScope { scope, gl }))
+    let inline = context.is_gl() || inline;
+    std::thread::scope(|scope| build(LayerScope { scope, inline }))
 }
 
 pub(super) struct LayerScope<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
-    gl: bool,
+    inline: bool,
 }
 
 pub(super) enum LayerTask<'scope, T> {
@@ -121,7 +134,7 @@ impl<'scope> LayerScope<'scope, '_> {
         &self,
         build: impl FnOnce() -> T + Send + 'scope,
     ) -> LayerTask<'scope, T> {
-        if self.gl {
+        if self.inline {
             LayerTask::Inline(Box::new(build()))
         } else {
             LayerTask::Worker(self.scope.spawn(build))

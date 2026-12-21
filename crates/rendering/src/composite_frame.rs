@@ -2,6 +2,130 @@ use bytemuck::{Pod, Zeroable};
 use cap_project::XY;
 use wgpu::{include_wgsl, util::DeviceExt};
 
+pub(crate) struct CompositeSharedPipelines {
+    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    sampler: wgpu::Sampler,
+    no_enhancement: wgpu::TextureView,
+    pipeline_cache: Option<wgpu::PipelineCache>,
+    plain_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
+    full_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
+    software_gl_pipeline: std::sync::OnceLock<wgpu::RenderPipeline>,
+}
+
+impl CompositeSharedPipelines {
+    fn new(device: &wgpu::Device) -> Self {
+        let pipeline_cache = load_pipeline_cache(device);
+        let bind_group_layout = CompositeVideoFramePipeline::bind_group_layout(device);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Composite Render Pipeline Layout"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let no_enhancement = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Composite no-enhancement texture"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Self {
+            bind_group_layout,
+            pipeline_layout,
+            sampler,
+            no_enhancement,
+            pipeline_cache,
+            plain_pipeline: std::sync::OnceLock::new(),
+            full_pipeline: std::sync::OnceLock::new(),
+            software_gl_pipeline: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn get_or_init_plain(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.plain_pipeline.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("composite-video-frame.wgsl (plain stand-ins)"),
+                source: wgpu::ShaderSource::Wgsl(plain_composite_shader().into()),
+            });
+            let pipeline = create_composite_pipeline(
+                device,
+                &self.pipeline_layout,
+                &shader,
+                self.pipeline_cache.as_ref(),
+                "Composite Render Pipeline (plain sample)",
+            );
+            if let Some(cache) = &self.pipeline_cache {
+                let cache_path = cache_path_for(device);
+                save_pipeline_cache(cache_path.as_deref(), cache);
+            }
+            pipeline
+        })
+    }
+
+    fn get_or_init_full(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.full_pipeline.get_or_init(|| {
+            let shader =
+                device.create_shader_module(include_wgsl!("shaders/composite-video-frame.wgsl"));
+            let pipeline = create_composite_pipeline(
+                device,
+                &self.pipeline_layout,
+                &shader,
+                self.pipeline_cache.as_ref(),
+                "Composite Render Pipeline",
+            );
+            if let Some(cache) = &self.pipeline_cache {
+                let cache_path = cache_path_for(device);
+                save_pipeline_cache(cache_path.as_deref(), cache);
+            }
+            pipeline
+        })
+    }
+
+    fn get_or_init_software_gl(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.software_gl_pipeline.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Composite software GL preview"),
+                source: wgpu::ShaderSource::Wgsl(
+                    composite_shader_with(include_str!(
+                        "shaders/composite-video-frame-software-gl.wgsl"
+                    ))
+                    .into(),
+                ),
+            });
+            let pipeline = create_composite_pipeline(
+                device,
+                &self.pipeline_layout,
+                &shader,
+                self.pipeline_cache.as_ref(),
+                "Composite Render Pipeline",
+            );
+            if let Some(cache) = &self.pipeline_cache {
+                let cache_path = cache_path_for(device);
+                save_pipeline_cache(cache_path.as_deref(), cache);
+            }
+            pipeline
+        })
+    }
+}
+
 pub struct CompositeVideoFramePipeline {
     pub bind_group_layout: wgpu::BindGroupLayout,
     plain_pipeline: Option<wgpu::RenderPipeline>,
@@ -1296,137 +1420,70 @@ impl CompositeVideoFramePipeline {
     }
 
     pub(crate) fn new_for_software_gl_preview(device: &wgpu::Device) -> Self {
-        Self::build_with_shader(device, false, false, || wgpu::ShaderModuleDescriptor {
-            label: Some("Composite software GL preview"),
-            source: wgpu::ShaderSource::Wgsl(
-                composite_shader_with(include_str!(
-                    "shaders/composite-video-frame-software-gl.wgsl"
-                ))
-                .into(),
-            ),
-        })
+        Self::build_with_mode(device, false, false, true)
     }
 
     fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
-        Self::build_with_shader(device, plain, full_in_background, || {
-            include_wgsl!("shaders/composite-video-frame.wgsl")
-        })
+        Self::build_with_mode(device, plain, full_in_background, false)
     }
 
-    fn build_with_shader(
+    fn build_with_mode(
         device: &wgpu::Device,
         plain: bool,
         full_in_background: bool,
-        shader_source: fn() -> wgpu::ShaderModuleDescriptor<'static>,
+        software_gl: bool,
     ) -> Self {
-        let pipeline_cache = load_pipeline_cache(device);
-        let bind_group_layout = Self::bind_group_layout(device);
+        #[cfg(test)]
+        let bypass_cache = TEST_SHADER_CACHE_DIR.with(|dir| dir.borrow().is_some());
+        #[cfg(not(test))]
+        let bypass_cache = false;
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Composite Render Pipeline Layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let plain_pipeline = plain.then(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("composite-video-frame.wgsl (plain stand-ins)"),
-                source: wgpu::ShaderSource::Wgsl(plain_composite_shader().into()),
-            });
-            create_composite_pipeline(
-                device,
-                &pipeline_layout,
-                &shader,
-                pipeline_cache.as_ref(),
-                "Composite Render Pipeline (plain sample)",
-            )
-        });
-        // With the plain pipeline, the usual case, the full one compiles off
-        // the startup path: on a software adapter its compile is a noticeable
-        // part of a short export. The first draw that needs it waits for the
-        // rest of that compile, or compiles it when the project can't need it
-        // and the background compile would only take CPU from the export.
-        let cache_path = pipeline_cache.as_ref().and_then(|_| cache_path_for(device));
-        let build_full = {
-            let device = device.clone();
-            let cache_path = cache_path.clone();
-            let layout = pipeline_layout.clone();
-            let cache = pipeline_cache.clone();
-            move || {
-                let shader = device.create_shader_module(shader_source());
-                let pipeline = create_composite_pipeline(
-                    &device,
-                    &layout,
-                    &shader,
-                    cache.as_ref(),
-                    "Composite Render Pipeline",
-                );
-                if let Some(cache) = &cache {
-                    save_pipeline_cache(cache_path.as_deref(), cache);
-                }
-                pipeline
-            }
-        };
-        let full_pipeline = std::sync::OnceLock::new();
-        let full_pipeline_build = if plain_pipeline.is_some() && !full_in_background {
-            Some(FullPipelineBuild::OnFirstUse(Box::new(build_full)))
-        } else if plain_pipeline.is_some() {
-            match std::thread::Builder::new()
-                .name("composite-pipeline".into())
-                .spawn(build_full.clone())
-            {
-                Ok(build) => Some(FullPipelineBuild::Background(build)),
-                Err(error) => {
-                    tracing::warn!(%error, "compiling the composite pipeline on this thread");
-                    let _ = full_pipeline.set(build_full());
-                    None
-                }
-            }
+        let shared = if bypass_cache {
+            std::sync::Arc::new(CompositeSharedPipelines::new(device))
         } else {
-            let _ = full_pipeline.set(build_full());
-            None
+            crate::pipeline_cache::for_device(device)
+                .composite(|| CompositeSharedPipelines::new(device))
         };
 
-        if plain_pipeline.is_some()
-            && let Some(cache) = &pipeline_cache
-        {
-            save_pipeline_cache(cache_path.as_deref(), cache);
-        }
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let no_enhancement = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Composite no-enhancement texture"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let plain_pipeline = plain.then(|| shared.get_or_init_plain(device).clone());
+        let full_pipeline = std::sync::OnceLock::new();
+        let full_pipeline_build = if software_gl {
+            let _ = full_pipeline.set(shared.get_or_init_software_gl(device).clone());
+            None
+        } else if let Some(existing) = shared.full_pipeline.get() {
+            let _ = full_pipeline.set(existing.clone());
+            None
+        } else {
+            let device = device.clone();
+            let shared_for_full = std::sync::Arc::clone(&shared);
+            let build_full = move || shared_for_full.get_or_init_full(&device).clone();
+            if plain_pipeline.is_some() && !full_in_background {
+                Some(FullPipelineBuild::OnFirstUse(Box::new(build_full)))
+            } else if plain_pipeline.is_some() {
+                match std::thread::Builder::new()
+                    .name("composite-pipeline".into())
+                    .spawn(build_full.clone())
+                {
+                    Ok(build) => Some(FullPipelineBuild::Background(build)),
+                    Err(error) => {
+                        tracing::warn!(%error, "compiling the composite pipeline on this thread");
+                        let _ = full_pipeline.set(build_full());
+                        None
+                    }
+                }
+            } else {
+                let _ = full_pipeline.set(build_full());
+                None
+            }
+        };
 
         Self {
-            bind_group_layout,
+            bind_group_layout: shared.bind_group_layout.clone(),
             plain_pipeline,
             full_pipeline,
             full_pipeline_build: std::sync::Mutex::new(full_pipeline_build),
-            sampler,
-            no_enhancement,
+            sampler: shared.sampler.clone(),
+            no_enhancement: shared.no_enhancement.clone(),
         }
     }
 
