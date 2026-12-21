@@ -84,6 +84,7 @@ describe("runLoomImport", () => {
 	let base: string;
 	const uploads = new Map<string, Uint8Array>();
 	const webhooks: Array<Record<string, unknown>> = [];
+	const terminalWorkDirs = new Map<string, string[][]>();
 	const sourceRequests: string[] = [];
 
 	beforeAll(async () => {
@@ -512,7 +513,25 @@ describe("runLoomImport", () => {
 					});
 				}
 				if (url.pathname === "/webhook") {
-					webhooks.push(await request.json());
+					const payload = (await request.json()) as Record<string, unknown>;
+					webhooks.push(payload);
+					const { phase, videoId } = payload;
+					if (
+						typeof videoId === "string" &&
+						(phase === "complete" || phase === "error" || phase === "cancelled")
+					) {
+						const entries = await readdir(join(root, "work"));
+						const deliveries = terminalWorkDirs.get(videoId) ?? [];
+						deliveries.push(
+							entries.filter((entry) => entry.startsWith(`${videoId}-`)),
+						);
+						terminalWorkDirs.set(videoId, deliveries);
+						if (
+							videoId === "staging-before-complete" &&
+							deliveries.length === 1
+						)
+							return new Response("Retry this webhook", { status: 503 });
+					}
 					return Response.json({ success: true });
 				}
 				return new Response("not found", { status: 404 });
@@ -1007,6 +1026,27 @@ describe("runLoomImport", () => {
 		expect(job?.error).toContain("not allowed");
 	});
 
+	test.each(["complete", "error"] as const)(
+		"releases staging files before the %s webhook",
+		async (phase) => {
+			const videoId = `staging-before-${phase}`;
+			const job = await run(
+				request(videoId, `${base}/open/opus-only.webm`, {
+					outputPresignedUrl:
+						phase === "complete"
+							? `${base}/put/${videoId}/result.mp4`
+							: `${base}/missing-output`,
+					thumbnailPresignedUrl: undefined,
+					previewGifPresignedUrl: undefined,
+				}),
+			);
+			expect(job?.phase).toBe(phase);
+			expect(terminalWorkDirs.get(videoId)).toEqual(
+				phase === "complete" ? [[], []] : [[]],
+			);
+			expect(job?.terminalWebhookAcknowledgedAt).toBeTypeOf("number");
+		},
+	);
 	test("leaves no working files behind", async () => {
 		expect(await readdir(join(root, "work"))).toEqual([]);
 	});
