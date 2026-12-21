@@ -894,6 +894,9 @@ mod downloaded_daemon {
             }
         }
 
+        /// Starting Python can take over a second on a busy runner.
+        const HELPER_START: Duration = Duration::from_secs(30);
+
         fn python_helper_command(script: String) -> CommandFactory {
             Box::new(move || {
                 let mut command = Command::new("/usr/bin/python3");
@@ -1043,7 +1046,7 @@ for line in sys.stdin:
 "#
             .to_string();
             let client = Arc::new(DownloadedClient::new(
-                Duration::from_secs(3),
+                HELPER_START,
                 python_helper_command(script),
             ));
 
@@ -1083,7 +1086,7 @@ for line in sys.stdin:
     count += 1
     p = req["path"]
     if p == "/stall.png":
-        time.sleep(10)
+        time.sleep(60)
     if p == "/crash.png" and os.path.exists(marker):
         os.remove(marker)
         sys.stderr.write("boom\n")
@@ -1098,8 +1101,7 @@ for line in sys.stdin:
 "#,
                 marker = marker.to_string_lossy()
             );
-            let client =
-                DownloadedClient::new(Duration::from_millis(600), python_helper_command(script));
+            let mut client = DownloadedClient::new(HELPER_START, python_helper_command(script));
 
             let first = client.recognize(Path::new("/one.png"), None).unwrap();
             let pid1 = client.pid().unwrap();
@@ -1116,7 +1118,9 @@ for line in sys.stdin:
             assert_ne!(pid2, pid1);
             assert_eq!(recovered.lines[0].text, format!("{pid2}:/crash.png:1"));
 
+            client.timeout = Duration::from_millis(50);
             let timed_out = client.recognize(Path::new("/stall.png"), None).unwrap_err();
+            client.timeout = HELPER_START;
             assert!(
                 timed_out.starts_with("Text recognition timed out"),
                 "{timed_out}"
@@ -1132,36 +1136,33 @@ for line in sys.stdin:
         #[test]
         fn warm_client_proactively_reaps_idle_exited_helper() {
             let script = r#"
-import json, select, sys
+import json, os, select, sys
 while True:
-    ready, _, _ = select.select([sys.stdin], [], [], 0.12)
+    ready, _, _ = select.select([sys.stdin], [], [], 0.5)
     if not ready:
         sys.exit(0)
     line = sys.stdin.readline()
     if not line:
         sys.exit(0)
-    resp = {"Ok": {"lines": [{"text": "ok", "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}], "codes": [], "transcript": False}}
+    resp = {"Ok": {"lines": [{"text": str(os.getpid()), "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}], "codes": [], "transcript": False}}
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#
             .to_string();
-            let client =
-                DownloadedClient::new(Duration::from_secs(3), python_helper_command(script));
-            assert_eq!(
-                client.recognize(Path::new("/a.png"), None).unwrap().lines[0].text,
-                "ok"
-            );
-            let pid1 = client.pid().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let client = DownloadedClient::new(HELPER_START, python_helper_command(script));
+            // The helper reports its own PID, because it may already have
+            // exited by the time the client could be asked for it.
+            let helper_pid = |path: &str| {
+                let found = client.recognize(Path::new(path), None).unwrap();
+                found.lines[0].text.clone()
+            };
+            let first = helper_pid("/a.png");
+            let deadline = Instant::now() + HELPER_START;
             while client.pid().is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(client.pid(), None);
-            assert_eq!(
-                client.recognize(Path::new("/b.png"), None).unwrap().lines[0].text,
-                "ok"
-            );
-            assert_ne!(client.pid(), Some(pid1));
+            assert_ne!(helper_pid("/b.png"), first);
         }
     }
 }
