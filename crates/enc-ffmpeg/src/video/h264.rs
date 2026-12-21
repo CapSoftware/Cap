@@ -95,6 +95,72 @@ enum VideoToolboxHwInputSession {
 }
 
 #[cfg(target_os = "macos")]
+fn is_apple_video_encoder_node(name: &str) -> bool {
+    let base = name.split('@').next().unwrap_or(name);
+    base == "ave"
+        || base
+            .strip_prefix("ave")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(target_os = "macos")]
+pub fn apple_video_encoder_engine_count() -> usize {
+    use std::ffi::{CStr, c_char, c_int, c_uint};
+    use std::sync::OnceLock;
+
+    static ENGINES: OnceLock<usize> = OnceLock::new();
+    *ENGINES.get_or_init(|| {
+        #[link(name = "IOKit", kind = "framework")]
+        unsafe extern "C" {
+            fn IORegistryEntryFromPath(main_port: c_uint, path: *const c_char) -> c_uint;
+            fn IORegistryEntryGetChildIterator(
+                entry: c_uint,
+                plane: *const c_char,
+                iterator: *mut c_uint,
+            ) -> c_int;
+            fn IOIteratorNext(iterator: c_uint) -> c_uint;
+            fn IORegistryEntryGetName(entry: c_uint, name: *mut c_char) -> c_int;
+            fn IOObjectRelease(object: c_uint) -> c_int;
+        }
+
+        const KERN_SUCCESS: c_int = 0;
+        let arm_io = unsafe { IORegistryEntryFromPath(0, c"IODeviceTree:/arm-io".as_ptr()) };
+        if arm_io == 0 {
+            return 0;
+        }
+        let mut iterator: c_uint = 0;
+        let mut count = 0usize;
+        if unsafe {
+            IORegistryEntryGetChildIterator(arm_io, c"IODeviceTree".as_ptr(), &mut iterator)
+        } == KERN_SUCCESS
+        {
+            loop {
+                let child = unsafe { IOIteratorNext(iterator) };
+                if child == 0 {
+                    break;
+                }
+                let mut name = [0 as c_char; 128];
+                if unsafe { IORegistryEntryGetName(child, name.as_mut_ptr()) } == KERN_SUCCESS
+                    && let Ok(name) = unsafe { CStr::from_ptr(name.as_ptr()) }.to_str()
+                    && is_apple_video_encoder_node(name)
+                {
+                    count += 1;
+                }
+                unsafe { IOObjectRelease(child) };
+            }
+            unsafe { IOObjectRelease(iterator) };
+        }
+        unsafe { IOObjectRelease(arm_io) };
+        count
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn has_apple_hardware_video_encoder() -> bool {
+    apple_video_encoder_engine_count() > 0
+}
+
+#[cfg(target_os = "macos")]
 struct ValidatedVideoToolboxHwInput {
     output_width: u32,
     output_height: u32,
@@ -648,10 +714,13 @@ impl H264EncoderBuilder {
             );
             encoder.set_bit_rate(bitrate);
             // Setting rc_max_rate on h264_videotoolbox enables DataRateLimits,
-            // which serializes Apple Silicon media engines and throttles offline
-            // exports even on a single stream. Keep AverageBitRate-only VBR for
-            // offline exports and non-realtime sessions.
-            if session == VideoToolboxHwInputSession::Realtime && !self.is_export {
+            // which serializes Apple Silicon hardware AVE engines and throttles
+            // offline exports. Only omit it when hardware AVE engines are
+            // present; paravirtualized/software VideoToolbox in macOS VMs needs
+            // DataRateLimits for deterministic offline rate control.
+            if session == VideoToolboxHwInputSession::Realtime
+                && !(self.is_export && has_apple_hardware_video_encoder())
+            {
                 encoder.set_max_bit_rate(bitrate * 3 / 2);
             }
 
@@ -1197,9 +1266,13 @@ fn open_video_encoder_inner(
                 bpp,
             );
             encoder.set_bit_rate(bitrate);
-            if !(codec.name() == "h264_videotoolbox"
-                && encoder_options.get("realtime") == Some("false"))
-            {
+            #[cfg(target_os = "macos")]
+            let omit_vt_peak_bitrate = codec.name() == "h264_videotoolbox"
+                && encoder_options.get("realtime") == Some("false")
+                && has_apple_hardware_video_encoder();
+            #[cfg(not(target_os = "macos"))]
+            let omit_vt_peak_bitrate = false;
+            if !omit_vt_peak_bitrate {
                 encoder.set_max_bit_rate(bitrate * 3 / 2);
             }
         }
@@ -3260,19 +3333,40 @@ mod video_encoder_choice_tests {
             .build_videotoolbox_hw_input_detached()
             .expect("second detached VideoToolbox encoder opens");
 
+        for name in ["ave", "ave0", "ave1", "ave2", "ave3", "ave0@83100000"] {
+            assert!(is_apple_video_encoder_node(name), "{name}");
+        }
+        for name in ["dart-ave0", "ave-test", "avec", "avengine", "vxd0"] {
+            assert!(!is_apple_video_encoder_node(name), "{name}");
+        }
+
         let expected_bitrate = get_bitrate(1280, 720, 60.0, 0.15) as i64;
+        let expected_max_bitrate = if has_apple_hardware_video_encoder() {
+            0
+        } else {
+            (get_bitrate(1280, 720, 60.0, 0.15) * 3 / 2) as i64
+        };
         assert_eq!(first.codec_name(), "h264_videotoolbox");
         assert!(first.is_videotoolbox_hw_input());
         assert!(first.is_hardware());
-        assert_eq!(session_settings(&first), (expected_bitrate, 0, 0));
-        assert_eq!(session_settings(&second), (expected_bitrate, 0, 0));
+        assert_eq!(
+            session_settings(&first),
+            (expected_bitrate, expected_max_bitrate, 0)
+        );
+        assert_eq!(
+            session_settings(&second),
+            (expected_bitrate, expected_max_bitrate, 0)
+        );
 
         let sw_dir = tempfile::tempdir().unwrap();
         let sw_path = sw_dir.path().join("sw-input-vt.mp4");
         let mut sw_output = format::output_as(&sw_path, "mp4").unwrap();
         let sw_input = make_builder().build(&mut sw_output).unwrap();
         assert_eq!(sw_input.codec_name(), "h264_videotoolbox");
-        assert_eq!(session_settings(&sw_input), (expected_bitrate, 0, 0));
+        assert_eq!(
+            session_settings(&sw_input),
+            (expected_bitrate, expected_max_bitrate, 0)
+        );
         drop(sw_input);
 
         let mut gray = frame::Video::new(format::Pixel::NV12, 1280, 720);

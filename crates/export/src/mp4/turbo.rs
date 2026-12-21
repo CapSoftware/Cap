@@ -118,72 +118,13 @@ fn hardware_plan(
 }
 
 #[cfg(target_os = "macos")]
-fn is_apple_video_encoder_node(name: &str) -> bool {
-    let base = name.split('@').next().unwrap_or(name);
-    base == "ave"
-        || base
-            .strip_prefix("ave")
-            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Counts hardware Apple Video Encoder (`ave*`) blocks exposed in IODeviceTree
-/// so parallel hardware VideoToolbox sessions match the SoC's media engine
-/// count (1 on Base/Pro, 2 on Max, 4 on Ultra) without oversubscribing.
-#[cfg(target_os = "macos")]
 fn videotoolbox_engine_count() -> usize {
-    use std::ffi::{CStr, c_char, c_int, c_uint};
-    use std::sync::OnceLock;
-
-    static ENGINES: OnceLock<usize> = OnceLock::new();
-    *ENGINES.get_or_init(|| {
-        #[link(name = "IOKit", kind = "framework")]
-        unsafe extern "C" {
-            fn IORegistryEntryFromPath(main_port: c_uint, path: *const c_char) -> c_uint;
-            fn IORegistryEntryGetChildIterator(
-                entry: c_uint,
-                plane: *const c_char,
-                iterator: *mut c_uint,
-            ) -> c_int;
-            fn IOIteratorNext(iterator: c_uint) -> c_uint;
-            fn IORegistryEntryGetName(entry: c_uint, name: *mut c_char) -> c_int;
-            fn IOObjectRelease(object: c_uint) -> c_int;
-        }
-
-        const KERN_SUCCESS: c_int = 0;
-        let arm_io = unsafe { IORegistryEntryFromPath(0, c"IODeviceTree:/arm-io".as_ptr()) };
-        if arm_io == 0 {
-            return 1;
-        }
-        let mut iterator: c_uint = 0;
-        let mut count = 0usize;
-        if unsafe {
-            IORegistryEntryGetChildIterator(arm_io, c"IODeviceTree".as_ptr(), &mut iterator)
-        } == KERN_SUCCESS
-        {
-            loop {
-                let child = unsafe { IOIteratorNext(iterator) };
-                if child == 0 {
-                    break;
-                }
-                let mut name = [0 as c_char; 128];
-                if unsafe { IORegistryEntryGetName(child, name.as_mut_ptr()) } == KERN_SUCCESS
-                    && let Ok(name) = unsafe { CStr::from_ptr(name.as_ptr()) }.to_str()
-                    && is_apple_video_encoder_node(name)
-                {
-                    count += 1;
-                }
-                unsafe { IOObjectRelease(child) };
-            }
-            unsafe { IOObjectRelease(iterator) };
-        }
-        unsafe { IOObjectRelease(arm_io) };
-        count.clamp(1, MAX_CHUNKS)
-    })
+    cap_enc_ffmpeg::h264::apple_video_encoder_engine_count().min(MAX_CHUNKS)
 }
 
 #[cfg(target_os = "macos")]
 fn should_prefer_videotoolbox_hw(cores: usize, engines: usize) -> bool {
-    cores < 12 || engines >= 4
+    engines >= 1 && (cores < 12 || engines >= 4)
 }
 
 #[cfg(target_os = "macos")]
@@ -1561,13 +1502,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn apple_video_encoder_node_matching_and_hardware_plan() {
-        for name in ["ave", "ave0", "ave1", "ave2", "ave3", "ave0@83100000"] {
-            assert!(is_apple_video_encoder_node(name), "{name}");
-        }
-        for name in ["dart-ave0", "ave-test", "avec", "avengine", "vxd0"] {
-            assert!(!is_apple_video_encoder_node(name), "{name}");
-        }
-        assert!((1..=MAX_CHUNKS).contains(&videotoolbox_engine_count()));
+        assert!(videotoolbox_engine_count() <= MAX_CHUNKS);
 
         assert_eq!(hardware_plan(60 * 12, 60, 1, None).chunks.len(), 1);
         assert_eq!(hardware_plan(60 * 12, 60, 2, None).chunks.len(), 2);
@@ -1579,6 +1514,7 @@ mod tests {
             vec![0..180, 180..360, 360..540, 540..720]
         );
 
+        assert!(!should_prefer_videotoolbox_hw(6, 0));
         assert!(should_prefer_videotoolbox_hw(8, 1));
         assert!(should_prefer_videotoolbox_hw(10, 1));
         assert!(!should_prefer_videotoolbox_hw(12, 1));
