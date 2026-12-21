@@ -422,6 +422,31 @@ export async function confirmEmailChange(
 		return { status: "invalid" };
 	}
 
+	try {
+		return await applyEmailChange(userId, request);
+	} catch (error) {
+		await releaseAttempt(request.id);
+		throw error;
+	}
+}
+
+/** The code was right, so a failure that is not a refusal leaves it usable. */
+async function releaseAttempt(requestId: string) {
+	await db()
+		.update(emailChangeRequests)
+		.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
+		.where(
+			and(
+				eq(emailChangeRequests.id, requestId),
+				gt(emailChangeRequests.attempts, 0),
+			),
+		);
+}
+
+async function applyEmailChange(
+	userId: User.UserId,
+	request: typeof emailChangeRequests.$inferSelect,
+): Promise<EmailChangeConfirmResult> {
 	const [user] = await db()
 		.select()
 		.from(users)
@@ -459,15 +484,7 @@ export async function confirmEmailChange(
 			userId,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		await db()
-			.update(emailChangeRequests)
-			.set({ attempts: sql`${emailChangeRequests.attempts} - 1` })
-			.where(
-				and(
-					eq(emailChangeRequests.id, request.id),
-					gt(emailChangeRequests.attempts, 0),
-				),
-			);
+		await releaseAttempt(request.id);
 		return { status: "failed" };
 	}
 
