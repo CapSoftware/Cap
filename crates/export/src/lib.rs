@@ -150,11 +150,6 @@ impl ExporterBuilder {
         self
     }
 
-    pub fn with_recordings(mut self, recordings: Arc<ProjectRecordingsMeta>) -> Self {
-        self.shared_recordings = Some(recordings);
-        self
-    }
-
     pub fn with_shared_device(mut self, shared_device: cap_rendering::SharedWgpuDevice) -> Self {
         self.shared_device = Some(shared_device);
         self
@@ -237,7 +232,7 @@ impl ExporterBuilder {
 
         let recordings = if let Some(recordings) = shared_recordings.filter(|recordings| {
             recordings.segments.len() == studio_meta_segment_count(studio_meta)
-                && shared_render_constants.as_ref().is_none_or(|constants| {
+                && shared_render_constants.as_ref().is_some_and(|constants| {
                     constants.recording_meta.project_path == recording_meta.project_path
                         && studio_meta_recordings_match(&constants.meta, studio_meta)
                 })
