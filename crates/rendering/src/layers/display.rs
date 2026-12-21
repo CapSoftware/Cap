@@ -58,6 +58,10 @@ impl DisplayLayer {
         self.enhanced_bind_group = None;
     }
 
+    pub(crate) fn last_frame_storage(&self) -> Option<&DecodedFrameStorageIdentity> {
+        self.last_frame_storage.as_ref()
+    }
+
     #[allow(dead_code)]
     pub fn new(device: &wgpu::Device) -> Self {
         Self::new_with_options(device, false)

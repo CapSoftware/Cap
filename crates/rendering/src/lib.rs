@@ -49,6 +49,7 @@ pub mod decoder;
 mod export_activity;
 pub mod frame_chrome;
 mod frame_pipeline;
+mod frame_skip;
 mod frame_windows;
 #[cfg(target_os = "macos")]
 pub mod iosurface_texture;
@@ -91,6 +92,7 @@ pub use frame_pipeline::SurfaceFrame;
 pub use frame_pipeline::{GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer};
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::{PendingSurface, RgbaToBgraSurfaceConverter};
+pub use frame_skip::{FrameSkipStats, frame_skip_disabled};
 pub use frame_windows::FrameWindows;
 pub use layers::keycaps;
 pub use layers::{
@@ -1432,6 +1434,39 @@ pub async fn render_video_to_channel(
     selection: impl Into<FrameSelection>,
     owned_frames: bool,
 ) -> Result<(), RenderingError> {
+    Box::pin(render_video_to_channel_with_skip(
+        constants,
+        project,
+        sender,
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        selection,
+        owned_frames,
+        !frame_skip::frame_skip_disabled(),
+    ))
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn render_video_to_channel_with_skip(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sender: mpsc::Sender<(RenderedFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    selection: impl Into<FrameSelection>,
+    owned_frames: bool,
+    skip_unchanged: bool,
+) -> Result<FrameSkipStats, RenderingError> {
     ffmpeg::init().unwrap();
     validate_timeline(project, render_segments.len())?;
 
@@ -1538,6 +1573,9 @@ pub async fn render_video_to_channel(
 
     let needs_camera = project.requires_camera();
     let mut last_successful_frame: Option<RenderedFrame> = None;
+    let mut last_render_key: Option<Box<frame_skip::FrameRenderKey>> = None;
+    let mut pending_repeats: Vec<u32> = Vec::new();
+    let mut skip_stats = FrameSkipStats::default();
     let mut consecutive_failures = 0u32;
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
@@ -1674,6 +1712,142 @@ pub async fn render_video_to_channel(
             )
             .with_quality(RenderQuality::Export);
 
+            let current_render_key = if skip_unchanged && transition_mapping.is_none() {
+                frame_skip::FrameRenderKey::build(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                )
+            } else {
+                None
+            };
+
+            let can_skip = current_render_key.as_ref().is_some_and(|key| {
+                last_render_key
+                    .as_ref()
+                    .is_some_and(|last| last.matches(key))
+            });
+
+            if can_skip {
+                layers.note_skipped_frame(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    render_segment.render_display,
+                );
+                skip_stats.total_frames += 1;
+                skip_stats.skipped_frames += 1;
+
+                if in_flight.is_some() {
+                    if pending_repeats.is_empty() {
+                        pending_repeats.push(current_frame_number);
+                        continue;
+                    }
+
+                    let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
+                    let prefetch_future = if let Some(next_frame_number) = next_frame
+                        && next_frame_number == current_frame_number + 1
+                    {
+                        if let Some((next_seg_time, next_segment)) =
+                            project.get_segment_time(next_frame_number as f64 / fps as f64)
+                        {
+                            let next_clip_index = next_segment.recording_clip as usize;
+                            next_prefetch_meta =
+                                Some((next_frame_number, next_seg_time, next_clip_index));
+                            let next_render_segment = &render_segments[next_clip_index];
+                            let next_clip_config = project
+                                .clips
+                                .iter()
+                                .find(|v| v.index == next_segment.recording_clip);
+                            let next_is_initial = last_successful_frame.is_none();
+
+                            Some(decode_segment_frames_with_retry(
+                                &next_render_segment.decoders,
+                                next_seg_time,
+                                needs_camera && next_render_segment.render_display,
+                                next_render_segment.render_display,
+                                next_clip_config.map(|v| v.offsets).unwrap_or_default(),
+                                next_frame_number,
+                                selection.fetch(next_is_initial, next_segment.end),
+                                fps,
+                            ))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let flushed = if let Some(prefetch) = prefetch_future {
+                        let (flushed, decoded) =
+                            tokio::join!(frame_renderer.flush_pipeline(), prefetch);
+                        if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                            next_prefetch_meta
+                        {
+                            prefetched_decode =
+                                Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                        }
+                        flushed
+                    } else {
+                        frame_renderer.flush_pipeline().await
+                    };
+
+                    match in_flight.drain(flushed)? {
+                        Some(frame) if frame.width > 0 && frame.height > 0 => {
+                            last_successful_frame = Some(frame.clone());
+                            sender.send((frame, current_frame_number)).await?;
+                            let held_source = last_successful_frame
+                                .as_ref()
+                                .expect("flushed frame stored");
+                            for repeat_frame in pending_repeats
+                                .drain(..)
+                                .chain(std::iter::once(current_frame_number))
+                            {
+                                let held = held_source.held_as(repeat_frame, fps);
+                                sender.send((held, repeat_frame)).await?;
+                            }
+                        }
+                        Some(frame) if matches!(selection, FrameSelection::Exact(_)) => {
+                            return Err(RenderingError::ExportFrameLost {
+                                frame_number: frame.frame_number,
+                            });
+                        }
+                        Some(frame) => {
+                            last_render_key = None;
+                            tracing::warn!(
+                                frame_number = frame.frame_number,
+                                "Flushed frame has zero dimensions"
+                            );
+                            if let Some(ref last_frame) = last_successful_frame {
+                                for repeat_frame in std::iter::once(frame.frame_number)
+                                    .chain(pending_repeats.drain(..))
+                                    .chain(std::iter::once(current_frame_number))
+                                {
+                                    let fallback = last_frame.held_as(repeat_frame, fps);
+                                    sender.send((fallback, repeat_frame)).await?;
+                                }
+                            } else {
+                                pending_repeats.clear();
+                            }
+                        }
+                        None => {
+                            last_render_key = None;
+                            pending_repeats.clear();
+                        }
+                    }
+                    continue;
+                } else if let Some(ref last_frame) = last_successful_frame {
+                    let held = last_frame.held_as(current_frame_number, fps);
+                    sender.send((held, current_frame_number)).await?;
+                    continue;
+                }
+            }
+
+            skip_stats.total_frames += 1;
+            skip_stats.rendered_frames += 1;
+
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
             let prefetch_future = if let Some(next_frame_number) = next_frame
                 && next_frame_number == current_frame_number + 1
@@ -1782,11 +1956,22 @@ pub async fn render_video_to_channel(
                 return Err(RenderingError::CameraBlurUnavailable);
             }
 
+            let key = current_render_key.filter(|key| key.uploaded_frames_match(&layers));
             match render_result {
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_render_key = key;
                     last_successful_frame = Some(frame.clone());
                     sender.send((frame, current_frame_number)).await?;
+                    if !pending_repeats.is_empty() {
+                        let held_source = last_successful_frame
+                            .as_ref()
+                            .expect("rendered frame stored");
+                        for repeat_frame in pending_repeats.drain(..) {
+                            let held = held_source.held_as(repeat_frame, fps);
+                            sender.send((held, repeat_frame)).await?;
+                        }
+                    }
                 }
                 Ok(Some(frame)) if matches!(selection, FrameSelection::Exact(_)) => {
                     return Err(RenderingError::ExportFrameLost {
@@ -1795,19 +1980,30 @@ pub async fn render_video_to_channel(
                 }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_render_key = key;
                     tracing::warn!(
                         frame_number = frame.frame_number,
                         "Rendered frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
+                        for repeat_frame in
+                            std::iter::once(frame.frame_number).chain(pending_repeats.drain(..))
+                        {
+                            let fallback = last_frame.held_as(repeat_frame, fps);
+                            sender.send((fallback, current_frame_number)).await?;
+                        }
+                    } else {
+                        pending_repeats.clear();
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(None) => {
+                    in_flight.rendered(current_frame_number, None)?;
+                    last_render_key = key;
+                }
                 Err(e) if matches!(selection, FrameSelection::Exact(_)) => return Err(e),
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
+                    last_render_key = None;
                     tracing::error!(
                         frame_number = current_frame_number,
                         error = %e,
@@ -1823,6 +2019,15 @@ pub async fn render_video_to_channel(
                     {
                         last_successful_frame = Some(frame.clone());
                         sender.send((frame, current_frame_number)).await?;
+                        let held_source = last_successful_frame
+                            .as_ref()
+                            .expect("flushed frame stored");
+                        for repeat_frame in pending_repeats.drain(..) {
+                            let held = held_source.held_as(repeat_frame, fps);
+                            sender.send((held, repeat_frame)).await?;
+                        }
+                    } else {
+                        pending_repeats.clear();
                     }
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(current_frame_number, fps);
@@ -1831,6 +2036,7 @@ pub async fn render_video_to_channel(
                 }
             }
         } else {
+            last_render_key = None;
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
@@ -1879,6 +2085,15 @@ pub async fn render_video_to_channel(
                 {
                     last_successful_frame = Some(frame.clone());
                     sender.send((frame, current_frame_number)).await?;
+                    let held_source = last_successful_frame
+                        .as_ref()
+                        .expect("flushed frame stored");
+                    for repeat_frame in pending_repeats.drain(..) {
+                        let held = held_source.held_as(repeat_frame, fps);
+                        sender.send((held, repeat_frame)).await?;
+                    }
+                } else {
+                    pending_repeats.clear();
                 }
                 if let Some(ref last_frame) = last_successful_frame {
                     let fallback = last_frame.held_as(current_frame_number, fps);
@@ -1904,17 +2119,26 @@ pub async fn render_video_to_channel(
         && final_frame.width > 0
         && final_frame.height > 0
     {
+        last_successful_frame = Some(final_frame.clone());
         sender.send((final_frame, last_frame_number)).await?;
+        if !pending_repeats.is_empty() {
+            let held_source = last_successful_frame.as_ref().expect("final frame stored");
+            for repeat_frame in pending_repeats.drain(..) {
+                let held = held_source.held_as(repeat_frame, fps);
+                sender.send((held, repeat_frame)).await?;
+            }
+        }
     }
 
     let total_time = start_time.elapsed();
     tracing::info!(
         frames = frames_rendered,
+        skipped_frames = skip_stats.skipped_frames,
         elapsed_secs = format!("{:.2}", total_time.as_secs_f32()),
         "Render complete"
     );
 
-    Ok(())
+    Ok(skip_stats)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2037,6 +2261,41 @@ pub async fn render_video_to_channel_nv12(
     stop_after_frames_sent: Option<u32>,
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
 ) -> Result<(), RenderingError> {
+    Box::pin(render_video_to_channel_nv12_with_skip(
+        constants,
+        project,
+        sender,
+        recording_meta,
+        meta,
+        render_segments,
+        fps,
+        resolution_base,
+        recordings,
+        frame_windows,
+        stop_after_frames_sent,
+        startup_breakdown_ms,
+        !frame_skip::frame_skip_disabled(),
+    ))
+    .await
+    .map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn render_video_to_channel_nv12_with_skip(
+    constants: &RenderVideoConstants,
+    project: &ProjectConfiguration,
+    sender: mpsc::Sender<(Nv12RenderedFrame, u32)>,
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    render_segments: Vec<RenderSegment>,
+    fps: u32,
+    resolution_base: XY<u32>,
+    recordings: &ProjectRecordingsMeta,
+    frame_windows: Option<FrameWindows>,
+    stop_after_frames_sent: Option<u32>,
+    startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
+    skip_unchanged: bool,
+) -> Result<FrameSkipStats, RenderingError> {
     let project = &Arc::new(project.clone());
     let ffmpeg_init_start = Instant::now();
     ffmpeg::init().unwrap();
@@ -2162,6 +2421,9 @@ pub async fn render_video_to_channel_nv12(
     let needs_camera = project.requires_camera();
 
     let mut last_successful_frame: Option<Nv12RenderedFrame> = None;
+    let mut last_render_key: Option<Box<frame_skip::FrameRenderKey>> = None;
+    let mut pending_repeats: Vec<u32> = Vec::new();
+    let mut skip_stats = FrameSkipStats::default();
     let mut consecutive_failures = 0u32;
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
@@ -2311,6 +2573,207 @@ pub async fn render_video_to_channel_nv12(
                 precomputed_cursor,
             )
             .with_quality(RenderQuality::Export);
+
+            let current_render_key = if skip_unchanged && transition_mapping.is_none() {
+                frame_skip::FrameRenderKey::build(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    &render_segment.cursor,
+                    render_segment.render_display,
+                )
+            } else {
+                None
+            };
+
+            let can_skip = current_render_key.as_ref().is_some_and(|key| {
+                last_render_key
+                    .as_ref()
+                    .is_some_and(|last| last.matches(key))
+            });
+
+            if can_skip {
+                layers.note_skipped_frame(
+                    constants,
+                    &segment_frames,
+                    &uniforms,
+                    render_segment.render_display,
+                );
+                skip_stats.total_frames += 1;
+                skip_stats.skipped_frames += 1;
+
+                if in_flight.is_some() {
+                    if pending_repeats.is_empty() && stop_after_frames_sent.is_none() {
+                        pending_repeats.push(current_frame_number);
+                        continue;
+                    }
+
+                    let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
+                    let prefetch_future = if let Some(next_frame_number) = next_frame
+                        && next_frame_number == current_frame_number + 1
+                    {
+                        if let Some((next_seg_time, next_segment)) =
+                            project.get_segment_time(next_frame_number as f64 / fps as f64)
+                        {
+                            let next_clip_index = next_segment.recording_clip as usize;
+                            next_prefetch_meta =
+                                Some((next_frame_number, next_seg_time, next_clip_index));
+                            let next_render_segment = &render_segments[next_clip_index];
+                            let next_clip_config = project
+                                .clips
+                                .iter()
+                                .find(|v| v.index == next_segment.recording_clip);
+                            let next_is_initial = last_successful_frame.is_none();
+
+                            Some(decode_segment_frames_with_retry(
+                                &next_render_segment.decoders,
+                                next_seg_time,
+                                needs_camera && next_render_segment.render_display,
+                                next_render_segment.render_display,
+                                next_clip_config.map(|v| v.offsets).unwrap_or_default(),
+                                next_frame_number,
+                                OfflineFetch::Export {
+                                    initial: next_is_initial,
+                                    end: next_segment.end,
+                                },
+                                fps,
+                            ))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let flush_start = Instant::now();
+                    let flushed = if let Some(prefetch) = prefetch_future {
+                        let (flushed, decoded) =
+                            tokio::join!(frame_renderer.flush_pipeline_nv12(), prefetch);
+                        if let Some((next_frame_number, next_seg_time, next_clip_index)) =
+                            next_prefetch_meta
+                        {
+                            prefetched_decode =
+                                Some((next_frame_number, next_seg_time, next_clip_index, decoded));
+                        }
+                        flushed
+                    } else {
+                        frame_renderer.flush_pipeline_nv12().await
+                    };
+                    loop_stats::add(&loop_stats::RENDER, flush_start.elapsed());
+
+                    match in_flight.drain(flushed)? {
+                        Some(frame) if frame.width > 0 && frame.height > 0 => {
+                            if record_first_frame_nv12_phases {
+                                if let Some(ref slot) = startup_breakdown_ms
+                                    && let Ok(mut guard) = slot.lock()
+                                {
+                                    let b = guard.get_or_insert(
+                                        Nv12RenderStartupBreakdownMs::new_header(
+                                            ffmpeg_init_ms,
+                                            zoom_focus_interpolators_construct_ms,
+                                            frame_renderer_and_layers_setup_ms,
+                                        ),
+                                    );
+                                    b.first_queued_zoom_precompute_ms = Some(this_zoom_pre_ms);
+                                    b.first_queued_decode_ms = Some(this_decode_ms);
+                                    b.first_queued_render_nv12_ms =
+                                        Some(flush_start.elapsed().as_millis() as u64);
+                                }
+                                record_first_frame_nv12_phases = false;
+                            }
+                            last_successful_frame = Some(frame.clone_metadata_with_data());
+                            let send_started = Instant::now();
+                            sender.send((frame, current_frame_number)).await?;
+                            loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                            if loop_stats::enabled() {
+                                loop_stats::FRAMES
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
+
+                            let held_source = last_successful_frame
+                                .as_ref()
+                                .expect("flushed NV12 frame stored");
+                            for repeat_frame in pending_repeats
+                                .drain(..)
+                                .chain(std::iter::once(current_frame_number))
+                            {
+                                let held = held_source.held_as(repeat_frame, fps);
+                                let send_started = Instant::now();
+                                sender.send((held, repeat_frame)).await?;
+                                loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                                if loop_stats::enabled() {
+                                    loop_stats::FRAMES
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                channel_frames_sent += 1;
+                                if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m)
+                                {
+                                    stopped_after_frame_limit = true;
+                                    break;
+                                }
+                            }
+                            if stopped_after_frame_limit {
+                                break;
+                            }
+                        }
+                        Some(frame) => {
+                            last_render_key = None;
+                            tracing::warn!(
+                                frame_number = frame.frame_number,
+                                "Flushed NV12 frame has zero dimensions"
+                            );
+                            if let Some(ref last_frame) = last_successful_frame {
+                                for repeat_frame in std::iter::once(frame.frame_number)
+                                    .chain(pending_repeats.drain(..))
+                                    .chain(std::iter::once(current_frame_number))
+                                {
+                                    let fallback = last_frame.held_as(repeat_frame, fps);
+                                    sender.send((fallback, repeat_frame)).await?;
+                                    channel_frames_sent += 1;
+                                    if stop_after_frames_sent
+                                        .is_some_and(|m| channel_frames_sent >= m)
+                                    {
+                                        stopped_after_frame_limit = true;
+                                        break;
+                                    }
+                                }
+                                if stopped_after_frame_limit {
+                                    break;
+                                }
+                            } else {
+                                pending_repeats.clear();
+                            }
+                        }
+                        None => {
+                            last_render_key = None;
+                            pending_repeats.clear();
+                        }
+                    }
+                    continue;
+                } else if let Some(ref last_frame) = last_successful_frame {
+                    let held = last_frame.held_as(current_frame_number, fps);
+                    let send_started = Instant::now();
+                    sender.send((held, current_frame_number)).await?;
+                    loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                    if loop_stats::enabled() {
+                        loop_stats::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    channel_frames_sent += 1;
+                    if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                        stopped_after_frame_limit = true;
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            skip_stats.total_frames += 1;
+            skip_stats.rendered_frames += 1;
 
             let mut next_prefetch_meta: Option<(u32, f64, usize)> = None;
             let prefetch_future = if let Some(next_frame_number) = next_frame
@@ -2538,9 +3001,11 @@ pub async fn render_video_to_channel_nv12(
                 return Err(RenderingError::CameraBlurUnavailable);
             }
 
+            let key = current_render_key.filter(|key| key.uploaded_frames_match(&layers));
             match render_result {
                 Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_render_key = key;
                     if record_first_frame_nv12_phases {
                         if let Some(ref slot) = startup_breakdown_ms
                             && let Ok(mut guard) = slot.lock()
@@ -2570,26 +3035,63 @@ pub async fn render_video_to_channel_nv12(
                         stopped_after_frame_limit = true;
                         break;
                     }
+                    if !pending_repeats.is_empty() {
+                        let held_source = last_successful_frame
+                            .as_ref()
+                            .expect("rendered NV12 frame stored");
+                        for repeat_frame in pending_repeats.drain(..) {
+                            let held = held_source.held_as(repeat_frame, fps);
+                            let send_started = Instant::now();
+                            sender.send((held, repeat_frame)).await?;
+                            loop_stats::add(&loop_stats::SEND, send_started.elapsed());
+                            if loop_stats::enabled() {
+                                loop_stats::FRAMES
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
+                        }
+                        if stopped_after_frame_limit {
+                            break;
+                        }
+                    }
                 }
                 Ok(Some(frame)) => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    last_render_key = key;
                     tracing::warn!(
                         frame_number = frame.frame_number,
                         "Rendered NV12 frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
-                        sender.send((fallback, current_frame_number)).await?;
-                        channel_frames_sent += 1;
-                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
-                            stopped_after_frame_limit = true;
+                        for repeat_frame in
+                            std::iter::once(frame.frame_number).chain(pending_repeats.drain(..))
+                        {
+                            let fallback = last_frame.held_as(repeat_frame, fps);
+                            sender.send((fallback, repeat_frame)).await?;
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
+                        }
+                        if stopped_after_frame_limit {
                             break;
                         }
+                    } else {
+                        pending_repeats.clear();
                     }
                 }
-                Ok(None) => in_flight.rendered(current_frame_number, None)?,
+                Ok(None) => {
+                    in_flight.rendered(current_frame_number, None)?;
+                    last_render_key = key;
+                }
                 Err(e @ RenderingError::ReadbackAllocationFailed { .. }) => return Err(e),
                 Err(e) => {
+                    last_render_key = None;
                     tracing::error!(
                         frame_number = current_frame_number,
                         error = %e,
@@ -2611,6 +3113,23 @@ pub async fn render_video_to_channel_nv12(
                             stopped_after_frame_limit = true;
                             break;
                         }
+                        let held_source = last_successful_frame
+                            .as_ref()
+                            .expect("flushed NV12 frame stored");
+                        for repeat_frame in pending_repeats.drain(..) {
+                            let held = held_source.held_as(repeat_frame, fps);
+                            sender.send((held, repeat_frame)).await?;
+                            channel_frames_sent += 1;
+                            if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                                stopped_after_frame_limit = true;
+                                break;
+                            }
+                        }
+                        if stopped_after_frame_limit {
+                            break;
+                        }
+                    } else {
+                        pending_repeats.clear();
                     }
                     if let Some(ref last_frame) = last_successful_frame {
                         let fallback = last_frame.held_as(current_frame_number, fps);
@@ -2624,6 +3143,7 @@ pub async fn render_video_to_channel_nv12(
                 }
             }
         } else {
+            last_render_key = None;
             consecutive_failures += 1;
 
             if last_successful_frame.is_none()
@@ -2677,6 +3197,23 @@ pub async fn render_video_to_channel_nv12(
                         stopped_after_frame_limit = true;
                         break;
                     }
+                    let held_source = last_successful_frame
+                        .as_ref()
+                        .expect("flushed NV12 frame stored");
+                    for repeat_frame in pending_repeats.drain(..) {
+                        let held = held_source.held_as(repeat_frame, fps);
+                        sender.send((held, repeat_frame)).await?;
+                        channel_frames_sent += 1;
+                        if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                            stopped_after_frame_limit = true;
+                            break;
+                        }
+                    }
+                    if stopped_after_frame_limit {
+                        break;
+                    }
+                } else {
+                    pending_repeats.clear();
                 }
                 if let Some(ref last_frame) = last_successful_frame {
                     let fallback = last_frame.held_as(current_frame_number, fps);
@@ -2708,12 +3245,30 @@ pub async fn render_video_to_channel_nv12(
         && final_frame.width > 0
         && final_frame.height > 0
     {
+        last_successful_frame = Some(final_frame.clone_metadata_with_data());
         sender.send((final_frame, last_frame_number)).await?;
+        channel_frames_sent += 1;
+        if stop_after_frames_sent.is_none_or(|m| channel_frames_sent < m)
+            && !pending_repeats.is_empty()
+        {
+            let held_source = last_successful_frame
+                .as_ref()
+                .expect("final NV12 frame stored");
+            for repeat_frame in pending_repeats.drain(..) {
+                let held = held_source.held_as(repeat_frame, fps);
+                sender.send((held, repeat_frame)).await?;
+                channel_frames_sent += 1;
+                if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
+                    break;
+                }
+            }
+        }
     }
 
     let total_time = start_time.elapsed();
     tracing::info!(
         frames = frames_rendered,
+        skipped_frames = skip_stats.skipped_frames,
         elapsed_secs = format!("{:.2}", total_time.as_secs_f32()),
         "NV12 render complete"
     );
@@ -2723,7 +3278,7 @@ pub async fn render_video_to_channel_nv12(
         return_pooled_layers(constants.device.clone(), key, layers);
     }
 
-    Ok(())
+    Ok(skip_stats)
 }
 
 type PrefetchedDecode = (
@@ -2776,6 +3331,10 @@ impl ExportFrame for Nv12RenderedFrame {
 struct InFlightFrame(Option<u32>);
 
 impl InFlightFrame {
+    fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn rendered(&mut self, submitted: u32, returned: Option<u32>) -> Result<(), RenderingError> {
         let expected = self.0.replace(submitted);
         Self::check(expected, returned)
@@ -10131,6 +10690,34 @@ impl RendererLayers {
         self.camera.reset_frame_state();
         self.camera_only.reset_frame_state();
         self.camera_picture_shown = None;
+    }
+
+    pub(crate) fn note_skipped_frame(
+        &mut self,
+        constants: &RenderVideoConstants,
+        segment_frames: &DecodedSegmentFrames,
+        uniforms: &ProjectUniforms,
+        render_display: bool,
+    ) {
+        let render_display = render_display && !uniforms.timeline_tail;
+        let camera_picture = if uniforms.camera_is_picture {
+            constants.camera_picture(&uniforms.project)
+        } else {
+            None
+        };
+        let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
+        let has_camera_data = camera_picture.is_some()
+            || (segment_frames.segment_has_camera
+                && constants.options.camera_size.is_some()
+                && segment_frames.camera_frame.is_some());
+        self.camera.note_skipped_recording_time(
+            render_display && has_camera && uniforms.camera.is_some() && has_camera_data,
+            segment_frames.recording_time,
+        );
+        self.camera_only.note_skipped_recording_time(
+            render_display && has_camera && uniforms.camera_only.is_some() && has_camera_data,
+            segment_frames.recording_time,
+        );
     }
 
     fn follow_camera_picture(&mut self, picture: Option<&DecodedFrame>) {

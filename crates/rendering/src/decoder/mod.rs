@@ -250,33 +250,55 @@ impl SendableImageBuf {
 }
 
 #[derive(Clone)]
+enum DecodedFrameBackingIdentity {
+    Cpu(Weak<Vec<u8>>),
+    Ffmpeg(Weak<::ffmpeg::frame::Video>),
+    #[cfg(target_os = "macos")]
+    ImageBuf(Weak<SendableImageBuf>),
+    #[cfg(target_os = "windows")]
+    D3d11Texture(Weak<SendableD3D11Texture>),
+    #[cfg(target_os = "linux")]
+    CudaNv12(Weak<crate::linux_gpu::CudaNv12Frame>),
+}
+
+impl DecodedFrameBackingIdentity {
+    fn matches(&self, other: &Self) -> bool {
+        fn live_ptr_eq<T>(a: &Weak<T>, b: &Weak<T>) -> bool {
+            a.strong_count() > 0 && a.ptr_eq(b)
+        }
+
+        match (self, other) {
+            (Self::Cpu(a), Self::Cpu(b)) => live_ptr_eq(a, b),
+            (Self::Ffmpeg(a), Self::Ffmpeg(b)) => live_ptr_eq(a, b),
+            #[cfg(target_os = "macos")]
+            (Self::ImageBuf(a), Self::ImageBuf(b)) => live_ptr_eq(a, b),
+            #[cfg(target_os = "windows")]
+            (Self::D3d11Texture(a), Self::D3d11Texture(b)) => live_ptr_eq(a, b),
+            #[cfg(target_os = "linux")]
+            (Self::CudaNv12(a), Self::CudaNv12(b)) => live_ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct DecodedFrameStorageIdentity {
-    data: Option<Weak<Vec<u8>>>,
-    ffmpeg_backing: Option<Weak<::ffmpeg::frame::Video>>,
+    backing: DecodedFrameBackingIdentity,
     width: u32,
     height: u32,
     format: PixelFormat,
+    matrix: YuvMatrix,
     y_stride: u32,
     uv_stride: u32,
 }
 
 impl DecodedFrameStorageIdentity {
     pub(crate) fn matches(&self, other: &Self) -> bool {
-        let same_storage = match (&self.data, &other.data) {
-            (Some(data), Some(other_data)) => data.ptr_eq(other_data),
-            (None, None) => true,
-            _ => false,
-        };
-        let same_ffmpeg_backing = match (&self.ffmpeg_backing, &other.ffmpeg_backing) {
-            (Some(backing), Some(other_backing)) => backing.ptr_eq(other_backing),
-            (None, None) => true,
-            _ => false,
-        };
-        same_storage
-            && same_ffmpeg_backing
+        self.backing.matches(&other.backing)
             && self.width == other.width
             && self.height == other.height
             && self.format == other.format
+            && self.matrix == other.matrix
             && self.y_stride == other.y_stride
             && self.uv_stride == other.uv_stride
     }
@@ -714,17 +736,54 @@ impl DecodedFrame {
     }
 
     pub(crate) fn storage_identity(&self) -> DecodedFrameStorageIdentity {
+        let backing = if let Some(backing) = &self.ffmpeg_backing {
+            DecodedFrameBackingIdentity::Ffmpeg(Arc::downgrade(backing))
+        } else {
+            #[cfg(target_os = "macos")]
+            if let Some(backing) = &self.image_buf_backing {
+                return DecodedFrameStorageIdentity {
+                    backing: DecodedFrameBackingIdentity::ImageBuf(Arc::downgrade(backing)),
+                    width: self.width,
+                    height: self.height,
+                    format: self.format,
+                    matrix: self.matrix,
+                    y_stride: self.y_stride,
+                    uv_stride: self.uv_stride,
+                };
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(backing) = &self.d3d11_texture_backing {
+                return DecodedFrameStorageIdentity {
+                    backing: DecodedFrameBackingIdentity::D3d11Texture(Arc::downgrade(backing)),
+                    width: self.width,
+                    height: self.height,
+                    format: self.format,
+                    matrix: self.matrix,
+                    y_stride: self.y_stride,
+                    uv_stride: self.uv_stride,
+                };
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(backing) = &self.cuda_nv12 {
+                return DecodedFrameStorageIdentity {
+                    backing: DecodedFrameBackingIdentity::CudaNv12(Arc::downgrade(backing)),
+                    width: self.width,
+                    height: self.height,
+                    format: self.format,
+                    matrix: self.matrix,
+                    y_stride: self.y_stride,
+                    uv_stride: self.uv_stride,
+                };
+            }
+            DecodedFrameBackingIdentity::Cpu(Arc::downgrade(&self.data))
+        };
+
         DecodedFrameStorageIdentity {
-            // Borrowed planes have no `data` allocation of their own: reuse of
-            // the same AVFrame must match through `ffmpeg_backing` instead.
-            data: self
-                .ffmpeg_backing
-                .is_none()
-                .then(|| Arc::downgrade(&self.data)),
-            ffmpeg_backing: self.ffmpeg_backing.as_ref().map(Arc::downgrade),
+            backing,
             width: self.width,
             height: self.height,
             format: self.format,
+            matrix: self.matrix,
             y_stride: self.y_stride,
             uv_stride: self.uv_stride,
         }
@@ -4603,5 +4662,89 @@ mod managed_worker_tests {
         }
         drop(handle);
         join.join().unwrap();
+    }
+
+    #[test]
+    fn storage_identity_distinguishes_backings_matrices_and_dropped_frames() {
+        let data = Arc::new(vec![42u8; 16 * 16 * 4]);
+        let cpu_a = DecodedFrame::new_with_arc(Arc::clone(&data), 16, 16);
+        let cpu_a_clone = cpu_a.clone();
+        let cpu_b = DecodedFrame::new(vec![42u8; 16 * 16 * 4], 16, 16);
+        let cpu_bt709 = cpu_a.clone().with_matrix(YuvMatrix::Bt709);
+
+        let id_a = cpu_a.storage_identity();
+        assert!(id_a.matches(&cpu_a_clone.storage_identity()));
+        assert!(!id_a.matches(&cpu_b.storage_identity()));
+        assert!(!id_a.matches(&cpu_bt709.storage_identity()));
+
+        let id_b = cpu_b.storage_identity();
+        let id_b_copy = id_b.clone();
+        drop(cpu_b);
+        assert!(!id_b.matches(&id_b_copy));
+
+        ::ffmpeg::init().unwrap();
+        let ff_frame_1 = Arc::new(::ffmpeg::frame::Video::new(
+            ::ffmpeg::format::Pixel::NV12,
+            16,
+            16,
+        ));
+        let ff_frame_2 = Arc::new(::ffmpeg::frame::Video::new(
+            ::ffmpeg::format::Pixel::NV12,
+            16,
+            16,
+        ));
+        let ff_a =
+            DecodedFrame::new_nv12_with_ffmpeg_frame(Arc::clone(&ff_frame_1), 16, 16, 16, 16);
+        let ff_a_clone = ff_a.clone();
+        let ff_b = DecodedFrame::new_nv12_with_ffmpeg_frame(ff_frame_2, 16, 16, 16, 16);
+        let ff_bt709 = ff_a.clone().with_matrix(YuvMatrix::Bt709);
+
+        assert!(
+            ff_a.storage_identity()
+                .matches(&ff_a_clone.storage_identity())
+        );
+        assert!(!ff_a.storage_identity().matches(&ff_b.storage_identity()));
+        assert!(
+            !ff_a
+                .storage_identity()
+                .matches(&ff_bt709.storage_identity())
+        );
+        assert!(!ff_a.storage_identity().matches(&id_a));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn storage_identity_tracks_macos_image_buf_backing() {
+        let make_pixel_buf = || {
+            let iosurface_props = cidre::cf::Dictionary::new();
+            let attrs = cidre::cf::Dictionary::with_keys_values(
+                &[cv::pixel_buffer::keys::io_surf_props().as_ref()],
+                &[iosurface_props.as_ref()],
+            )
+            .expect("pixel buffer attributes");
+            cv::PixelBuf::new(16, 16, cv::PixelFormat::_420V, Some(attrs.as_ref()))
+                .expect("CVPixelBuffer")
+        };
+
+        let pb_a = make_pixel_buf();
+        let pb_b = make_pixel_buf();
+        let y_stride = pb_a.plane_bytes_per_row(0) as u32;
+        let uv_stride = pb_a.plane_bytes_per_row(1) as u32;
+        let frame_a =
+            DecodedFrame::new_nv12_with_image_buf(16, 16, y_stride, uv_stride, pb_a, None);
+        let frame_a_clone = frame_a.clone();
+        let frame_b =
+            DecodedFrame::new_nv12_with_image_buf(16, 16, y_stride, uv_stride, pb_b, None);
+        let frame_a_bt709 = frame_a.clone().with_matrix(YuvMatrix::Bt709);
+        let cpu_nv12 = DecodedFrame::new_nv12(vec![0u8; 16 * 24], 16, 16, 16, 16);
+
+        let id_a = frame_a.storage_identity();
+        assert!(id_a.matches(&frame_a_clone.storage_identity()));
+        assert!(!id_a.matches(&frame_b.storage_identity()));
+        assert!(!id_a.matches(&frame_a_bt709.storage_identity()));
+        assert!(!id_a.matches(&cpu_nv12.storage_identity()));
+
+        let _ = frame_a_clone.data();
+        assert!(id_a.matches(&frame_a_clone.storage_identity()));
     }
 }
