@@ -416,6 +416,7 @@ pub struct LibraryWindow {
     sidebar: Entity<sidebar::SidebarView>,
     counts: HashMap<Section, usize>,
     visible: Rc<Vec<u32>>,
+    home_gallery: HomeGallery,
     search: Entity<TextInputState>,
     query: String,
     editor: Option<RuleEditor>,
@@ -1089,6 +1090,7 @@ impl LibraryWindow {
             sidebar: sidebar.clone(),
             counts: HashMap::new(),
             visible: Rc::new(Vec::new()),
+            home_gallery: HomeGallery::default(),
             search,
             query: String::new(),
             editor: None,
@@ -1585,6 +1587,9 @@ impl LibraryWindow {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let visible = filter_visible(&self.scan.items, self.section_indexes(), &self.query);
+        if matches!(self.section, Section::Home) {
+            self.home_gallery = HomeGallery::select(&visible, &self.scan.items);
+        }
         self.visible = Rc::new(visible);
         cx.notify();
     }
@@ -2372,6 +2377,42 @@ fn when_line(item: &Item, today: NaiveDate) -> String {
             format::short_date(local.date(), today),
             format::clock(local)
         )
+    }
+}
+
+#[derive(Default)]
+struct HomeGallery {
+    hero: Option<u32>,
+    side: Vec<u32>,
+    pinned: Vec<u32>,
+    earlier: Vec<u32>,
+}
+
+impl HomeGallery {
+    fn select(visible: &[u32], items: &[Item]) -> Self {
+        let hero = visible
+            .iter()
+            .copied()
+            .take(8)
+            .find(|&index| items[index as usize].thumbnail.is_some())
+            .or_else(|| visible.first().copied());
+        let mut rest = visible.iter().copied().filter(|index| Some(*index) != hero);
+        let side = rest.by_ref().take(5).collect();
+        let pinned: Vec<_> = rest
+            .clone()
+            .filter(|&index| items[index as usize].pinned)
+            .take(4)
+            .collect();
+        let earlier = rest
+            .filter(|index| !pinned.contains(index))
+            .take(12)
+            .collect();
+        Self {
+            hero,
+            side,
+            pinned,
+            earlier,
+        }
     }
 }
 
@@ -3611,24 +3652,13 @@ impl LibraryWindow {
     fn render_home_gallery(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let width = self.content_width(window);
-        let visible = self.visible.clone();
+        let gallery = &self.home_gallery;
         let mut page = div().flex().flex_col();
         if let Some(up) = self.render_up_next() {
             page = page.child(up);
         }
-        let mut rest: Vec<u32> = visible.iter().copied().collect();
-        if !rest.is_empty() {
-            // The big card wants a picture: the newest recording or
-            // screenshot from the last few items, else the newest item.
-            let hero_at = rest
-                .iter()
-                .take(8)
-                .position(|i| self.scan.items[*i as usize].thumbnail.is_some())
-                .unwrap_or(0);
-            let hero = rest.remove(hero_at);
+        if let Some(hero) = gallery.hero {
             let has_picture = self.scan.items[hero as usize].thumbnail.is_some();
-            let side: Vec<u32> = rest.iter().copied().take(5).collect();
-            rest.drain(..side.len());
             let stacked = width < 720.;
             let hero_w = if stacked {
                 width
@@ -3650,29 +3680,27 @@ impl LibraryWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .children(side.into_iter().map(|i| self.list_row(i, When::Inline, cx))),
+                            .children(
+                                gallery
+                                    .side
+                                    .iter()
+                                    .copied()
+                                    .map(|i| self.list_row(i, When::Inline, cx)),
+                            ),
                     ),
             );
         }
-        let pinned: Vec<u32> = rest
-            .iter()
-            .copied()
-            .filter(|i| self.scan.items[*i as usize].pinned)
-            .take(4)
-            .collect();
-        if !pinned.is_empty() {
-            rest.retain(|i| !pinned.contains(i));
+        if !gallery.pinned.is_empty() {
             page = page
                 .child(self.heading(tr::library::pinned()))
-                .child(self.grid_rows(&pinned, width, cx));
+                .child(self.grid_rows(&gallery.pinned, width, cx));
         }
-        let earlier: Vec<u32> = rest.into_iter().take(12).collect();
-        if !earlier.is_empty() {
+        if !gallery.earlier.is_empty() {
             page = page
                 .child(self.heading(tr::library::earlier()))
-                .child(self.grid_rows(&earlier, width, cx));
+                .child(self.grid_rows(&gallery.earlier, width, cx));
         }
-        if visible.is_empty() {
+        if gallery.hero.is_none() {
             page = page.child(self.render_empty());
         }
         div()
@@ -5235,6 +5263,33 @@ mod save_tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn home_gallery_preserves_visible_order_and_bounds_each_section() {
+        let mut items = (0..30)
+            .map(|index| recording_item(&format!("/r/{index}.cap"), "Recording", None, false))
+            .collect::<Vec<_>>();
+        items[23].thumbnail = Some(PathBuf::from("hero.jpg"));
+        items[21].thumbnail = Some(PathBuf::from("later.jpg"));
+        for index in [24, 23, 20, 18, 16, 14, 12] {
+            items[index].pinned = true;
+        }
+        let visible = (0..30).rev().collect::<Vec<u32>>();
+        let gallery = HomeGallery::select(&visible, &items);
+        assert_eq!(gallery.hero, Some(23));
+        assert_eq!(gallery.side, [29, 28, 27, 26, 25]);
+        assert_eq!(gallery.pinned, [24, 20, 18, 16]);
+        assert_eq!(
+            gallery.earlier,
+            [22, 21, 19, 17, 15, 14, 13, 12, 11, 10, 9, 8]
+        );
+        let filtered = HomeGallery::select(&visible[15..18], &items);
+        assert_eq!(filtered.hero, Some(14));
+        assert_eq!(filtered.side, [13, 12]);
+        assert!(filtered.pinned.is_empty());
+        assert!(filtered.earlier.is_empty());
+        assert!(HomeGallery::select(&[], &items).hero.is_none());
     }
 
     #[test]
