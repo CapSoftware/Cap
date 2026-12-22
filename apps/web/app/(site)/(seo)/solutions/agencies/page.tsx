@@ -125,7 +125,29 @@ const agenciesSchema = [
 		description:
 			"Cap is an open source screen recorder with instant share links.",
 		applicationCategory: "MultimediaApplication",
+		operatingSystem: ["macOS", "Windows", "Linux"],
 		downloadUrl: "https://cap.so/download",
+		offers: [
+			{
+				"@type": "Offer",
+				name: "Free",
+				price: "0",
+				priceCurrency: "USD",
+			},
+			{
+				"@type": "Offer",
+				name: "Cap Pro",
+				price: `${PRICING.pro.monthly}`,
+				priceCurrency: "USD",
+				priceSpecification: {
+					"@type": "UnitPriceSpecification",
+					price: `${PRICING.pro.monthly}`,
+					priceCurrency: "USD",
+					billingDuration: "P1M",
+					unitText: "per user per month",
+				},
+			},
+		],
 		publisher: { "@id": "https://cap.so/#organization" },
 	},
 ];
