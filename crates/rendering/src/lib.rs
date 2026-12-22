@@ -2577,6 +2577,9 @@ pub async fn render_video_to_channel_nv12(
             if layers.camera_blur_unavailable {
                 return Err(RenderingError::CameraBlurUnavailable);
             }
+            if layers.picture_unavailable {
+                let _added = incomplete_frames.insert(current_frame_number);
+            }
 
             match render_result {
                 Ok(Some(mut frame)) if frame.width > 0 && frame.height > 0 => {
@@ -9007,6 +9010,135 @@ mod export_order_tests {
     }
 
     #[test]
+    fn frames_without_a_picture_they_need_are_marked() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let dir = tempfile::tempdir().unwrap();
+                        let broken = dir.path().join("broken.png");
+                        std::fs::write(&broken, b"not a picture").unwrap();
+                        let seconds = |frame: u32| f64::from(frame) / f64::from(FPS);
+                        let timeline = |images: serde_json::Value| {
+                            serde_json::from_value(serde_json::json!({
+                                "segments": [{
+                                    "recordingSegment": 0, "timescale": 1.0,
+                                    "start": 0.0, "end": seconds(FRAMES) - 0.001
+                                }],
+                                "zoomSegments": [],
+                                "imageSegments": images
+                            }))
+                            .unwrap()
+                        };
+                        let plain = ProjectConfiguration {
+                            timeline: Some(timeline(serde_json::json!([]))),
+                            ..Default::default()
+                        };
+                        let mut overlay = plain.clone();
+                        overlay.timeline = Some(timeline(serde_json::json!([{
+                            "path": "broken.png",
+                            "start": seconds(4) - 0.001,
+                            "end": seconds(7) - 0.001
+                        }])));
+                        let mut background = plain.clone();
+                        background.background.source = cap_project::BackgroundSource::Image {
+                            path: Some(broken.to_string_lossy().into_owned()),
+                        };
+                        let mut camera_picture = plain.clone();
+                        camera_picture.camera_picture = Some("broken.png".into());
+                        let moves = CursorEvents {
+                            clicks: Vec::new(),
+                            moves: vec![cap_project::CursorMoveEvent {
+                                active_modifiers: Vec::new(),
+                                cursor_id: "0".into(),
+                                time_ms: 0.0,
+                                x: 0.5,
+                                y: 0.5,
+                            }],
+                        };
+                        let still = CursorEvents::default();
+                        for (name, project, cursor, marked) in [
+                            ("nothing missing", &plain, &still, 0..0),
+                            ("image overlay", &overlay, &still, 4..7),
+                            ("background", &background, &still, 0..FRAMES),
+                            ("camera picture", &camera_picture, &still, 0..FRAMES),
+                            ("recorded cursor", &plain, &moves, 0..FRAMES),
+                        ] {
+                            let Some(mut constants) = constants(false).await else {
+                                eprintln!("No graphics adapter available for the picture test");
+                                return;
+                            };
+                            constants.recording_meta.project_path = dir.path().to_path_buf();
+                            constants.meta = serde_json::from_value(serde_json::json!({
+                                "segments": [{ "display": { "path": "display.mp4", "fps": FPS } }],
+                                "cursors": { "0": {
+                                    "imagePath": "broken.png", "hotspot": { "x": 0.0, "y": 0.0 }
+                                } }
+                            }))
+                            .unwrap();
+                            let recordings = ProjectRecordingsMeta { segments: vec![] };
+                            let (sender, mut receiver) = mpsc::channel(8);
+                            let render = render_video_to_channel_nv12(
+                                &constants,
+                                project,
+                                sender,
+                                &constants.recording_meta,
+                                &constants.meta,
+                                vec![RenderSegment {
+                                    cursor: Arc::new(cursor.clone()),
+                                    hover_changes: Arc::default(),
+                                    keyboard: Arc::default(),
+                                    decoders: RecordingSegmentDecoders {
+                                        screen: scripted_decoder(None, None),
+                                        display_placeholder: false,
+                                        camera: None,
+                                        source_video: None,
+                                        segment_offset: 0.0,
+                                        transition_readers: None,
+                                    },
+                                    render_display: true,
+                                }],
+                                FPS,
+                                XY::new(SIZE, SIZE),
+                                &recordings,
+                                None,
+                                None,
+                                None,
+                            );
+                            let collect = async {
+                                let mut frames = Vec::new();
+                                while let Some((frame, _)) = receiver.recv().await {
+                                    frames.push((frame.frame_number, frame.substituted));
+                                }
+                                frames
+                            };
+                            let (result, frames) = tokio::join!(render, collect);
+                            result.unwrap();
+                            let expected: Vec<_> = (0..FRAMES)
+                                .map(|frame| {
+                                    let substituted = marked
+                                        .contains(&frame)
+                                        .then_some(FrameSubstitution::DecodeFailed);
+                                    (frame, substituted)
+                                })
+                                .collect();
+                            assert_eq!(frames, expected, "{name}");
+                        }
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn rgba_and_nv12_export_every_frame_after_the_video_ends() {
         for rgba in [true, false] {
             let Some((result, order)) = run_export_case(false, None, None, None, rgba, FRAMES / 2)
@@ -10273,6 +10405,7 @@ pub struct RendererLayers {
     camera_blur_processor: Option<cap_camera_effects::BlurProcessor>,
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
+    picture_unavailable: bool,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10589,6 +10722,7 @@ impl RendererLayers {
                 camera_blur_processor: None,
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
+                picture_unavailable: false,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10642,6 +10776,10 @@ impl RendererLayers {
         self.cursor
             .get_or_insert_with(|| Self::new_cursor(&constants.device, false))
             .prepare(segment_frames, cursor, uniforms, constants);
+        self.picture_unavailable |= self
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.image_unavailable());
     }
 
     fn ensure_overlay_layers(
@@ -10862,6 +11000,7 @@ impl RendererLayers {
     ) -> Result<(), RenderingError> {
         self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
+        self.picture_unavailable = false;
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
@@ -10871,6 +11010,7 @@ impl RendererLayers {
             self.background
                 .prepare(constants, uniforms, background)
                 .await?;
+            self.picture_unavailable |= self.background.image_unavailable();
         }
 
         self.background_blur.prepare(&constants.queue, uniforms);
@@ -10903,6 +11043,10 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.picture_unavailable |= !uniforms.timeline_tail
+            && constants.options.camera_size.is_none()
+            && uniforms.project.camera_picture.is_some()
+            && camera_picture.is_none();
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -10959,6 +11103,7 @@ impl RendererLayers {
 
         if let Some(overlays) = &mut self.overlays {
             overlays.images.prepare(constants, uniforms).await;
+            self.picture_unavailable |= overlays.images.is_missing_image();
             overlays.shapes.prepare(
                 &constants.device,
                 &constants.queue,
@@ -11068,6 +11213,7 @@ impl RendererLayers {
     ) -> Result<FrameRenderStageTimings, RenderingError> {
         self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
+        self.picture_unavailable = false;
         let mut timings = FrameRenderStageTimings::default();
 
         let start = Instant::now();
@@ -11080,6 +11226,7 @@ impl RendererLayers {
             self.background
                 .prepare(constants, uniforms, background)
                 .await?;
+            self.picture_unavailable |= self.background.image_unavailable();
         }
         timings.background_prepare_duration = start.elapsed();
 
@@ -11125,6 +11272,10 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.picture_unavailable |= !uniforms.timeline_tail
+            && constants.options.camera_size.is_none()
+            && uniforms.project.camera_picture.is_some()
+            && camera_picture.is_none();
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -11194,6 +11345,7 @@ impl RendererLayers {
         if let Some(overlays) = &mut self.overlays {
             let start = Instant::now();
             overlays.images.prepare(constants, uniforms).await;
+            self.picture_unavailable |= overlays.images.is_missing_image();
             overlays.shapes.prepare(
                 &constants.device,
                 &constants.queue,
@@ -11921,6 +12073,7 @@ async fn produce_transition_texture(
         .submit(std::iter::once(outgoing_encoder.finish()));
 
     let outgoing_camera_blur_unavailable = layers.camera_blur_unavailable;
+    let outgoing_picture_unavailable = layers.picture_unavailable;
     let mut incoming_encoder =
         constants
             .device
@@ -11938,6 +12091,7 @@ async fn produce_transition_texture(
         )
         .await;
     layers.camera_blur_unavailable |= outgoing_camera_blur_unavailable;
+    layers.picture_unavailable |= outgoing_picture_unavailable;
     incoming_prepare?;
 
     if !layered {

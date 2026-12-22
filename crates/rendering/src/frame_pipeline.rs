@@ -1509,7 +1509,7 @@ pub struct Nv12RenderedFrame {
 }
 
 impl Nv12RenderedFrame {
-    /// A picture drawn without the camera or one side of a transition stands in for the real one.
+    /// A frame drawn without the camera, a transition side or a picture it needs stands in for the real one.
     pub(crate) fn mark_incomplete(&mut self, incomplete_frames: &mut HashSet<u32>) {
         if incomplete_frames.remove(&self.frame_number) {
             self.substituted = Some(FrameSubstitution::DecodeFailed);

@@ -390,6 +390,7 @@ pub struct BackgroundLayer {
     /// derived from a static background (e.g. its blurred copy).
     generation: u64,
     resolved_image_path: ResolvedImagePath,
+    image_unavailable: bool,
     image_pipeline: ImageBackgroundPipeline,
     color_pipeline: GradientOrColorPipeline,
 }
@@ -400,6 +401,7 @@ impl BackgroundLayer {
             inner: None,
             generation: 0,
             resolved_image_path: ResolvedImagePath::default(),
+            image_unavailable: false,
             image_pipeline: ImageBackgroundPipeline::new(device),
             color_pipeline: GradientOrColorPipeline::new(device),
         }
@@ -422,6 +424,7 @@ impl BackgroundLayer {
     ) -> Result<(), RenderingError> {
         let device = &constants.device;
         let queue = &constants.queue;
+        self.image_unavailable = false;
 
         match background {
             Background::AnimatedGradient(config) => match &mut self.inner {
@@ -450,6 +453,7 @@ impl BackgroundLayer {
                         {
                             Some(texture) => texture,
                             None => {
+                                self.image_unavailable = true;
                                 let fallback_background = Background::Color([1.0, 1.0, 1.0, 1.0]);
                                 let buffer = GradientOrColorUniforms::from(fallback_background)
                                     .to_buffer(device, uniforms.output_size);
@@ -555,6 +559,10 @@ impl BackgroundLayer {
         }
 
         Ok(())
+    }
+
+    pub fn image_unavailable(&self) -> bool {
+        self.image_unavailable
     }
 
     /// Identifies the current background while it renders the same pixels

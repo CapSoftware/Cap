@@ -176,6 +176,7 @@ pub struct CursorLayer {
     prev_is_svg_assets_enabled: Option<bool>,
     prev_cursor_type: Option<CursorType>,
     cursor_assets_preloaded: bool,
+    image_unavailable: bool,
 }
 
 struct Statics {
@@ -355,7 +356,12 @@ impl CursorLayer {
             prev_is_svg_assets_enabled: None,
             prev_cursor_type: None,
             cursor_assets_preloaded: false,
+            image_unavailable: false,
         }
+    }
+
+    pub fn image_unavailable(&self) -> bool {
+        self.image_unavailable
     }
 
     fn create_circle_cursor(constants: &RenderVideoConstants) -> CursorTexture {
@@ -578,6 +584,7 @@ impl CursorLayer {
         uniforms: &ProjectUniforms,
         constants: &RenderVideoConstants,
     ) {
+        self.image_unavailable = false;
         let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
         if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
             self.bind_group = None;
@@ -713,6 +720,16 @@ impl CursorLayer {
             }
             let Some(tex) = self.cursors.get(&interpolated_cursor.cursor_id) else {
                 error!("Cursor {:?} not found!", interpolated_cursor.cursor_id);
+                self.image_unavailable = matches!(
+                    &constants.meta,
+                    StudioRecordingMeta::MultipleSegments { inner }
+                        if inner
+                            .get_cursor_image(
+                                &constants.recording_meta,
+                                &interpolated_cursor.cursor_id,
+                            )
+                            .is_some()
+                );
                 self.bind_group = None;
                 return;
             };
