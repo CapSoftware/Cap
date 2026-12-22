@@ -12597,6 +12597,64 @@ mod tests {
         assert!(!bundle.exists());
     }
 
+    /// A seek that comes with a larger preview size restarts the running
+    /// engine, which otherwise keeps rendering at the size it started with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_seek_with_a_larger_preview_size_applies_while_playing() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join("resize.cap");
+        let spec = cap_verify::catalog::basic(cap_verify::report::Tier::Fast);
+        cap_verify::fixture::write_fixture(&spec, &bundle).unwrap();
+
+        let (frames_tx, frames) = flume::unbounded();
+        let instance = match cap_editor::EditorInstance::new_with_audio_output(
+            bundle,
+            |_| {},
+            Box::new(move |frame, _| {
+                if let cap_editor::EditorFrameOutput::Rgba(frame) = frame {
+                    let _ = frames_tx.send(frame.width);
+                }
+            }),
+            shared_wgpu_device().await,
+            Arc::new(cap_editor::AudioOutput::new_headless(Box::new(|_, _| {}))),
+        )
+        .await
+        {
+            Ok(instance) => instance,
+            Err(error) if error.contains("No GPU adapter found") => {
+                eprintln!("skipping: the editor needs a GPU adapter ({error})");
+                return;
+            }
+            Err(error) => panic!("the editor failed to open the project: {error}"),
+        };
+        let (transport, driver, engine_stopped) = editor_window::transport();
+        tokio::spawn(editor_window::run_transport(instance.clone(), driver));
+        let wait_for = async |larger: bool| {
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                loop {
+                    let width = frames.recv_async().await.unwrap();
+                    if (width > 320) == larger {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no frame with larger = {larger}"));
+        };
+        transport.set_resolution(cap_project::XY::new(320, 180));
+        transport.play_from(0);
+        wait_for(false).await;
+        transport.set_resolution(cap_project::XY::new(640, 360));
+        transport.play_from(1);
+        wait_for(true).await;
+        assert!(
+            engine_stopped.is_empty(),
+            "the larger frame came from the repaint after playback ended"
+        );
+        drop(transport);
+        release_editor_instance(instance).await;
+    }
+
     #[cfg(target_os = "linux")]
     fn test_app_windows(editors: Vec<(PathBuf, WindowHandle<EditorWindow>)>) -> AppWindows {
         AppWindows {

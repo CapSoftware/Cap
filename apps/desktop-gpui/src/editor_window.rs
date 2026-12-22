@@ -1313,6 +1313,10 @@ impl Render for PreviewFrameView {
                     let editor = editor.clone();
                     cx.defer(move |cx| {
                         let _ = editor.update(cx, |editor, cx| {
+                            if editor.playing {
+                                editor.schedule_playback_resize(cx);
+                                return;
+                            }
                             if let Some(transport) = &editor.transport {
                                 transport.set_resolution(editor.preview_resolution());
                             }
@@ -1737,6 +1741,13 @@ impl TransportHandle {
         self.modify(|desired| desired.resolution = resolution);
     }
 
+    fn resolution(&self) -> XY<u32> {
+        self.desired
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resolution
+    }
+
     #[cfg(test)]
     pub fn play_from(&self, frame: u32) {
         self.play_from_with_audio(frame, true);
@@ -1775,6 +1786,7 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
     let fps = EDITOR_PREVIEW_FPS;
     let mut applied_playing = false;
     let mut applied_audio = true;
+    let mut applied_resolution = default_preview_resolution();
     let mut applied_gen = 0u64;
     // The engine's own liveness, epoch-guarded inside `EditorInstance` so a
     // deliberate stop/start transition can never masquerade as a death.
@@ -1795,6 +1807,11 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
                 let active = *active_rx.borrow_and_update();
                 if active && instance.preparing_adoption().is_some() {
                     applied_playing = true;
+                    applied_resolution = driver
+                        .desired
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .resolution;
                 }
                 // A false while this driver believes it is playing is an
                 // engine-initiated stop: the driver marks the engine gone and
@@ -1831,7 +1848,13 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
         // instead of paying stop/warmup/audio-attach per tick -- the round
         // trip the source pays in `seekPlayheadTo`
         // (`Timeline/index.tsx:829-853`).
-        if applied_playing && (!want.playing || applied_audio != want.audio_enabled) {
+        // The engine keeps the size it started with, so a seek that comes with
+        // another one restarts it too.
+        if applied_playing
+            && (!want.playing
+                || applied_audio != want.audio_enabled
+                || (seeking && applied_resolution != want.resolution))
+        {
             applied_playing = false;
             let handle = {
                 let mut state = instance.state.lock().await;
@@ -1894,6 +1917,7 @@ pub async fn run_transport(instance: Arc<EditorInstance>, driver: TransportDrive
                 Ok(_) => {
                     applied_playing = true;
                     applied_audio = want.audio_enabled;
+                    applied_resolution = want.resolution;
                 }
                 Err(error) => {
                     tracing::warn!(?error, "Editor playback could not start");
@@ -4618,6 +4642,7 @@ impl EditorWindow {
         self.playback_follow.reset();
         // `Math.floor(editorState.playbackTime * FPS)`.
         let frame = (from.max(0.0) * EDITOR_PREVIEW_FPS as f64).floor() as u32;
+        transport.set_resolution(self.preview_resolution());
         transport.play_from_with_audio(frame, self.voiceover_playback_audio());
         self.playhead = from.max(0.0);
         self.view.playhead = self.playhead;
@@ -5720,10 +5745,36 @@ impl EditorWindow {
         );
     }
 
+    /// Restart playback at the canvas's new size once a resize settles, if the
+    /// canvas outgrew the size the engine renders at. A smaller canvas keeps
+    /// the running size, and a voiceover take is never interrupted.
+    fn schedule_playback_resize(&mut self, cx: &mut Context<Self>) {
+        self.sharp_preview = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SHARP_PREVIEW_IDLE).await;
+            let _ = this.update(cx, |view, cx| {
+                let size = view.preview_resolution();
+                let Some(transport) = &view.transport else {
+                    return;
+                };
+                let running = transport.resolution();
+                if !view.playing
+                    || view.voiceover_capture_active()
+                    || (size.x <= running.x && size.y <= running.y)
+                {
+                    return;
+                }
+                transport.set_resolution(size);
+                let play_until = view.play_until;
+                view.seek_to_time(view.playhead, cx);
+                view.play_until = play_until;
+            });
+        }));
+    }
+
     /// Redraw the paused frame once at the canvas's device-pixel size.
     ///
-    /// Playback and paused interactions keep rendering at the saved preview
-    /// quality, so their cost does not change. Half and Full frames are
+    /// Playback and paused interactions render at the saved preview quality,
+    /// or at the canvas size when that is smaller. Half and Full frames are
     /// smaller than a large Retina canvas and get magnified, so once the
     /// preview has been still for `delay` (a pause, the end of a scrub or an
     /// edit, a resize) the same frame is rendered again at the canvas size.
@@ -17422,6 +17473,37 @@ mod tests {
 
         fn desired(driver: &TransportDriver) -> Desired {
             *driver.desired.lock().unwrap()
+        }
+
+        #[gpui::test]
+        fn a_playing_preview_follows_a_canvas_that_outgrows_it(cx: &mut gpui::TestAppContext) {
+            let (editor, driver, cx) = fixture(cx, false);
+            let resize = |canvas: [u32; 2], cx: &mut gpui::VisualTestContext| {
+                editor.update(cx, |editor, cx| {
+                    editor.preview_canvas_px.set(Some(canvas));
+                    editor.schedule_playback_resize(cx);
+                });
+                cx.executor().advance_clock(SHARP_PREVIEW_IDLE);
+                cx.run_until_parked();
+                desired(&driver)
+            };
+            editor.update(cx, |editor, cx| {
+                editor.preview_quality = crate::store::EditorPreviewQuality::Full;
+                editor.preview_canvas_px.set(Some([800, 450]));
+                editor.start_playback(2., cx);
+                editor.play_until = Some(5.);
+            });
+            let started = desired(&driver);
+            assert_eq!(started.resolution, XY::new(800, 450));
+
+            let grown = resize([1600, 900], cx);
+            assert_eq!(grown.resolution, XY::new(1600, 900));
+            assert_eq!(grown.seek_gen, started.seek_gen + 1);
+            assert_eq!(grown.seek, Some(120));
+            assert!(grown.playing);
+            editor.read_with(cx, |editor, _| assert_eq!(editor.play_until, Some(5.)));
+
+            assert_eq!(resize([400, 225], cx), grown);
         }
 
         #[gpui::test]
