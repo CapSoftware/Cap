@@ -243,14 +243,24 @@ impl CacheRoom {
         track: &CachedAudioTrack,
     ) {
         if self.has_space_for(track.stored_bytes()) {
-            let _ = self.writable(cache).put_audio_track(key, track);
+            let _ = self.writable(cache, 0, 0).put_audio_track(key, track);
         }
     }
 
     /// A preparation that looks too long to fit keeps the parts of other recordings.
-    pub(super) fn writable(&self, cache: &SegmentCache) -> SegmentCache {
+    pub(super) fn writable(
+        &self,
+        cache: &SegmentCache,
+        next_frames: u32,
+        next_bytes: u64,
+    ) -> SegmentCache {
         let (frames, bytes) = self.progress();
-        if self.preparing && self.outgrows(frames, bytes) {
+        let outgrows = if frames + u64::from(next_frames) >= self.total_frames {
+            bytes.saturating_add(next_bytes) > self.budget
+        } else {
+            self.outgrows(frames, bytes)
+        };
+        if self.preparing && outgrows {
             cache.keeping_other_recordings()
         } else {
             cache.clone()

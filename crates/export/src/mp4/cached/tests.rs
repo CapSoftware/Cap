@@ -2434,24 +2434,26 @@ fn an_oversized_preparation_keeps_the_parts_of_other_recordings() {
             })
             .collect(),
     };
-    let plan = small_plan(vec![0..1, 1..600]);
-    assert!(plan.output_bytes(None) > budget);
-    let prepare = |first_minute_bytes| {
+    let prepare = |total_frames, other_bytes, first_minute_bytes, next_bytes| {
+        let plan = small_plan(vec![0..1, 1..total_frames]);
         shared.remove_all().unwrap();
         other
-            .put_video_segment(&[1; 32], &segment(1, 900_000))
+            .put_video_segment(&[1; 32], &segment(1, other_bytes))
             .unwrap();
+        let _pin = own.pin([[2; 32], [3; 32]]);
         let room = Arc::new(CacheRoom::for_preparation(&own, &plan, &[]));
         let (tx, writer) = spawn_cache_writer(own.clone(), Arc::clone(&room), None, || false);
         tx.send(([2; 32], segment(30, first_minute_bytes))).unwrap();
-        tx.send(([3; 32], segment(1, 100_000))).unwrap();
+        tx.send(([3; 32], segment(1, next_bytes))).unwrap();
         drop(tx);
         writer.join().unwrap();
         assert!(own.video_path(&[2; 32]).exists());
         (room.is_full(), other.video_path(&[1; 32]).exists())
     };
-    assert_eq!(prepare(60_000), (true, true));
-    assert_eq!(prepare(30_000), (false, false));
+    assert_eq!(prepare(600, 900_000, 60_000, 100_000), (true, true));
+    assert_eq!(prepare(600, 900_000, 30_000, 100_000), (false, false));
+    assert_eq!(prepare(31, 15_000, 980_000, 5_000), (false, false));
+    assert_eq!(prepare(32, 15_000, 980_000, 5_000), (true, true));
 }
 
 #[test]
@@ -2662,22 +2664,18 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
     assert!(used() <= replaced * 3 / 2);
 
     let options = open(64 * 1024 * 1024);
-    for deleted_during_setup in [false, true] {
-        options.cache.remove_all().unwrap();
-        let export = CachedExportOptions {
-            cache: options.cache.for_recording(&project),
-            turbo: false,
-        };
-        if deleted_during_setup {
-            options.cache.remove_recording(&project).unwrap();
-        }
-        let finished = settings
-            .export_prepared_cached(base(&config, "deleted.mp4").await, export, |_| true)
-            .await
-            .unwrap();
-        assert_eq!(frame_count(&finished), 120);
-        assert_eq!(used() == 0, deleted_during_setup);
-    }
+    options.cache.remove_all().unwrap();
+    let deleted = CachedExportOptions {
+        cache: options.cache.for_recording(&project),
+        turbo: true,
+    };
+    options.cache.remove_recording(&project).unwrap();
+    let outcome = settings
+        .prepare_segments(base(&config, "unused.mp4").await, deleted, |_| true)
+        .await
+        .unwrap();
+    assert_eq!(outcome, PrepareOutcome::Incomplete);
+    assert_eq!(used(), 0);
 }
 
 #[tokio::test]

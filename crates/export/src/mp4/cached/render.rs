@@ -98,11 +98,13 @@ pub(super) fn spawn_cache_writer(
                 if cancelled() || room.already_holds(&key) {
                     continue;
                 }
-                if !room.has_space_for(seg.stored_bytes()) {
+                let seg_bytes = seg.stored_bytes();
+                if !room.has_space_for(seg_bytes) {
                     room.mark_full();
                     continue;
                 }
-                match room.writable(&cache).put_video_segment(&key, &seg) {
+                let writable = room.writable(&cache, seg.frame_count, seg_bytes);
+                match writable.put_video_segment(&key, &seg) {
                     Ok(bytes) => {
                         room.stored(seg.frame_count, bytes);
                         if let Some(committed) = &committed_frames {
