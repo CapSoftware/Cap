@@ -255,6 +255,16 @@ enum CoverFill {
 }
 
 #[cfg(target_os = "macos")]
+impl IconCover {
+    fn replace_fill(&mut self, fill: CoverFill) -> Option<Arc<gpui::RenderImage>> {
+        match self.fill.replace(fill) {
+            Some(CoverFill::Image(old)) => Some(old),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl gpui::Render for IconCover {
     fn render(
         &mut self,
@@ -584,10 +594,12 @@ fn observe_spaces(cx: &mut App) {
                     .background_executor()
                     .spawn(async move { cover_fill(&source, display.as_ref()) })
                     .await;
-                if fill.is_some() {
+                if let Some(fill) = fill {
                     handle
-                        .update(cx, |view, _, cx| {
-                            view.fill = fill;
+                        .update(cx, |view, window, cx| {
+                            if let Some(old) = view.replace_fill(fill) {
+                                let _ = window.drop_image(old);
+                            }
                             cx.notify();
                         })
                         .ok();
@@ -864,6 +876,32 @@ mod tests {
             level_over_desktop(icons, normal, &[icons - 5, 21, -1]),
             icons + 1
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_space_wallpaper_hands_back_the_one_it_replaces() {
+        let picture = || {
+            Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                image::Frame::new(image::RgbaImage::new(1, 1))
+            ]))
+        };
+        let first = picture();
+        let second = picture();
+        let mut cover = IconCover {
+            display: scap_targets::Display::primary().id(),
+            fill: None,
+        };
+        assert!(
+            cover
+                .replace_fill(CoverFill::Image(first.clone()))
+                .is_none()
+        );
+        let replaced = cover.replace_fill(CoverFill::Image(second.clone()));
+        assert!(replaced.is_some_and(|old| Arc::ptr_eq(&old, &first)));
+        let replaced = cover.replace_fill(CoverFill::Color(0));
+        assert!(replaced.is_some_and(|old| Arc::ptr_eq(&old, &second)));
+        assert!(cover.replace_fill(CoverFill::Image(picture())).is_none());
     }
 
     #[test]
