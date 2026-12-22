@@ -273,6 +273,10 @@ label = "ड्रॉइंग स्क्रीन पर रखें"
 description = "Studio रिकॉर्डिंग के दौरान मार्कर जोड़ने पर एक छोटी आवाज़ चलाता है। आपका माइक्रोफ़ोन या सिस्टम ऑडियो इसे रिकॉर्ड कर सकता है।"
 label = "मार्कर के लिए आवाज़ चलाएँ"
 
+[settings.general.recording.prepare_exports]
+description = "एडिटर निष्क्रिय होने पर MP4 सेगमेंट रेंडर करता है ताकि एक्सपोर्ट जल्दी पूरा हो सके।"
+label = "बैकग्राउंड में एक्सपोर्ट तैयार करें"
+
 [settings.general.storage]
 choose_folder = "फ़ोल्डर चुनें"
 default_location = "डिफ़ॉल्ट (Application Support)"

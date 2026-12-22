@@ -273,6 +273,10 @@ label = "Garder les dessins à l'écran"
 description = "Émet un son bref lorsque vous ajoutez un repère pendant un enregistrement Studio. Votre micro ou le son du système peuvent l'enregistrer."
 label = "Émettre un son pour les repères"
 
+[settings.general.recording.prepare_exports]
+description = "Effectue le rendu des segments MP4 lorsque l'éditeur est inactif pour accélérer l'export."
+label = "Préparer les exports en arrière-plan"
+
 [settings.general.storage]
 choose_folder = "Choisir un dossier"
 default_location = "Par défaut (Application Support)"

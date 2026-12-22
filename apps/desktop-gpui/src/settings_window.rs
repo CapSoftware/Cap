@@ -4997,6 +4997,29 @@ impl SettingsWindow {
                             )
                             .into_any_element(),
                         ),
+                        self.setting_row(
+                            tr::settings::general::recording::prepare_exports::label(),
+                            Some(tr::settings::general::recording::prepare_exports::description()),
+                            self.toggle(
+                                "prepare-exports-in-background",
+                                tr::settings::general::recording::prepare_exports::label(),
+                                settings.prepare_exports_in_background,
+                                cx,
+                                |this, cx| {
+                                    let enabled = !this.settings.prepare_exports_in_background;
+                                    this.settings.prepare_exports_in_background = enabled;
+                                    this.write_bool(
+                                        store::PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+                                        enabled,
+                                        cx,
+                                    );
+                                    cx.defer(move |cx| {
+                                        crate::editor_export_ahead::on_setting_changed(enabled, cx);
+                                    });
+                                },
+                            )
+                            .into_any_element(),
+                        ),
                     ]);
                     rows
                 })

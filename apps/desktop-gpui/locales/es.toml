@@ -273,6 +273,10 @@ label = "Mantener los dibujos en pantalla"
 description = "Reproduce un sonido corto cuando añades un marcador durante una grabación Studio. Tu micrófono o el audio del sistema pueden captarlo."
 label = "Reproducir un sonido con los marcadores"
 
+[settings.general.recording.prepare_exports]
+description = "Renderiza segmentos MP4 mientras el editor está inactivo para que la exportación termine más rápido."
+label = "Preparar exportaciones en segundo plano"
+
 [settings.general.storage]
 choose_folder = "Elegir carpeta"
 default_location = "Predeterminada (Application Support)"

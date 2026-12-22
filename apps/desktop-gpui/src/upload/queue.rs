@@ -932,6 +932,7 @@ impl<B: UploadBackend> Manager<B> {
         mut state: UploadState,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) {
+        let _upload_guard = super::ActiveUploadGuard::begin();
         let context = upload.request_context.clone();
         let reads = upload.reads.clone();
         let result = std::panic::AssertUnwindSafe(with_upload_context(context, reads, async {
@@ -1532,7 +1533,12 @@ impl VerifiedCleanup {
         }
         drop(self);
         require_project_uploadable(project).map_err(std::io::Error::other)?;
-        std::fs::remove_dir_all(project)
+        crate::editor_export_ahead::stop_active_for_recording(project);
+        let result = std::fs::remove_dir_all(project);
+        if result.is_ok() {
+            crate::editor_export_ahead::remove_recording_cache(project);
+        }
+        result
     }
 }
 

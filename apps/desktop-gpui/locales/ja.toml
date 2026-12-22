@@ -273,6 +273,10 @@ label = "描画を画面に残す"
 description = "Studio録画中にマーカーを追加すると短い音を鳴らします。マイクやシステムオーディオに録音される場合があります。"
 label = "マーカー追加時に音を鳴らす"
 
+[settings.general.recording.prepare_exports]
+description = "エディタがアイドル状態の間にMP4セグメントをレンダリングし、書き出しを速く終わらせます。"
+label = "バックグラウンドで書き出しを準備"
+
 [settings.general.storage]
 choose_folder = "フォルダを選択"
 default_location = "デフォルト（Application Support）"

@@ -408,7 +408,7 @@ pub struct ExportUi {
     pub preview_task: Option<gpui::Task<()>>,
     preview_request: Arc<()>,
     estimate: Option<ExportEstimates>,
-    estimate_loading: bool,
+    pub(crate) estimate_loading: bool,
     estimate_cancel: Arc<AtomicBool>,
     pub phase: ExportPhase,
     close_requested: bool,
@@ -431,7 +431,7 @@ pub struct ExportUi {
     /// The finished file was just copied; the button says so for a moment.
     pub file_copied: bool,
     bpp_track: ui::SliderTrack,
-    bpp_dragging: bool,
+    pub(crate) bpp_dragging: bool,
     pub track_options: Vec<TrackOption>,
     pub tracks: Vec<TrackKind>,
     excluded_tracks: Vec<TrackKind>,
@@ -680,6 +680,7 @@ impl ExportUi {
         self.remember_video_format();
         let prefs = self.preferences();
         store::update(|state| state.export = Some(prefs));
+        crate::editor_export_ahead::note_export_prefs_changed();
     }
 
     /// Every change to a video format becomes the one an audio export hands
@@ -995,19 +996,10 @@ impl EditorWindow {
             )
     }
 
-    pub(crate) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.voiceover_open() {
-            return;
-        }
-        if self.playing {
-            self.toggle_play_from_crop(cx);
-        }
+    fn build_default_export_ui(&self) -> ExportUi {
         let mut ui = ExportUi::load();
         ui.enhance_quality = self.preview_enhance;
         ui.source = self.export_source();
-        if let Ok(meta) = RecordingMeta::load_for_project(&self.project_path) {
-            self.sharing = meta.sharing;
-        }
         ui.set_track_options(
             self.summary()
                 .map(|summary| track_options(&summary.recordings, &self.project))
@@ -1032,7 +1024,62 @@ impl EditorWindow {
             ui.set_destination(ExportDestination::File);
         }
         self.normalize_export_options(&mut ui);
+        ui
+    }
+
+    pub(crate) fn current_mp4_export_ahead_spec(
+        &self,
+    ) -> Option<crate::editor_export_ahead::PreparedMp4Spec> {
+        let default_ui;
+        let ui = match self.export.as_ref() {
+            Some(ui) => ui,
+            None => {
+                default_ui = self.build_default_export_ui();
+                &default_ui
+            }
+        };
+        if ui.format != ExportFormatKind::Mp4 || ui.cursor_only {
+            return None;
+        }
+        if ui.destination == ExportDestination::Link
+            && !store::auth_snapshot().is_upgraded()
+            && self.total_duration() >= 300.0
+        {
+            return None;
+        }
+        let (width, height) = ui.resolution.size();
+        let mut project = self.project.clone();
+        project.screen_enhancement = screen_enhancement(ui.enhance_quality);
+        let settings = Mp4ExportSettings {
+            fps: ui.fps,
+            resolution_base: XY::new(width, height),
+            compression: ui.compression,
+            custom_bpp: ui.custom_bpp,
+            force_ffmpeg_decoder: ui.force_ffmpeg,
+            optimize_filesize: ui.optimize_filesize,
+        };
+        Some(crate::editor_export_ahead::PreparedMp4Spec::new(
+            self.project_path.clone(),
+            project,
+            settings,
+            ui.turbo,
+            ui.enhance_quality,
+        ))
+    }
+
+    pub(crate) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voiceover_open() {
+            return;
+        }
+        if self.playing {
+            self.toggle_play_from_crop(cx);
+        }
+        if let Ok(meta) = RecordingMeta::load_for_project(&self.project_path) {
+            self.sharing = meta.sharing;
+        }
+        let ui = self.build_default_export_ui();
         self.export = Some(ui);
+        self.note_export_ahead_settings_changed();
         self.subscribe_export_to_sign_in(window, cx);
         self.refresh_export_preview(window, cx);
         cx.notify();
@@ -1052,6 +1099,7 @@ impl EditorWindow {
             ui.persist();
         }
         self.export = None;
+        self.note_export_ahead_settings_changed();
         cx.notify();
     }
 
@@ -1196,6 +1244,7 @@ impl EditorWindow {
     }
 
     fn refresh_export_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_export_ahead_settings_changed();
         let path = self.project_path.clone();
         let time = self.preview_or_playhead();
         let instance = self.instance.clone();
@@ -1379,6 +1428,10 @@ impl EditorWindow {
             return;
         }
 
+        let stop_ahead = self.stop_export_ahead_for_export();
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
         let estimate = ui
             .estimate
             .as_ref()
@@ -1503,6 +1556,9 @@ impl EditorWindow {
             let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
             let export_cancel = cancel.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
+                if let Some(mut finished) = stop_ahead {
+                    let _ = finished.wait_for(|done| *done).await;
+                }
                 let stopped = export_cancel.clone();
                 resources.supervise(run_export(
                     project_path,
@@ -1532,9 +1588,7 @@ impl EditorWindow {
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
+                            apply_export_progress(ui, rendered, total);
                         }
                         cx.notify();
                     });
@@ -1612,6 +1666,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let stop_ahead = self.stop_export_ahead_for_export();
         let duration = self.total_duration();
         let project_path = self.project_path.clone();
         let project = self.project.clone();
@@ -1709,6 +1764,9 @@ impl EditorWindow {
             let export_folder = folder.clone();
             let started_at = std::time::Instant::now();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
+                if let Some(mut finished) = stop_ahead {
+                    let _ = finished.wait_for(|done| *done).await;
+                }
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(
@@ -1803,6 +1861,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let stop_ahead = self.stop_export_ahead_for_export();
         let duration = self.total_duration();
         let project_path = self.project_path.clone();
         let project = self.project.clone();
@@ -1896,6 +1955,9 @@ impl EditorWindow {
             let export_path = path.clone();
             let started_at = std::time::Instant::now();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
+                if let Some(mut finished) = stop_ahead {
+                    let _ = finished.wait_for(|done| *done).await;
+                }
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(
@@ -2163,6 +2225,10 @@ impl EditorWindow {
             return;
         }
 
+        let stop_ahead = self.stop_export_ahead_for_export();
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
         let estimate = ui
             .estimate
             .as_ref()
@@ -2228,17 +2294,13 @@ impl EditorWindow {
                 return;
             }
 
-            let _ = this.update(cx, |this, cx| {
-                if let Some(ui) = this.export.as_mut() {
-                    ui.phase = ExportPhase::Rendering;
-                }
-                cx.notify();
-            });
-
             let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
             let export_cancel = cancel.clone();
             let export_path = project_path.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
+                if let Some(mut finished) = stop_ahead {
+                    let _ = finished.wait_for(|done| *done).await;
+                }
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(
@@ -2273,9 +2335,7 @@ impl EditorWindow {
                 if let Some((rendered, total)) = latest {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
+                            apply_export_progress(ui, rendered, total);
                         }
                         cx.notify();
                     });
@@ -4238,13 +4298,7 @@ impl EditorWindow {
     fn render_export_overlay(&self, ui: &ExportUi, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let editor = theme.editor;
-        let fraction = if ui.phase == ExportPhase::Uploading {
-            Some(ui.upload_progress.clamp(0.0, 1.0))
-        } else if ui.total_frames == 0 {
-            None
-        } else {
-            Some(ui.rendered as f32 / ui.total_frames as f32)
-        };
+        let fraction = export_overlay_fraction(ui);
         let heading = match ui.phase {
             ExportPhase::Starting => tr::editor::export::phase::starting(),
             ExportPhase::Rendering if ui.format == ExportFormatKind::Tracks => {
@@ -4984,7 +5038,7 @@ pub(crate) async fn run_export(
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }
-    let mut builder = ExporterBase::builder(project_path).with_force_ffmpeg_decoder(force);
+    let mut builder = ExporterBase::builder(project_path.clone()).with_force_ffmpeg_decoder(force);
     if cursor_only {
         builder = builder.with_config(make_cursor_only_project(project));
     } else {
@@ -4994,66 +5048,90 @@ pub(crate) async fn run_export(
         builder = builder.with_output_path(path);
     }
 
-    enum PreparedBase {
-        Mp4(cap_export::Mp4ExporterBase),
-        Other(ExporterBase),
-    }
-    let (base, total) = if !cursor_only && format != ExportFormatKind::Gif {
+    let resolution = XY::new(width, height);
+    if !cursor_only && format != ExportFormatKind::Gif {
+        let settings = Mp4ExportSettings {
+            fps,
+            resolution_base: resolution,
+            compression,
+            custom_bpp,
+            force_ffmpeg_decoder: force,
+            optimize_filesize: optimize,
+        };
+        if let Some(cache) = crate::editor_export_ahead::open_cache_for_export(&project_path) {
+            let prepared = builder
+                .prepare_for_mp4_cached(cancel.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            let total = prepared.total_frames(fps);
+            let progress = export_progress(total, progress_tx, cancel);
+            return settings
+                .export_prepared_metadata_cached(
+                    prepared,
+                    cap_export::mp4::CachedExportOptions { cache, turbo },
+                    progress,
+                )
+                .await;
+        }
         let base = builder
             .build_for_mp4(cancel.clone())
             .await
             .map_err(|error| error.to_string())?;
         let total = base.total_frames(fps);
-        (PreparedBase::Mp4(base), total)
-    } else {
-        let base = builder
-            .build_video_only_with_cancellation(cancel.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        let total = base.total_frames(fps);
-        (PreparedBase::Other(base), total)
-    };
-    let _ = progress_tx.send((0, total));
+        let progress = export_progress(total, progress_tx, cancel);
+        return if turbo {
+            settings
+                .export_prepared_turbo(base, TurboOptions::default(), progress)
+                .await
+        } else {
+            settings.export_prepared(base, progress).await
+        };
+    }
 
+    let base = builder
+        .build_video_only_with_cancellation(cancel.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    let total = base.total_frames(fps);
     let progress = export_progress(total, progress_tx, cancel);
 
-    let resolution = XY::new(width, height);
-    match base {
-        PreparedBase::Other(base) if cursor_only => {
-            MovExportSettings {
-                fps,
-                resolution_base: resolution,
-                cursor_only: true,
-            }
-            .export(base, progress)
-            .await
+    if cursor_only {
+        MovExportSettings {
+            fps,
+            resolution_base: resolution,
+            cursor_only: true,
         }
-        PreparedBase::Other(base) => {
-            GifExportSettings {
-                fps,
-                resolution_base: resolution,
-                quality: gif_quality,
-            }
-            .export(base, progress)
-            .await
+        .export(base, progress)
+        .await
+    } else {
+        GifExportSettings {
+            fps,
+            resolution_base: resolution,
+            quality: gif_quality,
         }
-        PreparedBase::Mp4(base) => {
-            let settings = Mp4ExportSettings {
-                fps,
-                resolution_base: resolution,
-                compression,
-                custom_bpp,
-                force_ffmpeg_decoder: force,
-                optimize_filesize: optimize,
-            };
-            if turbo {
-                settings
-                    .export_prepared_turbo(base, TurboOptions::default(), progress)
-                    .await
-            } else {
-                settings.export_prepared(base, progress).await
-            }
-        }
+        .export(base, progress)
+        .await
+    }
+}
+
+fn apply_export_progress(ui: &mut ExportUi, rendered: u32, total: u32) {
+    if rendered == 0 || total == 0 {
+        return;
+    }
+    if ui.rendered == 0 {
+        tracing::debug!(rendered, total, "editor export first progress");
+    }
+    ui.total_frames = total;
+    ui.rendered = ui.rendered.max(rendered.min(total));
+    ui.phase = ExportPhase::Rendering;
+}
+
+fn export_overlay_fraction(ui: &ExportUi) -> Option<f32> {
+    match ui.phase {
+        ExportPhase::Uploading => Some(ui.upload_progress.clamp(0.0, 1.0)),
+        ExportPhase::Done | ExportPhase::Copying => Some(1.0),
+        _ if ui.total_frames == 0 || ui.rendered == 0 => None,
+        _ => Some((ui.rendered as f32 / ui.total_frames as f32).clamp(0.0, 1.0)),
     }
 }
 
@@ -5172,6 +5250,35 @@ mod tests {
             None
         };
         assert_eq!(super::force_ffmpeg_description(), expected);
+    }
+
+    #[test]
+    fn cached_export_progress_never_flashes_zero_or_moves_backwards() {
+        let mut ui = ExportUi::from_preferences(prefs());
+        ui.phase = ExportPhase::Starting;
+        assert_eq!(super::export_overlay_fraction(&ui), None);
+
+        super::apply_export_progress(&mut ui, 0, 1860);
+        assert_eq!(ui.phase, ExportPhase::Starting);
+        assert_eq!(super::export_overlay_fraction(&ui), None);
+
+        super::apply_export_progress(&mut ui, 1500, 1860);
+        assert_eq!(ui.phase, ExportPhase::Rendering);
+        assert_eq!(ui.rendered, 1500);
+        assert_eq!(ui.total_frames, 1860);
+        assert!(super::export_overlay_fraction(&ui).unwrap() > 0.8);
+
+        super::apply_export_progress(&mut ui, 900, 1860);
+        assert_eq!(ui.rendered, 1500);
+
+        super::apply_export_progress(&mut ui, 2000, 1860);
+        assert_eq!(ui.rendered, 1860);
+
+        let mut instant_done = ExportUi::from_preferences(prefs());
+        instant_done.phase = ExportPhase::Done;
+        assert_eq!(super::export_overlay_fraction(&instant_done), Some(1.0));
+        instant_done.phase = ExportPhase::Copying;
+        assert_eq!(super::export_overlay_fraction(&instant_done), Some(1.0));
     }
 
     #[test]

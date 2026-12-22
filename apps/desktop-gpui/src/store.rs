@@ -550,6 +550,17 @@ pub fn keep_drawings() -> bool {
         .unwrap_or(false)
 }
 
+pub fn prepare_exports_in_background() -> bool {
+    cached_store(&tauri_store_path())
+        .and_then(|store| {
+            store
+                .get(GENERAL_SETTINGS)
+                .and_then(Value::as_object)
+                .map(|settings| bool_at(settings, PREPARE_EXPORTS_IN_BACKGROUND_KEY, true))
+        })
+        .unwrap_or(true)
+}
+
 /// Write one key of one section, preserving every other byte of meaning in
 /// the file.
 ///
@@ -1329,6 +1340,7 @@ pub struct GeneralSettings {
     /// Whether the editor's paused preview shows the enhanced frame. Preview
     /// only: exports use the export page's own option.
     pub editor_preview_enhance: bool,
+    pub prepare_exports_in_background: bool,
     /// The Experimental page's two toggles. Both default false the way the
     /// page shows them (`!!settings.enableNativeCameraPreview` /
     /// `!!settings.outOfProcessMuxer` in experimental.tsx).
@@ -1351,6 +1363,7 @@ pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstant
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
 pub const EDITOR_PREVIEW_ENHANCE_KEY: &str = "editorPreviewEnhance";
+pub const PREPARE_EXPORTS_IN_BACKGROUND_KEY: &str = "prepareExportsInBackground";
 
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
 pub const KEEP_DRAWINGS_KEY: &str = "keepDrawingsOnScreen";
@@ -1995,6 +2008,11 @@ impl GeneralSettings {
                 .and_then(cap_editor::PreviewSpeed::from_f64)
                 .unwrap_or_default(),
             editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
+            prepare_exports_in_background: bool_at(
+                general,
+                PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+                true,
+            ),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
             confirm_without_microphone: bool_at(
@@ -4465,6 +4483,28 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn prepare_exports_in_background_defaults_on_and_round_trips() {
+        let _store = TempStore::new("prepare-exports", Some(r#"{ "general_settings": {} }"#));
+        assert!(prepare_exports_in_background());
+        assert!(GeneralSettings::load().prepare_exports_in_background);
+        assert!(GeneralSettings::default().prepare_exports_in_background);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+            Value::Bool(false)
+        ));
+        assert!(!prepare_exports_in_background());
+        assert!(!GeneralSettings::load().prepare_exports_in_background);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+            Value::Bool(true)
+        ));
+        assert!(prepare_exports_in_background());
+        assert!(GeneralSettings::load().prepare_exports_in_background);
     }
 
     #[test]

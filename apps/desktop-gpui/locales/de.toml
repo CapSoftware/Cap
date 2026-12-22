@@ -273,6 +273,10 @@ label = "Zeichnungen auf dem Bildschirm behalten"
 description = "Spielt einen kurzen Ton ab, wenn Sie während einer Studio-Aufnahme einen Marker hinzufügen. Ihr Mikrofon oder der Systemton kann ihn mit aufnehmen."
 label = "Ton für Marker abspielen"
 
+[settings.general.recording.prepare_exports]
+description = "Rendert MP4-Segmente, während der Editor im Leerlauf ist, damit das Exportieren schneller abschließt."
+label = "Exporte im Hintergrund vorbereiten"
+
 [settings.general.storage]
 choose_folder = "Ordner wählen"
 default_location = "Standard (Application Support)"
