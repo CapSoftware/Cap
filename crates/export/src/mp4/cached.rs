@@ -5,7 +5,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
@@ -314,7 +314,99 @@ impl CacheEncoderMode {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BuildIdentity {
+    path: PathBuf,
+    file: FileIdentity,
+}
+
+impl BuildIdentity {
+    pub(crate) fn from_path(path: &Path) -> Option<Self> {
+        let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let meta = fs::metadata(&resolved).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let len = meta.len();
+        let (mtime_secs, mtime_nanos) = meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .map(|d| (d.as_secs() as i64, d.subsec_nanos()))
+            .unwrap_or_else(|e| {
+                let d = e.duration();
+                (-(d.as_secs() as i64), d.subsec_nanos())
+            });
+        #[cfg(unix)]
+        let (dev, ino, ctime_secs, ctime_nanos) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+        };
+        let sample_hash = if len > 0 {
+            sample_file_hash_strict(&resolved, len)?
+        } else {
+            [0u8; 32]
+        };
+        Some(Self {
+            path: resolved,
+            file: FileIdentity {
+                exists: true,
+                is_file: true,
+                len,
+                mtime_secs,
+                mtime_nanos,
+                #[cfg(unix)]
+                dev,
+                #[cfg(unix)]
+                ino,
+                #[cfg(unix)]
+                ctime_secs,
+                #[cfg(unix)]
+                ctime_nanos,
+                sample_hash,
+            },
+        })
+    }
+
+    pub(crate) fn hash_into(&self, hasher: &mut Sha256) {
+        self.file.hash_into(hasher, &self.path);
+    }
+}
+
+static PROCESS_BUILD_IDENTITY: LazyLock<Option<BuildIdentity>> = LazyLock::new(|| {
+    let exe = std::env::current_exe().ok()?;
+    BuildIdentity::from_path(&exe)
+});
+
+pub(crate) fn process_build_identity() -> Option<&'static BuildIdentity> {
+    PROCESS_BUILD_IDENTITY.as_ref()
+}
+
+fn sample_file_hash_strict(path: &Path, len: u64) -> Option<[u8; 32]> {
+    const CHUNK: usize = 4096;
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; CHUNK];
+    if len <= (CHUNK as u64) * 3 {
+        let mut remaining = len as usize;
+        while remaining > 0 {
+            let to_read = remaining.min(CHUNK);
+            file.read_exact(&mut buf[..to_read]).ok()?;
+            hasher.update(&buf[..to_read]);
+            remaining -= to_read;
+        }
+    } else {
+        for offset in [0u64, len / 2, len.saturating_sub(CHUNK as u64)] {
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            file.read_exact(&mut buf).ok()?;
+            hasher.update(offset.to_le_bytes().as_slice());
+            hasher.update(&buf);
+        }
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FileIdentity {
     exists: bool,
     is_file: bool,
@@ -516,6 +608,18 @@ pub(crate) fn build_export_cache_plan(
     inputs: &KeyInputs<'_>,
     turbo: bool,
 ) -> Result<Option<ExportCachePlan>, String> {
+    build_export_cache_plan_with_build_identity(settings, inputs, turbo, process_build_identity())
+}
+
+pub(crate) fn build_export_cache_plan_with_build_identity(
+    settings: Mp4ExportSettings,
+    inputs: &KeyInputs<'_>,
+    turbo: bool,
+    build_identity: Option<&BuildIdentity>,
+) -> Result<Option<ExportCachePlan>, String> {
+    let Some(build_identity) = build_identity else {
+        return Ok(None);
+    };
     let fps = settings.fps;
     let output_size =
         ProjectUniforms::get_output_size(&inputs.options, inputs.project, settings.resolution_base);
@@ -556,6 +660,7 @@ pub(crate) fn build_export_cache_plan(
         encoder_mode,
         output_size,
         gop,
+        build_identity,
         inputs,
         &mut id_cache,
     )?;
@@ -592,7 +697,14 @@ pub(crate) fn build_export_cache_plan(
         inputs.has_music,
         inputs.has_input_sounds,
     );
-    let audio_key = build_audio_key(settings, total_frames, has_audio, inputs, &mut id_cache)?;
+    let audio_key = build_audio_key(
+        settings,
+        total_frames,
+        has_audio,
+        build_identity,
+        inputs,
+        &mut id_cache,
+    )?;
 
     Ok(Some(ExportCachePlan {
         encoder_mode,
@@ -610,6 +722,7 @@ fn build_global_video_prefix(
     encoder_mode: CacheEncoderMode,
     output_size: (u32, u32),
     gop: u32,
+    build_identity: &BuildIdentity,
     inputs: &KeyInputs<'_>,
     id_cache: &mut FileIdentityCache,
 ) -> Result<Sha256, String> {
@@ -617,7 +730,7 @@ fn build_global_video_prefix(
     hasher.update(b"cap-export-video-seg-key");
     hasher.update(VIDEO_KEY_FORMAT_VERSION.to_le_bytes());
     hash_str(&mut hasher, env!("CARGO_PKG_NAME"));
-    hash_str(&mut hasher, env!("CARGO_PKG_VERSION"));
+    build_identity.hash_into(&mut hasher);
     hash_str(&mut hasher, std::env::consts::OS);
     hash_str(&mut hasher, std::env::consts::ARCH);
 
@@ -883,6 +996,7 @@ fn build_audio_key(
     settings: Mp4ExportSettings,
     total_frames: u32,
     has_audio: bool,
+    build_identity: &BuildIdentity,
     inputs: &KeyInputs<'_>,
     id_cache: &mut FileIdentityCache,
 ) -> Result<CacheKey, String> {
@@ -890,7 +1004,7 @@ fn build_audio_key(
     hasher.update(b"cap-export-audio-key");
     hasher.update(AUDIO_KEY_FORMAT_VERSION.to_le_bytes());
     hash_str(&mut hasher, env!("CARGO_PKG_NAME"));
-    hash_str(&mut hasher, env!("CARGO_PKG_VERSION"));
+    build_identity.hash_into(&mut hasher);
     hash_str(&mut hasher, std::env::consts::OS);
     hash_str(&mut hasher, std::env::consts::ARCH);
 
@@ -5260,6 +5374,114 @@ mod tests {
         assert!(
             stitch_psnr_min >= fresh_psnr_min - 1.5,
             "stitched worst-frame PSNR {stitch_psnr_min} worse than fresh {fresh_psnr_min}"
+        );
+    }
+
+    #[tokio::test]
+    async fn build_identity_changes_all_video_and_audio_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let config = base_two_clip_config(3.0);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(160, 120),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let bin_a = dir.path().join("cap-build-a");
+        let bin_b = dir.path().join("cap-build-b");
+        fs::write(&bin_a, b"cap binary v1 contents").unwrap();
+        fs::write(&bin_b, b"cap binary v2 contents with shader update").unwrap();
+        let id_a = BuildIdentity::from_path(&bin_a).expect("build id A");
+        let id_b = BuildIdentity::from_path(&bin_b).expect("build id B");
+        assert!(BuildIdentity::from_path(&dir.path().join("missing-bin")).is_none());
+        assert!(BuildIdentity::from_path(dir.path()).is_none());
+
+        let clips: Vec<SegmentKeyClipInput<'_>> = base
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                let (sw, sh) = segment.decoders.screen_video_dimensions();
+                let camera_size = segment
+                    .decoders
+                    .camera_video_dimensions()
+                    .map(|(w, h)| XY::new(w, h))
+                    .or_else(|| {
+                        base.recordings
+                            .segments
+                            .get(index)
+                            .and_then(|s| s.camera.as_ref())
+                            .map(|c| XY::new(c.width, c.height))
+                    });
+                SegmentKeyClipInput {
+                    cursor: &segment.cursor,
+                    hover_changes: &segment.hover_changes,
+                    screen_size: XY::new(sw, sh),
+                    camera_size,
+                }
+            })
+            .collect();
+        let repairs: Vec<cap_editor::SegmentAudioTimingRepair> = base
+            .segments
+            .iter()
+            .map(|s| s.audio_timing_repair)
+            .collect();
+        let inputs = KeyInputs {
+            options: base.render_constants.options,
+            is_software_adapter: base.render_constants.is_software_adapter,
+            recording_meta: &base.recording_meta,
+            studio_meta: &base.studio_meta,
+            recordings: &base.recordings,
+            project: &config,
+            clips: &clips,
+            audio_timing_repairs: &repairs,
+            audio_levels: base.render_constants.audio_levels(),
+            has_recording_audio: true,
+            has_music: false,
+            has_input_sounds: false,
+        };
+
+        let plan_a =
+            build_export_cache_plan_with_build_identity(settings, &inputs, true, Some(&id_a))
+                .unwrap()
+                .expect("plan A");
+        let plan_b =
+            build_export_cache_plan_with_build_identity(settings, &inputs, true, Some(&id_b))
+                .unwrap()
+                .expect("plan B");
+
+        assert!(!plan_a.segments.is_empty());
+        assert_eq!(plan_a.segments.len(), plan_b.segments.len());
+        for (i, (seg_a, seg_b)) in plan_a.segments.iter().zip(&plan_b.segments).enumerate() {
+            assert_ne!(
+                seg_a.key, seg_b.key,
+                "segment {i} key must differ across build identities"
+            );
+        }
+        assert_ne!(
+            plan_a.audio_key, plan_b.audio_key,
+            "audio key must differ across build identities"
+        );
+
+        let missing =
+            build_export_cache_plan_with_build_identity(settings, &inputs, true, None).unwrap();
+        assert!(
+            missing.is_none(),
+            "missing build identity must be Unsupported"
         );
     }
 }
