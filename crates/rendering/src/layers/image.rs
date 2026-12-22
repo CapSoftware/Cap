@@ -344,6 +344,7 @@ pub struct ImageLayer {
     sampler: wgpu::Sampler,
     draws: Vec<wgpu::BindGroup>,
     draw_tracks: Vec<u32>,
+    cover_target: bool,
     cached_draws: Vec<CachedDraw>,
     cache: HashMap<PathBuf, CacheEntry>,
     active_textures: HashMap<PathBuf, ActiveTexture>,
@@ -370,6 +371,7 @@ impl ImageLayer {
             }),
             draws: Vec::new(),
             draw_tracks: Vec::new(),
+            cover_target: false,
             cached_draws: Vec::new(),
             cache: HashMap::new(),
             active_textures: HashMap::new(),
@@ -553,6 +555,7 @@ impl ImageLayer {
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
         self.draws.clear();
         self.draw_tracks.clear();
+        self.cover_target = false;
         let mut previous_textures = std::mem::take(&mut self.active_textures);
         let Some(timeline) = &uniforms.project.timeline else {
             self.cache.clear();
@@ -643,6 +646,14 @@ impl ImageLayer {
         self.cached_draws.truncate(self.draws.len());
     }
 
+    pub fn cover_target(&mut self) {
+        self.cover_target = true;
+    }
+
+    fn vertices(&self) -> std::ops::Range<u32> {
+        if self.cover_target { 4..8 } else { 0..4 }
+    }
+
     pub fn has_content(&self) -> bool {
         !self.draws.is_empty()
     }
@@ -658,7 +669,7 @@ impl ImageLayer {
         pass.set_pipeline(&self.pipeline);
         for group in &self.draws {
             pass.set_bind_group(0, group, &[]);
-            pass.draw(0..4, 0..1);
+            pass.draw(self.vertices(), 0..1);
         }
     }
 
@@ -670,7 +681,7 @@ impl ImageLayer {
         for (group, draw_track) in self.draws.iter().zip(&self.draw_tracks) {
             if *draw_track == track {
                 pass.set_bind_group(0, group, &[]);
-                pass.draw(0..4, 0..1);
+                pass.draw(self.vertices(), 0..1);
             }
         }
     }
@@ -1127,6 +1138,56 @@ mod tests {
             (16 * 16..=24 * 24).contains(&footprint),
             "a 16px sticker rasterized {footprint} pixels"
         );
+    }
+
+    #[test]
+    fn covering_the_target_ignores_the_prepared_size() {
+        const SIZE: (u32, u32) = (128, 64);
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let texture = upload_texture(
+            &device,
+            &queue,
+            &[RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))],
+        );
+        let full_target = include_str!("../shaders/image.wgsl").replace(
+            "const MAX_QUAD_REACH: f32 = 32768.0;",
+            "const MAX_QUAD_REACH: f32 = -1.0;",
+        );
+        let mut image = segment("prepared");
+        image.size = XY::new(0.25, 0.25);
+        image.rotation = 30.0;
+        for prepared in [(64, 32), (192, 96)] {
+            let uniforms = visible_images(std::slice::from_ref(&image), 30, 30, prepared)[0].1;
+            let mut reference = ImageLayer::new(&device);
+            reference.pipeline = image_pipeline(
+                &device,
+                wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(full_target.as_str().into()),
+                },
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            );
+            reference.push_draw(&device, &texture, uniforms);
+            let expected =
+                render_sized_pixels(&device, &queue, &reference, SIZE, wgpu::Color::TRANSPARENT);
+            assert!(expected.iter().any(|channel| *channel != 0));
+
+            let mut layer = ImageLayer::new(&device);
+            layer.push_draw(&device, &texture, uniforms);
+            layer.cover_target();
+            assert!(
+                render_sized_pixels(&device, &queue, &layer, SIZE, wgpu::Color::TRANSPARENT)
+                    == expected,
+                "prepared {prepared:?} differs"
+            );
+            assert!(
+                render_tracks_pixels(&device, &queue, &layer, &[u32::MAX])
+                    == render_tracks_pixels(&device, &queue, &reference, &[u32::MAX]),
+                "prepared {prepared:?} differs when drawn by track"
+            );
+        }
     }
 
     #[test]

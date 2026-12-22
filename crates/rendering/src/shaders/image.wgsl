@@ -13,10 +13,12 @@ const MAX_QUAD_REACH: f32 = 32768.0;
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u)) * 2.0 - vec2<f32>(1.0);
+    let corner = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u)) * 2.0 - vec2<f32>(1.0);
     let center = uniforms.center_size.xy;
     let size = uniforms.center_size.zw;
-    if any(abs(center) + vec2<f32>(size.x + size.y) > vec2<f32>(MAX_QUAD_REACH)) {
+    if index >= 4u
+        || any(abs(center) + vec2<f32>(size.x + size.y) > vec2<f32>(MAX_QUAD_REACH))
+    {
         return vec4<f32>(corner, 0.0, 1.0);
     }
     let local = corner * (size * 0.5 + vec2<f32>(QUAD_FRINGE));
