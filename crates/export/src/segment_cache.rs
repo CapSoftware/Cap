@@ -139,6 +139,13 @@ impl Drop for PinGuard {
     }
 }
 
+impl CachedVideoSegment {
+    pub(crate) fn stored_bytes(&self) -> u64 {
+        let packets: usize = self.packets.iter().map(|p| 29 + p.data.len()).sum();
+        (HEADER_LEN + 12 + self.extradata.len() + self.thumbnail_jpeg.len() + packets) as u64
+    }
+}
+
 impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
@@ -324,15 +331,7 @@ impl SegmentCache {
                 "Video segment packet count mismatch",
             ));
         }
-        let mut payload = Vec::with_capacity(
-            12 + segment.extradata.len()
-                + segment.thumbnail_jpeg.len()
-                + segment
-                    .packets
-                    .iter()
-                    .map(|p| 29 + p.data.len())
-                    .sum::<usize>(),
-        );
+        let mut payload = Vec::with_capacity(segment.stored_bytes() as usize - HEADER_LEN);
         write_bytes(&mut payload, &segment.extradata);
         write_bytes(&mut payload, &segment.thumbnail_jpeg);
         payload.extend_from_slice(&(segment.packets.len() as u32).to_le_bytes());
@@ -610,8 +609,23 @@ impl SegmentCache {
             .insert(entry_id, (now_nanos, tick));
     }
 
+    pub(crate) fn budget_bytes(&self) -> u64 {
+        self.inner.budget_bytes
+    }
+
+    pub(crate) fn make_room_for(&self, bytes: u64) -> bool {
+        let limit = self.inner.budget_bytes.saturating_sub(bytes);
+        if self.inner.approx_bytes.load(Ordering::Relaxed) > limit {
+            let _ = self.evict_down_to(limit, None);
+        }
+        bytes <= self.inner.budget_bytes && self.inner.approx_bytes.load(Ordering::Relaxed) <= limit
+    }
+
     fn evict_if_needed(&self, protect: Option<EntryId>) -> io::Result<()> {
-        let budget = self.inner.budget_bytes;
+        self.evict_down_to(self.inner.budget_bytes, protect)
+    }
+
+    fn evict_down_to(&self, budget: u64, protect: Option<EntryId>) -> io::Result<()> {
         let now = SystemTime::now();
         let mut entries = Vec::new();
         let mut total_bytes = 0u64;

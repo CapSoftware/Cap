@@ -19,7 +19,7 @@ use super::{
     encoder::{export_video_info, require_hw_surface},
     is_cancelled,
     mux::{encode_jpeg_from_nv12, write_thumbnail_bytes},
-    plan::{ExportCachePlan, SegmentPlanEntry},
+    plan::{CacheRoom, ExportCachePlan, SegmentPlanEntry},
 };
 #[cfg(target_os = "macos")]
 use crate::mp4::ExportFramePayload;
@@ -68,6 +68,7 @@ pub(super) fn missing_run_window_and_preroll(
 
 pub(super) fn spawn_cache_writer(
     cache: SegmentCache,
+    room: Arc<CacheRoom>,
 ) -> (
     mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     std::thread::JoinHandle<()>,
@@ -77,6 +78,12 @@ pub(super) fn spawn_cache_writer(
         .name("segment-cache-writer".to_string())
         .spawn(move || {
             for (key, seg) in rx {
+                let bytes = seg.stored_bytes();
+                if room.is_full() || !cache.make_room_for(bytes) {
+                    room.mark_full();
+                    continue;
+                }
+                room.stored(seg.frame_count, bytes);
                 if let Err(error) = cache.put_video_segment(&key, &seg) {
                     warn!(%error, "Failed to write video segment to cache");
                 }
@@ -273,6 +280,7 @@ pub(super) struct MissingRunParams<'a> {
     pub cache: &'a SegmentCache,
     pub reference_first_packet: Option<Vec<u8>>,
     pub committed_frames: Option<Arc<AtomicU32>>,
+    pub room: Arc<CacheRoom>,
     pub stop: Arc<AtomicBool>,
     pub user_cancellation: Option<Arc<AtomicBool>>,
 }
@@ -289,6 +297,7 @@ pub(super) async fn render_and_encode_missing_run(
         cache,
         reference_first_packet,
         committed_frames,
+        room,
         stop,
         user_cancellation,
     } = params;
@@ -317,7 +326,7 @@ pub(super) async fn render_and_encode_missing_run(
             .open_detached(video_info, settings)
             .map_err(CachedExportError::Fallback)?;
         let extradata = encoder.extradata();
-        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache);
+        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, room.clone());
         let mut _writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
@@ -351,6 +360,9 @@ pub(super) async fn render_and_encode_missing_run(
             if is_cancelled(&enc_stop, enc_user.as_ref()) {
                 enc_stop.store(true, Ordering::Relaxed);
                 return Err(CachedExportError::Cancelled);
+            }
+            if room.is_full() {
+                return Err(CachedExportError::Unsupported);
             }
             let Some(run_local_frame) = input.frame_number.checked_sub(preroll) else {
                 continue;
@@ -388,6 +400,9 @@ pub(super) async fn render_and_encode_missing_run(
         drop(sink.cache_tx);
         thumb_guard.join_now();
         _writer_guard.join_now();
+        if room.is_full() {
+            return Err(CachedExportError::Unsupported);
+        }
 
         Ok((completed, mismatch))
     });
@@ -427,6 +442,9 @@ pub(super) async fn render_and_encode_missing_run(
     let (encode_res, render_res) = tokio::join!(encode_task, render_task);
     let encode_res = encode_res.map_err(|e| CachedExportError::Fallback(e.to_string()))?;
 
+    if matches!(encode_res, Err(CachedExportError::Unsupported)) {
+        return Err(CachedExportError::Unsupported);
+    }
     if is_cancelled(&stop, user_cancellation.as_ref()) {
         return Err(CachedExportError::Cancelled);
     }

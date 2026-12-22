@@ -7,12 +7,13 @@ use std::{
 };
 
 use super::{
-    CachedExportOptions,
+    CachedExportOptions, PrepareOutcome,
+    encoder::CacheEncoderMode,
     key::{
         BuildIdentity, FileIdentity, FileIdentityOutcome, KeyInputs, build_export_cache_plan,
         build_export_cache_plan_with_build_identity,
     },
-    plan::{ExportCachePlan, clip_inputs_from_base},
+    plan::{CacheRoom, ExportCachePlan, clip_inputs_from_base},
     render::{missing_run_window_and_preroll, render_segments_from_media},
 };
 use crate::{
@@ -2298,4 +2299,165 @@ async fn middle_start_missing_run_matches_full_render_bit_for_bit() {
     eprintln!(
         "MIDDLE-START RESULT: configs={count}, middle_frames_verified={total_frames_verified}, mismatches=0"
     );
+}
+
+#[test]
+fn cache_room_projects_the_size_after_a_minute_of_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
+    let plan = ExportCachePlan {
+        encoder_mode: CacheEncoderMode::Libx264Standard {
+            threads: 1,
+            bitrate: 80_000,
+            max_bitrate: 120_000,
+        },
+        output_size: (320, 180),
+        gop: 60,
+        total_frames: 60 * 100,
+        segments: Vec::new(),
+        audio_key: [0; 32],
+        has_audio: false,
+    };
+    let room = || CacheRoom::new(&cache, &plan, &[]);
+
+    let small = room();
+    let large = room();
+    for segment in 1..=100 {
+        small.stored(60, 10_000);
+        assert!(!small.is_full());
+        large.stored(60, 10_100);
+        assert_eq!(large.is_full(), segment >= 30);
+    }
+    small.stored(60, 1);
+    assert!(small.is_full());
+
+    let few_hits = room();
+    few_hits.stored(60, 10);
+    assert!(few_hits.fits(&plan, 2_990, 30));
+    assert!(!few_hits.fits(&plan, 3_000, 30));
+    assert!(few_hits.fits(&plan, 0, 30));
+
+    let many_hits = room();
+    many_hits.stored(60 * 30, 10);
+    assert!(many_hits.fits(&plan, 60 * 70, 30));
+    many_hits.mark_full();
+    assert!(!many_hits.fits(&plan, 60, 30));
+}
+
+#[tokio::test]
+async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 4, 15);
+    let config = base_two_clip_config(4.0);
+    let settings = Mp4ExportSettings {
+        fps: 15,
+        resolution_base: XY::new(320, 180),
+        compression: ExportCompression::Maximum,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let base = async |config: &ProjectConfiguration, output: &str| {
+        Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join(output))
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap()
+    };
+    let frame_count = |path: &Path| {
+        let mut input = ffmpeg::format::input(path).unwrap();
+        input
+            .packets()
+            .filter(|(stream, _)| stream.parameters().medium() == ffmpeg::media::Type::Video)
+            .count()
+    };
+    let cache_dir = dir.path().join("cache");
+    let used = || {
+        fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum::<u64>()
+    };
+    let open = |budget: u64| CachedExportOptions {
+        cache: SegmentCache::open(cache_dir.clone(), budget).unwrap(),
+        turbo: true,
+    };
+
+    let options = open(64 * 1024 * 1024);
+    let prepared = settings
+        .prepare_segments(base(&config, "unused.mp4").await, options.clone(), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(prepared, PrepareOutcome::Ready);
+
+    let mut edited = config.clone();
+    edited
+        .timeline
+        .as_mut()
+        .unwrap()
+        .text_segments
+        .push(make_text_segment(2.3, 3.7, "Edited"));
+    let exporter = base(&config, "unused.mp4").await;
+    let (before, after) = (
+        plan_for_config(&exporter.0, &config, settings),
+        plan_for_config(&exporter.0, &edited, settings),
+    );
+    let owned = options.cache.for_recording(&project);
+    let changed: Vec<usize> = (0..before.segments.len())
+        .filter(|&i| before.segments[i].key != after.segments[i].key)
+        .collect();
+    assert_eq!(changed, [1]);
+    let replaced = fs::metadata(owned.video_path(&before.segments[1].key))
+        .unwrap()
+        .len();
+
+    let mut filler = owned
+        .get_video_segment(&before.segments[0].key, before.segments[0].frame_count())
+        .unwrap();
+    filler.packets[0].data.resize(4 * 1024 * 1024, 0);
+    let other = options.cache.for_recording(dir.path().join("other.cap"));
+    other.put_video_segment(&[7; 32], &filler).unwrap();
+
+    let budget = used() - replaced;
+    let options = open(budget);
+    let _other_editor = options
+        .cache
+        .for_recording(dir.path().join("other.cap"))
+        .pin([[7; 32]]);
+    let stitched = settings
+        .export_prepared_cached(base(&edited, "stitched.mp4").await, options.clone(), |_| {
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(frame_count(&stitched), 120);
+    assert!(!owned.video_path(&after.segments[1].key).exists());
+    assert!(used() <= budget);
+
+    options.cache.remove_all().unwrap();
+    let options = open(replaced * 3 / 2);
+    let outcome = settings
+        .prepare_segments(base(&config, "unused.mp4").await, options.clone(), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(outcome, PrepareOutcome::Unsupported);
+    assert!(used() <= replaced * 3 / 2);
+    let direct = settings
+        .export_prepared_cached(
+            base(&config, "direct.mp4").await,
+            CachedExportOptions {
+                turbo: false,
+                ..options
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(frame_count(&direct), 120);
+    assert!(used() <= replaced * 3 / 2);
 }

@@ -1,4 +1,8 @@
-use std::{fs, ops::Range};
+use std::{
+    fs,
+    ops::Range,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use cap_project::{CursorEvents, StudioRecordingMeta, XY};
 use cap_rendering::{
@@ -100,6 +104,66 @@ pub(super) fn verify_hit_segments(
         }
     }
     (metas, loaded)
+}
+
+const SEGMENTS_BEFORE_PROJECTING_SIZE: u64 = 30;
+
+pub(super) struct CacheRoom {
+    budget: u64,
+    total_frames: u64,
+    settled_frames: u64,
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    full: AtomicBool,
+}
+
+impl CacheRoom {
+    pub(super) fn new(cache: &SegmentCache, plan: &ExportCachePlan, hits: &[bool]) -> Self {
+        let room = Self {
+            budget: cache.budget_bytes(),
+            total_frames: u64::from(plan.total_frames),
+            settled_frames: u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE,
+            frames: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            full: AtomicBool::new(false),
+        };
+        for (segment, _) in plan.segments.iter().zip(hits).filter(|&(_, hit)| *hit) {
+            let bytes = fs::metadata(cache.video_path(&segment.key)).map_or(0, |m| m.len());
+            room.stored(segment.frame_count(), bytes);
+        }
+        room
+    }
+
+    pub(super) fn stored(&self, frames: u32, bytes: u64) {
+        let frames = self.frames.fetch_add(frames.into(), Ordering::Relaxed) + u64::from(frames);
+        let bytes = self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let projected = u128::from(bytes) * u128::from(self.total_frames) / u128::from(frames);
+        if bytes > self.budget
+            || (frames >= self.settled_frames && projected > u128::from(self.budget))
+        {
+            self.mark_full();
+        }
+    }
+
+    pub(super) fn mark_full(&self) {
+        self.full.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        self.full.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn fits(&self, plan: &ExportCachePlan, missing_frames: u32, fps: u32) -> bool {
+        if self.is_full() {
+            return false;
+        }
+        if missing_frames == 0 || self.frames.load(Ordering::Relaxed) >= self.settled_frames {
+            return true;
+        }
+        let missing = plan.encoder_mode.bitrate() as u64 / 8 * u64::from(missing_frames)
+            / u64::from(fps.max(1));
+        self.bytes.load(Ordering::Relaxed).saturating_add(missing) <= self.budget
+    }
 }
 
 pub(super) type ParameterSetReference = (Vec<u8>, Vec<u8>);

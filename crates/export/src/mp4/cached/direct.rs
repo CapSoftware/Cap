@@ -18,7 +18,7 @@ use super::{
     encoder::{export_video_info, require_hw_surface},
     is_cancelled,
     mux::{add_cached_audio_stream, open_mp4_output, write_faststart_header},
-    plan::{ExportCachePlan, SegmentPlanEntry},
+    plan::{CacheRoom, ExportCachePlan, SegmentPlanEntry},
     render::{
         ThreadJoinGuard, queue_input_frame, render_segments_from_media, spawn_cache_writer,
         spawn_thumbnail_encoder,
@@ -43,6 +43,7 @@ struct DirectTeeSink<'a> {
     current_seg_idx: usize,
     current_packets: Vec<CachedPacket>,
     cache_tx: mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
+    room: Arc<CacheRoom>,
     caching_enabled: bool,
 }
 
@@ -52,6 +53,10 @@ impl PacketSink for DirectTeeSink<'_> {
     }
 
     fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+        if self.caching_enabled && self.room.is_full() {
+            self.caching_enabled = false;
+            self.current_packets = Vec::new();
+        }
         if self.caching_enabled {
             if packet.pts() != packet.dts() {
                 self.caching_enabled = false;
@@ -94,6 +99,7 @@ pub(super) struct DirectMuxParams<'a, F> {
     pub plan: &'a ExportCachePlan,
     pub cached_audio: Option<CachedAudioTrack>,
     pub cache: &'a SegmentCache,
+    pub room: Arc<CacheRoom>,
     pub progress: Arc<MonotonicProgress<F>>,
     pub stop: Arc<AtomicBool>,
     pub user_cancellation: Option<Arc<AtomicBool>>,
@@ -108,6 +114,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         plan,
         cached_audio,
         cache,
+        room,
         progress,
         stop,
         user_cancellation,
@@ -172,6 +179,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     let enc_stop = stop.clone();
     let enc_user = user_cancellation.clone();
     let enc_cache = cache.clone();
+    let enc_room = room.clone();
     let enc_temp_guard = temporary_output.clone();
     let screenshot_project_path = base
         .reserved_encoder_path
@@ -255,7 +263,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             .unwrap_or(&[]);
         let mut cached_audio_cursor = 0usize;
 
-        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache);
+        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, enc_room.clone());
         let mut writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
@@ -276,6 +284,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             current_seg_idx: 0,
             current_packets: Vec::new(),
             cache_tx,
+            room: enc_room,
             caching_enabled: true,
         };
 
@@ -494,7 +503,9 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         return Err(CachedExportError::Cancelled);
     }
 
-    if let Some((Some(track), key)) = recorded_audio {
+    if let Some((Some(track), key)) = recorded_audio
+        && !room.is_full()
+    {
         let _ = cache.put_audio_track(&key, &track);
     }
 
