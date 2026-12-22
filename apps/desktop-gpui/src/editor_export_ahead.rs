@@ -39,7 +39,7 @@ const SYSTEM_BACKOFF_WHEN_BLOCKED: Duration = Duration::from_secs(15);
 const EXTERNAL_ACTIVITY_POLL: Duration = Duration::from_secs(1);
 const STARTUP_PURGE_DELAY: Duration = Duration::from_secs(15);
 const CANCEL_POLL: Duration = Duration::from_millis(50);
-const EXPORT_DRAIN_POLL: Duration = Duration::from_millis(250);
+const CACHE_IN_USE_POLL: Duration = Duration::from_millis(250);
 
 static NEXT_EDITOR_ID: AtomicU64 = AtomicU64::new(1);
 static EXPORT_PREFS_REVISION: AtomicU64 = AtomicU64::new(0);
@@ -151,47 +151,34 @@ fn export_cache_dir_for(app_data_override: Option<PathBuf>, is_test: bool) -> Pa
     )
 }
 
-pub(crate) fn cache_budget_bytes(free_bytes: u64) -> u64 {
-    (free_bytes / 20).min(MAX_CACHE_BUDGET_BYTES)
+fn cache_budget_bytes(free_bytes: u64, used_bytes: u64) -> u64 {
+    (free_bytes.saturating_add(used_bytes) / 20).min(MAX_CACHE_BUDGET_BYTES)
 }
 
 pub(crate) fn open_cache_for_export(project_path: &Path) -> Option<SegmentCache> {
     if !store::prepare_exports_in_background() {
         return None;
     }
-    let dir = export_cache_dir();
-    let budget = cache_budget_bytes(cap_utils::disk_space::free_bytes_for_path(&dir).ok()?);
-    if budget == 0 {
-        return None;
-    }
-    match SegmentCache::open(dir.clone(), budget) {
-        Ok(cache) => {
-            record_cache_owner(&dir, project_path);
-            Some(cache.for_recording(project_path))
-        }
+    match open_cache(&export_cache_dir(), project_path) {
+        Ok(cache) => store::prepare_exports_in_background().then_some(cache),
         Err(error) => {
-            tracing::warn!(dir = %dir.display(), %error, "export-ahead: could not open segment cache");
+            tracing::warn!(%error, "export-ahead: could not open segment cache");
             None
         }
     }
 }
 
-fn open_cache_for_prepare(project_path: &Path, free_bytes: u64) -> Result<SegmentCache, String> {
-    let budget = cache_budget_bytes(free_bytes);
-    if budget == 0 {
-        return Err("Segment cache budget is zero".into());
-    }
-    let dir = export_cache_dir();
-    let cache = SegmentCache::open(dir.clone(), budget).map_err(|error| error.to_string())?;
-    record_cache_owner(&dir, project_path);
+fn open_cache(dir: &Path, project_path: &Path) -> std::io::Result<SegmentCache> {
+    let cache = SegmentCache::open_untrimmed(dir.to_path_buf())?;
+    trim_cache(&cache, dir)?;
+    record_cache_owner(dir, project_path);
     Ok(cache.for_recording(project_path))
 }
 
-fn trim_cache(cache: &SegmentCache, dir: &Path) {
-    cache.set_budget(
-        cap_utils::disk_space::free_bytes_for_path(dir)
-            .map_or(MAX_CACHE_BUDGET_BYTES, cache_budget_bytes),
-    );
+fn trim_cache(cache: &SegmentCache, dir: &Path) -> std::io::Result<()> {
+    let free_bytes = cap_utils::disk_space::free_bytes_for_path(dir)?;
+    cache.set_budget(cache_budget_bytes(free_bytes, cache.used_bytes()));
+    Ok(())
 }
 
 fn normalize_recording_path(path: &Path) -> PathBuf {
@@ -280,10 +267,6 @@ fn forget_cache_owner(dir: &Path, project_path: &Path) {
     }
 }
 
-pub(crate) fn clear_cache() {
-    clear_cache_at(&export_cache_dir());
-}
-
 fn clear_cache_at(dir: &Path) {
     CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     if !dir.exists() {
@@ -316,8 +299,7 @@ fn stop_active_for_recording_within(project_path: &Path, limit: Duration) -> std
         if run.project_path != target {
             return Ok(());
         }
-        set_first_yield_reason(&run.yield_reason, YieldReason::RecordingDeleted);
-        run.cancel.store(true, Ordering::Release);
+        run.stop(YieldReason::RecordingDeleted);
         Arc::clone(&run.sync_done)
     };
     let (lock, cvar) = &*sync_done;
@@ -352,7 +334,7 @@ fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
     }
     let removed = SegmentCache::open_untrimmed(dir.to_path_buf()).and_then(|cache| {
         cache.remove_recording(project_path)?;
-        trim_cache(&cache, dir);
+        let _ = trim_cache(&cache, dir);
         Ok(())
     });
     if let Err(error) = removed {
@@ -376,7 +358,7 @@ fn purge_stale_entries_in(dir: &Path, max_age: Duration) -> usize {
     };
     let orphaned = purge_orphaned_recordings(&cache, dir);
     let unused = cache.remove_unused(max_age).unwrap_or(0);
-    trim_cache(&cache, dir);
+    let _ = trim_cache(&cache, dir);
     orphaned + unused
 }
 
@@ -439,12 +421,18 @@ fn set_first_yield_reason(slot: &Mutex<Option<YieldReason>>, reason: YieldReason
     }
 }
 
-fn cancel_active(reason: YieldReason) -> Option<tokio::sync::watch::Receiver<bool>> {
+impl ActiveGlobalRun {
+    fn stop(&self, reason: YieldReason) {
+        set_first_yield_reason(&self.yield_reason, reason);
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn stop_active(reason: YieldReason) {
     let active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    let run = active.as_ref()?;
-    set_first_yield_reason(&run.yield_reason, reason);
-    run.cancel.store(true, Ordering::Release);
-    Some(run.finished_rx.clone())
+    if let Some(run) = active.as_ref() {
+        run.stop(reason);
+    }
 }
 
 pub(crate) struct ForegroundExport {
@@ -453,7 +441,11 @@ pub(crate) struct ForegroundExport {
 
 impl ForegroundExport {
     pub(crate) fn begin() -> Self {
-        Self::after(cancel_active(YieldReason::ExportRunning))
+        let active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::after(active.as_ref().map(|run| {
+            run.stop(YieldReason::ExportRunning);
+            run.finished_rx.clone()
+        }))
     }
 
     fn after(preparation: Option<tokio::sync::watch::Receiver<bool>>) -> Self {
@@ -493,22 +485,19 @@ fn export_in_progress() -> bool {
 pub(crate) fn on_setting_changed(enabled: bool, cx: &mut App) {
     CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     if !enabled {
-        let stop_rx = cancel_active(YieldReason::Disabled);
-        wake_all_editors();
-        gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(mut rx) = stop_rx {
-                let _ = rx.wait_for(|done| *done).await;
-            }
-            while export_in_progress() {
-                tokio::time::sleep(EXPORT_DRAIN_POLL).await;
-            }
-            if !store::prepare_exports_in_background() {
-                let _ = tokio::task::spawn_blocking(clear_cache).await;
-            }
-        })
-        .detach();
-    } else {
-        wake_all_editors();
+        stop_active(YieldReason::Disabled);
+        gpui_tokio::Tokio::spawn(cx, clear_cache_once_unused()).detach();
+    }
+    wake_all_editors();
+}
+
+async fn clear_cache_once_unused() {
+    let dir = export_cache_dir();
+    while SegmentCache::is_open(&dir) {
+        tokio::time::sleep(CACHE_IN_USE_POLL).await;
+    }
+    if !store::prepare_exports_in_background() {
+        let _ = tokio::task::spawn_blocking(move || clear_cache_at(&dir)).await;
     }
 }
 
@@ -516,7 +505,7 @@ pub(crate) fn init(cx: &mut App) {
     let session = crate::session::RecordingSession::global(cx);
     cx.observe(&session, |session, cx| {
         if session.read(cx).phase != crate::session::Phase::Idle {
-            let _ = cancel_active(YieldReason::RecordingActive);
+            stop_active(YieldReason::RecordingActive);
         } else {
             wake_all_editors();
         }
@@ -526,7 +515,7 @@ pub(crate) fn init(cx: &mut App) {
     if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
         cx.observe(&meetings, |meetings, cx| {
             if meetings.read(cx).is_recording() {
-                let _ = cancel_active(YieldReason::RecordingActive);
+                stop_active(YieldReason::RecordingActive);
             } else {
                 wake_all_editors();
             }
@@ -536,7 +525,7 @@ pub(crate) fn init(cx: &mut App) {
 
     cx.on_app_quit(|_| {
         APP_QUITTING.store(true, Ordering::Release);
-        let _ = cancel_active(YieldReason::AppQuit);
+        stop_active(YieldReason::AppQuit);
         async {}
     })
     .detach();
@@ -546,14 +535,14 @@ pub(crate) fn init(cx: &mut App) {
         if APP_QUITTING.load(Ordering::Acquire) {
             return;
         }
+        if !store::prepare_exports_in_background() {
+            gpui_tokio::Tokio::spawn(cx, clear_cache_once_unused()).detach();
+            return;
+        }
         let _ = std::thread::Builder::new()
             .name("cap-export-cache-purge".into())
             .spawn(|| {
                 platform::lower_background_thread_priority();
-                if !store::prepare_exports_in_background() {
-                    clear_cache();
-                    return;
-                }
                 let dir = export_cache_dir();
                 let removed = purge_stale_entries_in(&dir, CACHE_STALE_AGE);
                 if removed > 0 {
@@ -644,7 +633,9 @@ impl EditorExportAhead {
         if published_ms > 0 {
             self.cached_spec = None;
             let at = self.clock_origin + Duration::from_millis(published_ms - 1);
-            let _ = self.policy.note_interaction(InteractionKind::Edit, at);
+            if let Some(reason) = self.policy.note_interaction(InteractionKind::Edit, at) {
+                self.signal_cancel(reason);
+            }
         }
     }
 
@@ -800,13 +791,12 @@ impl PrepareRunResult {
 
 async fn execute_prepare_run(
     spec: PreparedMp4Spec,
-    free_bytes: u64,
     cancel: Arc<AtomicBool>,
     yield_reason: Arc<Mutex<Option<YieldReason>>>,
     _guard: GlobalRunGuard,
 ) -> PrepareRunResult {
     let started = Instant::now();
-    let cache = match open_cache_for_prepare(&spec.project_path, free_bytes) {
+    let cache = match open_cache(&export_cache_dir(), &spec.project_path) {
         Ok(cache) => cache,
         Err(error) => {
             tracing::warn!(%error, "export-ahead: failed to open segment cache");
@@ -1089,7 +1079,6 @@ struct StartedRun {
     cancel: Arc<AtomicBool>,
     yield_reason: Arc<Mutex<Option<YieldReason>>>,
     guard: GlobalRunGuard,
-    free_bytes: u64,
 }
 
 enum SchedulerStep {
@@ -1200,7 +1189,6 @@ async fn run_editor_scheduler(
                         cancel,
                         yield_reason,
                         guard,
-                        free_bytes: system.cache_free_bytes.unwrap_or(0),
                     }))
                 }
                 PolicyAction::WaitUntil(deadline) => {
@@ -1251,7 +1239,6 @@ async fn run_and_monitor_prepare(
         cancel,
         yield_reason,
         guard,
-        free_bytes,
     } = started;
     let fingerprint = spec.fingerprint;
     tracing::info!(
@@ -1291,7 +1278,7 @@ async fn run_and_monitor_prepare(
     let run_reason = yield_reason.clone();
     let run_wake = wake_tx.clone();
     runtime.spawn(async move {
-        let result = execute_prepare_run(spec, free_bytes, run_cancel, run_reason, guard).await;
+        let result = execute_prepare_run(spec, run_cancel, run_reason, guard).await;
         let _ = done_tx.send(result);
         let _ = run_wake.try_send(());
     });

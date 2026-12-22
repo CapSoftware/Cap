@@ -5050,7 +5050,9 @@ pub(crate) async fn run_export(
             force_ffmpeg_decoder: force,
             optimize_filesize: optimize,
         };
-        if let Some(cache) = crate::editor_export_ahead::open_cache_for_export(&project_path) {
+        if !optimize
+            && let Some(cache) = crate::editor_export_ahead::open_cache_for_export(&project_path)
+        {
             let prepared = builder
                 .prepare_for_mp4_cached(cancel.clone())
                 .await

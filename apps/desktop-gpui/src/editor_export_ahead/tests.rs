@@ -450,25 +450,14 @@ fn waits_three_seconds_after_playback_or_drag_stops() {
 }
 
 #[test]
-fn cache_budget_is_capped_at_five_percent_or_two_gib() {
-    assert_eq!(MAX_CACHE_BUDGET_BYTES, 2 * 1024 * 1024 * 1024);
-    assert_eq!(cache_budget_bytes(0), 0);
-    assert_eq!(
-        cache_budget_bytes(20 * 1024 * 1024 * 1024),
-        1024 * 1024 * 1024
-    );
-    assert_eq!(
-        cache_budget_bytes(40 * 1024 * 1024 * 1024),
-        MAX_CACHE_BUDGET_BYTES
-    );
-    assert_eq!(
-        cache_budget_bytes(100 * 1024 * 1024 * 1024),
-        MAX_CACHE_BUDGET_BYTES
-    );
-    assert_eq!(
-        cache_budget_bytes(500 * 1024 * 1024 * 1024),
-        MAX_CACHE_BUDGET_BYTES
-    );
+fn cache_budget_is_capped_and_does_not_shrink_as_the_cache_fills() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    assert_eq!(MAX_CACHE_BUDGET_BYTES, 2 * GIB);
+    assert_eq!(cache_budget_bytes(0, 0), 0);
+    assert_eq!(cache_budget_bytes(20 * GIB, 0), GIB);
+    assert_eq!(cache_budget_bytes(19 * GIB, GIB), GIB);
+    assert_eq!(cache_budget_bytes(40 * GIB, 0), MAX_CACHE_BUDGET_BYTES);
+    assert_eq!(cache_budget_bytes(500 * GIB, 0), MAX_CACHE_BUDGET_BYTES);
 }
 
 #[test]
