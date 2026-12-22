@@ -789,6 +789,33 @@ fn startup_purge_drops_entries_for_deleted_recording_folders() {
     assert!(kept_seg.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_purge_keeps_recordings_it_cannot_look_up() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let locked = dir.path().join("locked");
+    let recording = locked.join("kept.cap");
+    std::fs::create_dir_all(&recording).unwrap();
+    let cache = SegmentCache::open(cache_dir.clone(), 16 * 1024 * 1024).unwrap();
+    record_cache_owner(&cache_dir, &recording);
+    let segment = cache.for_recording(&recording).video_path(&[1; 32]);
+    std::fs::write(&segment, b"kept").unwrap();
+
+    let allow = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o600);
+    let removed = purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE);
+    allow(0o700);
+
+    assert_eq!(removed, 0);
+    assert!(segment.exists());
+    assert_eq!(read_owners_index(&cache_dir).len(), 1);
+}
+
 #[test]
 fn spec_fingerprint_changes_for_every_project_and_export_setting() {
     use cap_export::mp4::ExportCompression;

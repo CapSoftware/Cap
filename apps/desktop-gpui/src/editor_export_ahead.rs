@@ -392,29 +392,20 @@ fn purge_stale_entries_in(dir: &Path, max_age: Duration) -> usize {
 }
 
 fn purge_orphaned_recordings(cache: &SegmentCache, dir: &Path) -> usize {
-    let _lock = OWNER_INDEX_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let owners = read_owners_index(dir);
-    if owners.is_empty() {
-        return 0;
-    }
-    let mut kept = Vec::with_capacity(owners.len());
+    let owners = {
+        let _lock = OWNER_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        read_owners_index(dir)
+    };
     let mut removed_owners = 0usize;
     for owner in owners {
-        let missing = owner.parent().is_some_and(Path::exists) && !owner.exists();
-        if missing {
-            if cache.remove_recording(&owner).is_ok() {
-                removed_owners += 1;
-            } else {
-                kept.push(owner);
-            }
-        } else {
-            kept.push(owner);
+        let deleted = owner.parent().is_some_and(Path::exists)
+            && owner.try_exists().is_ok_and(|exists| !exists);
+        if deleted && cache.remove_recording(&owner).is_ok() {
+            forget_cache_owner(dir, &owner);
+            removed_owners += 1;
         }
-    }
-    if removed_owners > 0 {
-        write_owners_index(dir, &kept);
     }
     removed_owners
 }

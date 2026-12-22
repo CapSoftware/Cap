@@ -1077,19 +1077,23 @@ impl<B: UploadBackend> Manager<B> {
             check_segment_cancelled(&upload.cancel)?;
             if !cleanup_cleared {
                 tracing::warn!(path = %project.display(), "Verified upload kept locally because its cleanup entry could not be cleared");
-            } else if let Err(error) = cleanup.and_then(|cleanup| {
-                if automations.is_some() || crate::automation::instant_rules_running(project) {
-                    tokio::spawn(remove_after_automations(
-                        project.to_path_buf(),
-                        automations,
-                        cleanup,
-                    ));
-                    Ok(())
-                } else {
-                    cleanup.remove(project)
+            } else {
+                match cleanup {
+                    Ok(cleanup) => {
+                        let rules_running = automations.is_some()
+                            || crate::automation::instant_rules_running(project);
+                        let removal =
+                            remove_after_automations(project.to_path_buf(), automations, cleanup);
+                        if rules_running {
+                            tokio::spawn(removal);
+                        } else {
+                            removal.await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
+                    }
                 }
-            }) {
-                tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
             }
         }
         Ok(None)
