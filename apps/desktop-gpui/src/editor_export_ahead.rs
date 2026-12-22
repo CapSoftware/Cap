@@ -247,11 +247,12 @@ fn write_owners_index(dir: &Path, owners: &[PathBuf]) {
         let _ = std::fs::remove_file(&path);
         return;
     }
-    if let Ok(bytes) = serde_json::to_vec(owners) {
-        let tmp = dir.join(format!("{OWNERS_INDEX_FILE}.tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    let written = tempfile::NamedTempFile::new_in(dir).and_then(|mut file| {
+        serde_json::to_writer(&mut file, owners)?;
+        file.persist(&path).map_err(|error| error.error)
+    });
+    if let Err(error) = written {
+        tracing::warn!(%error, "export-ahead: could not save the recordings of the cache");
     }
 }
 

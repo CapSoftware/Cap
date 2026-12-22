@@ -684,6 +684,12 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
 
     record_cache_owner(&cache_dir, &rec_a);
     record_cache_owner(&cache_dir, &rec_b);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let index = std::fs::metadata(cache_dir.join(OWNERS_INDEX_FILE)).unwrap();
+        assert_eq!(index.permissions().mode() & 0o777, 0o600);
+    }
 
     let a_vid = cache_a.video_path(&[1; 32]);
     let a_aud = cache_a.audio_path(&[2; 32]);
