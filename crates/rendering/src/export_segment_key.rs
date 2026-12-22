@@ -645,8 +645,14 @@ fn hash_evaluated_frame(
     hash_option(hasher, split.as_ref(), |h, s| {
         hash_u64(h, s.factor.to_bits());
         hash_u64(h, s.floating.to_bits());
-        hash_f32_slice(h, &s.screen.target);
-        hash_f32_slice(h, &s.camera.target);
+        for pane in [&s.screen, &s.camera] {
+            hash_f32_slice(h, &pane.target);
+            hash_f32_slice(h, &pane.crop);
+            hash_f32_slice(h, &pane.focal);
+            hash_u32(h, pane.zoom.to_bits());
+            hash_f32_slice(h, &pane.src_origin);
+            hash_f32_slice(h, &pane.src_size);
+        }
     });
     hash_option(hasher, takeover.as_ref(), hash_takeover);
     hash_u32(hasher, resolution_base.x);

@@ -925,7 +925,7 @@ fn build_audio_key(
             hasher.update(seg.start.to_bits().to_le_bytes());
             hasher.update(seg.end.to_bits().to_le_bytes());
             hasher.update(seg.timescale.to_bits().to_le_bytes());
-            let mode = serde_json::to_value(&seg.speed_audio_mode).map_err(|e| e.to_string())?;
+            let mode = serde_json::to_value(seg.speed_audio_mode).map_err(|e| e.to_string())?;
             hash_json_value(&mut hasher, &mode);
             match seg.volume {
                 Some(v) => {
@@ -934,7 +934,7 @@ fn build_audio_key(
                 }
                 None => hasher.update([0u8]),
             }
-            let eq = serde_json::to_value(&seg.voice_eq).map_err(|e| e.to_string())?;
+            let eq = serde_json::to_value(seg.voice_eq).map_err(|e| e.to_string())?;
             hash_json_value(&mut hasher, &eq);
         }
 
@@ -1164,9 +1164,11 @@ fn verify_hit_segments(
     (metas, loaded)
 }
 
+type ParamSetRef = (Vec<u8>, Vec<u8>);
+
 fn check_parameter_sets_match(
     metas: &[Option<VerifiedVideoMeta>],
-) -> Result<Option<(Vec<u8>, Vec<u8>)>, Vec<usize>> {
+) -> Result<Option<ParamSetRef>, Vec<usize>> {
     let mut reference: Option<(Vec<u8>, Vec<u8>)> = None;
     let mut mismatched = Vec::new();
 
@@ -1593,60 +1595,105 @@ fn pure_mux<F: FnMut(u32) -> bool>(
 
     let mut first_segment_thumb: Option<(Vec<u8>, Vec<u8>)> = None;
 
-    for (seg_idx, (seg_plan, preloaded)) in input
-        .plan
-        .segments
-        .iter()
-        .zip(input.loaded_segments.into_iter())
-        .enumerate()
-    {
-        if is_cancelled(&input.stop, input.user_cancellation.as_ref()) {
-            return Err(CachedExportError::Cancelled);
-        }
-        let segment = match preloaded {
-            Some(seg) => seg,
-            None => input
-                .cache
-                .get_video_segment(&seg_plan.key, seg_plan.frame_count())
-                .ok_or_else(|| {
+    let any_streaming_from_disk = input.loaded_segments.iter().any(Option::is_none);
+    let mut prefetch_rx: Option<mpsc::Receiver<Option<CachedVideoSegment>>> = None;
+    let mut prefetch_handle: Option<std::thread::JoinHandle<()>> = None;
+    let mut direct_loaded = Vec::new();
+    if any_streaming_from_disk {
+        let (tx, rx) = mpsc::sync_channel::<Option<CachedVideoSegment>>(4);
+        let reader_cache = input.cache.clone();
+        let reader_stop = Arc::clone(&input.stop);
+        let reader_cancel = input.user_cancellation.clone();
+        let tasks: Vec<(CacheKey, u32, Option<CachedVideoSegment>)> = input
+            .plan
+            .segments
+            .iter()
+            .zip(input.loaded_segments)
+            .map(|(seg_plan, preloaded)| (seg_plan.key, seg_plan.frame_count(), preloaded))
+            .collect();
+        let handle = std::thread::Builder::new()
+            .name("segment-cache-prefetch".to_string())
+            .spawn(move || {
+                for (key, frame_count, preloaded) in tasks {
+                    if is_cancelled(&reader_stop, reader_cancel.as_ref()) {
+                        break;
+                    }
+                    let seg =
+                        preloaded.or_else(|| reader_cache.get_video_segment(&key, frame_count));
+                    if tx.send(seg).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn segment cache prefetch thread");
+        prefetch_rx = Some(rx);
+        prefetch_handle = Some(handle);
+    } else {
+        direct_loaded = input.loaded_segments;
+    }
+
+    let mut direct_iter = direct_loaded.into_iter();
+
+    let mux_result: Result<(), CachedExportError> = (|| {
+        for (seg_idx, seg_plan) in input.plan.segments.iter().enumerate() {
+            if is_cancelled(&input.stop, input.user_cancellation.as_ref()) {
+                return Err(CachedExportError::Cancelled);
+            }
+            let segment = if let Some(ref rx) = prefetch_rx {
+                rx.recv().ok().flatten().ok_or_else(|| {
                     CachedExportError::Fallback(format!(
                         "Cached segment {seg_idx} disappeared during stitch"
                     ))
-                })?,
-        };
-        if seg_idx == 0 && input.project_path.is_some() {
-            let keyframe = segment
-                .packets
-                .first()
-                .map(|p| p.data.clone())
-                .unwrap_or_default();
-            first_segment_thumb = Some((segment.thumbnail_jpeg.clone(), keyframe));
-        }
-
-        for (local_idx, vp) in segment.packets.iter().enumerate() {
-            let global_frame = seg_plan.start_frame + local_idx as u32;
-            let global_i64 = i64::from(global_frame);
-            let pts = ffmpeg::Rescale::rescale(&global_i64, video_in_tb, video_out_tb);
-            let next_pts = ffmpeg::Rescale::rescale(&(global_i64 + 1), video_in_tb, video_out_tb);
-            let mut pkt = ffmpeg::Packet::copy(&vp.data);
-            pkt.set_pts(Some(pts));
-            pkt.set_dts(Some(pts));
-            pkt.set_duration((next_pts - pts).max(1));
-            if vp.is_key {
-                pkt.set_flags(ffmpeg::packet::Flags::KEY);
+                })?
+            } else {
+                direct_iter.next().flatten().ok_or_else(|| {
+                    CachedExportError::Fallback(format!(
+                        "Cached segment {seg_idx} disappeared during stitch"
+                    ))
+                })?
+            };
+            if seg_idx == 0 && input.project_path.is_some() {
+                let keyframe = segment
+                    .packets
+                    .first()
+                    .map(|p| p.data.clone())
+                    .unwrap_or_default();
+                first_segment_thumb = Some((segment.thumbnail_jpeg.clone(), keyframe));
             }
-            pkt.set_stream(video_stream_idx);
-            pkt.write_interleaved(&mut output)
-                .map_err(|e| CachedExportError::Fallback(e.to_string()))?;
 
-            let video_secs = f64::from(global_frame + 1) / f64::from(input.fps);
-            write_audio_until(video_secs, &mut output)?;
-        }
+            for (local_idx, vp) in segment.packets.iter().enumerate() {
+                let global_frame = seg_plan.start_frame + local_idx as u32;
+                let global_i64 = i64::from(global_frame);
+                let pts = ffmpeg::Rescale::rescale(&global_i64, video_in_tb, video_out_tb);
+                let next_pts =
+                    ffmpeg::Rescale::rescale(&(global_i64 + 1), video_in_tb, video_out_tb);
+                let mut pkt = ffmpeg::Packet::copy(&vp.data);
+                pkt.set_pts(Some(pts));
+                pkt.set_dts(Some(pts));
+                pkt.set_duration((next_pts - pts).max(1));
+                if vp.is_key {
+                    pkt.set_flags(ffmpeg::packet::Flags::KEY);
+                }
+                pkt.set_stream(video_stream_idx);
+                pkt.write_interleaved(&mut output)
+                    .map_err(|e| CachedExportError::Fallback(e.to_string()))?;
 
-        if !progress.report(seg_plan.end_frame.saturating_sub(1)) {
-            return Err(CachedExportError::Cancelled);
+                let video_secs = f64::from(global_frame + 1) / f64::from(input.fps);
+                write_audio_until(video_secs, &mut output)?;
+            }
+
+            if !progress.report(seg_plan.end_frame.saturating_sub(1)) {
+                return Err(CachedExportError::Cancelled);
+            }
         }
+        Ok(())
+    })();
+
+    drop(prefetch_rx);
+    if let Some(handle) = prefetch_handle {
+        let _ = handle.join();
     }
+    mux_result?;
 
     write_audio_until(f64::INFINITY, &mut output)?;
 
@@ -1687,6 +1734,7 @@ struct RunSegmentSink {
     mismatch_detected: bool,
     b_frame_detected: bool,
     completed_segments: Vec<(usize, VerifiedVideoMeta)>,
+    committed_frames: Option<Arc<AtomicU32>>,
 }
 
 impl RunSegmentSink {
@@ -1727,6 +1775,9 @@ impl RunSegmentSink {
             packets,
         };
         let _ = self.cache_tx.send((seg_plan.key, cached));
+        if let Some(counter) = &self.committed_frames {
+            counter.fetch_add(seg_plan.frame_count(), Ordering::Relaxed);
+        }
         self.completed_segments.push((
             self.current_seg_offset,
             VerifiedVideoMeta {
@@ -2197,6 +2248,7 @@ struct MissingRunParams<'a> {
     cache: &'a SegmentCache,
     capture_thumbnail_on_frame_zero: bool,
     reference_first_packet: Option<Vec<u8>>,
+    committed_frames: Option<Arc<AtomicU32>>,
     stop: Arc<AtomicBool>,
     user_cancellation: Option<Arc<AtomicBool>>,
 }
@@ -2213,6 +2265,7 @@ async fn render_and_encode_missing_run(
         cache,
         capture_thumbnail_on_frame_zero,
         reference_first_packet,
+        committed_frames,
         stop,
         user_cancellation,
     } = params;
@@ -2228,7 +2281,9 @@ async fn render_and_encode_missing_run(
     } else {
         0
     };
-    let window = cap_rendering::FrameWindows::new(vec![(run_start_frame - preroll)..run_end_frame]);
+    let window = cap_rendering::FrameWindows::new(
+        std::iter::once((run_start_frame - preroll)..run_end_frame).collect(),
+    );
     let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
 
     let mut video_info = VideoInfo::from_raw(
@@ -2283,6 +2338,7 @@ async fn render_and_encode_missing_run(
             mismatch_detected: false,
             b_frame_detected: false,
             completed_segments: Vec::new(),
+            committed_frames,
         };
 
         let mut reusable_frame = ffmpeg::frame::Video::new(
@@ -2381,7 +2437,7 @@ async fn render_and_encode_missing_run(
 
     let render_stop = stop.clone();
     let render_user = user_cancellation.clone();
-    let render_task = export_render_to_channel(
+    let render_task = Box::pin(export_render_to_channel(
         &base.render_constants,
         &base.project_config,
         frame_tx,
@@ -2409,7 +2465,7 @@ async fn render_and_encode_missing_run(
             }
         },
         None,
-    );
+    ));
 
     let (encode_res, render_res) = tokio::join!(encode_task, render_task);
     let encode_res = encode_res.map_err(|e| CachedExportError::Fallback(e.to_string()))?;
@@ -2825,7 +2881,7 @@ async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     let render_stop = stop.clone();
     let render_user = user_cancellation.clone();
     let render_progress = progress.clone();
-    let render_task = export_render_to_channel(
+    let render_task = Box::pin(export_render_to_channel(
         &base.render_constants,
         &base.project_config,
         frame_tx,
@@ -2847,7 +2903,7 @@ async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             keep
         },
         None,
-    )
+    ))
     .then({
         let stop = stop.clone();
         move |res| async move {
@@ -2983,7 +3039,7 @@ impl Mp4ExportSettings {
             }
             let ready_counter_clone = Arc::clone(&ready_counter);
             let progress_cb_clone = Arc::clone(&progress_cb);
-            let result = render_and_encode_missing_run(
+            let result = Box::pin(render_and_encode_missing_run(
                 MissingRunParams {
                     settings: self,
                     base: &base,
@@ -2992,22 +3048,24 @@ impl Mp4ExportSettings {
                     cache: &options.cache,
                     capture_thumbnail_on_frame_zero: base.reserved_encoder_path.is_none(),
                     reference_first_packet: ref_first.clone(),
+                    committed_frames: Some(Arc::clone(&ready_counter)),
                     stop: stop.clone(),
                     user_cancellation: user_cancellation.clone(),
                 },
                 move || {
-                    let next =
-                        (ready_counter_clone.fetch_add(1, Ordering::Relaxed) + 1).min(total_frames);
+                    let ready = ready_counter_clone
+                        .load(Ordering::Relaxed)
+                        .min(total_frames);
                     (progress_cb_clone
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner))(
                         PrepareProgress {
-                            ready_frames: next,
+                            ready_frames: ready,
                             total_frames,
                         },
                     )
                 },
-            )
+            ))
             .await;
 
             match result {
@@ -3035,14 +3093,14 @@ impl Mp4ExportSettings {
         }
 
         if !options.cache.has_valid_audio_track(&plan.audio_key) {
-            match encode_audio_detached_to_cache(
+            match Box::pin(encode_audio_detached_to_cache(
                 &mut base,
                 &plan,
                 self.fps,
                 &options.cache,
                 stop.clone(),
                 user_cancellation.clone(),
-            )
+            ))
             .await
             {
                 Ok(_) => {}
@@ -3077,25 +3135,21 @@ impl Mp4ExportSettings {
         let progress = Arc::new(MonotonicProgress::new(total_frames, on_progress));
 
         if base.sample_windows.is_some() || base.sample_timing.is_some() {
-            return self
-                .fallback_after_cached(base, options.turbo, progress)
-                .await;
+            return Box::pin(self.fallback_after_cached(base, options.turbo, progress)).await;
         }
 
         let streaming_cancellation = base.audio_cancellation.as_ref().map(|c| c.user.clone());
 
         base.stage_mp4_output()?;
 
-        match self
-            .export_prepared_cached_inner(&mut base, &options, progress.clone())
+        match Box::pin(self.export_prepared_cached_inner(&mut base, &options, progress.clone()))
             .await
         {
             Ok(path) => base.finish_mp4_output(path),
             Err(CachedExportError::Cancelled) => Err(STOPPED.to_string()),
             Err(CachedExportError::Fatal(err)) => Err(err),
             Err(CachedExportError::Unsupported) => {
-                self.fallback_after_cached(base, options.turbo, progress)
-                    .await
+                Box::pin(self.fallback_after_cached(base, options.turbo, progress)).await
             }
             Err(CachedExportError::Fallback(err)) => {
                 warn!(%err, "Cached MP4 export failed, falling back to standard pipeline");
@@ -3107,9 +3161,8 @@ impl Mp4ExportSettings {
                 {
                     return Err(STOPPED.to_string());
                 }
-                base.reopen_streaming(streaming_cancellation).await?;
-                self.fallback_after_cached(base, options.turbo, progress)
-                    .await
+                Box::pin(base.reopen_streaming(streaming_cancellation)).await?;
+                Box::pin(self.fallback_after_cached(base, options.turbo, progress)).await
             }
         }
     }
@@ -3122,11 +3175,11 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         let forward_progress = move |frame| progress.report(frame);
         if turbo && base.reserved_encoder_path.is_none() {
-            self.export_prepared_turbo(
+            Box::pin(self.export_prepared_turbo(
                 Mp4ExporterBase(base),
                 turbo::TurboOptions::default(),
                 forward_progress,
-            )
+            ))
             .await
         } else {
             let output_size = ProjectUniforms::get_output_size(
@@ -3134,13 +3187,13 @@ impl Mp4ExportSettings {
                 &base.project_config,
                 self.resolution_base,
             );
-            self.export_nv12(
+            Box::pin(self.export_nv12(
                 base,
                 output_size,
                 self.fps,
                 forward_progress,
                 ExportNv12Mode::default(),
-            )
+            ))
             .await
         }
     }
@@ -3202,7 +3255,7 @@ impl Mp4ExportSettings {
         let output_path = base.output_path.clone();
 
         if hit_count == 0 {
-            direct_mux_and_tee(
+            Box::pin(direct_mux_and_tee(
                 base,
                 DirectMuxParams {
                     settings: self,
@@ -3213,7 +3266,7 @@ impl Mp4ExportSettings {
                     stop,
                     user_cancellation,
                 },
-            )
+            ))
             .await?;
             return Ok(output_path);
         }
@@ -3236,7 +3289,7 @@ impl Mp4ExportSettings {
                 let total_frames = plan.total_frames;
                 let shared_rendered = Arc::new(AtomicU32::new(rendered_frames));
                 let shared_rendered_cb = Arc::clone(&shared_rendered);
-                let (completed, mismatch) = render_and_encode_missing_run(
+                let (completed, mismatch) = Box::pin(render_and_encode_missing_run(
                     MissingRunParams {
                         settings: self,
                         base,
@@ -3245,6 +3298,7 @@ impl Mp4ExportSettings {
                         cache: &options.cache,
                         capture_thumbnail_on_frame_zero: base.reserved_encoder_path.is_none(),
                         reference_first_packet: ref_first.clone(),
+                        committed_frames: None,
                         stop: stop.clone(),
                         user_cancellation: user_cancellation.clone(),
                     },
@@ -3260,7 +3314,7 @@ impl Mp4ExportSettings {
                         };
                         run_progress.report(mapped.min(total_frames.saturating_sub(2)))
                     },
-                )
+                ))
                 .await?;
                 rendered_frames = shared_rendered.load(Ordering::Relaxed);
                 for (seg_idx, meta) in completed {
@@ -3282,7 +3336,7 @@ impl Mp4ExportSettings {
                 for seg in &plan.segments {
                     options.cache.delete_video_segment(&seg.key);
                 }
-                direct_mux_and_tee(
+                Box::pin(direct_mux_and_tee(
                     base,
                     DirectMuxParams {
                         settings: self,
@@ -3293,7 +3347,7 @@ impl Mp4ExportSettings {
                         stop,
                         user_cancellation,
                     },
-                )
+                ))
                 .await?;
                 return Ok(output_path);
             }
@@ -3302,14 +3356,14 @@ impl Mp4ExportSettings {
         let audio_track = match cached_audio {
             Some(track) => track,
             None => {
-                encode_audio_detached_to_cache(
+                Box::pin(encode_audio_detached_to_cache(
                     base,
                     &plan,
                     self.fps,
                     &options.cache,
                     stop.clone(),
                     user_cancellation.clone(),
-                )
+                ))
                 .await?
             }
         };
@@ -3366,12 +3420,13 @@ impl Mp4ExportSettings {
         let total_frames = prepared.total_frames(self.fps);
         let progress = Arc::new(MonotonicProgress::new(total_frames, on_progress));
 
-        let can_fast_path = !(prepared.studio_meta.is_audio_only()
-            && prepared
-                .project_config
-                .audio_visuals
-                .as_ref()
-                .is_some_and(|v| v.enabled));
+        let can_fast_path = options.cache.has_any_video_entries()
+            && !(prepared.studio_meta.is_audio_only()
+                && prepared
+                    .project_config
+                    .audio_visuals
+                    .as_ref()
+                    .is_some_and(|v| v.enabled));
 
         if can_fast_path
             && let Ok(Some(fast_plan)) = try_plan_fast_without_gpu(self, &prepared, options.turbo)
@@ -3463,13 +3518,11 @@ impl Mp4ExportSettings {
             }
         }
 
-        let base = prepared
-            .finish_build_for_mp4()
+        let base = Box::pin(prepared.finish_build_for_mp4())
             .await
             .map_err(|e| format!("Exporter build error: {e}"))?;
         let forward_progress = move |frame| progress.report(frame);
-        self.export_prepared_cached(base, options, forward_progress)
-            .await
+        Box::pin(self.export_prepared_cached(base, options, forward_progress)).await
     }
 }
 
@@ -3557,4 +3610,1646 @@ fn try_plan_fast_without_gpu(
     };
 
     build_export_cache_plan(settings, &inputs, turbo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    use cap_project::{
+        AspectRatio, AudioTrackSegment, BackgroundSource, BorderConfiguration, Camera3DBlur,
+        Camera3DBlurMode, Camera3DProperties, Camera3DSegment, CameraPosition, CameraShape,
+        CameraXPosition, CameraYPosition, CaptionSettings, CaptionTrackSegment, CaptionWord,
+        ClipConfiguration, ClipOffsets, ClipTransition, ClipTransitionType, Crop, CursorClickEvent,
+        CursorMoveEvent, CursorType, FrameConfiguration, FrameStyle, FrameTheme, GlideDirection,
+        ImageSegment, KeyPressDisplay, KeyboardData, KeyboardSettings, KeyboardTrackSegment,
+        MaskKeyframes, MaskKind, MaskScalarKeyframe, MaskSegment, MaskVectorKeyframe,
+        NotchConfiguration, SceneMode, SceneSegment, ScreenEnhancement, ShadowConfiguration,
+        ShapeArrowHead, ShapeKind, ShapeSegment, StyleOverrides, StyleSegment, TextAnimation,
+        TextBackgroundStyle, TextLayout, TextSegment, TimelineConfiguration, TimelineSegment,
+        ZoomMode, ZoomSegment,
+    };
+
+    fn empty_timeline(segments: Vec<TimelineSegment>) -> TimelineConfiguration {
+        TimelineConfiguration {
+            segments,
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new(),
+            keyboard_segments: Vec::new(),
+            audio_segments: Vec::new(),
+            style_segments: Vec::new(),
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+        }
+    }
+
+    fn make_text_segment(start: f64, end: f64, content: impl Into<String>) -> TextSegment {
+        serde_json::from_value(serde_json::json!({
+            "start": start,
+            "end": end,
+            "content": content.into(),
+        }))
+        .unwrap()
+    }
+
+    fn make_zoom_segment(start: f64, end: f64, amount: f64, mode: ZoomMode) -> ZoomSegment {
+        ZoomSegment {
+            start,
+            end,
+            amount,
+            mode,
+            glide_direction: GlideDirection::None,
+            glide_speed: 0.5,
+            instant_animation: false,
+            instant_in: false,
+            instant_out: false,
+            edge_snap_ratio: 0.25,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            separate_transition_speeds: false,
+        }
+    }
+
+    struct XorShift64(u64);
+
+    impl XorShift64 {
+        fn new(seed: u64) -> Self {
+            Self(seed.max(1))
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn range_usize(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper.max(1)
+        }
+
+        fn f64_range(&mut self, min: f64, max: f64) -> f64 {
+            let unit = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+            min + unit * (max - min)
+        }
+
+        fn bool(&mut self) -> bool {
+            self.next_u64() & 1 == 1
+        }
+    }
+
+    fn run_ffmpeg_ok(args: &[&str]) {
+        let output = Command::new("ffmpeg").args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "ffmpeg {:?} failed:\n{}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn write_test_png(path: &Path, r: u8, g: u8, b: u8) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let mut img = image::RgbaImage::new(32, 32);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgba([
+                r.wrapping_add((x * 4) as u8),
+                g.wrapping_add((y * 4) as u8),
+                b,
+                255,
+            ]);
+        }
+        img.save(path).unwrap();
+    }
+
+    fn create_two_clip_project(dir: &Path, clip_secs: u32, fps: u32) {
+        for clip_idx in 0..2usize {
+            let seg_dir = dir.join(format!("content/segments/segment-{clip_idx}"));
+            fs::create_dir_all(&seg_dir).unwrap();
+            let display = seg_dir.join("display.mp4");
+            let camera = seg_dir.join("camera.mp4");
+            let cursor = seg_dir.join("cursor.json");
+            let disp_src = if clip_idx == 0 {
+                format!("testsrc2=size=160x120:rate={fps}:duration={clip_secs}")
+            } else {
+                format!("smptebars=size=160x120:rate={fps}:duration={clip_secs}")
+            };
+            let cam_src = if clip_idx == 0 {
+                format!("color=c=blue:size=80x60:rate={fps}:duration={clip_secs}")
+            } else {
+                format!("color=c=green:size=80x60:rate={fps}:duration={clip_secs}")
+            };
+            run_ffmpeg_ok(&[
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &disp_src,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                &fps.to_string(),
+                display.to_str().unwrap(),
+            ]);
+            run_ffmpeg_ok(&[
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &cam_src,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                &fps.to_string(),
+                camera.to_str().unwrap(),
+            ]);
+
+            let mut moves = Vec::new();
+            let mut clicks = Vec::new();
+            for step in 0..(clip_secs * 10) {
+                let t = f64::from(step) * 100.0;
+                let frac = f64::from(step) / f64::from(clip_secs * 10);
+                moves.push(CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: "0".to_string(),
+                    time_ms: t,
+                    x: 0.15 + 0.7 * frac,
+                    y: 0.2 + 0.6 * ((frac * std::f64::consts::TAU).sin() * 0.5 + 0.5),
+                });
+                if step % 8 == 3 {
+                    clicks.push(CursorClickEvent {
+                        active_modifiers: vec![],
+                        cursor_num: 0,
+                        cursor_id: "0".to_string(),
+                        time_ms: t,
+                        down: true,
+                    });
+                    clicks.push(CursorClickEvent {
+                        active_modifiers: vec![],
+                        cursor_num: 0,
+                        cursor_id: "0".to_string(),
+                        time_ms: t + 80.0,
+                        down: false,
+                    });
+                }
+            }
+            let events = CursorEvents { clicks, moves };
+            fs::write(&cursor, serde_json::to_vec(&events).unwrap()).unwrap();
+        }
+
+        write_test_png(&dir.join("assets/overlay_a.png"), 220, 40, 40);
+        write_test_png(&dir.join("assets/overlay_b.png"), 40, 200, 80);
+        write_test_png(&dir.join("assets/bg_a.png"), 30, 60, 180);
+        write_test_png(&dir.join("assets/bg_b.png"), 180, 90, 20);
+
+        fs::write(
+            dir.join("recording-meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pretty_name": "Two clip cache test",
+                "segments": [
+                    {
+                        "display": { "path": "content/segments/segment-0/display.mp4", "fps": fps },
+                        "camera": { "path": "content/segments/segment-0/camera.mp4", "fps": fps },
+                        "cursor": "content/segments/segment-0/cursor.json"
+                    },
+                    {
+                        "display": { "path": "content/segments/segment-1/display.mp4", "fps": fps },
+                        "camera": { "path": "content/segments/segment-1/camera.mp4", "fps": fps },
+                        "cursor": "content/segments/segment-1/cursor.json"
+                    }
+                ],
+                "cursors": {},
+                "status": { "status": "Complete" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn base_two_clip_config(clip_secs: f64) -> ProjectConfiguration {
+        ProjectConfiguration {
+            clips: vec![
+                ClipConfiguration {
+                    index: 0,
+                    offsets: ClipOffsets::default(),
+                    offsets_auto_calculated: false,
+                },
+                ClipConfiguration {
+                    index: 1,
+                    offsets: ClipOffsets::default(),
+                    offsets_auto_calculated: false,
+                },
+            ],
+            timeline: Some(empty_timeline(vec![
+                TimelineSegment {
+                    recording_clip: 0,
+                    timescale: 1.0,
+                    start: 0.0,
+                    end: clip_secs,
+                    ..Default::default()
+                },
+                TimelineSegment {
+                    recording_clip: 1,
+                    timescale: 1.0,
+                    start: 0.0,
+                    end: clip_secs,
+                    ..Default::default()
+                },
+            ])),
+            ..Default::default()
+        }
+    }
+
+    fn plan_for_config(
+        base: &ExporterBase,
+        config: &ProjectConfiguration,
+        settings: Mp4ExportSettings,
+    ) -> ExportCachePlan {
+        let mut cloned = base.project_config.clone();
+        let _ = std::mem::replace(&mut cloned, config.clone());
+        let clips: Vec<SegmentKeyClipInput<'_>> = base
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                let (sw, sh) = segment.decoders.screen_video_dimensions();
+                let camera_size = segment
+                    .decoders
+                    .camera_video_dimensions()
+                    .map(|(w, h)| XY::new(w, h))
+                    .or_else(|| {
+                        base.recordings
+                            .segments
+                            .get(index)
+                            .and_then(|s| s.camera.as_ref())
+                            .map(|c| XY::new(c.width, c.height))
+                    });
+                SegmentKeyClipInput {
+                    cursor: &segment.cursor,
+                    hover_changes: &segment.hover_changes,
+                    screen_size: XY::new(sw, sh),
+                    camera_size,
+                }
+            })
+            .collect();
+        let repairs: Vec<cap_editor::SegmentAudioTimingRepair> = base
+            .segments
+            .iter()
+            .map(|s| s.audio_timing_repair)
+            .collect();
+        let has_recording_audio = !base.segments.is_empty() && !config.audio.mute;
+        let has_music = !cap_editor::music_track_ranges(config).is_empty();
+        let has_input_sounds = cap_project::input_sounds::key_sounds_enabled(config)
+            || cap_project::input_sounds::click_sounds_enabled(config);
+        let inputs = KeyInputs {
+            options: base.render_constants.options,
+            is_software_adapter: base.render_constants.is_software_adapter,
+            recording_meta: &base.recording_meta,
+            studio_meta: &base.studio_meta,
+            recordings: &base.recordings,
+            project: config,
+            clips: &clips,
+            audio_timing_repairs: &repairs,
+            audio_levels: base.render_constants.audio_levels(),
+            has_recording_audio,
+            has_music,
+            has_input_sounds,
+        };
+        build_export_cache_plan(settings, &inputs, true)
+            .unwrap()
+            .expect("supported plan")
+    }
+
+    fn hash_nv12_frame(frame: &Nv12RenderedFrame) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&frame.width.to_le_bytes());
+        hasher.update(&frame.height.to_le_bytes());
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        #[cfg(target_os = "macos")]
+        if let Some(surface) = &frame.surface {
+            let hash = surface
+                .with_locked_planes(|y_plane, y_stride, uv_plane, uv_stride| {
+                    for row in 0..height {
+                        let start = row * y_stride;
+                        hasher.update(&y_plane[start..start + width]);
+                    }
+                    for row in 0..(height / 2) {
+                        let start = row * uv_stride;
+                        hasher.update(&uv_plane[start..start + width]);
+                    }
+                    *hasher.finalize().as_bytes()
+                })
+                .expect("lock NV12 surface planes");
+            return hash;
+        }
+        let stride = frame.y_stride as usize;
+        let bytes: &[u8] = &frame.data;
+        for row in 0..height {
+            let start = row * stride;
+            hasher.update(&bytes[start..start + width]);
+        }
+        let uv_offset = stride * height;
+        for row in 0..(height / 2) {
+            let start = uv_offset + row * stride;
+            hasher.update(&bytes[start..start + width]);
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    async fn render_all_nv12_hashes(
+        base: &ExporterBase,
+        config: &ProjectConfiguration,
+        settings: Mp4ExportSettings,
+    ) -> Vec<[u8; 32]> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+        let render_segments = render_segments_from_media(&base.segments);
+        let consumer = tokio::spawn(async move {
+            let mut hashes = Vec::new();
+            while let Some((frame, _progress_frame)) = rx.recv().await {
+                let idx = frame.frame_number as usize;
+                if hashes.len() <= idx {
+                    hashes.resize(idx + 1, [0u8; 32]);
+                }
+                hashes[idx] = hash_nv12_frame(&frame);
+            }
+            hashes
+        });
+        cap_rendering::render_video_to_channel_nv12(
+            &base.render_constants,
+            config,
+            tx,
+            &base.recording_meta,
+            &base.studio_meta,
+            render_segments,
+            settings.fps,
+            settings.resolution_base,
+            &base.recordings,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        consumer.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn precision_edits_invalidate_only_expected_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 4, 10);
+        let base_config = base_two_clip_config(4.0);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(160, 120),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project)
+                .with_config(base_config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let baseline = plan_for_config(&base, &base_config, settings);
+        assert_eq!(baseline.segments.len(), 4);
+
+        let changed_indices = |other: &ExportCachePlan| -> Vec<usize> {
+            baseline
+                .segments
+                .iter()
+                .zip(&other.segments)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a.key != b.key).then_some(i))
+                .collect()
+        };
+
+        let mut text_edit = base_config.clone();
+        text_edit
+            .timeline
+            .as_mut()
+            .unwrap()
+            .text_segments
+            .push(make_text_segment(4.4, 5.4, "Local text"));
+        let text_plan = plan_for_config(&base, &text_edit, settings);
+        assert_eq!(changed_indices(&text_plan), vec![2]);
+        assert_eq!(text_plan.audio_key, baseline.audio_key);
+
+        let mut mask_edit = base_config.clone();
+        mask_edit
+            .timeline
+            .as_mut()
+            .unwrap()
+            .mask_segments
+            .push(MaskSegment {
+                start: 2.3,
+                end: 3.5,
+                track: 0,
+                enabled: true,
+                mask_type: MaskKind::Sensitive,
+                center: XY::new(0.5, 0.5),
+                size: XY::new(0.3, 0.3),
+                feather: 0.1,
+                opacity: 1.0,
+                pixelation: 12.0,
+                darkness: 0.4,
+                fade_duration: 0.1,
+                keyframes: Default::default(),
+            });
+        let mask_plan = plan_for_config(&base, &mask_edit, settings);
+        assert_eq!(changed_indices(&mask_plan), vec![1]);
+        assert_eq!(mask_plan.audio_key, baseline.audio_key);
+
+        let mut zoom_edit = base_config.clone();
+        zoom_edit
+            .timeline
+            .as_mut()
+            .unwrap()
+            .zoom_segments
+            .push(make_zoom_segment(
+                4.5,
+                5.0,
+                1.8,
+                ZoomMode::Manual { x: 0.4, y: 0.4 },
+            ));
+        let zoom_plan = plan_for_config(&base, &zoom_edit, settings);
+        let zoom_changed = changed_indices(&zoom_plan);
+        assert!(zoom_changed.contains(&2));
+        assert!(!zoom_changed.contains(&0));
+        assert!(!zoom_changed.contains(&1));
+        assert_eq!(zoom_plan.audio_key, baseline.audio_key);
+
+        let mut audio_edit = base_config.clone();
+        audio_edit.audio.mic_volume_db = 4.5;
+        audio_edit.audio.system_volume_db = -3.0;
+        audio_edit.audio.improve = true;
+        audio_edit.cursor.click_sounds = true;
+        audio_edit.clips[0].offsets.mic = 0.25;
+        audio_edit
+            .timeline
+            .as_mut()
+            .unwrap()
+            .audio_segments
+            .push(AudioTrackSegment {
+                start: 1.0,
+                end: 3.0,
+                track: 0,
+                path: "missing.wav".to_string(),
+                name: None,
+                enabled: true,
+                trim_start: 0.0,
+                volume_db: -2.0,
+                fade_in: 0.1,
+                fade_out: 0.1,
+                duration: Some(2.0),
+            });
+        let audio_plan = plan_for_config(&base, &audio_edit, settings);
+        assert!(
+            changed_indices(&audio_plan).is_empty(),
+            "audio-only edits must not invalidate any video segment"
+        );
+        assert_ne!(
+            audio_plan.audio_key, baseline.audio_key,
+            "audio-only edits must invalidate audio key"
+        );
+
+        let mut bg_edit = base_config.clone();
+        bg_edit.background.source = BackgroundSource::Color {
+            value: [20, 40, 200],
+            alpha: 255,
+        };
+        let bg_plan = plan_for_config(&base, &bg_edit, settings);
+        assert_eq!(changed_indices(&bg_plan), vec![0, 1, 2, 3]);
+        assert_eq!(bg_plan.audio_key, baseline.audio_key);
+    }
+
+    fn apply_random_edit(
+        config: &mut ProjectConfiguration,
+        project_dir: &Path,
+        rng: &mut XorShift64,
+        category: usize,
+    ) -> &'static str {
+        let total_dur = config
+            .timeline
+            .as_ref()
+            .map(|t| t.duration())
+            .unwrap_or(6.0)
+            .max(1.0);
+        let rand_window = |rng: &mut XorShift64| -> (f64, f64) {
+            let start = rng.f64_range(0.0, (total_dur - 0.6).max(0.1));
+            let end = (start + rng.f64_range(0.4, 1.8)).min(total_dur);
+            (start, end)
+        };
+
+        match category % 32 {
+            0 => {
+                config.background.source = match rng.range_usize(4) {
+                    0 => BackgroundSource::Color {
+                        value: [
+                            rng.range_usize(256) as u16,
+                            rng.range_usize(256) as u16,
+                            rng.range_usize(256) as u16,
+                        ],
+                        alpha: 255,
+                    },
+                    1 => BackgroundSource::Gradient {
+                        from: [rng.range_usize(256) as u16, 40, 120],
+                        to: [20, rng.range_usize(256) as u16, 220],
+                        angle: rng.range_usize(360) as u16,
+                        noise_intensity: Some(rng.f64_range(0.0, 0.3) as f32),
+                        noise_scale: Some(2.0),
+                        animated: Some(rng.bool()),
+                        animation_speed: Some(1.0),
+                    },
+                    2 => BackgroundSource::Image {
+                        path: Some(
+                            project_dir
+                                .join(if rng.bool() {
+                                    "assets/bg_a.png"
+                                } else {
+                                    "assets/bg_b.png"
+                                })
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
+                    },
+                    _ => BackgroundSource::Color {
+                        value: [255, 255, 255],
+                        alpha: 255,
+                    },
+                };
+                "background.source"
+            }
+            1 => {
+                config.background.padding = rng.f64_range(0.0, 24.0);
+                config.background.rounding = rng.f64_range(0.0, 30.0);
+                config.background.blur = rng.f64_range(0.0, 20.0);
+                config.background.shadow = rng.f64_range(0.0, 80.0) as f32;
+                "background.layout"
+            }
+            2 => {
+                config.background.border = if rng.bool() {
+                    Some(BorderConfiguration {
+                        enabled: true,
+                        width: rng.f64_range(1.0, 8.0) as f32,
+                        color: [rng.range_usize(256) as u16, 120, 220],
+                        opacity: rng.f64_range(30.0, 100.0) as f32,
+                    })
+                } else {
+                    None
+                };
+                config.background.frame = if rng.bool() {
+                    Some(FrameConfiguration {
+                        style: match rng.range_usize(4) {
+                            0 => FrameStyle::MacOS,
+                            1 => FrameStyle::Windows,
+                            2 => FrameStyle::Browser,
+                            _ => FrameStyle::None,
+                        },
+                        theme: if rng.bool() {
+                            FrameTheme::Dark
+                        } else {
+                            FrameTheme::Light
+                        },
+                        url: format!("cap.so/{}", rng.range_usize(100)),
+                        title: format!("Title {}", rng.range_usize(100)),
+                    })
+                } else {
+                    None
+                };
+                config.background.notch = if rng.bool() {
+                    Some(NotchConfiguration {
+                        enabled: true,
+                        x: None,
+                        width: None,
+                        height: None,
+                    })
+                } else {
+                    None
+                };
+                "background.chrome"
+            }
+            3 => {
+                config.camera.hide = rng.bool();
+                config.camera.mirror = rng.bool();
+                config.camera.size = rng.f64_range(15.0, 45.0) as f32;
+                config.camera.rounding = rng.f64_range(0.0, 100.0) as f32;
+                config.camera.shape = if rng.bool() {
+                    CameraShape::Square
+                } else {
+                    CameraShape::Source
+                };
+                config.camera.position = CameraPosition {
+                    x: if rng.bool() {
+                        CameraXPosition::Left
+                    } else {
+                        CameraXPosition::Right
+                    },
+                    y: if rng.bool() {
+                        CameraYPosition::Top
+                    } else {
+                        CameraYPosition::Bottom
+                    },
+                };
+                "camera.global"
+            }
+            4 => {
+                config.cursor.hide = rng.bool();
+                config.cursor.hide_when_idle = rng.bool();
+                config.cursor.size = rng.range_usize(150) as u32 + 80;
+                config.cursor.raw = rng.bool();
+                config.cursor.motion_blur = rng.f64_range(0.0, 0.8) as f32;
+                config.cursor.use_svg = rng.bool();
+                config.cursor.base_rotation = rng.f64_range(-20.0, 20.0) as f32;
+                config.cursor.set_cursor_type(match rng.range_usize(4) {
+                    0 => CursorType::Auto,
+                    1 => CursorType::Pointer,
+                    2 => CursorType::Circle,
+                    _ => CursorType::MacOS,
+                });
+                config.cursor.ripple.enabled = rng.bool();
+                "cursor.global"
+            }
+            5 => {
+                config.color_correction.screen.intensity = 1.0;
+                config.color_correction.screen.exposure = rng.f64_range(-0.5, 0.5) as f32;
+                config.color_correction.screen.contrast = rng.f64_range(-0.4, 0.4) as f32;
+                config.color_correction.screen.saturation = rng.f64_range(-0.5, 0.5) as f32;
+                config.color_correction.screen.grain = if rng.bool() {
+                    rng.f64_range(0.0, 0.4) as f32
+                } else {
+                    0.0
+                };
+                config.color_correction.camera.exposure = rng.f64_range(-0.4, 0.4) as f32;
+                config.color_correction.grade_cursor = rng.bool();
+                "color_correction"
+            }
+            6 => {
+                config.screen_motion_blur = rng.f64_range(0.0, 0.8) as f32;
+                config.screen_enhancement = ScreenEnhancement {
+                    enabled: rng.bool(),
+                    strength: rng.f64_range(0.2, 0.8) as f32,
+                };
+                "screen_motion_and_enhance"
+            }
+            7 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.text_segments.is_empty() {
+                    tl.text_segments.remove(0);
+                } else {
+                    let mut seg =
+                        make_text_segment(start, end, format!("Txt {}", rng.range_usize(1000)));
+                    seg.font_size = rng.f64_range(24.0, 64.0) as f32;
+                    seg.color = format!(
+                        "#{:02x}{:02x}ff",
+                        rng.range_usize(256),
+                        rng.range_usize(256)
+                    );
+                    seg.background_style = match rng.range_usize(3) {
+                        0 => TextBackgroundStyle::Box,
+                        1 => TextBackgroundStyle::Pill,
+                        _ => TextBackgroundStyle::Highlight,
+                    };
+                    tl.text_segments.push(seg);
+                }
+                "timeline.text_segments"
+            }
+            8 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.zoom_segments.is_empty() {
+                    tl.zoom_segments.clear();
+                } else {
+                    let mut z = make_zoom_segment(
+                        start,
+                        end,
+                        rng.f64_range(1.2, 2.2),
+                        if rng.bool() {
+                            ZoomMode::Auto
+                        } else {
+                            ZoomMode::Manual {
+                                x: rng.f64_range(0.2, 0.8) as f32,
+                                y: rng.f64_range(0.2, 0.8) as f32,
+                            }
+                        },
+                    );
+                    z.glide_direction = if rng.bool() {
+                        GlideDirection::None
+                    } else {
+                        GlideDirection::Right
+                    };
+                    z.glide_speed = 0.4;
+                    z.instant_animation = rng.bool();
+                    tl.zoom_segments = vec![z];
+                }
+                "timeline.zoom_segments"
+            }
+            9 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.mask_segments.is_empty() {
+                    tl.mask_segments.remove(0);
+                } else {
+                    tl.mask_segments.push(MaskSegment {
+                        start,
+                        end,
+                        track: 0,
+                        enabled: true,
+                        mask_type: if rng.bool() {
+                            MaskKind::Sensitive
+                        } else {
+                            MaskKind::Highlight
+                        },
+                        center: XY::new(rng.f64_range(0.2, 0.8), rng.f64_range(0.2, 0.8)),
+                        size: XY::new(rng.f64_range(0.15, 0.4), rng.f64_range(0.15, 0.4)),
+                        feather: rng.f64_range(0.0, 0.2),
+                        opacity: rng.f64_range(0.4, 1.0),
+                        pixelation: rng.f64_range(4.0, 20.0),
+                        darkness: rng.f64_range(0.0, 0.8),
+                        fade_duration: 0.1,
+                        keyframes: Default::default(),
+                    });
+                }
+                "timeline.mask_segments"
+            }
+            10 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.shape_segments.is_empty() {
+                    tl.shape_segments.remove(0);
+                } else {
+                    tl.shape_segments.push(ShapeSegment {
+                        start,
+                        end,
+                        kind: match rng.range_usize(6) {
+                            0 => ShapeKind::Arrow,
+                            1 => ShapeKind::Line,
+                            2 => ShapeKind::Rectangle,
+                            3 => ShapeKind::Ellipse,
+                            4 => ShapeKind::Highlight,
+                            _ => ShapeKind::Badge,
+                        },
+                        from: XY::new(rng.f64_range(0.1, 0.4), rng.f64_range(0.1, 0.4)),
+                        to: XY::new(rng.f64_range(0.5, 0.9), rng.f64_range(0.5, 0.9)),
+                        stroke_width: rng.f64_range(2.0, 10.0) as f32,
+                        arrow_head: ShapeArrowHead::Filled,
+                        number: (rng.range_usize(9) + 1) as u32,
+                        ..Default::default()
+                    });
+                }
+                "timeline.shape_segments"
+            }
+            11 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.scene_segments.is_empty() {
+                    tl.scene_segments.clear();
+                } else {
+                    tl.scene_segments = vec![SceneSegment {
+                        start,
+                        end,
+                        mode: match rng.range_usize(4) {
+                            0 => SceneMode::CameraOnly,
+                            1 => SceneMode::HideCamera,
+                            2 => SceneMode::SplitScreen,
+                            _ => SceneMode::Floating,
+                        },
+                        split_layout: None,
+                        transition_in: 0.2,
+                        transition_out: 0.2,
+                    }];
+                }
+                "timeline.scene_segments"
+            }
+            12 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.image_segments.is_empty() {
+                    tl.image_segments.remove(0);
+                } else {
+                    tl.image_segments.push(ImageSegment {
+                        start,
+                        end,
+                        path: if rng.bool() {
+                            "assets/overlay_a.png".to_string()
+                        } else {
+                            "assets/overlay_b.png".to_string()
+                        },
+                        center: XY::new(rng.f64_range(0.2, 0.8), rng.f64_range(0.2, 0.8)),
+                        size: XY::new(0.25, 0.25),
+                        opacity: rng.f64_range(0.5, 1.0) as f32,
+                        rotation: rng.f64_range(-30.0, 30.0) as f32,
+                        ..Default::default()
+                    });
+                }
+                "timeline.image_segments"
+            }
+            13 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.style_segments.is_empty() {
+                    tl.style_segments.clear();
+                } else {
+                    let mut bg = config.background.clone();
+                    bg.source = BackgroundSource::Color {
+                        value: [rng.range_usize(256) as u16, 180, 40],
+                        alpha: 255,
+                    };
+                    bg.padding = rng.f64_range(4.0, 20.0);
+                    tl.style_segments = vec![StyleSegment {
+                        start,
+                        end,
+                        overrides: StyleOverrides {
+                            background: Some(bg),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }];
+                }
+                "timeline.style_segments"
+            }
+            14 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.camera3d_segments.is_empty() {
+                    tl.camera3d_segments.clear();
+                } else {
+                    tl.camera3d_segments = vec![Camera3DSegment {
+                        start,
+                        end,
+                        enabled: true,
+                        properties: Camera3DProperties {
+                            tilt_x: rng.f64_range(-15.0, 15.0),
+                            tilt_y: rng.f64_range(-15.0, 15.0),
+                            zoom: rng.f64_range(0.9, 1.3),
+                            ..Default::default()
+                        },
+                        blur: Camera3DBlur {
+                            mode: if rng.bool() {
+                                Camera3DBlurMode::Radial
+                            } else {
+                                Camera3DBlurMode::None
+                            },
+                            strength: 0.3,
+                            ..Default::default()
+                        },
+                        tracks: Default::default(),
+                        transition_in: 0.2,
+                        transition_out: 0.2,
+                    }];
+                }
+                "timeline.camera3d_segments"
+            }
+            15 => {
+                let (start, end) = rand_window(rng);
+                let settings = CaptionSettings {
+                    enabled: true,
+                    size: rng.range_usize(30) as u32 + 24,
+                    color: format!(
+                        "#ff{:02x}{:02x}",
+                        rng.range_usize(256),
+                        rng.range_usize(256)
+                    ),
+                    ..Default::default()
+                };
+                config.captions = Some(cap_project::CaptionsData {
+                    segments: vec![],
+                    settings,
+                    source_timed: false,
+                });
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.caption_segments.is_empty() {
+                    tl.caption_segments.remove(0);
+                } else {
+                    let mid = (start + end) * 0.5;
+                    tl.caption_segments.push(CaptionTrackSegment {
+                        id: format!("cap-{}", rng.range_usize(1000)),
+                        start,
+                        end,
+                        text: format!("Hello {}", rng.range_usize(100)),
+                        words: vec![
+                            CaptionWord {
+                                text: "Hello".to_string(),
+                                start: start as f32,
+                                end: mid as f32,
+                            },
+                            CaptionWord {
+                                text: "world".to_string(),
+                                start: mid as f32,
+                                end: end as f32,
+                            },
+                        ],
+                        fade_duration_override: None,
+                        linger_duration_override: None,
+                        position_override: None,
+                        color_override: None,
+                        background_color_override: None,
+                        font_size_override: None,
+                    });
+                }
+                "timeline.caption_segments"
+            }
+            16 => {
+                let (start, end) = rand_window(rng);
+                let settings = KeyboardSettings {
+                    enabled: true,
+                    style: if rng.bool() {
+                        "auto".to_string()
+                    } else {
+                        "classic".to_string()
+                    },
+                    ..Default::default()
+                };
+                config.keyboard = Some(KeyboardData { settings });
+                let tl = config.timeline.as_mut().unwrap();
+                if rng.bool() && !tl.keyboard_segments.is_empty() {
+                    tl.keyboard_segments.remove(0);
+                } else {
+                    tl.keyboard_segments.push(KeyboardTrackSegment {
+                        id: format!("kb-{}", rng.range_usize(1000)),
+                        start,
+                        end,
+                        display_text: format!(
+                            "Cmd+{}",
+                            (b'A' + (rng.range_usize(26) as u8)) as char
+                        ),
+                        keys: vec![KeyPressDisplay {
+                            key: "Cmd".to_string(),
+                            time_offset: 0.0,
+                        }],
+                        fade_duration_override: None,
+                        position_override: None,
+                        color_override: rng.bool().then(|| "#ff5500".to_string()),
+                        background_color_override: None,
+                        font_size_override: None,
+                        uppercase_override: None,
+                    });
+                }
+                "timeline.keyboard_segments"
+            }
+            17 => {
+                let tl = config.timeline.as_mut().unwrap();
+                let timescale = match rng.range_usize(3) {
+                    0 => 1.0,
+                    1 => 1.25,
+                    _ => 0.85,
+                };
+                let trim_start = rng.f64_range(0.0, 0.5);
+                let trim_end = rng.f64_range(2.2, 3.0);
+                tl.segments = vec![
+                    TimelineSegment {
+                        recording_clip: 0,
+                        timescale,
+                        start: trim_start,
+                        end: trim_end,
+                        hide_cursor: Some(rng.bool()),
+                        ..Default::default()
+                    },
+                    TimelineSegment {
+                        recording_clip: 1,
+                        timescale: 1.0,
+                        start: 0.0,
+                        end: 3.0,
+                        hide_cursor: Some(rng.bool()),
+                        ..Default::default()
+                    },
+                ];
+                tl.transitions.clear();
+                "timeline.segments_speed_cut"
+            }
+            18 => {
+                let tl = config.timeline.as_mut().unwrap();
+                if tl.segments.len() >= 2 {
+                    if rng.bool() {
+                        let kinds = ClipTransitionType::ALL;
+                        let kind = kinds[rng.range_usize(kinds.len())];
+                        tl.transitions = vec![ClipTransition {
+                            segment_index: 1,
+                            kind,
+                            duration: rng.f64_range(0.2, 0.6),
+                        }];
+                    } else {
+                        tl.transitions.clear();
+                    }
+                }
+                "timeline.transitions"
+            }
+            19 => {
+                config.audio.mic_volume_db = rng.f64_range(-12.0, 12.0) as f32;
+                config.audio.system_volume_db = rng.f64_range(-12.0, 12.0) as f32;
+                config.audio.improve = rng.bool();
+                config.audio.mute = rng.bool();
+                config.cursor.click_sounds = rng.bool();
+                config.clips[0].offsets.mic = rng.f64_range(-0.3, 0.3) as f32;
+                "audio_only"
+            }
+            20 => {
+                config.clips[0].offsets.camera = rng.f64_range(-0.2, 0.2) as f32;
+                config.clips[1].offsets.camera = rng.f64_range(-0.2, 0.2) as f32;
+                "clips.camera_offset"
+            }
+            21 => {
+                config.background.display_position = if rng.bool() {
+                    Some(XY::new(
+                        rng.f64_range(0.35, 0.65),
+                        rng.f64_range(0.35, 0.65),
+                    ))
+                } else {
+                    None
+                };
+                "background.display_position"
+            }
+            22 => {
+                config.camera.scale_during_zoom = rng.f64_range(0.5, 1.0) as f32;
+                config.camera.shadow = rng.f64_range(0.0, 80.0) as f32;
+                "camera.zoom_and_shadow"
+            }
+            23 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                tl.audio_segments.push(AudioTrackSegment {
+                    start,
+                    end,
+                    track: 0,
+                    path: "bg.wav".to_string(),
+                    name: None,
+                    enabled: true,
+                    trim_start: 0.0,
+                    volume_db: rng.f64_range(-10.0, 0.0) as f32,
+                    fade_in: 0.1,
+                    fade_out: 0.1,
+                    duration: Some(end - start),
+                });
+                "timeline.audio_segments"
+            }
+            24 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                let mut seg =
+                    make_text_segment(start, end, format!("Split {}", rng.range_usize(100)));
+                seg.layout = match rng.range_usize(3) {
+                    0 => TextLayout::Fullscreen,
+                    1 => TextLayout::SplitLeft,
+                    _ => TextLayout::SplitRight,
+                };
+                tl.text_segments.push(seg);
+                "timeline.text_takeover"
+            }
+            25 => {
+                config.cursor.tension = rng.f64_range(200.0, 600.0) as f32;
+                config.cursor.friction = rng.f64_range(30.0, 90.0) as f32;
+                config.cursor.mass = rng.f64_range(1.0, 5.0) as f32;
+                "cursor.spring"
+            }
+            26 => {
+                config.screen_movement_spring.stiffness = rng.f64_range(120.0, 320.0) as f32;
+                config.screen_movement_spring.damping = rng.f64_range(20.0, 60.0) as f32;
+                "screen_movement_spring"
+            }
+            27 => {
+                config.background.crop = if rng.bool() {
+                    Some(Crop {
+                        position: XY::new(10, 10),
+                        size: XY::new(130, 96),
+                    })
+                } else {
+                    None
+                };
+                config.background.inset = rng.range_usize(12) as u32;
+                config.background.advanced_shadow = if rng.bool() {
+                    Some(ShadowConfiguration {
+                        size: rng.f64_range(4.0, 20.0) as f32,
+                        opacity: rng.f64_range(20.0, 80.0) as f32,
+                        blur: rng.f64_range(2.0, 14.0) as f32,
+                    })
+                } else {
+                    None
+                };
+                config.aspect_ratio = match rng.range_usize(3) {
+                    0 => None,
+                    1 => Some(AspectRatio::Wide),
+                    _ => Some(AspectRatio::Square),
+                };
+                "background.crop_inset_aspect"
+            }
+            28 => {
+                config.camera.manual_position = if rng.bool() {
+                    Some(XY::new(rng.f64_range(0.2, 0.8), rng.f64_range(0.2, 0.8)))
+                } else {
+                    None
+                };
+                config.camera.zoom_size = if rng.bool() {
+                    Some(rng.f64_range(35.0, 65.0) as f32)
+                } else {
+                    None
+                };
+                "camera.manual_and_zoom_size"
+            }
+            29 => {
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                tl.mask_segments.push(MaskSegment {
+                    start,
+                    end,
+                    track: 0,
+                    enabled: true,
+                    mask_type: MaskKind::Sensitive,
+                    center: XY::new(0.4, 0.4),
+                    size: XY::new(0.25, 0.25),
+                    feather: 0.08,
+                    opacity: 0.9,
+                    pixelation: 14.0,
+                    darkness: 0.3,
+                    fade_duration: 0.1,
+                    keyframes: MaskKeyframes {
+                        position: vec![
+                            MaskVectorKeyframe {
+                                time: start,
+                                x: 0.3,
+                                y: 0.3,
+                            },
+                            MaskVectorKeyframe {
+                                time: end,
+                                x: 0.7,
+                                y: 0.7,
+                            },
+                        ],
+                        size: vec![],
+                        intensity: vec![MaskScalarKeyframe {
+                            time: (start + end) * 0.5,
+                            value: rng.f64_range(4.0, 24.0),
+                        }],
+                    },
+                });
+                let mut seg =
+                    make_text_segment(start, end, format!("Glow {}", rng.range_usize(100)));
+                seg.stroke_width = rng.f64_range(0.0, 4.0) as f32;
+                seg.glow = rng.f64_range(0.0, 0.8) as f32;
+                seg.gradient_color = rng.bool().then(|| "#00ffcc".to_string());
+                seg.animation_in = if rng.bool() {
+                    TextAnimation::SlideUp
+                } else {
+                    TextAnimation::Fade
+                };
+                seg.animation_out = TextAnimation::Fade;
+                tl.text_segments.push(seg);
+                "mask_keyframes_and_text_fx"
+            }
+            30 => {
+                config.camera_picture = if rng.bool() {
+                    Some("assets/overlay_a.png".to_string())
+                } else {
+                    None
+                };
+                let (start, end) = rand_window(rng);
+                let tl = config.timeline.as_mut().unwrap();
+                let mut cam = config.camera.clone();
+                cam.size = rng.f64_range(20.0, 40.0) as f32;
+                let mut cur = config.cursor.clone();
+                cur.size = rng.range_usize(100) as u32 + 100;
+                tl.style_segments = vec![StyleSegment {
+                    start,
+                    end,
+                    overrides: StyleOverrides {
+                        background: None,
+                        camera: Some(cam),
+                        cursor: Some(cur),
+                        camera_only_padding: Some(rng.f64_range(0.0, 15.0)),
+                    },
+                    ..Default::default()
+                }];
+                "camera_picture_and_style_cam_cursor"
+            }
+            _ => {
+                let tl = config.timeline.as_mut().unwrap();
+                if tl.text_segments.len() > 2 {
+                    tl.text_segments.truncate(1);
+                }
+                if tl.mask_segments.len() > 2 {
+                    tl.mask_segments.truncate(1);
+                }
+                if tl.shape_segments.len() > 2 {
+                    tl.shape_segments.truncate(1);
+                }
+                if tl.image_segments.len() > 2 {
+                    tl.image_segments.truncate(1);
+                }
+                if tl.caption_segments.len() > 2 {
+                    tl.caption_segments.truncate(1);
+                }
+                if tl.keyboard_segments.len() > 2 {
+                    tl.keyboard_segments.truncate(1);
+                }
+                if tl.audio_segments.len() > 2 {
+                    tl.audio_segments.truncate(1);
+                }
+                "prune_overlays"
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn soundness_fuzz_equal_key_implies_bit_identical_nv12() {
+        let edits: usize = std::env::var("CAP_CACHE_FUZZ_EDITS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32);
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let mut config = base_two_clip_config(3.0);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(160, 120),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        type SeenEntry = (usize, String, ProjectConfiguration, Vec<[u8; 32]>);
+        let mut seen: HashMap<CacheKey, SeenEntry> = HashMap::new();
+        let mut rng = XorShift64::new(0x00C0_FFEE_5EED_CAFE);
+        let mut total_segments_checked = 0usize;
+        let mut equal_key_verifications = 0usize;
+
+        let check_state = |config: &ProjectConfiguration,
+                           plan: &ExportCachePlan,
+                           frame_hashes: &[[u8; 32]],
+                           seen: &mut HashMap<CacheKey, SeenEntry>,
+                           total_segments_checked: &mut usize,
+                           equal_key_verifications: &mut usize,
+                           edit_idx: usize,
+                           edit_name: &str| {
+            for (seg_idx, seg) in plan.segments.iter().enumerate() {
+                *total_segments_checked += 1;
+                let end = (seg.end_frame as usize).min(frame_hashes.len());
+                let start = (seg.start_frame as usize).min(end);
+                let seg_hashes = frame_hashes[start..end].to_vec();
+                if let Some((prev_edit, prev_name, prev_cfg, prev_hashes)) = seen.get(&seg.key) {
+                    *equal_key_verifications += 1;
+                    if prev_hashes != &seg_hashes {
+                        let diff_frames: Vec<usize> = prev_hashes
+                            .iter()
+                            .zip(&seg_hashes)
+                            .enumerate()
+                            .filter_map(|(i, (a, b))| (a != b).then_some(start + i))
+                            .collect();
+                        return Some((
+                            edit_idx,
+                            edit_name.to_string(),
+                            *prev_edit,
+                            prev_name.clone(),
+                            seg_idx,
+                            seg.start_frame,
+                            seg.end_frame,
+                            diff_frames,
+                            prev_cfg.clone(),
+                            config.clone(),
+                        ));
+                    }
+                } else {
+                    seen.insert(
+                        seg.key,
+                        (edit_idx, edit_name.to_string(), config.clone(), seg_hashes),
+                    );
+                }
+            }
+            None
+        };
+
+        let init_plan = plan_for_config(&base, &config, settings);
+        let init_hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
+        assert!(
+            check_state(
+                &config,
+                &init_plan,
+                &init_hashes,
+                &mut seen,
+                &mut total_segments_checked,
+                &mut equal_key_verifications,
+                0,
+                "initial",
+            )
+            .is_none()
+        );
+
+        for edit_idx in 1..=edits {
+            let category = if edit_idx <= 32 {
+                edit_idx - 1
+            } else {
+                rng.range_usize(32)
+            };
+            let edit_name = apply_random_edit(&mut config, &project, &mut rng, category);
+            let plan = plan_for_config(&base, &config, settings);
+            let hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
+            if let Some((e, en, pe, pen, seg_idx, sf, ef, diff_frames, _prev_cfg, _curr_cfg)) =
+                check_state(
+                    &config,
+                    &plan,
+                    &hashes,
+                    &mut seen,
+                    &mut total_segments_checked,
+                    &mut equal_key_verifications,
+                    edit_idx,
+                    edit_name,
+                )
+            {
+                panic!(
+                    "SOUNDNESS VIOLATION at edit {e} ({en}) vs prev edit {pe} ({pen}) seg {seg_idx} frames {sf}..{ef} diff={diff_frames:?}"
+                );
+            }
+        }
+
+        assert!(
+            equal_key_verifications > 0,
+            "expected equal-key pairs to be verified during fuzzing"
+        );
+        eprintln!(
+            "SOUNDNESS FUZZ OK: edits={edits}, segments_checked={total_segments_checked}, equal_key_verifications={equal_key_verifications}, unique_keys={}, mismatches=0",
+            seen.len()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn measure_ssim_psnr(
+        distorted: &Path,
+        reference: &Path,
+        stats_dir: &Path,
+        label: &str,
+    ) -> (f64, f64, f64, f64) {
+        let ssim_log = stats_dir.join(format!("{label}_ssim.log"));
+        let psnr_log = stats_dir.join(format!("{label}_psnr.log"));
+        let filter = format!(
+            "[0:v][1:v]ssim=stats_file={};[0:v][1:v]psnr=stats_file={}",
+            ssim_log.display(),
+            psnr_log.display()
+        );
+        run_ffmpeg_ok(&[
+            "-v",
+            "error",
+            "-i",
+            distorted.to_str().unwrap(),
+            "-i",
+            reference.to_str().unwrap(),
+            "-lavfi",
+            &filter,
+            "-f",
+            "null",
+            "-",
+        ]);
+        let mut ssim_vals = Vec::new();
+        for line in fs::read_to_string(&ssim_log).unwrap().lines() {
+            if let Some(part) = line.split("All:").nth(1)
+                && let Some(num) = part.split_whitespace().next()
+                && let Ok(v) = num.parse::<f64>()
+            {
+                ssim_vals.push(v);
+            }
+        }
+        let mut psnr_vals = Vec::new();
+        for line in fs::read_to_string(&psnr_log).unwrap().lines() {
+            if let Some(part) = line.split("psnr_avg:").nth(1)
+                && let Some(num) = part.split_whitespace().next()
+                && let Ok(v) = num.parse::<f64>()
+                && v.is_finite()
+            {
+                psnr_vals.push(v);
+            }
+        }
+        assert!(!ssim_vals.is_empty() && !psnr_vals.is_empty());
+        let ssim_mean = ssim_vals.iter().sum::<f64>() / ssim_vals.len() as f64;
+        let ssim_min = ssim_vals.iter().copied().fold(f64::INFINITY, f64::min);
+        let psnr_mean = psnr_vals.iter().sum::<f64>() / psnr_vals.len() as f64;
+        let psnr_min = psnr_vals.iter().copied().fold(f64::INFINITY, f64::min);
+        (ssim_mean, ssim_min, psnr_mean, psnr_min)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn videotoolbox_stitched_ssim_and_psnr_match_fresh_against_lossless() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 15);
+        let config = base_two_clip_config(3.0);
+        let settings = Mp4ExportSettings {
+            fps: 15,
+            resolution_base: XY::new(320, 180),
+            compression: ExportCompression::Maximum,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+
+        let render_base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("dummy.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
+        let raw_nv12_path = dir.path().join("lossless.nv12");
+        let raw_writer_path = raw_nv12_path.clone();
+        let writer = tokio::spawn(async move {
+            let mut out = std::io::BufWriter::new(fs::File::create(&raw_writer_path).unwrap());
+            let mut dims = (0u32, 0u32);
+            while let Some((frame, _)) = rx.recv().await {
+                dims = (frame.width, frame.height);
+                let w = frame.width as usize;
+                let h = frame.height as usize;
+                if let Some(surface) = &frame.surface {
+                    surface
+                        .with_locked_planes(|y, ys, uv, uvs| {
+                            for r in 0..h {
+                                out.write_all(&y[r * ys..r * ys + w]).unwrap();
+                            }
+                            for r in 0..(h / 2) {
+                                out.write_all(&uv[r * uvs..r * uvs + w]).unwrap();
+                            }
+                        })
+                        .unwrap();
+                } else {
+                    let s = frame.y_stride as usize;
+                    let data: &[u8] = &frame.data;
+                    for r in 0..h {
+                        out.write_all(&data[r * s..r * s + w]).unwrap();
+                    }
+                    for r in 0..(h / 2) {
+                        out.write_all(&data[s * h + r * s..s * h + r * s + w])
+                            .unwrap();
+                    }
+                }
+            }
+            out.flush().unwrap();
+            dims
+        });
+        cap_rendering::render_video_to_channel_nv12(
+            &render_base.render_constants,
+            &config,
+            tx,
+            &render_base.recording_meta,
+            &render_base.studio_meta,
+            render_segments_from_media(&render_base.segments),
+            settings.fps,
+            settings.resolution_base,
+            &render_base.recordings,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let (w, h) = writer.await.unwrap();
+        let lossless_path = dir.path().join("lossless.mkv");
+        let size_arg = format!("{w}x{h}");
+        run_ffmpeg_ok(&[
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "nv12",
+            "-s",
+            &size_arg,
+            "-r",
+            "15",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-i",
+            raw_nv12_path.to_str().unwrap(),
+            "-c:v",
+            "ffv1",
+            lossless_path.to_str().unwrap(),
+        ]);
+
+        let build = |out: PathBuf| {
+            let project = project.clone();
+            let config = config.clone();
+            async move {
+                Box::pin(
+                    ExporterBase::builder(project)
+                        .with_config(config)
+                        .with_force_ffmpeg_decoder(true)
+                        .with_output_path(out)
+                        .build_for_mp4(Default::default()),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let fresh_path = Box::pin(
+            settings.export_prepared(build(dir.path().join("vt_fresh.mp4")).await, |_| true),
+        )
+        .await
+        .unwrap();
+
+        let cache_dir = dir.path().join("vt_cache");
+        let cache = SegmentCache::open(cache_dir.clone(), 128 * 1024 * 1024).unwrap();
+        let opts = CachedExportOptions {
+            cache,
+            turbo: false,
+        };
+        Box::pin(settings.export_prepared_cached(
+            build(dir.path().join("vt_seed.mp4")).await,
+            opts.clone(),
+            |_| true,
+        ))
+        .await
+        .unwrap();
+
+        let mut vsegs: Vec<PathBuf> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("vseg"))
+            .collect();
+        vsegs.sort();
+        assert_eq!(vsegs.len(), 3);
+        fs::remove_file(&vsegs[1]).unwrap();
+
+        let stitched_path = Box::pin(settings.export_prepared_cached(
+            build(dir.path().join("vt_stitched.mp4")).await,
+            opts,
+            |_| true,
+        ))
+        .await
+        .unwrap();
+
+        let (fresh_ssim_mean, fresh_ssim_min, fresh_psnr_mean, fresh_psnr_min) =
+            measure_ssim_psnr(&fresh_path, &lossless_path, dir.path(), "vt_fresh");
+        let (stitch_ssim_mean, stitch_ssim_min, stitch_psnr_mean, stitch_psnr_min) =
+            measure_ssim_psnr(&stitched_path, &lossless_path, dir.path(), "vt_stitched");
+
+        eprintln!(
+            "VT QUALITY vs LOSSLESS: fresh(ssim_mean={fresh_ssim_mean:.6}, ssim_min={fresh_ssim_min:.6}, psnr_mean={fresh_psnr_mean:.3}dB, psnr_min={fresh_psnr_min:.3}dB) vs stitched(ssim_mean={stitch_ssim_mean:.6}, ssim_min={stitch_ssim_min:.6}, psnr_mean={stitch_psnr_mean:.3}dB, psnr_min={stitch_psnr_min:.3}dB)"
+        );
+        assert!(
+            stitch_ssim_mean >= fresh_ssim_mean - 0.005,
+            "stitched mean SSIM {stitch_ssim_mean} worse than fresh {fresh_ssim_mean}"
+        );
+        assert!(
+            stitch_ssim_min >= fresh_ssim_min - 0.015,
+            "stitched worst-frame SSIM {stitch_ssim_min} worse than fresh {fresh_ssim_min}"
+        );
+        assert!(
+            stitch_psnr_mean >= fresh_psnr_mean - 0.5,
+            "stitched mean PSNR {stitch_psnr_mean} worse than fresh {fresh_psnr_mean}"
+        );
+        assert!(
+            stitch_psnr_min >= fresh_psnr_min - 1.5,
+            "stitched worst-frame PSNR {stitch_psnr_min} worse than fresh {fresh_psnr_min}"
+        );
+    }
 }

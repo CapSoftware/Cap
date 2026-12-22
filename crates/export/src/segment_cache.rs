@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -22,6 +22,7 @@ const TEMP_PREFIX: &str = ".cap-seg-";
 const VIDEO_EXT: &str = "vseg";
 const AUDIO_EXT: &str = "aseg";
 const STALE_TEMP_AGE: Duration = Duration::from_secs(600);
+const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -39,6 +40,7 @@ struct SegmentCacheInner {
     pinned: Mutex<HashMap<CacheKey, usize>>,
     lru_clock: AtomicU64,
     lru_order: Mutex<HashMap<CacheKey, u64>>,
+    approx_bytes: AtomicU64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +99,7 @@ impl Drop for PinGuard {
 impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
+        let initial_bytes = scan_directory_bytes(&directory);
         Ok(Self {
             inner: Arc::new(SegmentCacheInner {
                 directory,
@@ -104,8 +107,21 @@ impl SegmentCache {
                 pinned: Mutex::new(HashMap::new()),
                 lru_clock: AtomicU64::new(1),
                 lru_order: Mutex::new(HashMap::new()),
+                approx_bytes: AtomicU64::new(initial_bytes),
             }),
         })
+    }
+
+    pub(crate) fn has_any_video_entries(&self) -> bool {
+        let Ok(entries) = fs::read_dir(&self.inner.directory) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|ext| ext.to_str()) == Some(VIDEO_EXT) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn remove_all(&self) -> io::Result<()> {
@@ -134,6 +150,7 @@ impl SegmentCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.inner.approx_bytes.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -196,9 +213,16 @@ impl SegmentCache {
             write_packet(&mut payload, packet);
         }
         let path = self.video_path(key);
-        self.write_entry(&path, KIND_VIDEO, segment.frame_count, key, &payload)?;
+        let written = self.write_entry(&path, KIND_VIDEO, segment.frame_count, key, &payload)?;
         self.note_touched(key);
-        let _ = self.evict_if_needed(Some(*key));
+        let approx = self
+            .inner
+            .approx_bytes
+            .fetch_add(written, Ordering::Relaxed)
+            .saturating_add(written);
+        if approx > self.inner.budget_bytes {
+            let _ = self.evict_if_needed(Some(*key));
+        }
         Ok(())
     }
 
@@ -231,17 +255,26 @@ impl SegmentCache {
         let path = self.video_path(key);
         let (frame_count, _file_bytes, payload) =
             self.read_and_verify_with_size(&path, KIND_VIDEO, key, Some(expected_frame_count))?;
-        let Some(segment) = decode_video_payload(frame_count, &payload) else {
-            let _ = fs::remove_file(&path);
-            return None;
-        };
-        let first_packet = segment.packets.first()?.data.clone();
-        let meta = VerifiedVideoMeta {
-            extradata: segment.extradata.clone(),
-            first_packet,
-        };
-        self.note_touched(key);
-        Some((meta, keep_packets.then_some(segment)))
+        if keep_packets {
+            let Some(segment) = decode_video_payload(frame_count, &payload) else {
+                let _ = fs::remove_file(&path);
+                return None;
+            };
+            let first_packet = segment.packets.first()?.data.clone();
+            let meta = VerifiedVideoMeta {
+                extradata: segment.extradata.clone(),
+                first_packet,
+            };
+            self.note_touched(key);
+            Some((meta, Some(segment)))
+        } else {
+            let Some(meta) = verify_video_payload_only(frame_count, &payload) else {
+                let _ = fs::remove_file(&path);
+                return None;
+            };
+            self.note_touched(key);
+            Some((meta, None))
+        }
     }
 
     pub(crate) fn put_audio_track(
@@ -278,9 +311,17 @@ impl SegmentCache {
             }
         }
         let path = self.audio_path(key);
-        self.write_entry(&path, KIND_AUDIO, track.packets.len() as u32, key, &payload)?;
+        let written =
+            self.write_entry(&path, KIND_AUDIO, track.packets.len() as u32, key, &payload)?;
         self.note_touched(key);
-        let _ = self.evict_if_needed(Some(*key));
+        let approx = self
+            .inner
+            .approx_bytes
+            .fetch_add(written, Ordering::Relaxed)
+            .saturating_add(written);
+        if approx > self.inner.budget_bytes {
+            let _ = self.evict_if_needed(Some(*key));
+        }
         Ok(())
     }
 
@@ -310,9 +351,10 @@ impl SegmentCache {
         frame_count: u32,
         key: &CacheKey,
         payload: &[u8],
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         fs::create_dir_all(&self.inner.directory)?;
         let header = build_header(kind, frame_count, key, payload);
+        let total_len = (HEADER_LEN + payload.len()) as u64;
         let mut temp = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .suffix(".tmp")
@@ -324,11 +366,11 @@ impl SegmentCache {
             writer.flush()?;
         }
         match temp.persist(final_path) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(total_len),
             Err(error) => {
                 #[cfg(windows)]
                 if final_path.is_file() {
-                    return Ok(());
+                    return Ok(total_len);
                 }
                 Err(error.error)
             }
@@ -358,7 +400,7 @@ impl SegmentCache {
         expected_key: &CacheKey,
         expected_frame_count: Option<u32>,
     ) -> Option<(u32, u64, Vec<u8>)> {
-        let file = match File::open(path) {
+        let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(_) => return None,
@@ -375,9 +417,8 @@ impl SegmentCache {
             let _ = fs::remove_file(path);
             return None;
         }
-        let mut reader = BufReader::with_capacity(256 * 1024, &file);
         let mut header = [0u8; HEADER_LEN];
-        if reader.read_exact(&mut header).is_err() {
+        if file.read_exact(&mut header).is_err() {
             let _ = fs::remove_file(path);
             return None;
         }
@@ -406,12 +447,12 @@ impl SegmentCache {
             return None;
         };
         let mut payload = vec![0u8; payload_usize];
-        if reader.read_exact(&mut payload).is_err() {
+        if file.read_exact(&mut payload).is_err() {
             let _ = fs::remove_file(path);
             return None;
         }
         let mut extra = [0u8; 1];
-        if reader.read(&mut extra).unwrap_or(1) != 0 {
+        if file.read(&mut extra).unwrap_or(1) != 0 {
             let _ = fs::remove_file(path);
             return None;
         }
@@ -423,7 +464,7 @@ impl SegmentCache {
             let _ = fs::remove_file(path);
             return None;
         }
-        touch_file_mtime(path, &file);
+        touch_file_mtime(path, &file, &metadata);
         Some((frame_count, file_len, payload))
     }
 
@@ -481,6 +522,9 @@ impl SegmentCache {
         }
 
         if total_bytes <= budget {
+            self.inner
+                .approx_bytes
+                .store(total_bytes, Ordering::Relaxed);
             return Ok(());
         }
 
@@ -526,8 +570,26 @@ impl SegmentCache {
                 Err(_) => {}
             }
         }
+        self.inner
+            .approx_bytes
+            .store(total_bytes, Ordering::Relaxed);
         Ok(())
     }
+}
+
+fn scan_directory_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            is_cache_file(&path)
+                .then(|| e.metadata().ok().map(|m| m.len()))
+                .flatten()
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 fn build_header(kind: u8, frame_count: u32, key: &CacheKey, payload: &[u8]) -> [u8; HEADER_LEN] {
@@ -544,8 +606,15 @@ fn build_header(kind: u8, frame_count: u32, key: &CacheKey, payload: &[u8]) -> [
     header
 }
 
-fn touch_file_mtime(path: &Path, file: &File) {
+fn touch_file_mtime(path: &Path, file: &File, metadata: &fs::Metadata) {
     let now = SystemTime::now();
+    if let Ok(modified) = metadata.modified()
+        && now
+            .duration_since(modified)
+            .is_ok_and(|age| age < MTIME_TOUCH_INTERVAL)
+    {
+        return;
+    }
     if file.set_modified(now).is_err()
         && let Ok(writable) = fs::OpenOptions::new().write(true).open(path)
     {
@@ -659,6 +728,45 @@ fn decode_video_payload(expected_frame_count: u32, payload: &[u8]) -> Option<Cac
         extradata,
         thumbnail_jpeg,
         packets,
+    })
+}
+
+fn verify_video_payload_only(
+    expected_frame_count: u32,
+    payload: &[u8],
+) -> Option<VerifiedVideoMeta> {
+    let mut cursor = Cursor::new(payload);
+    let extradata = cursor.read_vec()?;
+    let thumb_len = cursor.read_u32()? as usize;
+    let _ = cursor.take(thumb_len)?;
+    let packet_count = cursor.read_u32()?;
+    if packet_count != expected_frame_count || packet_count == 0 {
+        return None;
+    }
+    let mut first_packet = None;
+    for index in 0..packet_count {
+        let pts = cursor.read_i64()?;
+        let dts = cursor.read_i64()?;
+        let _duration = cursor.read_i64()?;
+        let flags = cursor.read_u8()?;
+        let data_len = cursor.read_u32()? as usize;
+        let data = cursor.take(data_len)?;
+        if pts != dts || pts != i64::from(index) {
+            return None;
+        }
+        if index == 0 {
+            if flags & 1 == 0 {
+                return None;
+            }
+            first_packet = Some(data.to_vec());
+        }
+    }
+    if !cursor.at_end() {
+        return None;
+    }
+    Some(VerifiedVideoMeta {
+        extradata,
+        first_packet: first_packet?,
     })
 }
 
