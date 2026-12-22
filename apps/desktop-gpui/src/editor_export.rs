@@ -1038,7 +1038,7 @@ impl EditorWindow {
                 &default_ui
             }
         };
-        if ui.format != ExportFormatKind::Mp4 || ui.cursor_only {
+        if ui.format != ExportFormatKind::Mp4 || ui.cursor_only || ui.optimize_filesize {
             return None;
         }
         if ui.destination == ExportDestination::Link

@@ -1274,7 +1274,8 @@ fn delete_recording_after_check(
             "Timed out waiting for the recording's thumbnail to finish writing".to_string()
         })?;
         before_removal(&canonical_path)?;
-        crate::editor_export_ahead::stop_active_for_recording(&canonical_path);
+        crate::editor_export_ahead::stop_active_for_recording(&canonical_path)
+            .map_err(|error| format!("Failed to delete recording: {error}"))?;
         remove_recording_directory(&canonical_path, &before_removal)
             .map_err(|error| format!("Failed to delete recording: {error}"))?;
     }

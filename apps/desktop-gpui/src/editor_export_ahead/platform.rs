@@ -191,14 +191,19 @@ fn windows_power_conditions() -> (bool, PowerSource) {
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 fn linux_power_conditions() -> (bool, PowerSource) {
-    let low_power = std::fs::read_to_string("/sys/firmware/acpi/platform_profile")
-        .ok()
-        .is_some_and(|profile| profile.trim() == "low-power");
-
     (
-        low_power,
+        power_saver_active(Path::new("/sys")),
         power_supply_source(Path::new("/sys/class/power_supply")),
     )
+}
+
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+pub(super) fn power_saver_active(root: &Path) -> bool {
+    read_sysfs(root, "firmware/acpi/platform_profile") == "low-power"
+        || read_sysfs(
+            root,
+            "devices/system/cpu/cpufreq/policy0/energy_performance_preference",
+        ) == "power"
 }
 
 #[cfg(any(test, all(not(target_os = "macos"), not(windows))))]

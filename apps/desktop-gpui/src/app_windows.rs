@@ -9543,6 +9543,9 @@ async fn drive_export_ahead(
         return false;
     };
     tracing::info!(reached, mode, "auto export waited for export-ahead");
+    if !reached {
+        return false;
+    }
     match mode {
         "during" => {
             cx.background_executor()

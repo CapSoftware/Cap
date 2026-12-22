@@ -365,8 +365,9 @@ fn failed_runs_are_retried_with_growing_delays() {
         policy.on_run_finished(7, RunCompletion::Failed, now);
         let retry_at = now + FIRST_RETRY_DELAY * (1 << doublings);
         assert_eq!(policy.retry_at(), Some(retry_at));
+        let too_early = retry_at.checked_sub(Duration::from_secs(1)).unwrap();
         assert_eq!(
-            policy.evaluate(good_inputs(7), retry_at - Duration::from_secs(1)),
+            policy.evaluate(good_inputs(7), too_early),
             PolicyAction::None
         );
         now = retry_at;
@@ -542,6 +543,11 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     let guard = try_acquire_global_run(u64::MAX - 1, &rec_a, cancel.clone(), yield_reason.clone())
         .expect("acquire global run");
 
+    let stuck = stop_active_for_recording_within(&rec_a, Duration::from_millis(20)).unwrap_err();
+    assert_eq!(stuck.kind(), std::io::ErrorKind::TimedOut);
+    cancel.store(false, Ordering::Release);
+    *yield_reason.lock().unwrap() = None;
+
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let worker_finished = Arc::new(AtomicBool::new(false));
     let worker_finished_clone = Arc::clone(&worker_finished);
@@ -577,6 +583,26 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     remove_recording_cache_at(&cache_dir, &rec_b);
     assert!(!b_vid.exists());
     assert!(!b_aud.exists());
+}
+
+#[test]
+fn a_cleanup_that_fails_is_tried_again_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let recording = dir.path().join("deleted.cap");
+    let cache = SegmentCache::open(cache_dir.clone(), 16 * 1024 * 1024).unwrap();
+    record_cache_owner(&cache_dir, &recording);
+    let blocked = cache.for_recording(&recording).video_path(&[1; 32]);
+    std::fs::create_dir(&blocked).unwrap();
+
+    remove_recording_cache_at(&cache_dir, &recording);
+    assert_eq!(read_owners_index(&cache_dir).len(), 1);
+
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&blocked, b"video").unwrap();
+    purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE, SystemTime::now());
+    assert!(!blocked.exists());
+    assert!(read_owners_index(&cache_dir).is_empty());
 }
 
 #[test]
@@ -839,6 +865,25 @@ fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
         source(&[&[("type", "Battery"), ("status", "Discharging")]]),
         PowerSource::Battery { percent: None }
     );
+}
+
+#[test]
+fn power_saver_is_found_with_and_without_a_platform_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = |name: &str, value: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("{value}\n")).unwrap();
+    };
+    let preference = "devices/system/cpu/cpufreq/policy0/energy_performance_preference";
+    assert!(!platform::power_saver_active(dir.path()));
+    set(preference, "balance_performance");
+    assert!(!platform::power_saver_active(dir.path()));
+    set(preference, "power");
+    assert!(platform::power_saver_active(dir.path()));
+    set(preference, "balance_power");
+    set("firmware/acpi/platform_profile", "low-power");
+    assert!(platform::power_saver_active(dir.path()));
 }
 
 #[test]

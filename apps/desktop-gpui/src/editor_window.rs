@@ -8035,12 +8035,14 @@ impl EditorWindow {
         };
         crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
+        let in_flight = crate::import::InFlightImport::begin();
         cx.spawn_in(window, async move |this, cx| {
             let imported = cx
                 .background_executor()
-                .spawn(
-                    async move { crate::editor_audio::copy_library_track(&project_path, id, name) },
-                )
+                .spawn(async move {
+                    let _in_flight = in_flight;
+                    crate::editor_audio::copy_library_track(&project_path, id, name)
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.finish_audio_import(
@@ -8159,8 +8161,12 @@ impl EditorWindow {
                         })
                         .unwrap_or(false) =>
                 {
+                    let in_flight = crate::import::InFlightImport::begin();
                     cx.background_executor()
-                        .spawn(async move { import_audio_file(&project_path, &source) })
+                        .spawn(async move {
+                            let _in_flight = in_flight;
+                            import_audio_file(&project_path, &source)
+                        })
                         .await
                         .map(Some)
                 }

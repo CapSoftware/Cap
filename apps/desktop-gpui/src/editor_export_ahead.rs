@@ -291,6 +291,7 @@ fn clear_cache_at(dir: &Path) {
         Ok(()) => tracing::info!(dir = %dir.display(), "export-ahead: cleared segment cache"),
         Err(error) => {
             tracing::warn!(dir = %dir.display(), %error, "export-ahead: failed to clear segment cache");
+            return;
         }
     }
     let _lock = OWNER_INDEX_LOCK
@@ -299,15 +300,19 @@ fn clear_cache_at(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(OWNERS_INDEX_FILE));
 }
 
-pub(crate) fn stop_active_for_recording(project_path: &Path) {
+pub(crate) fn stop_active_for_recording(project_path: &Path) -> std::io::Result<()> {
+    stop_active_for_recording_within(project_path, STOP_FOR_DELETE_TIMEOUT)
+}
+
+fn stop_active_for_recording_within(project_path: &Path, limit: Duration) -> std::io::Result<()> {
     let target = normalize_recording_path(project_path);
     let sync_done = {
         let active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(run) = active.as_ref() else {
-            return;
+            return Ok(());
         };
         if run.project_path != target {
-            return;
+            return Ok(());
         }
         set_first_yield_reason(&run.yield_reason, YieldReason::RecordingDeleted);
         run.cancel.store(true, Ordering::Release);
@@ -315,11 +320,20 @@ pub(crate) fn stop_active_for_recording(project_path: &Path) {
     };
     let (lock, cvar) = &*sync_done;
     let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = cvar.wait_timeout_while(guard, STOP_FOR_DELETE_TIMEOUT, |done| !*done);
+    let (_done, wait) = cvar
+        .wait_timeout_while(guard, limit, |done| !*done)
+        .unwrap_or_else(PoisonError::into_inner);
+    if wait.timed_out() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "The export being prepared for this recording did not stop in time",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_recording_and_cache(project_path: &Path) -> std::io::Result<()> {
-    stop_active_for_recording(project_path);
+    stop_active_for_recording(project_path)?;
     std::fs::remove_dir_all(project_path)?;
     remove_recording_cache(project_path);
     Ok(())
@@ -348,6 +362,7 @@ fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
             %error,
             "export-ahead: failed to remove recording cache entries"
         );
+        return;
     }
     forget_cache_owner(dir, project_path);
 }
