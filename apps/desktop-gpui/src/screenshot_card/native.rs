@@ -141,10 +141,12 @@ fn watch_mouse(mask: u64, happened: flume::Sender<()>) -> Option<MouseWatch> {
         })
     };
     // Events in Cap's own windows; the event goes on as usual.
-    let here = block2::RcBlock::new(move |event: std::ptr::NonNull<AnyObject>| -> *mut AnyObject {
-        let _ = happened.try_send(());
-        event.as_ptr()
-    });
+    let here = block2::RcBlock::new(
+        move |event: std::ptr::NonNull<AnyObject>| -> *mut AnyObject {
+            let _ = happened.try_send(());
+            event.as_ptr()
+        },
+    );
     let mut monitors = Vec::new();
     unsafe {
         let global: *mut AnyObject = msg_send![

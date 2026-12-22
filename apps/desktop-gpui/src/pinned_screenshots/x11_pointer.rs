@@ -135,10 +135,14 @@ mod tests {
 
     use super::*;
 
-    /// Needs an X server nobody is using, since it moves the pointer: CI runs
-    /// the Linux tests under `xvfb-run`.
+    /// Moves the pointer, so it needs an X server nobody is using: CI runs the
+    /// Linux tests under `xvfb-run`, and `CI=1 xvfb-run` does the same locally.
     #[test]
     fn moves_are_reported_until_the_watch_is_dropped() {
+        if std::env::var_os("CI").is_none() {
+            eprintln!("moves the pointer, and CI is not set: skipped");
+            return;
+        }
         let (moved, moves) = flume::bounded(1);
         let watch = watch(moved).expect("an X server with XInput 2 (xvfb-run)");
         assert!(moves.recv_timeout(Duration::from_millis(100)).is_err());

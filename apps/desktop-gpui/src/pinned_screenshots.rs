@@ -3131,10 +3131,7 @@ impl PinView {
             pointer.1 - f32::from(bounds.origin.y),
         );
         let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let inside = local.0 >= 0.
-            && local.1 >= 0.
-            && local.0 < size.0
-            && local.1 < size.1;
+        let inside = local.0 >= 0. && local.1 >= 0. && local.0 < size.0 && local.1 < size.1;
         self.set_locked_hover(inside, window, cx);
         // The pin itself has no buttons: its bar, outside it, turns
         // Click-through off again.
