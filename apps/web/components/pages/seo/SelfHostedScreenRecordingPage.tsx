@@ -196,6 +196,7 @@ export const selfHostedScreenRecordingContent: SeoPageContent = {
 		title: "Start Self-Hosting Your Screen Recordings with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Self-Hosting Docs",
+		secondaryButtonHref: "/docs/self-hosting",
 	},
 };
 

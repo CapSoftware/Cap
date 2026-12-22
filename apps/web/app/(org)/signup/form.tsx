@@ -458,7 +458,9 @@ export function SignupForm() {
 						>
 							Already have an account?{" "}
 							<Link
-								href="/login"
+								href={
+									next ? `/login?next=${encodeURIComponent(next)}` : "/login"
+								}
 								className="text-xs font-semibold text-blue-9 hover:text-blue-8"
 							>
 								Log in here
