@@ -4436,6 +4436,8 @@ impl EditorWindow {
             || self.markers.drag.is_some()
             || self.zoom_slider_drag
             || self.timeline_resize.is_some()
+            || self.crop.as_ref().is_some_and(|crop| crop.drag.is_some())
+            || self.panel.resize.is_some()
             || self
                 .export
                 .as_ref()

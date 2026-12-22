@@ -459,8 +459,8 @@ fn playback_in_any_editor_restarts_the_countdown() {
     let mut ahead = EditorExportAhead::new();
     let before = ahead.policy.idle_deadline();
     std::thread::sleep(Duration::from_millis(2));
-    note_playback();
-    ahead.sync_playback();
+    note_activity(InteractionKind::Playback);
+    ahead.sync_activity();
     assert!(ahead.policy.idle_deadline() > before);
 }
 
@@ -500,7 +500,7 @@ fn closing_an_editor_that_plays_restarts_the_countdown(cx: &mut gpui::TestAppCon
         editor.playing = true;
         editor.stop_export_ahead(YieldReason::EditorClosed);
     });
-    ahead.sync_playback();
+    ahead.sync_activity();
     assert!(ahead.policy.idle_deadline() >= before + IDLE_DELAY);
 }
 
@@ -516,10 +516,14 @@ fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppC
         unregister_waker(editor.export_ahead.editor_id);
         editor.export_ahead.policy.idle_deadline()
     });
+    let mut other = EditorExportAhead::new();
+    let other_before = other.policy.idle_deadline();
     std::thread::sleep(Duration::from_millis(2));
     cx.simulate_keystrokes("ctrl-a");
     let after = editor.read_with(cx, |editor, _| editor.export_ahead.policy.idle_deadline());
     assert!(after > before);
+    other.sync_activity();
+    assert!(other.policy.idle_deadline() > other_before);
 }
 
 #[test]
@@ -1084,6 +1088,10 @@ fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
         [&ups("Discharging"), &plugged_in],
     ] {
         assert_eq!(source(&supplies), on_battery(20));
+    }
+    for status in ["Full", "Discharging"] {
+        let laptop = [("type", "Battery"), ("status", status), ("capacity", "100")];
+        assert_eq!(source(&[&laptop, &ups("Discharging")]), on_battery(20));
     }
     assert_eq!(source(&[&ups("Full")]), PowerSource::Ac);
     assert_eq!(source(&[&ups("Unknown")]), PowerSource::Unknown);

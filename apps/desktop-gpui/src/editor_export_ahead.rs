@@ -52,7 +52,7 @@ type GlobalWakerList = Mutex<Vec<(u64, flume::Sender<()>)>>;
 
 static GLOBAL_ACTIVE: LazyLock<Mutex<Option<ActiveGlobalRun>>> = LazyLock::new(Default::default);
 static GLOBAL_WAKERS: LazyLock<GlobalWakerList> = LazyLock::new(Default::default);
-static LAST_PLAYBACK: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_ACTIVITY: Mutex<Option<Instant>> = Mutex::new(None);
 static OWNER_INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
 
 struct ActiveGlobalRun {
@@ -455,9 +455,9 @@ pub(crate) fn stop_active(reason: YieldReason) {
     }
 }
 
-fn note_playback() {
-    *LAST_PLAYBACK.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-    stop_active(YieldReason::Interaction(InteractionKind::Playback));
+fn note_activity(kind: InteractionKind) {
+    *LAST_ACTIVITY.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    stop_active(YieldReason::Interaction(kind));
 }
 
 fn preparation_running() -> bool {
@@ -561,8 +561,8 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 
     if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
-        cx.observe(&meetings, |meetings, cx| {
-            if meetings.read(cx).is_recording() {
+        cx.observe(&meetings, |_, cx| {
+            if crate::meetings::Meetings::holds_microphone(cx) {
                 stop_active(YieldReason::RecordingActive);
             } else {
                 wake_all_editors();
@@ -718,8 +718,8 @@ impl EditorExportAhead {
         }
     }
 
-    fn sync_playback(&mut self) {
-        if let Some(at) = *LAST_PLAYBACK.lock().unwrap_or_else(PoisonError::into_inner) {
+    fn sync_activity(&mut self) {
+        if let Some(at) = *LAST_ACTIVITY.lock().unwrap_or_else(PoisonError::into_inner) {
             self.policy.advance_interaction(at);
         }
     }
@@ -1014,14 +1014,12 @@ fn note_pointer_events<Event: gpui::MouseEvent>(
 
 impl EditorWindow {
     pub(crate) fn note_export_ahead_interaction(&mut self, kind: InteractionKind) {
-        if kind == InteractionKind::Playback {
-            note_playback();
-        }
+        note_activity(kind);
         self.export_ahead.note_interaction(kind);
     }
 
     pub(crate) fn note_export_ahead_edit(&mut self) {
-        self.export_ahead.note_interaction(InteractionKind::Edit);
+        self.note_export_ahead_interaction(InteractionKind::Edit);
     }
 
     pub(crate) fn note_export_ahead_settings_changed(&mut self) {
@@ -1031,7 +1029,7 @@ impl EditorWindow {
 
     pub(crate) fn stop_export_ahead(&mut self, reason: YieldReason) {
         if self.playing {
-            note_playback();
+            note_activity(InteractionKind::Playback);
         }
         self.export_ahead.stop(reason);
     }
@@ -1082,7 +1080,7 @@ impl EditorWindow {
 
     fn editor_export_ahead_conditions(&mut self, cx: &App) -> EditorConditions {
         self.export_ahead.sync_cache_epoch();
-        self.export_ahead.sync_playback();
+        self.export_ahead.sync_activity();
         let media_ready = self.is_export_ahead_media_ready();
         let export_running = self
             .export
@@ -1153,7 +1151,7 @@ async fn wait_for_wake(
             let wake = wake_rx.recv_async();
             futures_util::pin_mut!(timer);
             futures_util::pin_mut!(wake);
-            let _ = futures_util::future::select(timer, wake).await;
+            let _finished = futures_util::future::select(timer, wake).await;
         }
     }
     while wake_rx.try_recv().is_ok() {}

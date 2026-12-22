@@ -268,6 +268,14 @@ pub(super) async fn encode_audio_detached_to_cache(
         let mut recorded = Vec::new();
         for frame in 0..total_frames {
             if is_cancelled(&stop, user_cancellation.as_ref()) {
+                let ExportAudioWorker {
+                    jobs,
+                    packets,
+                    thread,
+                    ..
+                } = worker;
+                drop((jobs, packets));
+                let _stopped = thread.map(join_audio_thread);
                 return Err(CachedExportError::Cancelled);
             }
             worker.request(frame, frame);

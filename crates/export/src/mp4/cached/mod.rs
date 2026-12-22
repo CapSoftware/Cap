@@ -562,10 +562,8 @@ impl Mp4ExportSettings {
         run_pure_mux(
             OwnedPureMuxInput {
                 encoder_output_path,
-                reserved_encoder_path: base
-                    .reserved_encoder_path
-                    .as_deref()
-                    .map(std::path::Path::to_path_buf),
+                staged_output: base.staged_output.clone(),
+                reserved_encoder_path: base.reserved_encoder_path.clone(),
                 project_path: base
                     .reserved_encoder_path
                     .is_none()
@@ -653,10 +651,8 @@ impl Mp4ExportSettings {
                 let mux_res = run_pure_mux(
                     OwnedPureMuxInput {
                         encoder_output_path,
-                        reserved_encoder_path: prepared
-                            .reserved_encoder_path
-                            .as_deref()
-                            .map(std::path::Path::to_path_buf),
+                        staged_output: prepared.staged_output.clone(),
+                        reserved_encoder_path: prepared.reserved_encoder_path.clone(),
                         project_path: prepared
                             .reserved_encoder_path
                             .is_none()

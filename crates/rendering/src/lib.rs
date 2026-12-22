@@ -9051,6 +9051,10 @@ mod export_order_tests {
                         background.background.source = cap_project::BackgroundSource::Image {
                             path: Some(broken.to_string_lossy().into_owned()),
                         };
+                        let mut lost_background = plain.clone();
+                        lost_background.background.source = cap_project::BackgroundSource::Image {
+                            path: Some(dir.path().join("lost.png").to_string_lossy().into_owned()),
+                        };
                         let mut camera_picture = plain.clone();
                         camera_picture.camera_picture = Some("broken.png".into());
                         let moves = CursorEvents {
@@ -9068,6 +9072,7 @@ mod export_order_tests {
                             ("nothing missing", &plain, &still, 0..0),
                             ("image overlay", &overlay, &still, 4..7),
                             ("background", &background, &still, 0..FRAMES),
+                            ("lost background", &lost_background, &still, 0..FRAMES),
                             ("camera picture", &camera_picture, &still, 0..FRAMES),
                             ("recorded cursor", &plain, &moves, 0..FRAMES),
                         ] {

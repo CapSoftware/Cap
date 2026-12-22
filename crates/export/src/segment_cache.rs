@@ -357,13 +357,9 @@ impl SegmentCache {
             if path.extension().and_then(|ext| ext.to_str()) != Some(VIDEO_EXT) {
                 continue;
             }
-            if let Some(expected_owner) = self.owner {
-                if let Some((Some(owner), _)) = parse_cache_filename(&path)
-                    && owner == expected_owner
-                {
-                    return true;
-                }
-            } else if parse_cache_filename(&path).is_some() {
+            if parse_cache_filename(&path)
+                .is_some_and(|(owner, _)| self.owner.is_none() || owner == self.owner)
+            {
                 return true;
             }
         }

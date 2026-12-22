@@ -12,7 +12,8 @@ use super::{
     plan::ExportCachePlan,
 };
 use crate::{
-    mp4::rgba_into_rgb,
+    ReservedEncoderPath,
+    mp4::{TemporaryExportOutput, rgba_into_rgb},
     segment_cache::{CacheKey, CachedAudioTrack, CachedVideoSegment, SegmentCache},
 };
 
@@ -360,7 +361,8 @@ pub(super) fn pure_mux<F: FnMut(u32) -> bool>(
 
 pub(super) struct OwnedPureMuxInput {
     pub encoder_output_path: PathBuf,
-    pub reserved_encoder_path: Option<PathBuf>,
+    pub staged_output: Option<Arc<TemporaryExportOutput>>,
+    pub reserved_encoder_path: Option<ReservedEncoderPath>,
     pub project_path: Option<PathBuf>,
     pub cache: SegmentCache,
     pub plan: ExportCachePlan,
@@ -377,6 +379,7 @@ pub(super) async fn run_pure_mux<F: FnMut(u32) -> bool + Send + 'static>(
     progress: Arc<MonotonicProgress<F>>,
 ) -> Result<(), CachedExportError> {
     tokio::task::spawn_blocking(move || {
+        let _staged_output_guard = input.staged_output;
         pure_mux(
             PureMuxInput {
                 encoder_output_path: &input.encoder_output_path,
