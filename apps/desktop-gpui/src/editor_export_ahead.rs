@@ -170,14 +170,20 @@ pub(crate) fn open_cache_for_export(project_path: &Path) -> Option<SegmentCache>
 
 fn open_cache(dir: &Path, project_path: &Path) -> std::io::Result<SegmentCache> {
     let cache = SegmentCache::open_untrimmed(dir.to_path_buf())?;
-    trim_cache(&cache, dir)?;
+    limit_cache(&cache, dir)?;
     record_cache_owner(dir, project_path);
     Ok(cache.for_recording(project_path))
 }
 
-fn trim_cache(cache: &SegmentCache, dir: &Path) -> std::io::Result<()> {
+fn limit_cache(cache: &SegmentCache, dir: &Path) -> std::io::Result<()> {
     let free_bytes = cap_utils::disk_space::free_bytes_for_path(dir)?;
     cache.set_budget(cache_budget_bytes(free_bytes, cache.used_bytes()));
+    Ok(())
+}
+
+fn trim_cache(cache: &SegmentCache, dir: &Path) -> std::io::Result<()> {
+    limit_cache(cache, dir)?;
+    cache.trim();
     Ok(())
 }
 
@@ -740,7 +746,7 @@ fn try_acquire_global_run(
     yield_reason: Arc<Mutex<Option<YieldReason>>>,
 ) -> Option<GlobalRunGuard> {
     let mut active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    if active.is_some() {
+    if active.is_some() || export_in_progress() {
         return None;
     }
     let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);

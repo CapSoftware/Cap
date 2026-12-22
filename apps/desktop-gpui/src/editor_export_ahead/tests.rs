@@ -413,6 +413,13 @@ async fn cancelling_an_export_does_not_wait_for_the_preparation_to_stop() {
     let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
     let mut export = ForegroundExport::after(Some(finished_rx.clone()));
     assert!(export_in_progress());
+    let acquired = try_acquire_global_run(
+        u64::MAX - 2,
+        Path::new("/recordings/a.cap"),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(None)),
+    );
+    assert!(acquired.is_none());
     assert_eq!(
         export.wait_for_preparation(&AtomicBool::new(true)).await,
         Err("Export cancelled".to_string())
@@ -532,8 +539,16 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
 
     let cancel = Arc::new(AtomicBool::new(false));
     let yield_reason = Arc::new(Mutex::new(None));
-    let guard = try_acquire_global_run(u64::MAX - 1, &rec_a, cancel.clone(), yield_reason.clone())
-        .expect("acquire global run");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let guard = loop {
+        let acquired =
+            try_acquire_global_run(u64::MAX - 1, &rec_a, cancel.clone(), yield_reason.clone());
+        if let Some(guard) = acquired {
+            break guard;
+        }
+        assert!(Instant::now() < deadline, "acquire global run");
+        std::thread::sleep(Duration::from_millis(5));
+    };
 
     let stuck = stop_active_for_recording_within(&rec_a, Duration::from_millis(20)).unwrap_err();
     assert_eq!(stuck.kind(), std::io::ErrorKind::TimedOut);
@@ -911,6 +926,29 @@ fn two_batteries_report_their_combined_charge() {
     );
     assert_eq!(source("energy_full", ["10000000", "0"]), on_battery(20));
     assert_eq!(source("energy_full", ["10000000", ""]), on_battery(20));
+}
+
+#[test]
+fn every_battery_counts_towards_the_charge() {
+    let battery = |values: &[(&'static str, &'static str)]| {
+        [&[("type", "Battery"), ("status", "Discharging")], values].concat()
+    };
+    let small = battery(&[
+        ("capacity", "80"),
+        ("energy_now", "8000000"),
+        ("energy_full", "10000000"),
+    ]);
+    let source = |other: &[(&'static str, &'static str)]| {
+        platform::power_supply_source(sysfs(&[&small, &battery(other)]).path())
+    };
+
+    let large = [("energy_now", "4000000"), ("energy_full", "50000000")];
+    assert_eq!(source(&large), PowerSource::Battery { percent: Some(20) });
+    assert_eq!(source(&[]), PowerSource::Battery { percent: None });
+    assert_eq!(
+        source(&[("present", "0")]),
+        PowerSource::Battery { percent: Some(80) }
+    );
 }
 
 #[test]
