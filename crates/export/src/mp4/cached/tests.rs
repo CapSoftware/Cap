@@ -2359,6 +2359,27 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     assert!(!many_hits.fits(&plan, 60, 30));
 }
 
+#[test]
+fn cached_segments_count_together_before_the_size_is_projected() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = small_plan((0..60).map(|i| i * 60..(i + 1) * 60).collect());
+    let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
+    for (index, segment) in plan.segments.iter().enumerate() {
+        let bytes = if index < 30 { 20_000 } else { 5_000 };
+        std::fs::write(cache.video_path(&segment.key), vec![0; bytes]).unwrap();
+    }
+
+    let mut hits = vec![true; 60];
+    assert!(CacheRoom::new(&cache, &plan, &hits).fits(&plan, 0, 30));
+    hits[59] = false;
+    assert!(CacheRoom::new(&cache, &plan, &hits).fits(&plan, 60, 30));
+
+    let smaller = SegmentCache::open(dir.path().to_path_buf(), 700_000).unwrap();
+    assert!(!CacheRoom::new(&smaller, &plan, &hits).fits(&plan, 60, 30));
+    hits[59] = true;
+    assert!(CacheRoom::new(&smaller, &plan, &hits).fits(&plan, 0, 30));
+}
+
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {

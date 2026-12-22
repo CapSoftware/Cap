@@ -118,17 +118,22 @@ pub(super) struct CacheRoom {
 
 impl CacheRoom {
     pub(super) fn new(cache: &SegmentCache, plan: &ExportCachePlan, hits: &[bool]) -> Self {
+        let mut frames = 0u64;
+        let mut bytes = 0u64;
+        for (segment, _) in plan.segments.iter().zip(hits).filter(|&(_, hit)| *hit) {
+            frames += u64::from(segment.frame_count());
+            bytes += fs::metadata(cache.video_path(&segment.key)).map_or(0, |m| m.len());
+        }
         let room = Self {
             budget: cache.budget_bytes(),
             total_frames: u64::from(plan.total_frames),
             settled_frames: u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE,
-            frames: AtomicU64::new(0),
-            bytes: AtomicU64::new(0),
+            frames: AtomicU64::new(frames),
+            bytes: AtomicU64::new(bytes),
             full: AtomicBool::new(false),
         };
-        for (segment, _) in plan.segments.iter().zip(hits).filter(|&(_, hit)| *hit) {
-            let bytes = fs::metadata(cache.video_path(&segment.key)).map_or(0, |m| m.len());
-            room.stored(segment.frame_count(), bytes);
+        if frames < room.total_frames {
+            room.project(frames, bytes);
         }
         room
     }
@@ -136,10 +141,15 @@ impl CacheRoom {
     pub(super) fn stored(&self, frames: u32, bytes: u64) {
         let frames = self.frames.fetch_add(frames.into(), Ordering::Relaxed) + u64::from(frames);
         let bytes = self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        let projected = u128::from(bytes) * u128::from(self.total_frames) / u128::from(frames);
-        if bytes > self.budget
-            || (frames >= self.settled_frames && projected > u128::from(self.budget))
-        {
+        self.project(frames, bytes);
+    }
+
+    fn project(&self, frames: u64, bytes: u64) {
+        let outgrows = || {
+            u128::from(bytes) * u128::from(self.total_frames)
+                > u128::from(self.budget) * u128::from(frames)
+        };
+        if bytes > self.budget || (frames >= self.settled_frames && outgrows()) {
             self.mark_full();
         }
     }

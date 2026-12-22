@@ -457,13 +457,14 @@ impl SegmentCache {
         key: &CacheKey,
         payload: &[u8],
     ) -> io::Result<u64> {
-        if !self.make_room_for((HEADER_LEN + payload.len()) as u64) {
+        let _pin = self.pin([*key]);
+        let replaced = fs::metadata(path).map_or(0, |meta| meta.len());
+        if !self.make_room_for(((HEADER_LEN + payload.len()) as u64).saturating_sub(replaced)) {
             return Err(io::Error::new(
                 io::ErrorKind::QuotaExceeded,
                 "The segment cache has no room for this entry",
             ));
         }
-        let replaced = fs::metadata(path).map_or(0, |meta| meta.len());
         let written = self.write_entry(path, kind, frame_count, key, payload)?;
         self.note_touched(self.entry_id(key));
         let _ =
@@ -1301,11 +1302,15 @@ mod tests {
 
         let budget = entry_size * 2;
         let cache = SegmentCache::open(dir.path().to_path_buf(), budget).unwrap();
-        let _pin = cache.pin([[1; 32], [2; 32]]);
+        let pin = cache.pin([[1; 32], [2; 32]]);
         for _ in 0..3 {
             cache.put_video_segment(&[1; 32], &seg).unwrap();
         }
         cache.put_video_segment(&[2; 32], &seg).unwrap();
+        assert_eq!(scan_directory_bytes(dir.path()), budget);
+
+        cache.put_video_segment(&[1; 32], &seg).unwrap();
+        assert!(cache.get_video_segment(&[2; 32], 2).is_some());
         assert_eq!(scan_directory_bytes(dir.path()), budget);
 
         let refused = cache.put_video_segment(&[3; 32], &seg).unwrap_err();
@@ -1319,5 +1324,12 @@ mod tests {
         );
         assert!(refused.is_err());
         assert_eq!(scan_directory_bytes(dir.path()), budget);
+
+        drop(pin);
+        let larger = sample_video(2, 0x42, 4097);
+        cache.put_video_segment(&[1; 32], &larger).unwrap();
+        assert!(cache.get_video_segment(&[1; 32], 2).is_some());
+        assert!(cache.get_video_segment(&[2; 32], 2).is_none());
+        assert_eq!(scan_directory_bytes(dir.path()), larger.stored_bytes());
     }
 }
