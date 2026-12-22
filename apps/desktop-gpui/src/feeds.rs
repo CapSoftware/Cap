@@ -534,6 +534,7 @@ impl<P> BlurProcessorCache<P> {
     }
 
     fn settings_changed(&mut self, active: bool, requested_blur: u8, now: Instant) {
+        self.expire_idle(now);
         if requested_blur == 0 {
             self.turn_off(now);
         } else if !active {
@@ -567,6 +568,7 @@ impl<P> BlurProcessorCache<P> {
             self.turn_off(now);
             return None;
         };
+        self.expire_idle(now);
 
         if self.previous_mode != Some(mode) {
             self.failed = false;
@@ -2886,6 +2888,20 @@ mod tests {
         cache.settings_changed(true, 0, later);
         cache.expire_idle(later + BLUR_IDLE_RELEASE);
         assert!(cache.processor_mut().is_none());
+
+        for resume_with_frame in [false, true] {
+            assert!(cache.prepare(2, later, true).is_some());
+            cache.set_processor(CountingProcessor(0));
+            cache.settings_changed(true, 0, later);
+            let late = later + BLUR_IDLE_RELEASE;
+            if resume_with_frame {
+                assert!(cache.prepare(2, late, true).is_some());
+            } else {
+                cache.settings_changed(true, 2, late);
+            }
+            assert!(cache.processor_mut().is_none());
+            assert_eq!(cache.idle_timeout(late), None);
+        }
     }
 }
 
