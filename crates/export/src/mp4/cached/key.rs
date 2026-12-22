@@ -3,7 +3,10 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, atomic::AtomicBool},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,8 +19,8 @@ use cap_project::{
 use cap_rendering::{
     AudioLevels, ProjectRecordingsMeta, ProjectUniforms, RenderOptions,
     export_segment_key::{
-        EvaluatedSegmentInputs, SegmentKeyClipInput, SegmentKeyContext, evaluate_segments,
-        hash_json_value, hash_text_fonts, remove_keys,
+        EvaluatedSegmentInputs, SegmentKeyClipInput, SegmentKeyContext, SegmentKeyError,
+        evaluate_segments, hash_json_value, hash_text_fonts, remove_keys,
     },
 };
 use sha2::{Digest, Sha256};
@@ -294,6 +297,10 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         cancelled: inputs.cancelled,
     };
     let evaluated = evaluate_segments(&key_ctx, gop, total_frames).map_err(|e| e.to_string())?;
+    let stop_if_cancelled = || match inputs.cancelled {
+        Some(flag) if flag.load(Ordering::Relaxed) => Err(SegmentKeyError::Cancelled.to_string()),
+        _ => Ok(()),
+    };
 
     let mut id_cache = FileIdentityCache::new();
     let Some(global_prefix) = build_global_video_prefix(
@@ -313,6 +320,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
 
     let mut segments = Vec::with_capacity(evaluated.len());
     for eval in evaluated {
+        stop_if_cancelled()?;
         let Some(key) = finalize_video_segment_key(
             &global_prefix,
             &eval,
@@ -332,6 +340,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         });
     }
 
+    stop_if_cancelled()?;
     let Some(audio_key) = build_audio_key(
         settings,
         total_frames,

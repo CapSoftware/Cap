@@ -144,8 +144,7 @@ impl Drop for PinGuard {
             }
         }
         drop(pinned);
-        let mut used_bytes = self.cache.inner.lock_used_bytes();
-        self.cache.make_room_for(0, &mut used_bytes);
+        self.cache.trim();
     }
 }
 
@@ -168,6 +167,7 @@ impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
         let cache = Self::open_untrimmed(directory)?;
         cache.set_budget(budget_bytes);
+        cache.trim();
         Ok(cache)
     }
 
@@ -213,11 +213,13 @@ impl SegmentCache {
     }
 
     pub fn set_budget(&self, budget_bytes: u64) {
-        let mut used_bytes = self.inner.lock_used_bytes();
         self.inner
             .budget_bytes
             .store(budget_bytes, Ordering::Relaxed);
-        self.make_room_for(0, &mut used_bytes);
+    }
+
+    pub fn trim(&self) {
+        self.make_room_for(0, &mut self.inner.lock_used_bytes());
     }
 
     pub fn evicted_entries() -> u64 {
@@ -1470,7 +1472,26 @@ mod tests {
         assert!(SegmentCache::is_open(dir.path()));
         cache.remove_recording("/recordings/deleted.cap").unwrap();
         cache.set_budget(seg.stored_bytes());
+        cache.trim();
         assert!(kept_path.exists());
+        assert_eq!(scan_directory_bytes(dir.path()), seg.stored_bytes());
+    }
+
+    #[test]
+    fn a_smaller_budget_evicts_nothing_until_an_export_uses_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let cache = SegmentCache::open(dir.path().to_path_buf(), u64::MAX).unwrap();
+        for key in 1..=2 {
+            cache.put_video_segment(&[key; 32], &seg).unwrap();
+        }
+        cache.set_budget(seg.stored_bytes());
+        assert_eq!(scan_directory_bytes(dir.path()), seg.stored_bytes() * 2);
+
+        let pin = cache.pin([[1; 32]]);
+        assert!(cache.get_video_segment(&[1; 32], 2).is_some());
+        drop(pin);
+        assert!(cache.video_path(&[1; 32]).exists());
         assert_eq!(scan_directory_bytes(dir.path()), seg.stored_bytes());
     }
 
