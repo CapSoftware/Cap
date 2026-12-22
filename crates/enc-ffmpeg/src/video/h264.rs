@@ -3175,6 +3175,14 @@ mod video_encoder_choice_tests {
         assert_eq!(sink.take().len() as u64, frames);
     }
 
+    fn on_physical_apple_silicon() -> bool {
+        cfg!(target_arch = "aarch64")
+            && std::process::Command::new("sysctl")
+                .args(["-n", "kern.hv_vmm_present"])
+                .output()
+                .is_ok_and(|output| output.stdout.trim_ascii() == b"0")
+    }
+
     fn quality_floor_settings(encoder: &H264Encoder) -> (i64, i32) {
         unsafe {
             let context = encoder.encoder.as_ptr();
@@ -3202,19 +3210,37 @@ mod video_encoder_choice_tests {
             .with_bpp(bpp)
             .build_videotoolbox_hw_input(&mut output)
         };
-        let Ok(recording) = open("recording.mp4", 0.15, false) else {
-            eprintln!("skipped: zero-copy VideoToolbox input unavailable");
-            return;
+        let recording = match open("recording.mp4", 0.15, false) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                    "zero-copy VideoToolbox input is required but unavailable: {error}"
+                );
+                eprintln!("skipped: zero-copy VideoToolbox input unavailable");
+                return;
+            }
         };
         let peak = |bpp| get_bitrate(1920, 1080, 60.0, bpp) as i64 * 3 / 2;
         let (recording_peak, no_floor) = quality_floor_settings(&recording);
         assert_eq!(recording_peak, peak(0.15));
         assert!(no_floor < 0);
 
-        for bpp in [0.04, 0.08, 0.15, 0.3, 0.5] {
+        let supported = supports_quality_floor(1920, 1080, 17);
+        assert!(
+            supported || !on_physical_apple_silicon(),
+            "every Apple Silicon encoder takes a minimum QP"
+        );
+        for (bpp, floor) in [
+            (0.04, None),
+            (0.08, Some(19)),
+            (0.15, Some(17)),
+            (0.3, Some(12)),
+            (0.5, None),
+        ] {
             let export = open(&format!("export-{bpp}.mp4"), bpp, true).unwrap();
-            let expected = match videotoolbox_quality_floor(bpp, 60.0) {
-                Some(floor) if supports_quality_floor(1920, 1080, floor) => (0, floor.into()),
+            let expected = match floor {
+                Some(floor) if supported => (0, floor),
                 _ => (peak(bpp), no_floor),
             };
             assert_eq!(quality_floor_settings(&export), expected, "{bpp}");
