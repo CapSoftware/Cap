@@ -127,6 +127,13 @@ pub(super) fn pin_plan_keys(
 }
 
 impl Mp4ExportSettings {
+    /// Rules out the hardware encoders of Windows and Linux before any media is opened.
+    pub fn can_prepare_segments(self, turbo: bool) -> bool {
+        let size = (self.resolution_base.x, self.resolution_base.y);
+        cfg!(target_os = "macos")
+            || encoder::CacheEncoderMode::resolve(self, size, false, turbo).is_some()
+    }
+
     pub async fn prepare_segments(
         self,
         base: Mp4ExporterBase,

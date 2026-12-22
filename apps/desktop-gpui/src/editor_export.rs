@@ -1282,7 +1282,9 @@ impl EditorWindow {
         ui.preview_error = None;
         let request = Arc::new(());
         ui.preview_request = request.clone();
+        let foreground = crate::editor_export_ahead::ForegroundExport::begin();
         ui.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let _foreground = foreground;
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;

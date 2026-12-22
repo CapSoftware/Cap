@@ -866,6 +866,16 @@ async fn execute_prepare_run(
     _guard: GlobalRunGuard,
 ) -> PrepareRunResult {
     let started = Instant::now();
+    if !spec.mp4_settings.can_prepare_segments(spec.turbo) {
+        return PrepareRunResult::finished(
+            RunCompletion::Unsupported,
+            "unsupported",
+            &yield_reason,
+            0,
+            0,
+            started,
+        );
+    }
     let cache = match open_cache(&export_cache_dir(), &spec.project_path) {
         Ok(cache) => cache,
         Err(error) => {

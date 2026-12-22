@@ -3071,6 +3071,26 @@ async fn a_camera_that_ends_early_is_still_prepared() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn encoder_support_is_known_before_opening_media() {
+    let settings = Mp4ExportSettings {
+        fps: 60,
+        resolution_base: XY::new(1920, 1080),
+        compression: ExportCompression::Maximum,
+        custom_bpp: None,
+        force_ffmpeg_decoder: false,
+        optimize_filesize: false,
+    };
+    assert!(settings.can_prepare_segments(true));
+    for size in [(320, 180), (1080, 1920), (3840, 2160)] {
+        assert_eq!(
+            settings.can_prepare_segments(false),
+            CacheEncoderMode::resolve(settings, size, false, false).is_some()
+        );
+    }
+}
+
 #[test]
 fn audio_key_follows_the_sounds_that_play() {
     let dir = tempfile::tempdir().unwrap();

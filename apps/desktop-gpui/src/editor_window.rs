@@ -4131,6 +4131,11 @@ impl EditorWindow {
     }
 
     pub(crate) fn cancel_preparing(&mut self) {
+        if self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
+        }
         drop(self.preparing_consumer.take());
         if self.preparing_presentation.take().is_some() {
             self.playing = false;
@@ -4150,6 +4155,11 @@ impl EditorWindow {
             .is_some_and(|consumer| joined.matches(consumer))
         {
             return false;
+        }
+        if self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
         }
         if let Some(presentation) = &mut self.preparing_presentation {
             if let Some(exit) = &joined.exit
