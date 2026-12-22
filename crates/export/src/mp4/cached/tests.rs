@@ -19,7 +19,10 @@ use super::{
         BuildIdentity, FileIdentity, FileIdentityOutcome, KeyInputs, build_export_cache_plan,
         build_export_cache_plan_with_build_identity,
     },
-    plan::{CacheRoom, ExportCachePlan, SegmentPlanEntry, clip_inputs_from_base},
+    plan::{
+        CacheRoom, ExportCachePlan, SegmentPlanEntry, build_plan_from_base, clip_inputs_from_base,
+        try_plan_fast_without_gpu,
+    },
     render::{missing_run_window_and_preroll, render_segments_from_media, spawn_cache_writer},
 };
 use crate::{
@@ -32,8 +35,8 @@ use crate::{
 };
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, XY};
 use cap_rendering::{
-    HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, SegmentRecordings, Video,
-    export_segment_key::{SegmentKeyClipInput, render_options_for_recordings},
+    HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, RenderOptions, SegmentRecordings,
+    Video, export_segment_key::SegmentKeyClipInput,
 };
 
 use cap_project::{
@@ -2443,7 +2446,7 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .prepare_segments(base(&config, "unused.mp4").await, open(used()), |_| true)
         .await
         .unwrap();
-    assert_eq!(no_room_for_audio, PrepareOutcome::Unsupported);
+    assert_eq!(no_room_for_audio, PrepareOutcome::Incomplete);
     assert!(!audio.exists());
 
     let mut edited = config.clone();
@@ -2471,7 +2474,9 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .get_video_segment(&before.segments[0].key, before.segments[0].frame_count())
         .unwrap();
     filler.packets[0].data.resize(4 * 1024 * 1024, 0);
-    let other = options.cache.for_recording(dir.path().join("other.cap"));
+    let other = open(64 * 1024 * 1024)
+        .cache
+        .for_recording(dir.path().join("other.cap"));
     other.put_video_segment(&[7; 32], &filler).unwrap();
 
     let budget = used() - replaced;
@@ -2496,7 +2501,7 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .prepare_segments(base(&config, "unused.mp4").await, options.clone(), |_| true)
         .await
         .unwrap();
-    assert_eq!(outcome, PrepareOutcome::Unsupported);
+    assert_eq!(outcome, PrepareOutcome::Incomplete);
     assert!(used() <= replaced * 3 / 2);
     let direct = settings
         .export_prepared_cached(
@@ -2511,6 +2516,54 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .unwrap();
     assert_eq!(frame_count(&direct), 120);
     assert!(used() <= replaced * 3 / 2);
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn plans_made_without_a_gpu_match_the_full_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 2, 15);
+    let settings = Mp4ExportSettings {
+        fps: 15,
+        resolution_base: XY::new(320, 180),
+        compression: ExportCompression::Web,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let builder = || {
+        ExporterBase::builder(project.clone())
+            .with_config(base_two_clip_config(2.0))
+            .with_force_ffmpeg_decoder(true)
+    };
+    let keys = |plan: ExportCachePlan| {
+        let mut keys: Vec<CacheKey> = plan.segments.iter().map(|segment| segment.key).collect();
+        keys.push(plan.audio_key);
+        keys
+    };
+    let meta_path = project.join("recording-meta.json");
+    for blank in [false, true] {
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta["blank"] = blank.into();
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let prepared = Box::pin(builder().prepare_for_mp4_cached(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(prepared.studio_meta.hides_display(), blank);
+        let fast = try_plan_fast_without_gpu(settings, &prepared, true)
+            .unwrap()
+            .unwrap();
+        let base = Box::pin(builder().build_for_mp4(Default::default()))
+            .await
+            .unwrap();
+        let full = build_plan_from_base(settings, &base.0, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(keys(fast), keys(full));
+    }
 }
 
 #[test]
@@ -2666,7 +2719,7 @@ fn audio_key_follows_the_sounds_that_play() {
             camera_size: None,
         }];
         let inputs = KeyInputs {
-            options: render_options_for_recordings(&recordings, studio_meta),
+            options: RenderOptions::for_video(&recordings.segments).unwrap(),
             is_software_adapter: false,
             force_ffmpeg_decoder: true,
             recording_meta: &recording_meta,

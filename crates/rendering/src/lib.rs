@@ -581,6 +581,20 @@ pub struct RenderOptions {
     pub preserve_screen_alpha: bool,
 }
 
+impl RenderOptions {
+    pub fn for_video(segments: &[SegmentRecordings]) -> Result<Self, RenderingError> {
+        let first = segments.first().ok_or(RenderingError::NoSegments)?;
+        Ok(Self {
+            screen_size: XY::new(first.display.width, first.display.height),
+            camera_size: first
+                .camera
+                .as_ref()
+                .map(|camera| XY::new(camera.width, camera.height)),
+            preserve_screen_alpha: false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskRenderMode {
     Pixelate,
@@ -3405,16 +3419,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_video(segments)?;
 
         let background_textures = Arc::new(BackgroundTextureCache::default());
 
@@ -3480,16 +3485,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_video(segments)?;
 
         Self::new_with_options(options, recording_meta, meta).await
     }

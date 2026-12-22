@@ -120,25 +120,6 @@ fn camera_blur_preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
 }
 
-pub fn render_options_for_recordings(
-    recordings: &ProjectRecordingsMeta,
-    studio_meta: &StudioRecordingMeta,
-) -> RenderOptions {
-    let first = recordings.segments.first();
-    let screen_size = first
-        .map(|s| XY::new(s.display.width, s.display.height))
-        .unwrap_or(XY::new(1920, 1080));
-    let camera_size = first
-        .and_then(|s| s.camera.as_ref())
-        .map(|c| XY::new(c.width, c.height));
-    let preserve_screen_alpha = studio_meta.hides_display();
-    RenderOptions {
-        camera_size,
-        screen_size,
-        preserve_screen_alpha,
-    }
-}
-
 pub fn evaluate_segments(
     ctx: &SegmentKeyContext<'_>,
     gop: u32,

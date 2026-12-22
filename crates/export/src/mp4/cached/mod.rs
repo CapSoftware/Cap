@@ -51,6 +51,7 @@ pub struct PrepareProgress {
 pub enum PrepareOutcome {
     Ready,
     Stopped,
+    Incomplete,
     Unsupported,
 }
 
@@ -172,7 +173,7 @@ impl Mp4ExportSettings {
 
         let room = Arc::new(CacheRoom::new(&cache, &plan, &hits));
         if initial_ready < total_frames && room.is_full() {
-            return Ok(PrepareOutcome::Unsupported);
+            return Ok(PrepareOutcome::Incomplete);
         }
 
         let runs = missing_runs(&hits);
@@ -227,7 +228,7 @@ impl Mp4ExportSettings {
                     }
                 }
                 Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
-                Err(CachedExportError::Unsupported) => return Ok(PrepareOutcome::Unsupported),
+                Err(CachedExportError::Unsupported) => return Ok(PrepareOutcome::Incomplete),
                 Err(CachedExportError::Fallback(err) | CachedExportError::Fatal(err)) => {
                     warn!(%err, "Segment preparation failed");
                     return Err(err);
@@ -252,7 +253,7 @@ impl Mp4ExportSettings {
             {
                 Ok(_) if cache.has_valid_audio_track(&plan.audio_key) => {}
                 Ok(_) | Err(CachedExportError::Unsupported) => {
-                    return Ok(PrepareOutcome::Unsupported);
+                    return Ok(PrepareOutcome::Incomplete);
                 }
                 Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
                 Err(CachedExportError::Fallback(err) | CachedExportError::Fatal(err)) => {

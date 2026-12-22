@@ -5,10 +5,7 @@ use std::{
 };
 
 use cap_project::{CursorEvents, StudioRecordingMeta, XY};
-use cap_rendering::{
-    HoverChanges,
-    export_segment_key::{SegmentKeyClipInput, render_options_for_recordings},
-};
+use cap_rendering::{HoverChanges, RenderOptions, export_segment_key::SegmentKeyClipInput};
 use rayon::prelude::*;
 use tracing::warn;
 
@@ -294,7 +291,8 @@ pub(super) fn try_plan_fast_without_gpu(
     prepared: &PreparedMp4Metadata,
     turbo: bool,
 ) -> Result<Option<ExportCachePlan>, String> {
-    let options = render_options_for_recordings(&prepared.recordings, &prepared.studio_meta);
+    let options = RenderOptions::for_video(&prepared.recordings.segments)
+        .map_err(|error| error.to_string())?;
     let is_software_adapter = cap_rendering::force_software_wgpu_adapter();
 
     let legacy_log = fs::read_to_string(prepared.project_path.join("recording-logs.log")).ok();

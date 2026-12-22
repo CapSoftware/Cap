@@ -4,7 +4,7 @@ use std::{
     io::{self, BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -26,6 +26,10 @@ const AUDIO_EXT: &str = "aseg";
 const STALE_TEMP_AGE: Duration = Duration::from_secs(600);
 const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 
+static OPEN_CACHES: LazyLock<Mutex<HashMap<PathBuf, Weak<SegmentCacheInner>>>> =
+    LazyLock::new(Default::default);
+static EVICTED_ENTRIES: AtomicU64 = AtomicU64::new(0);
+
 const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<SegmentCache>();
@@ -39,11 +43,11 @@ pub struct SegmentCache {
 
 struct SegmentCacheInner {
     directory: PathBuf,
-    budget_bytes: u64,
+    budget_bytes: AtomicU64,
     pinned: Mutex<HashMap<EntryId, usize>>,
     lru_clock: AtomicU64,
     lru_order: Mutex<HashMap<EntryId, (u128, u64)>>,
-    approx_bytes: AtomicU64,
+    used_bytes: Mutex<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,21 +150,40 @@ impl CachedVideoSegment {
     }
 }
 
+impl SegmentCacheInner {
+    fn lock_used_bytes(&self) -> MutexGuard<'_, u64> {
+        self.used_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
-        let initial_bytes = scan_directory_bytes(&directory);
-        Ok(Self {
-            inner: Arc::new(SegmentCacheInner {
-                directory,
-                budget_bytes,
-                pinned: Mutex::new(HashMap::new()),
-                lru_clock: AtomicU64::new(1),
-                lru_order: Mutex::new(HashMap::new()),
-                approx_bytes: AtomicU64::new(initial_bytes),
-            }),
-            owner: None,
-        })
+        let mut open_caches = OPEN_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+        open_caches.retain(|_, cache| cache.strong_count() > 0);
+        let key = fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
+        if let Some(inner) = open_caches.get(&key).and_then(Weak::upgrade) {
+            inner.budget_bytes.store(budget_bytes, Ordering::Relaxed);
+            *inner.lock_used_bytes() = scan_directory_bytes(&directory);
+            return Ok(Self { inner, owner: None });
+        }
+        let used_bytes = scan_directory_bytes(&directory);
+        let inner = Arc::new(SegmentCacheInner {
+            directory,
+            budget_bytes: AtomicU64::new(budget_bytes),
+            pinned: Mutex::new(HashMap::new()),
+            lru_clock: AtomicU64::new(1),
+            lru_order: Mutex::new(HashMap::new()),
+            used_bytes: Mutex::new(used_bytes),
+        });
+        open_caches.insert(key, Arc::downgrade(&inner));
+        Ok(Self { inner, owner: None })
+    }
+
+    pub fn evicted_entries() -> u64 {
+        EVICTED_ENTRIES.load(Ordering::Acquire)
     }
 
     pub fn for_recording(&self, project_path: impl AsRef<Path>) -> Self {
@@ -172,6 +195,7 @@ impl SegmentCache {
 
     pub fn remove_recording(&self, project_path: impl AsRef<Path>) -> io::Result<()> {
         let target_owner = owner_tag_for_project(project_path.as_ref());
+        let mut used_bytes = self.inner.lock_used_bytes();
         let entries = match fs::read_dir(&self.inner.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -214,14 +238,7 @@ impl SegmentCache {
                 lru.remove(&id);
             }
         }
-        if removed_bytes > 0 {
-            let _ =
-                self.inner
-                    .approx_bytes
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                        Some(cur.saturating_sub(removed_bytes))
-                    });
-        }
+        *used_bytes = used_bytes.saturating_sub(removed_bytes);
         Ok(())
     }
 
@@ -248,6 +265,7 @@ impl SegmentCache {
     }
 
     pub fn remove_all(&self) -> io::Result<()> {
+        let mut used_bytes = self.inner.lock_used_bytes();
         let entries = match fs::read_dir(&self.inner.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -273,7 +291,7 @@ impl SegmentCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        self.inner.approx_bytes.store(0, Ordering::Relaxed);
+        *used_bytes = 0;
         Ok(())
     }
 
@@ -457,9 +475,11 @@ impl SegmentCache {
         key: &CacheKey,
         payload: &[u8],
     ) -> io::Result<u64> {
+        let mut used_bytes = self.inner.lock_used_bytes();
         let _pin = self.pin([*key]);
         let replaced = fs::metadata(path).map_or(0, |meta| meta.len());
-        if !self.make_room_for(((HEADER_LEN + payload.len()) as u64).saturating_sub(replaced)) {
+        let growth = ((HEADER_LEN + payload.len()) as u64).saturating_sub(replaced);
+        if !self.make_room_for(growth, &mut used_bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::QuotaExceeded,
                 "The segment cache has no room for this entry",
@@ -467,12 +487,7 @@ impl SegmentCache {
         }
         let written = self.write_entry(path, kind, frame_count, key, payload)?;
         self.note_touched(self.entry_id(key));
-        let _ =
-            self.inner
-                .approx_bytes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
-                    Some(bytes.saturating_sub(replaced).saturating_add(written))
-                });
+        *used_bytes = used_bytes.saturating_sub(replaced).saturating_add(written);
         Ok(written)
     }
 
@@ -614,27 +629,29 @@ impl SegmentCache {
     }
 
     pub(crate) fn budget_bytes(&self) -> u64 {
-        self.inner.budget_bytes
+        self.inner.budget_bytes.load(Ordering::Relaxed)
     }
 
-    fn make_room_for(&self, bytes: u64) -> bool {
-        let Some(limit) = self.inner.budget_bytes.checked_sub(bytes) else {
+    fn make_room_for(&self, bytes: u64, used_bytes: &mut u64) -> bool {
+        let Some(limit) = self.budget_bytes().checked_sub(bytes) else {
             return false;
         };
-        if self.inner.approx_bytes.load(Ordering::Relaxed) > limit {
-            let _ = self.evict_down_to(limit);
+        if *used_bytes > limit
+            && let Ok(remaining) = self.evict_down_to(limit)
+        {
+            *used_bytes = remaining;
         }
-        self.inner.approx_bytes.load(Ordering::Relaxed) <= limit
+        *used_bytes <= limit
     }
 
-    fn evict_down_to(&self, budget: u64) -> io::Result<()> {
+    fn evict_down_to(&self, budget: u64) -> io::Result<u64> {
         let now = SystemTime::now();
         let mut entries = Vec::new();
         let mut total_bytes = 0u64;
 
         let read_dir = match fs::read_dir(&self.inner.directory) {
             Ok(rd) => rd,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error),
         };
 
@@ -671,10 +688,7 @@ impl SegmentCache {
         }
 
         if total_bytes <= budget {
-            self.inner
-                .approx_bytes
-                .store(total_bytes, Ordering::Relaxed);
-            return Ok(());
+            return Ok(total_bytes);
         }
 
         let pinned_entries: Vec<EntryId> = self
@@ -706,6 +720,7 @@ impl SegmentCache {
             }
             match fs::remove_file(&path) {
                 Ok(()) => {
+                    EVICTED_ENTRIES.fetch_add(1, Ordering::AcqRel);
                     total_bytes = total_bytes.saturating_sub(len);
                     self.inner
                         .lru_order
@@ -719,10 +734,7 @@ impl SegmentCache {
                 Err(_) => {}
             }
         }
-        self.inner
-            .approx_bytes
-            .store(total_bytes, Ordering::Relaxed);
-        Ok(())
+        Ok(total_bytes)
     }
 }
 
@@ -1331,5 +1343,46 @@ mod tests {
         assert!(cache.get_video_segment(&[1; 32], 2).is_some());
         assert!(cache.get_video_segment(&[2; 32], 2).is_none());
         assert_eq!(scan_directory_bytes(dir.path()), larger.stored_bytes());
+    }
+
+    #[test]
+    fn caches_opened_on_one_folder_share_pins_and_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let budget = seg.stored_bytes() * 2;
+        let first = SegmentCache::open(dir.path().to_path_buf(), budget).unwrap();
+        let second = SegmentCache::open(dir.path().join("."), budget).unwrap();
+        let _pin = first.pin([[1; 32]]);
+        first.put_video_segment(&[1; 32], &seg).unwrap();
+        second.put_video_segment(&[2; 32], &seg).unwrap();
+
+        let evicted = SegmentCache::evicted_entries();
+        second.put_video_segment(&[3; 32], &seg).unwrap();
+        assert!(SegmentCache::evicted_entries() > evicted);
+        assert!(first.get_video_segment(&[1; 32], 2).is_some());
+        assert!(first.get_video_segment(&[2; 32], 2).is_none());
+        assert_eq!(scan_directory_bytes(dir.path()), budget);
+    }
+
+    #[test]
+    fn replacing_an_entry_from_many_threads_counts_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = SegmentCache::open(dir.path().to_path_buf(), 10 * 1024 * 1024).unwrap();
+        let _pin = cache.pin([[1; 32]]);
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let cache = &cache;
+                scope.spawn(move || {
+                    for round in 0..20 {
+                        let seg = sample_video(2, 0x42, 1000 + thread * 100 + round);
+                        cache.put_video_segment(&[1; 32], &seg).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            *cache.inner.lock_used_bytes(),
+            scan_directory_bytes(dir.path())
+        );
     }
 }
