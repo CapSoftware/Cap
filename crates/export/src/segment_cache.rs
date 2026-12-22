@@ -477,9 +477,13 @@ impl SegmentCache {
     ) -> io::Result<u64> {
         let mut used_bytes = self.inner.lock_used_bytes();
         let _pin = self.pin([*key]);
-        let replaced = fs::metadata(path).map_or(0, |meta| meta.len());
-        let growth = ((HEADER_LEN + payload.len()) as u64).saturating_sub(replaced);
-        if !self.make_room_for(growth, &mut used_bytes) {
+        if let Some((_, stored, _)) =
+            self.read_and_verify_with_size(path, kind, key, Some(frame_count))
+        {
+            self.note_touched(self.entry_id(key));
+            return Ok(stored);
+        }
+        if !self.make_room_for((HEADER_LEN + payload.len()) as u64, &mut used_bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::QuotaExceeded,
                 "The segment cache has no room for this entry",
@@ -487,7 +491,7 @@ impl SegmentCache {
         }
         let written = self.write_entry(path, kind, frame_count, key, payload)?;
         self.note_touched(self.entry_id(key));
-        *used_bytes = used_bytes.saturating_sub(replaced).saturating_add(written);
+        *used_bytes = used_bytes.saturating_add(written);
         Ok(written)
     }
 
@@ -1304,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn entries_that_do_not_fit_are_refused_and_replacements_count_once() {
+    fn entries_that_do_not_fit_are_refused_and_valid_ones_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let seg = sample_video(2, 0x42, 4096);
         let probe = SegmentCache::open(dir.path().to_path_buf(), 100 * 1024).unwrap();
@@ -1338,9 +1342,18 @@ mod tests {
         assert_eq!(scan_directory_bytes(dir.path()), budget);
 
         drop(pin);
-        let larger = sample_video(2, 0x42, 4097);
+        let larger = sample_video(2, 0x43, 4097);
+        assert_eq!(
+            cache.put_video_segment(&[1; 32], &larger).unwrap(),
+            entry_size
+        );
+        let kept = cache.get_video_segment(&[1; 32], 2).unwrap();
+        assert_eq!(kept.packets, seg.packets);
+
+        fs::write(cache.video_path(&[1; 32]), vec![0; entry_size as usize]).unwrap();
         cache.put_video_segment(&[1; 32], &larger).unwrap();
-        assert!(cache.get_video_segment(&[1; 32], 2).is_some());
+        let rewritten = cache.get_video_segment(&[1; 32], 2).unwrap();
+        assert_eq!(rewritten.packets, larger.packets);
         assert!(cache.get_video_segment(&[2; 32], 2).is_none());
         assert_eq!(scan_directory_bytes(dir.path()), larger.stored_bytes());
     }
@@ -1365,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn replacing_an_entry_from_many_threads_counts_it_once() {
+    fn storing_one_entry_from_many_threads_counts_it_once() {
         let dir = tempfile::tempdir().unwrap();
         let cache = SegmentCache::open(dir.path().to_path_buf(), 10 * 1024 * 1024).unwrap();
         let _pin = cache.pin([[1; 32]]);
