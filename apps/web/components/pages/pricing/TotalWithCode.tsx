@@ -25,6 +25,7 @@ export const TotalWithCode = ({
 	percentOff,
 	applied,
 	available,
+	disabled,
 	onSubmit,
 	onRemove,
 	children,
@@ -34,6 +35,7 @@ export const TotalWithCode = ({
 	percentOff: number;
 	applied: boolean;
 	available: boolean;
+	disabled?: boolean;
 	// Whether the code was taken, which closes the entry.
 	onSubmit: (code: string) => boolean;
 	onRemove: () => void;
@@ -86,10 +88,12 @@ export const TotalWithCode = ({
 					autoComplete="off"
 					spellCheck={false}
 					maxLength={40}
+					disabled={disabled}
 					className="h-8 min-w-0 flex-1 rounded-full border border-[#DDE4EB] bg-white px-3 text-[13px] uppercase text-[#111111] placeholder:normal-case placeholder:text-[rgba(17,17,17,0.4)] focus-visible:border-[#111111] focus-visible:outline-none"
 				/>
 				<button
 					type="submit"
+					disabled={disabled}
 					className="h-8 shrink-0 rounded-full bg-[#EDF1F6] px-3 text-[13px] font-medium text-[#111111] transition-colors duration-200 hover:bg-[#DCE4EC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
 				>
 					Apply
@@ -111,6 +115,7 @@ export const TotalWithCode = ({
 						<button
 							ref={toggle}
 							type="button"
+							disabled={disabled}
 							onClick={() => {
 								flushSync(onRemove);
 								toggle.current?.focus();
@@ -125,6 +130,7 @@ export const TotalWithCode = ({
 					<button
 						ref={toggle}
 						type="button"
+						disabled={disabled}
 						onClick={() => setEntering(true)}
 						className="text-[13px] text-[rgba(17,17,17,0.5)] underline decoration-[rgba(17,17,17,0.25)] underline-offset-[3px] transition-colors duration-200 hover:text-[#111111] hover:decoration-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
 					>

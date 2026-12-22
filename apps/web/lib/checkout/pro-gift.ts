@@ -39,8 +39,8 @@ export const PRO_GIFT_LENGTH: Record<CheckoutPlan, string> = {
 export const PRO_GIFT_OFFER = {
 	code: "CHRISTMAS20",
 	percentOff: 20,
-	// 11:59:59 pm Pacific on New Year's Eve.
-	endsAt: Date.parse("2027-01-01T07:59:59Z"),
+	// Midnight Pacific at the end of New Year's Eve.
+	endsAt: Date.parse("2027-01-01T08:00:00Z"),
 } as const;
 
 export const isProGiftOffer = (code: unknown, now = Date.now()): boolean =>

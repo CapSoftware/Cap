@@ -18,6 +18,7 @@ import { Segmented, Stepper } from "./controls";
 import { PLAN_LINK, PlanCard, type PlanToggle } from "./PlanCard";
 import { type PricingLink, PricingParams } from "./PricingParams";
 import { amountFormat, amountText, TotalWithCode } from "./TotalWithCode";
+import { useGiftOfferLive } from "./useGiftOfferLive";
 
 const copy = homepageCopy.pricing.commercial;
 const theme = MODE_THEME.screenshot;
@@ -29,13 +30,14 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const [gift, setGift] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [codeApplied, setCodeApplied] = useState(false);
-	const [giftOffer, setGiftOffer] = useState(false);
+	const [giftCode, setGiftCode] = useState(false);
+	const giftOfferLive = useGiftOfferLive();
 	const offerEnded = useEnded();
 	const offer = codeApplied && !offerEnded;
 
 	const followLink = useCallback((link: PricingLink) => {
-		if (link.gift) setGift(true);
-		setGiftOffer(isProGiftOffer(link.promo));
+		setGift(link.gift);
+		setGiftCode(isProGiftOffer(link.promo));
 	}, []);
 
 	const listPrice = yearly ? copy.pricing.yearly : copy.pricing.lifetime;
@@ -113,7 +115,7 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 			note={
 				offer
 					? `50% off with ${CODE}, was ${symbol}${listPrice}.`
-					: gift && giftOffer
+					: gift && giftCode && giftOfferLive
 						? `Enter ${PRO_GIFT_OFFER.code} at checkout for ${PRO_GIFT_OFFER.percentOff}% off.`
 						: yearly
 							? `Or ${symbol}${copy.pricing.lifetime} once, for a license that never renews.`

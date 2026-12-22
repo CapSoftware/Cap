@@ -42,7 +42,8 @@ import {
 import { Segmented, Stepper } from "./controls";
 import { PlanCard, type PlanToggle } from "./PlanCard";
 import { type PricingLink, PricingParams } from "./PricingParams";
-import { amountFormat, TotalWithCode } from "./TotalWithCode";
+import { amountFormat, amountText, TotalWithCode } from "./TotalWithCode";
+import { useGiftOfferLive } from "./useGiftOfferLive";
 
 const copy = homepageCopy.pricing.pro;
 
@@ -79,7 +80,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 
 	const capFriday = isYearlyOnlyPromotion(promo) && !offerEnded;
 	const discounted = capFriday && annual && !gift;
-	const giftOfferLive = isProGiftOffer(PRO_GIFT_OFFER.code);
+	const giftOfferLive = useGiftOfferLive();
 	const giftDiscounted = gift && giftCode && giftOfferLive;
 	const theme = capFriday ? CAP_FRIDAY_THEME : MODE_THEME.instant;
 
@@ -251,6 +252,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 			setPromo(link.promo);
 			setGiftCode(isProGiftOffer(link.promo));
 			if (link.gift) openGift();
+			else setGift(false);
 		},
 		[openGift],
 	);
@@ -281,7 +283,11 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				tag={capFriday ? "Cap Friday, 50% off" : "Most popular"}
 				theme={theme}
 				frameShadow={capFriday ? CAP_FRIDAY_FRAME_SHADOW : undefined}
-				summary={`${symbol}${discounted ? PRICE.perMonth : copy.pricing.monthly} per user, per month`}
+				summary={
+					gift
+						? `${symbol}${amountText(giftPrice)} per gift, one time`
+						: `${symbol}${discounted ? PRICE.perMonth : copy.pricing.monthly} per user, per month`
+				}
 				collapsed={collapsed}
 				onToggle={onToggle}
 				featured
@@ -365,6 +371,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 								percentOff={PRO_GIFT_OFFER.percentOff}
 								applied={giftDiscounted}
 								available={giftOfferLive}
+								disabled={loading}
 								onSubmit={applyGiftCode}
 								onRemove={() => setGiftCode(false)}
 							>
