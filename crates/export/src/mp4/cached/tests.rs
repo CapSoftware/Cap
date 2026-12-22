@@ -2523,6 +2523,50 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
 
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn preparing_without_an_output_writes_nothing_to_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 2, 15);
+    let settings = Mp4ExportSettings {
+        fps: 15,
+        resolution_base: XY::new(320, 180),
+        compression: ExportCompression::Web,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let files = || {
+        let mut names: Vec<_> = fs::read_dir(&project)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = files();
+    let base = Box::pin(
+        ExporterBase::builder(project.clone())
+            .with_config(base_two_clip_config(2.0))
+            .with_force_ffmpeg_decoder(true)
+            .without_output()
+            .build_for_mp4(Default::default()),
+    )
+    .await
+    .unwrap();
+    let options = CachedExportOptions {
+        cache: SegmentCache::open(dir.path().join("cache"), 64 * 1024 * 1024).unwrap(),
+        turbo: true,
+    };
+    let outcome = settings
+        .prepare_segments(base, options, |_| true)
+        .await
+        .unwrap();
+    assert_eq!(outcome, PrepareOutcome::Ready);
+    assert_eq!(files(), before);
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn plans_made_without_a_gpu_match_the_full_export() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");

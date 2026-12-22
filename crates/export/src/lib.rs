@@ -83,6 +83,7 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    writes_output: bool,
 }
 
 impl ExporterBuilder {
@@ -132,6 +133,13 @@ impl ExporterBuilder {
     /// the next playback then decodes again.
     pub fn keep_playback_audio(mut self) -> Self {
         self.keep_playback_audio = true;
+        self
+    }
+
+    /// For preparing an export without writing it: nothing is created in the
+    /// project or at the output path.
+    pub fn without_output(mut self) -> Self {
+        self.writes_output = false;
         self
     }
 
@@ -283,7 +291,15 @@ impl ExporterBuilder {
             streaming_output,
             stream_audio,
             reserved_encoder_path,
-        } = prepare_output(&output_path, self.reserved_output, eligible)?;
+        } = if self.writes_output {
+            prepare_output(&output_path, self.reserved_output, eligible)?
+        } else {
+            PreparedOutput {
+                streaming_output: None,
+                stream_audio: eligible,
+                reserved_encoder_path: None,
+            }
+        };
 
         Ok(PreparedMp4Metadata {
             project_path: self.project_path,
@@ -851,6 +867,7 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            writes_output: true,
         }
     }
 }
