@@ -44,7 +44,7 @@ export const howToRecordAVideoOnPcContent = {
               <li>To record your voice, turn on the microphone.</li>
               <li>Select <strong>Start</strong>. When you are done, select <strong>Stop</strong>.</li>
             </ol>
-            <p>The recording saves to your Screen Recordings folder. These steps follow <a href="https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots">Microsoft's Snipping Tool guide</a>. For the other shortcuts built into Windows, read our <a href="/blog/how-to-screen-record-on-windows">guide to screen recording on Windows</a>.</p>
+            <p>These steps follow <a href="https://support.microsoft.com/en-us/windows/apps/use-snipping-tool-to-capture-screenshots">Microsoft's Snipping Tool guide</a>. For the other shortcuts built into Windows, read our <a href="/blog/how-to-screen-record-on-windows">guide to screen recording on Windows</a>.</p>
           `,
 				},
 			],
@@ -65,7 +65,7 @@ export const howToRecordAVideoOnPcContent = {
 					title: "Step 2: Choose Studio or Instant",
 					content: `
             <ul>
-              <li><strong>Studio</strong> records to your PC and opens the editor when you stop. Pick it when you want to cut mistakes, add captions or export an MP4. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
+              <li><strong>Studio</strong> records to your PC for editing. Pick it when you want to cut mistakes, add captions or export an MP4. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
               <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. Pick it when the video is going straight to someone else. The free plan includes 25 shareable links a month, each up to 5 minutes long, and Cap Pro has no limit on the number or length of links.</li>
             </ul>
           `,
@@ -75,7 +75,7 @@ export const howToRecordAVideoOnPcContent = {
 					content: `
             <ol>
               <li>Under <strong>Choose a capture source</strong>, click <strong>Display</strong> to record a whole screen, <strong>Window</strong> to record one app, or <strong>Area</strong> to record a part of the screen you select.</li>
-              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background or remove it entirely.</li>
+              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the microphone you want to talk into.</li>
               <li>Turn on the <strong>System audio</strong> switch to include the sound your PC plays, such as a video, a game or an app. Cap can record system audio together with your microphone, or on its own.</li>
             </ol>
@@ -87,7 +87,7 @@ export const howToRecordAVideoOnPcContent = {
 					content: `
             <p>Open Cap's settings and go to <strong>Recording quality</strong>.</p>
             <ul>
-              <li>Under <strong>Studio mode</strong>, the <strong>Frame rate</strong> setting starts at <strong>60 FPS (recommended)</strong>. On Windows, Studio Mode can capture at up to 120 fps, or you can choose <strong>Match display</strong> to record at your display's refresh rate. It never records faster than your display refreshes.</li>
+              <li>Under <strong>Studio mode</strong>, the <strong>Frame rate</strong> setting starts at <strong>60 FPS (recommended)</strong>. On Windows, Studio Mode can capture at up to 120 fps, and it never records faster than your display refreshes.</li>
               <li>With the camera on, Studio recordings are captured at up to 30 fps.</li>
               <li>Under <strong>Instant mode</strong>, <strong>Maximum resolution</strong> sets how sharp your share link is. Instant Mode records at up to 720p on the free plan and up to 4K on Cap Pro.</li>
             </ul>
@@ -103,18 +103,18 @@ export const howToRecordAVideoOnPcContent = {
 				{
 					title: "Step 6: Edit, export or share",
 					content: `
-            <p>In Studio Mode, the editor opens when you stop.</p>
+            <p>In the Studio editor:</p>
             <ul>
               <li>Use scenes to switch the layout between your screen and camera, including camera only, split screen and hidden camera. Camera only turns the same recording into a video of just you.</li>
               <li>Edit the video by editing its transcript, remove filler words and shorten pauses, or split, delete and speed up clips.</li>
               <li>Add captions, which are generated on your own computer after a one-time model download.</li>
               <li>Add zooms that follow your cursor, and a background with padding, rounded corners and shadows.</li>
             </ul>
-            <p>Then click <strong>Export</strong> and choose <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>.</p>
+            <p>Then click <strong>Export</strong> and, under <strong>Destination</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong>.</p>
             <ul>
-              <li>Files export as MP4 at up to 4K and 60 frames per second. You can also export a GIF, or a transparent MOV for compositing in another editor.</li>
+              <li>Files export as MP4 at up to 4K and 60 frames per second. You can also export a GIF.</li>
               <li>Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors.</li>
-              <li>A shareable link can be public, private to signed-in viewers with access, or password protected, and viewers can leave timestamped comments and reactions.</li>
+              <li>A shareable link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected. Viewers can leave timestamped comments and reactions.</li>
             </ul>
           `,
 				},
@@ -131,7 +131,7 @@ export const howToRecordAVideoOnPcContent = {
 		{
 			question: "Does Windows have a built-in video recorder?",
 			answer:
-				"Yes. The Camera app records video from a built-in camera or a connected webcam. On Windows 11, Snipping Tool records an area of your screen, with your microphone if you turn it on. Snipping Tool saves recordings to your Screen Recordings folder.",
+				"Yes. The Camera app records video from a built-in camera or a connected webcam. On Windows 11, Snipping Tool records an area of your screen, with your microphone if you turn it on.",
 		},
 		{
 			question:
@@ -147,12 +147,12 @@ export const howToRecordAVideoOnPcContent = {
 		{
 			question: "What frame rate should I record at?",
 			answer:
-				"60 fps is the recommended setting in Cap. On Windows, Studio Mode can capture at up to 120 fps or match your display's refresh rate, and it never records faster than your display refreshes. With the camera on, Studio recordings are captured at up to 30 fps. Exports are MP4 at up to 4K and 60 fps.",
+				"60 fps is the recommended setting in Cap. On Windows, Studio Mode can capture at up to 120 fps, and it never records faster than your display refreshes. With the camera on, Studio recordings are captured at up to 30 fps. Exports are MP4 at up to 4K and 60 fps.",
 		},
 		{
 			question: "How do I send a PC video as a link instead of a file?",
 			answer:
-				"Record in Cap's Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export and choose Create shareable link. Each link can be public, private to signed-in viewers with access, or password protected.",
+				"Record in Cap's Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export and choose Shareable link under Destination. Each link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected.",
 		},
 		{
 			question: "Is Cap free on PC?",

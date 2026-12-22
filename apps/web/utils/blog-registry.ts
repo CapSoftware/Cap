@@ -1,6 +1,6 @@
 import { howToRecordATeamsMeetingContent } from "../content/blog-content/how-to-record-a-teams-meeting";
-import { howToRecordAZoomMeetingContent } from "../content/blog-content/how-to-record-a-zoom-meeting";
 import { howToRecordAVideoOnPcContent } from "../content/blog-content/how-to-record-a-video-on-pc";
+import { howToRecordAZoomMeetingContent } from "../content/blog-content/how-to-record-a-zoom-meeting";
 import { howToRecordSoftwareTutorialsContent } from "../content/blog-content/how-to-record-software-tutorials";
 import { howToScreenRecordOnMacContent } from "../content/blog-content/how-to-screen-record-on-mac";
 import { howToScreenRecordOnWindowsContent } from "../content/blog-content/how-to-screen-record-on-windows";
