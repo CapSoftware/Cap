@@ -551,14 +551,18 @@ pub fn keep_drawings() -> bool {
 }
 
 pub fn prepare_exports_in_background() -> bool {
-    cached_store(&tauri_store_path())
-        .and_then(|store| {
-            store
-                .get(GENERAL_SETTINGS)
-                .and_then(Value::as_object)
-                .map(|settings| bool_at(settings, PREPARE_EXPORTS_IN_BACKGROUND_KEY, true))
-        })
-        .unwrap_or(true)
+    prepare_exports_setting() == Some(true)
+}
+
+/// `None` when the settings cannot be read.
+pub fn prepare_exports_setting() -> Option<bool> {
+    match cached_store(&tauri_store_path())?.get(GENERAL_SETTINGS) {
+        None => Some(true),
+        Some(Value::Object(settings)) => {
+            Some(bool_at(settings, PREPARE_EXPORTS_IN_BACKGROUND_KEY, true))
+        }
+        Some(_) => None,
+    }
 }
 
 /// Write one key of one section, preserving every other byte of meaning in
@@ -4488,6 +4492,24 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_count_as_a_choice_about_preparing_exports() {
+        for (contents, setting) in [
+            (None, Some(true)),
+            (Some("{}"), Some(true)),
+            (
+                Some(r#"{ "general_settings": { "prepareExportsInBackground": false } }"#),
+                Some(false),
+            ),
+            (Some(r#"{ "general_settings": 1 }"#), None),
+            (Some(r#"{ "general_settings": { "prep"#), None),
+        ] {
+            let _store = TempStore::new("prepare-exports-unreadable", contents);
+            assert_eq!(prepare_exports_setting(), setting, "{contents:?}");
+            assert_eq!(prepare_exports_in_background(), setting == Some(true));
+        }
     }
 
     #[test]

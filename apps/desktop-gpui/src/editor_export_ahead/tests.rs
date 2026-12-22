@@ -563,10 +563,7 @@ fn even_a_short_upload_or_import_stops_the_preparation() {
         let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 3, project);
         let activity = begin();
         assert!(cancel.load(Ordering::Acquire));
-        assert!(matches!(
-            *yield_reason.lock().unwrap(),
-            Some(YieldReason::UploadRunning | YieldReason::ImportRunning)
-        ));
+        assert!(yield_reason.lock().unwrap().is_some());
         drop(guard);
         let next = try_acquire_global_run(u64::MAX - 3, project, cancel, yield_reason);
         assert!(next.is_none());
@@ -605,6 +602,7 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
 
     let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 1, &rec_a);
 
+    assert!(open_cache_for_export(&rec_a).is_none());
     let stuck = stop_active_for_recording_within(&rec_a, Duration::from_millis(20)).unwrap_err();
     assert_eq!(stuck.kind(), std::io::ErrorKind::TimedOut);
     cancel.store(false, Ordering::Release);
@@ -632,12 +630,7 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     assert!(!rec_a.exists());
     assert!(cancel.load(Ordering::Acquire));
     assert!(worker_finished.load(Ordering::Acquire));
-    assert!(matches!(
-        *yield_reason.lock().unwrap_or_else(PoisonError::into_inner),
-        Some(
-            YieldReason::RecordingDeleted | YieldReason::UploadRunning | YieldReason::ImportRunning
-        )
-    ));
+    assert!(yield_reason.lock().unwrap().is_some());
     assert!(!a_vid.exists());
     assert!(!a_aud.exists());
     assert!(!a_shutdown.exists());

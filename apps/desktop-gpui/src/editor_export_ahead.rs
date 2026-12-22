@@ -157,7 +157,7 @@ fn cache_budget_bytes(free_bytes: u64, used_bytes: u64) -> u64 {
 }
 
 pub(crate) fn open_cache_for_export(project_path: &Path) -> Option<SegmentCache> {
-    if !store::prepare_exports_in_background() {
+    if preparation_running() || !store::prepare_exports_in_background() {
         return None;
     }
     match open_cache(&export_cache_dir(), project_path) {
@@ -441,6 +441,13 @@ pub(crate) fn stop_active(reason: YieldReason) {
     }
 }
 
+fn preparation_running() -> bool {
+    GLOBAL_ACTIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
 pub(crate) struct ForegroundExport {
     preparation: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -484,7 +491,9 @@ impl ForegroundExport {
                 return Ok(());
             }
             if started.elapsed() >= limit {
-                tracing::warn!("export-ahead: preparation did not stop in time; exporting anyway");
+                tracing::warn!(
+                    "export-ahead: preparation did not stop in time; exporting without its parts"
+                );
                 return Ok(());
             }
         }
@@ -516,7 +525,7 @@ async fn clear_cache_once_unused() {
     while SegmentCache::is_open(&dir) {
         tokio::time::sleep(CACHE_IN_USE_POLL).await;
     }
-    if !store::prepare_exports_in_background() {
+    if store::prepare_exports_setting() == Some(false) {
         let _ = tokio::task::spawn_blocking(move || clear_cache_at(&dir)).await;
     }
 }
@@ -974,6 +983,9 @@ pub(crate) fn install_window_input_listeners(
 
 impl EditorWindow {
     pub(crate) fn note_export_ahead_interaction(&mut self, kind: InteractionKind) {
+        if kind == InteractionKind::Playback {
+            stop_active(YieldReason::Interaction(kind));
+        }
         self.export_ahead.note_interaction(kind);
     }
 
@@ -1052,7 +1064,8 @@ impl EditorWindow {
             setting_enabled: !APP_QUITTING.load(Ordering::Acquire)
                 && store::prepare_exports_in_background(),
             media_ready,
-            playing: self.playing,
+            playing: self.playing
+                || crate::app_windows::another_editor_is_playing(&self.project_path, cx),
             dragging: self.is_export_ahead_dragging(),
             recording_active,
             export_running,

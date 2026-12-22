@@ -820,6 +820,16 @@ pub(crate) fn export_in_flight(cx: &App) -> bool {
     })
 }
 
+pub(crate) fn another_editor_is_playing(project_path: &Path, cx: &App) -> bool {
+    cx.has_global::<AppWindows>()
+        && cx
+            .global::<AppWindows>()
+            .editors
+            .iter()
+            .filter(|(path, _)| path != project_path)
+            .any(|(_, handle)| handle.read(cx).is_ok_and(|editor| editor.playing))
+}
+
 pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
     if !cx.has_global::<AppWindows>() {
         return Ok(());
@@ -12919,6 +12929,33 @@ mod tests {
             visible_capture: None,
             hide_next_capture: false,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn an_editor_sees_when_another_one_plays(cx: &mut gpui::TestAppContext) {
+        let library = tempfile::tempdir().unwrap();
+        let editors = ["first.cap", "second.cap"].map(|name| {
+            let path = library.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            let key = path.clone();
+            let handle = cx.add_window(move |window, cx| EditorWindow::new(key, window, cx));
+            (path, handle)
+        });
+        cx.update(|cx| cx.set_global(test_app_windows(editors.to_vec())));
+        let [(first, playing), (second, waiting)] = editors;
+        let seen_by_second = |cx: &mut gpui::TestAppContext| {
+            waiting
+                .update(cx, |_, _, cx| another_editor_is_playing(&second, cx))
+                .unwrap()
+        };
+        assert!(!seen_by_second(cx));
+        let seen_by_first = playing.update(cx, |editor, _, cx| {
+            editor.playing = true;
+            another_editor_is_playing(&first, cx)
+        });
+        assert!(!seen_by_first.unwrap());
+        assert!(seen_by_second(cx));
     }
 
     #[gpui::test]
