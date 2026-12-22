@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 import re
-import resource
 import statistics
 import subprocess
 import sys
@@ -23,8 +22,31 @@ def command(args, **kwargs):
 
 
 def cpu_seconds():
+    import resource
+
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return usage.ru_utime + usage.ru_stime
+
+
+def verify_video_metadata(probe_output, config, frames):
+    try:
+        metadata = json.loads(probe_output)["streams"][0]
+        codec = metadata["codec_name"]
+        tag = metadata["codec_tag_string"]
+        pixel_format = metadata["pix_fmt"]
+        size = f'{int(str(metadata["width"]))}x{int(str(metadata["height"]))}'
+        decoded_frames = int(str(metadata["nb_read_frames"]))
+        fps = Fraction(str(metadata["avg_frame_rate"]))
+        duration = int(str(metadata["duration_ts"])) * Fraction(str(metadata["time_base"]))
+    except (IndexError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise RuntimeError(f"invalid ffprobe video metadata ({error}): {probe_output[:1000]!r}") from error
+    if (
+        codec != "prores" or tag != "ap4h"
+        or not isinstance(pixel_format, str) or not pixel_format.startswith("yuva444p")
+        or size != config.size or decoded_frames != frames or fps != config.fps
+        or duration != Fraction(frames, config.fps)
+    ):
+        raise RuntimeError(f"unexpected ffprobe MOV output: {metadata}")
 
 
 def encode(config, encoder, frames):
@@ -56,21 +78,12 @@ def encode(config, encoder, frames):
             "cpu_seconds": cpu_seconds() - start_cpu,
             "mov_bytes": os.fstat(fd).st_size,
         }
-        metadata = json.loads(command([
+        probe_output = command([
             config.ffprobe, "-v", "error", "-count_frames", "-select_streams", "v:0",
             "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,width,height,nb_read_frames,avg_frame_rate,duration_ts,time_base",
             "-of", "json", path,
-        ], pass_fds=(fd,)))["streams"][0]
-        size = f'{metadata["width"]}x{metadata["height"]}'
-        duration = metadata["duration_ts"] * Fraction(metadata["time_base"])
-        if (
-            metadata["codec_name"] != "prores" or metadata["codec_tag_string"] != "ap4h"
-            or not metadata["pix_fmt"].startswith("yuva444p")
-            or size != config.size or int(metadata["nb_read_frames"]) != frames
-            or Fraction(metadata["avg_frame_rate"]) != config.fps
-            or duration != Fraction(frames, config.fps)
-        ):
-            raise RuntimeError(f"unexpected MOV output: {metadata}")
+        ], pass_fds=(fd,))
+        verify_video_metadata(probe_output, config, frames)
         alpha = command([
             config.ffmpeg, "-nostdin", "-v", "error", "-i", path, "-frames:v", "1",
             "-vf", "alphaextract,scale=1:1,format=gray16le", "-f", "rawvideo", "pipe:1",
