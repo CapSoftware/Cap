@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{
         Arc,
@@ -21,8 +20,8 @@ use super::{
     mux::{add_cached_audio_stream, open_mp4_output, write_faststart_header},
     plan::{CacheRoom, ExportCachePlan, SegmentPlanEntry},
     render::{
-        ThreadJoinGuard, queue_input_frame, render_segments_from_media, spawn_cache_writer,
-        spawn_thumbnail_encoder,
+        ThreadJoinGuard, preroll_before, queue_input_frame, render_segments_from_media,
+        spawn_cache_writer, spawn_thumbnail_encoder,
     },
 };
 use crate::{
@@ -39,6 +38,7 @@ use crate::{
 struct DirectTeeSink<'a> {
     output: &'a mut ffmpeg::format::context::Output,
     plan_segments: &'a [SegmentPlanEntry],
+    fps: u32,
     extradata: Vec<u8>,
     thumbnail_rx: Option<mpsc::Receiver<Option<Vec<u8>>>>,
     current_seg_idx: usize,
@@ -47,24 +47,28 @@ struct DirectTeeSink<'a> {
     room: Arc<CacheRoom>,
     caching_enabled: bool,
     next_frame: u32,
-    substituted_segments: HashSet<usize>,
+    substituted_frames: Vec<u32>,
 }
 
 impl DirectTeeSink<'_> {
-    fn before_encoding(&mut self, input: &ExportFrame, gop: u32) {
+    fn before_encoding(&mut self, input: &ExportFrame) {
         if input.frame_number != self.next_frame {
             self.caching_enabled = false;
         }
         self.next_frame = input.frame_number + 1;
-        if input.substituted {
-            self.substituted_segments
-                .insert((input.frame_number / gop) as usize);
+        if input.substituted.is_some() {
+            self.substituted_frames.push(input.frame_number);
         }
     }
 
     fn finish_segment(&mut self, seg_plan: &SegmentPlanEntry) {
         let packets = std::mem::take(&mut self.current_packets);
-        let substituted = self.substituted_segments.contains(&self.current_seg_idx);
+        let preroll = preroll_before(seg_plan.start_frame, seg_plan.has_camera_blur, self.fps);
+        let rendered_from = seg_plan.start_frame - preroll..seg_plan.end_frame;
+        let substituted = self
+            .substituted_frames
+            .iter()
+            .any(|frame| rendered_from.contains(frame));
         self.current_seg_idx += 1;
         if !packets[0].is_key || turbo::parameter_sets(&packets[0].data).is_empty() {
             self.caching_enabled = false;
@@ -178,6 +182,10 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             .ok_or(CachedExportError::Cancelled)?,
         ),
     };
+
+    let has_all_music = loaded_audio
+        .as_ref()
+        .is_none_or(|audio| plan.has_all_music(&base.project_config, &audio.music));
 
     let validation_failure = unused_audio.as_ref().map(|_| Arc::new(Notify::new()));
     let audio_validation = unused_audio.map(|validation| {
@@ -308,6 +316,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         let mut tee_sink = DirectTeeSink {
             output: &mut output,
             plan_segments: &plan_segments,
+            fps: settings.fps,
             extradata,
             thumbnail_rx: Some(thumb_rx),
             current_seg_idx: 0,
@@ -316,7 +325,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             room: enc_room,
             caching_enabled: true,
             next_frame: 0,
-            substituted_segments: HashSet::new(),
+            substituted_frames: Vec::new(),
         };
 
         let mut failed_or_cancelled: Option<Mp4PipelineError> = None;
@@ -342,7 +351,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
                     .request(input.frame_number, input.timeline_frame);
             }
 
-            tee_sink.before_encoding(&input, gop);
+            tee_sink.before_encoding(&input);
             let force_key = input.frame_number.is_multiple_of(gop);
             if let Err(err) = queue_input_frame(
                 &mut video_encoder,
@@ -534,9 +543,9 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     }
 
     if let Some((Some(track), key)) = recorded_audio
-        && !room.is_full()
+        && has_all_music
     {
-        let _ = cache.put_audio_track(&key, &track);
+        room.store_audio(cache, &key, &track);
     }
 
     if !progress.finish() {
@@ -551,11 +560,14 @@ mod tests {
     use super::*;
     use crate::mp4::{ExportCompression, ExportFramePayload};
     use cap_project::XY;
-    use cap_rendering::SharedNv12Buffer;
+    use cap_rendering::{FrameSubstitution, SharedNv12Buffer};
 
     const GOP: u32 = 4;
 
-    fn cached_segments(pictures: impl Iterator<Item = (u32, bool)>) -> Vec<bool> {
+    fn cached_segments(
+        pictures: impl Iterator<Item = (u32, bool)>,
+        has_camera_blur: bool,
+    ) -> Vec<bool> {
         let dir = tempfile::tempdir().unwrap();
         let settings = Mp4ExportSettings {
             fps: 4,
@@ -572,7 +584,7 @@ mod tests {
                 start_frame: u32::from(index) * GOP,
                 end_frame: (u32::from(index) + 1) * GOP,
                 key: [index; 32],
-                has_camera_blur: false,
+                has_camera_blur,
             })
             .collect();
         let plan = ExportCachePlan {
@@ -582,9 +594,10 @@ mod tests {
             total_frames: 3 * GOP,
             segments,
             audio_key: [9; 32],
+            missing_music: Default::default(),
         };
         let cache = SegmentCache::open(dir.path().join("cache"), 1_000_000).unwrap();
-        let room = Arc::new(CacheRoom::new(&cache, &plan, &[]));
+        let room = Arc::new(CacheRoom::for_preparation(&cache, &plan, &[]));
 
         let video_info = export_video_info((64, 64), settings.fps);
         let mut output = open_mp4_output(&dir.path().join("out.mp4"), None).unwrap();
@@ -596,6 +609,7 @@ mod tests {
         let mut sink = DirectTeeSink {
             output: &mut output,
             plan_segments: &plan.segments,
+            fps: settings.fps,
             extradata: encoder.extradata(),
             thumbnail_rx: None,
             current_seg_idx: 0,
@@ -604,7 +618,7 @@ mod tests {
             room,
             caching_enabled: true,
             next_frame: 0,
-            substituted_segments: HashSet::new(),
+            substituted_frames: Vec::new(),
         };
         let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 64, 64);
         for (frame_number, substituted) in pictures {
@@ -620,9 +634,9 @@ mod tests {
                 y_stride: 64,
                 frame_number,
                 timeline_frame: frame_number,
-                substituted,
+                substituted: substituted.then_some(FrameSubstitution::DecodeFailed),
             };
-            sink.before_encoding(&input, GOP);
+            sink.before_encoding(&input);
             queue_input_frame(
                 &mut encoder,
                 &input,
@@ -646,13 +660,18 @@ mod tests {
 
     #[test]
     fn segments_with_repeated_pictures_are_not_cached() {
-        let pictures = (0..3 * GOP).map(|frame| (frame, frame == GOP + 1));
-        assert_eq!(cached_segments(pictures), [true, false, true]);
+        let cached = |repeated, has_camera_blur| {
+            let pictures = (0..3 * GOP).map(|frame| (frame, frame == repeated));
+            cached_segments(pictures, has_camera_blur)
+        };
+        assert_eq!(cached(GOP + 1, false), [true, false, true]);
+        assert_eq!(cached(2 * GOP - 1, false), [true, false, false]);
+        assert_eq!(cached(GOP + 1, true), [true, false, false]);
     }
 
     #[test]
     fn nothing_is_cached_when_the_first_picture_is_missing() {
         let pictures = (1..3 * GOP).map(|frame| (frame, false));
-        assert_eq!(cached_segments(pictures), [false; 3]);
+        assert_eq!(cached_segments(pictures, false), [false; 3]);
     }
 }

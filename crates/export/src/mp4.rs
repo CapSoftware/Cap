@@ -925,7 +925,7 @@ struct ExportFrame {
     y_stride: u32,
     frame_number: u32,
     timeline_frame: u32,
-    substituted: bool,
+    substituted: Option<cap_rendering::FrameSubstitution>,
 }
 
 impl ExportFrame {
@@ -1079,7 +1079,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
         y_stride: width,
         frame_number: frame.frame_number,
         timeline_frame: frame.frame_number,
-        substituted: true,
+        substituted: Some(cap_rendering::FrameSubstitution::RenderFailed),
     }
 }
 
@@ -2750,7 +2750,7 @@ mod tests {
             frame_number: 0,
             target_time_ns: 0,
             format: GpuOutputFormat::Nv12,
-            substituted: false,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

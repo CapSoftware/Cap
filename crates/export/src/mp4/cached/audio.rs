@@ -13,7 +13,10 @@ use cap_enc_ffmpeg::{
 };
 use cap_project::ProjectConfiguration;
 
-use super::{CachedExportError, is_cancelled, plan::ExportCachePlan};
+use super::{
+    CachedExportError, is_cancelled,
+    plan::{CacheRoom, ExportCachePlan},
+};
 use crate::{
     ExporterBase,
     mp4::{
@@ -178,6 +181,7 @@ pub(super) async fn encode_audio_detached_to_cache(
     plan: &ExportCachePlan,
     fps: u32,
     cache: &SegmentCache,
+    room: Arc<CacheRoom>,
     stop: Arc<AtomicBool>,
     user_cancellation: Option<Arc<AtomicBool>>,
 ) -> Result<CachedAudioTrack, CachedExportError> {
@@ -203,6 +207,7 @@ pub(super) async fn encode_audio_detached_to_cache(
     .await
     .ok_or(CachedExportError::Cancelled)?;
 
+    let has_all_music = plan.has_all_music(&base.project_config, &music);
     let project = base.project_config.clone();
     let total_frames = plan.total_frames;
     let audio_key = plan.audio_key;
@@ -228,7 +233,9 @@ pub(super) async fn encode_audio_detached_to_cache(
                 params: None,
                 packets: Vec::new(),
             };
-            let _ = cache.put_audio_track(&audio_key, &track);
+            if has_all_music {
+                room.store_audio(&cache, &audio_key, &track);
+            }
             return Ok(track);
         }
 
@@ -299,7 +306,9 @@ pub(super) async fn encode_audio_detached_to_cache(
             params: Some(params),
             packets: recorded,
         };
-        let _ = cache.put_audio_track(&audio_key, &track);
+        if has_all_music {
+            room.store_audio(&cache, &audio_key, &track);
+        }
         Ok(track)
     })
     .await

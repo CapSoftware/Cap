@@ -39,6 +39,8 @@ use crate::{
     text::StaggerEdge,
 };
 
+const ZOOM_PRECOMPUTE_STEP_SECS: f32 = 60.0;
+
 pub fn hash_text_fonts() -> [u8; 32] {
     let (locale, fonts) = font_template();
     let files: BTreeSet<&Path> = fonts
@@ -101,6 +103,29 @@ pub struct SegmentKeyContext<'a> {
     pub cancelled: Option<&'a AtomicBool>,
 }
 
+impl SegmentKeyContext<'_> {
+    fn stop_if_cancelled(&self) -> Result<(), SegmentKeyError> {
+        match self.cancelled {
+            Some(flag) if flag.load(Ordering::Relaxed) => Err(SegmentKeyError::Cancelled),
+            _ => Ok(()),
+        }
+    }
+
+    fn precompute_zoom(
+        &self,
+        mut timeline: ZoomTransformTimeline,
+        until_secs: f32,
+    ) -> Result<ZoomTransformTimeline, SegmentKeyError> {
+        let mut covered_secs = 0.0;
+        while covered_secs < until_secs {
+            self.stop_if_cancelled()?;
+            covered_secs = until_secs.min(covered_secs + ZOOM_PRECOMPUTE_STEP_SECS);
+            timeline.ensure_precomputed_until(covered_secs);
+        }
+        Ok(timeline)
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum SegmentKeyError {
     #[error("Planning the export was cancelled")]
@@ -149,27 +174,29 @@ pub fn evaluate_segments(
     let click_spring = project.cursor.click_spring_config();
     let anchors = CursorAnchors::from_config(&project.cursor);
 
-    let precomputed_cursors: Vec<Arc<PrecomputedCursorTimeline>> = ctx
+    let precomputed_cursors = ctx
         .clips
         .iter()
         .map(|clip| {
-            Arc::new(PrecomputedCursorTimeline::new_with_anchors(
+            ctx.stop_if_cancelled()?;
+            Ok(Arc::new(PrecomputedCursorTimeline::new_with_anchors(
                 clip.cursor,
                 cursor_smoothing,
                 Some(click_spring),
                 anchors,
                 &clip.hover_changes.times_ms(),
-            ))
+            )))
         })
-        .collect();
+        .collect::<Result<Vec<_>, SegmentKeyError>>()?;
 
     let zoom_until = (total_frames as f32 + 1.0) / ctx.fps.max(1) as f32;
-    let zoom_timelines: Vec<ZoomTransformTimeline> = ctx
+    let zoom_timelines = ctx
         .clips
         .iter()
         .enumerate()
         .map(|(recording_clip, clip)| {
-            let mut timeline = ZoomTransformTimeline::from_project_for_clip(
+            ctx.stop_if_cancelled()?;
+            let timeline = ZoomTransformTimeline::from_project_for_clip(
                 &project,
                 clip.cursor,
                 duration,
@@ -179,12 +206,11 @@ pub fn evaluate_segments(
                     .filter(|_| clip.camera_size.is_some()),
                 recording_clip as u32,
             );
-            timeline.ensure_precomputed_until(zoom_until);
-            timeline
+            ctx.precompute_zoom(timeline, zoom_until)
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let outgoing_zoom_timelines: Option<Vec<ZoomTransformTimeline>> = project
+    let outgoing_zoom_timelines = project
         .timeline
         .as_ref()
         .is_some_and(|timeline| !timeline.transitions.is_empty())
@@ -193,7 +219,8 @@ pub fn evaluate_segments(
                 .iter()
                 .enumerate()
                 .map(|(recording_clip, clip)| {
-                    let mut timeline = ZoomTransformTimeline::from_project_for_outgoing_clip(
+                    ctx.stop_if_cancelled()?;
+                    let timeline = ZoomTransformTimeline::from_project_for_outgoing_clip(
                         &project,
                         clip.cursor,
                         duration,
@@ -203,11 +230,11 @@ pub fn evaluate_segments(
                             .filter(|_| clip.camera_size.is_some()),
                         recording_clip as u32,
                     );
-                    timeline.ensure_precomputed_until(zoom_until);
-                    timeline
+                    ctx.precompute_zoom(timeline, zoom_until)
                 })
-                .collect()
-        });
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
 
     let clip_timings: Vec<segment_timing::SegmentVideoTiming> = (0..ctx.clips.len())
         .map(|index| segment_timing::segment_video_timing(ctx.studio_meta, index))
@@ -233,12 +260,7 @@ pub fn evaluate_segments(
     let results: Result<Vec<EvaluatedSegmentInputs>, SegmentKeyError> = (0..segment_count)
         .into_par_iter()
         .map(|seg_idx| {
-            if ctx
-                .cancelled
-                .is_some_and(|flag| flag.load(Ordering::Relaxed))
-            {
-                return Err(SegmentKeyError::Cancelled);
-            }
+            ctx.stop_if_cancelled()?;
             let start_frame = seg_idx * gop;
             let end_frame = ((seg_idx + 1) * gop).min(total_frames);
             evaluate_single_segment(&shared, start_frame, end_frame)

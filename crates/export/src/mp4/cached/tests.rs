@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    CachedExportOptions, PrepareOutcome,
+    CachedExportError, CachedExportOptions, PrepareOutcome,
     audio::load_export_audio,
     encoder::CacheEncoderMode,
     key::{
@@ -24,7 +24,7 @@ use super::{
         try_plan_fast_without_gpu,
     },
     render::{
-        is_cacheable, missing_run_window_and_preroll, render_segments_from_media,
+        ensure_cacheable, missing_run_window_and_preroll, render_segments_from_media,
         spawn_cache_writer,
     },
 };
@@ -34,12 +34,12 @@ use crate::{
         ExportCompression, ExportFrame, ExportFramePayload, Mp4ExportSettings,
         export_render_to_channel,
     },
-    segment_cache::{CacheKey, CachedPacket, CachedVideoSegment, SegmentCache},
+    segment_cache::{CacheKey, CachedAudioTrack, CachedPacket, CachedVideoSegment, SegmentCache},
 };
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, XY};
 use cap_rendering::{
-    HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, RenderOptions, SegmentRecordings,
-    SharedNv12Buffer, Video, export_segment_key::SegmentKeyClipInput,
+    FrameSubstitution, HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, RenderOptions,
+    SegmentRecordings, SharedNv12Buffer, Video, export_segment_key::SegmentKeyClipInput,
 };
 
 use cap_project::{
@@ -2313,6 +2313,8 @@ async fn middle_start_missing_run_matches_full_render_bit_for_bit() {
     );
 }
 
+const SETTLED_FRAMES: u64 = 60 * 30;
+
 fn small_plan(segments: Vec<Range<u32>>) -> ExportCachePlan {
     ExportCachePlan {
         encoder_mode: CacheEncoderMode::Libx264Standard {
@@ -2334,6 +2336,7 @@ fn small_plan(segments: Vec<Range<u32>>) -> ExportCachePlan {
             })
             .collect(),
         audio_key: [0; 32],
+        missing_music: Default::default(),
     }
 }
 
@@ -2342,15 +2345,18 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     let dir = tempfile::tempdir().unwrap();
     let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
     let plan = small_plan(Vec::new());
-    let room = || CacheRoom::new(&cache, &plan, &[]);
+    let room = || CacheRoom::new(&cache, &plan, &[], u64::MAX, SETTLED_FRAMES);
 
     let small = room();
     let large = room();
+    let prepared = CacheRoom::for_preparation(&cache, &plan, &[]);
     for segment in 1..=100 {
         small.stored(60, 10_000);
         assert!(!small.is_full());
         large.stored(60, 10_100);
         assert_eq!(large.is_full(), segment >= 30);
+        prepared.stored(60, 10_100);
+        assert_eq!(prepared.is_full(), segment == 100);
     }
     small.stored(60, 1);
     assert!(small.is_full());
@@ -2378,16 +2384,50 @@ fn cached_segments_count_together_before_the_size_is_projected() {
         std::fs::write(cache.video_path(&segment.key), vec![0; bytes]).unwrap();
     }
 
+    let fits = |cache: &SegmentCache, hits: &[bool], spare_bytes, missing_frames| {
+        CacheRoom::new(cache, &plan, hits, spare_bytes, SETTLED_FRAMES).fits(
+            &plan,
+            missing_frames,
+            30,
+        )
+    };
     let mut hits = vec![true; 60];
-    assert!(CacheRoom::new(&cache, &plan, &hits).fits(&plan, 0, 30));
+    assert!(fits(&cache, &hits, u64::MAX, 0));
+    assert!(fits(&cache, &hits, 0, 0));
     hits[59] = false;
-    assert!(CacheRoom::new(&cache, &plan, &hits).fits(&plan, 60, 30));
+    assert!(fits(&cache, &hits, u64::MAX, 60));
+    assert!(!fits(&cache, &hits, 0, 60));
 
     let _pin = cache.pin(plan.segments.iter().map(|segment| segment.key));
     let smaller = SegmentCache::open(dir.path().to_path_buf(), 700_000).unwrap();
-    assert!(!CacheRoom::new(&smaller, &plan, &hits).fits(&plan, 60, 30));
+    assert!(!fits(&smaller, &hits, u64::MAX, 60));
     hits[59] = true;
-    assert!(CacheRoom::new(&smaller, &plan, &hits).fits(&plan, 0, 30));
+    assert!(fits(&smaller, &hits, u64::MAX, 0));
+}
+
+#[test]
+fn nothing_is_written_without_space_beside_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
+    let plan = small_plan(vec![0..2, 2..4]);
+    let track = CachedAudioTrack {
+        params: None,
+        packets: vec![CachedPacket {
+            pts: 0,
+            dts: 0,
+            duration: 1,
+            is_key: true,
+            data: vec![1; 100],
+        }],
+    };
+    let store_audio = |spare_bytes| {
+        let room = CacheRoom::new(&cache, &plan, &[], spare_bytes, SETTLED_FRAMES);
+        room.store_audio(&cache, &plan.audio_key, &track);
+        (room.is_full(), cache.audio_path(&plan.audio_key).exists())
+    };
+    assert_eq!(store_audio(0), (true, false));
+    assert_eq!(store_audio(100), (false, false));
+    assert_eq!(store_audio(1_000), (false, true));
 }
 
 #[tokio::test]
@@ -2649,19 +2689,32 @@ async fn plans_made_without_a_gpu_match_the_full_export() {
 
 #[test]
 fn only_pictures_in_their_own_place_are_cached() {
-    let picture = |frame_number, timeline_frame, substituted| ExportFrame {
-        payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(Vec::new())),
-        width: 0,
-        height: 0,
-        y_stride: 0,
-        frame_number,
-        timeline_frame,
-        substituted,
+    let check = |frame_number, timeline_frame, substituted| {
+        let picture = ExportFrame {
+            payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(Vec::new())),
+            width: 0,
+            height: 0,
+            y_stride: 0,
+            frame_number,
+            timeline_frame,
+            substituted,
+        };
+        ensure_cacheable(&picture, 59)
     };
-    assert!(is_cacheable(&picture(0, 59, false), 59));
-    assert!(is_cacheable(&picture(3, 62, false), 59));
-    assert!(!is_cacheable(&picture(0, 60, false), 59));
-    assert!(!is_cacheable(&picture(3, 62, true), 59));
+    assert!(check(0, 59, None).is_ok());
+    assert!(check(3, 62, None).is_ok());
+    assert!(matches!(
+        check(0, 60, None),
+        Err(CachedExportError::Unsupported)
+    ));
+    assert!(matches!(
+        check(3, 62, Some(FrameSubstitution::DecodeFailed)),
+        Err(CachedExportError::Unsupported)
+    ));
+    assert!(matches!(
+        check(3, 62, Some(FrameSubstitution::RenderFailed)),
+        Err(CachedExportError::Fallback(_))
+    ));
 }
 
 #[test]
@@ -2670,7 +2723,7 @@ fn failed_cache_writes_stop_caching_and_never_count_as_ready() {
     let cache_dir = dir.path().join("cache");
     let cache = SegmentCache::open(cache_dir.clone(), 1_000_000).unwrap();
     let plan = small_plan(vec![0..2, 2..4]);
-    let room = Arc::new(CacheRoom::new(&cache, &plan, &[]));
+    let room = Arc::new(CacheRoom::for_preparation(&cache, &plan, &[]));
     let committed = Arc::new(AtomicU32::new(0));
     let segment = || CachedVideoSegment {
         frame_count: 2,
@@ -2720,6 +2773,11 @@ async fn audio_that_cannot_be_loaded_adds_no_track() {
         .unwrap(),
     ];
     assert!(!cap_editor::music_track_ranges(&project).is_empty());
+
+    let mut plan = small_plan(Vec::new());
+    assert!(!plan.has_all_music(&project, &Default::default()));
+    plan.missing_music.insert("missing-music.mp3".to_string());
+    assert!(plan.has_all_music(&project, &Default::default()));
 
     let has_audio = async |sounds| {
         load_export_audio(&[], &project, dir.path(), sounds, &|| false)

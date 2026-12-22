@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
+pub fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
     let candidate = Path::new(path);
     if candidate.is_absolute() {
         candidate.to_path_buf()
@@ -125,6 +125,7 @@ fn decode_music_tracks(
     let decode = |ranges: &[(&str, Vec<(usize, usize)>)]| {
         ranges
             .iter()
+            .take_while(|_| !is_cancelled())
             .filter_map(|(path, windows)| {
                 let resolved = resolve_music_path(project_path, path);
                 match decode_music_windows(&resolved, windows, cache.get(*path), is_cancelled) {

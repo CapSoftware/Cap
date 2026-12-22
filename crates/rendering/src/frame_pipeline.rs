@@ -1304,7 +1304,7 @@ impl PendingNv12External {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
-            substituted: false,
+            substituted: None,
             gpu: Some(Arc::new(crate::linux_gpu::GpuNv12Output {
                 slot,
                 y_stride: self.y_stride,
@@ -1378,7 +1378,7 @@ impl PendingNv12Surface {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
-            substituted: false,
+            substituted: None,
             surface: Some(Nv12Surface(self.pixel_buffer)),
             #[cfg(target_os = "linux")]
             gpu: None,
@@ -1461,7 +1461,7 @@ impl PendingNv12Readback {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
-            substituted: false,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]
@@ -1482,6 +1482,12 @@ pub enum GpuOutputFormat {
     Rgba,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameSubstitution {
+    DecodeFailed,
+    RenderFailed,
+}
+
 pub struct Nv12RenderedFrame {
     pub data: SharedNv12Buffer,
     pub width: u32,
@@ -1490,9 +1496,7 @@ pub struct Nv12RenderedFrame {
     pub frame_number: u32,
     pub target_time_ns: u64,
     pub format: GpuOutputFormat,
-    /// Set when this frame's own picture could not be made, so it repeats the
-    /// previous one.
-    pub substituted: bool,
+    pub substituted: Option<FrameSubstitution>,
     /// When set, the frame lives in an IOSurface-backed CVPixelBuffer and
     /// `data` is empty (surface-output mode; macOS export path).
     #[cfg(target_os = "macos")]
@@ -2604,7 +2608,7 @@ pub async fn finish_encoder_nv12_pooled(
             frame_number: f.frame_number,
             target_time_ns: f.target_time_ns,
             format: GpuOutputFormat::Rgba,
-            substituted: false,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

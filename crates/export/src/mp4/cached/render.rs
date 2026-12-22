@@ -11,7 +11,7 @@ use std::{
 
 use cap_editor::SegmentMedia;
 use cap_enc_ffmpeg::{PacketSink, h264::H264Encoder};
-use cap_rendering::{RenderSegment, RenderingError};
+use cap_rendering::{FrameSubstitution, RenderSegment, RenderingError};
 use tracing::warn;
 
 use super::{
@@ -45,6 +45,14 @@ pub(super) fn render_segments_from_media(segments: &[SegmentMedia]) -> Vec<Rende
         .collect()
 }
 
+pub(super) fn preroll_before(start_frame: u32, has_camera_blur: bool, fps: u32) -> u32 {
+    if has_camera_blur {
+        turbo::preroll_frames(fps, start_frame)
+    } else {
+        start_frame.min(1)
+    }
+}
+
 pub(super) fn missing_run_window_and_preroll(
     plan: &ExportCachePlan,
     run_segs: Range<usize>,
@@ -53,21 +61,24 @@ pub(super) fn missing_run_window_and_preroll(
     let run_start_frame = plan.segments[run_segs.start].start_frame;
     let run_end_frame = plan.segments[run_segs.end - 1].end_frame;
     let any_camera_blur = plan.segments[run_segs].iter().any(|s| s.has_camera_blur);
-    let preroll = if any_camera_blur {
-        turbo::preroll_frames(fps, run_start_frame)
-    } else if run_start_frame > 0 {
-        1
-    } else {
-        0
-    };
+    let preroll = preroll_before(run_start_frame, any_camera_blur, fps);
     let window = cap_rendering::FrameWindows::new(
         std::iter::once((run_start_frame - preroll)..run_end_frame).collect(),
     );
     (window, preroll)
 }
 
-pub(super) fn is_cacheable(input: &ExportFrame, window_start: u32) -> bool {
-    !input.substituted && input.timeline_frame == window_start + input.frame_number
+pub(super) fn ensure_cacheable(
+    input: &ExportFrame,
+    window_start: u32,
+) -> Result<(), CachedExportError> {
+    match input.substituted {
+        Some(FrameSubstitution::RenderFailed) => Err(CachedExportError::Fallback(
+            "A frame could not be rendered".to_string(),
+        )),
+        None if input.timeline_frame == window_start + input.frame_number => Ok(()),
+        _ => Err(CachedExportError::Unsupported),
+    }
 }
 
 pub(super) fn spawn_cache_writer(
@@ -371,9 +382,7 @@ pub(super) async fn render_and_encode_missing_run(
             if room.is_full() {
                 return Err(CachedExportError::Full);
             }
-            if !is_cacheable(&input, run_start_frame - preroll) {
-                return Err(CachedExportError::Unsupported);
-            }
+            ensure_cacheable(&input, run_start_frame - preroll)?;
             let Some(run_local_frame) = input.frame_number.checked_sub(preroll) else {
                 continue;
             };

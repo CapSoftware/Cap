@@ -148,10 +148,20 @@ impl Drop for PinGuard {
     }
 }
 
+fn packets_len(packets: &[CachedPacket]) -> usize {
+    packets.iter().map(|p| 29 + p.data.len()).sum()
+}
+
 impl CachedVideoSegment {
     fn stored_bytes(&self) -> u64 {
-        let packets: usize = self.packets.iter().map(|p| 29 + p.data.len()).sum();
-        (HEADER_LEN + 12 + self.extradata.len() + self.thumbnail_jpeg.len() + packets) as u64
+        let metadata = HEADER_LEN + 12 + self.extradata.len() + self.thumbnail_jpeg.len();
+        (metadata + packets_len(&self.packets)) as u64
+    }
+}
+
+impl CachedAudioTrack {
+    pub(crate) fn packet_bytes(&self) -> u64 {
+        packets_len(&self.packets) as u64
     }
 }
 
@@ -208,6 +218,10 @@ impl SegmentCache {
             .is_some_and(|cache| cache.strong_count() > 0)
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.inner.directory
+    }
+
     pub fn used_bytes(&self) -> u64 {
         *self.inner.lock_used_bytes()
     }
@@ -259,6 +273,7 @@ impl SegmentCache {
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             match fs::remove_file(&path) {
                 Ok(()) => {
+                    EVICTED_ENTRIES.fetch_add(1, Ordering::AcqRel);
                     removed_bytes = removed_bytes.saturating_add(len);
                     removed_ids.push((Some(owner), key));
                 }
@@ -293,6 +308,7 @@ impl SegmentCache {
                 .duration_since(entry.modified)
                 .is_ok_and(|age| age >= max_age);
             if unused && !pinned.contains_key(&entry.id) && fs::remove_file(&entry.path).is_ok() {
+                EVICTED_ENTRIES.fetch_add(1, Ordering::AcqRel);
                 self.forget_touched(&entry.id);
                 *used_bytes = used_bytes.saturating_sub(entry.len);
                 removed += 1;
@@ -459,13 +475,7 @@ impl SegmentCache {
         key: &CacheKey,
         track: &CachedAudioTrack,
     ) -> io::Result<u64> {
-        let mut payload = Vec::with_capacity(
-            64 + track
-                .packets
-                .iter()
-                .map(|p| 29 + p.data.len())
-                .sum::<usize>(),
-        );
+        let mut payload = Vec::with_capacity(64 + packets_len(&track.packets));
         match &track.params {
             None => {
                 payload.push(0);
@@ -921,7 +931,7 @@ fn verify_video_payload_only(
     let mut cursor = Cursor::new(payload);
     let extradata = cursor.read_vec()?;
     let thumb_len = cursor.read_u32()? as usize;
-    let _ = cursor.take(thumb_len)?;
+    cursor.take(thumb_len)?;
     let packet_count = cursor.read_u32()?;
     if packet_count != expected_frame_count || packet_count == 0 {
         return None;
@@ -1470,7 +1480,9 @@ mod tests {
         assert!(!SegmentCache::is_open(dir.path()));
         let cache = SegmentCache::open_untrimmed(dir.path().to_path_buf()).unwrap();
         assert!(SegmentCache::is_open(dir.path()));
+        let evicted = SegmentCache::evicted_entries();
         cache.remove_recording("/recordings/deleted.cap").unwrap();
+        assert!(SegmentCache::evicted_entries() > evicted);
         cache.set_budget(seg.stored_bytes());
         cache.trim();
         assert!(kept_path.exists());

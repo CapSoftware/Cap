@@ -1,7 +1,7 @@
 use std::{future::Future, path::PathBuf, time::Duration};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const DISK_RESERVE: u64 = 512 * 1024 * 1024;
+pub const DISK_RESERVE: u64 = 512 * 1024 * 1024;
 const DISK_WARNING: u64 = 5 * GIB;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const DISK_SAMPLE_TIMEOUT: Duration = Duration::from_millis(500);

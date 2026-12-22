@@ -89,7 +89,9 @@ pub use decoder::{DecodedFrame, DecoderStatus, DecoderType, PixelFormat};
 pub use frame_pipeline::Nv12Surface;
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::SurfaceFrame;
-pub use frame_pipeline::{GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer};
+pub use frame_pipeline::{
+    FrameSubstitution, GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer,
+};
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::{PendingSurface, RgbaToBgraSurfaceConverter};
 pub use frame_windows::FrameWindows;
@@ -1815,7 +1817,11 @@ pub async fn render_video_to_channel(
                         "Rendered frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            frame.frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
@@ -1840,7 +1846,11 @@ pub async fn render_video_to_channel(
                         sender.send((frame, current_frame_number)).await?;
                     }
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            current_frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
@@ -1896,7 +1906,11 @@ pub async fn render_video_to_channel(
                     sender.send((frame, current_frame_number)).await?;
                 }
                 if let Some(ref last_frame) = last_successful_frame {
-                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    let fallback = last_frame.held_as(
+                        current_frame_number,
+                        fps,
+                        FrameSubstitution::DecodeFailed,
+                    );
                     sender.send((fallback, current_frame_number)).await?;
                 }
             } else {
@@ -2593,7 +2607,11 @@ pub async fn render_video_to_channel_nv12(
                         "Rendered NV12 frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            frame.frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2628,7 +2646,11 @@ pub async fn render_video_to_channel_nv12(
                         }
                     }
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            current_frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2694,7 +2716,11 @@ pub async fn render_video_to_channel_nv12(
                     }
                 }
                 if let Some(ref last_frame) = last_successful_frame {
-                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    let fallback = last_frame.held_as(
+                        current_frame_number,
+                        fps,
+                        FrameSubstitution::DecodeFailed,
+                    );
                     sender.send((fallback, current_frame_number)).await?;
                     channel_frames_sent += 1;
                     if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2753,7 +2779,7 @@ trait ExportFrame: Sized {
     fn frame_number(&self) -> u32;
     /// A copy of this picture shown at `frame_number`, for a frame that has
     /// no picture of its own.
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self;
+    fn held_as(&self, frame_number: u32, fps: u32, reason: FrameSubstitution) -> Self;
 }
 
 impl ExportFrame for RenderedFrame {
@@ -2761,7 +2787,7 @@ impl ExportFrame for RenderedFrame {
         self.frame_number
     }
 
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self {
+    fn held_as(&self, frame_number: u32, fps: u32, _reason: FrameSubstitution) -> Self {
         let mut held = self.clone();
         held.frame_number = frame_number;
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
@@ -2774,10 +2800,10 @@ impl ExportFrame for Nv12RenderedFrame {
         self.frame_number
     }
 
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self {
+    fn held_as(&self, frame_number: u32, fps: u32, reason: FrameSubstitution) -> Self {
         let mut held = self.clone_metadata_with_data();
         held.frame_number = frame_number;
-        held.substituted = true;
+        held.substituted = Some(reason);
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
         held
     }
@@ -10008,7 +10034,7 @@ impl<'a> FrameRenderer<'a> {
             frame_number,
             target_time_ns,
             format: frame_pipeline::GpuOutputFormat::Nv12,
-            substituted: false,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

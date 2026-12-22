@@ -176,7 +176,7 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Stopped);
         }
 
-        let room = Arc::new(CacheRoom::new(&cache, &plan, &hits));
+        let room = Arc::new(CacheRoom::for_preparation(&cache, &plan, &hits));
         if initial_ready < total_frames && room.is_full() {
             return Ok(PrepareOutcome::Incomplete);
         }
@@ -252,6 +252,7 @@ impl Mp4ExportSettings {
                 &plan,
                 self.fps,
                 &cache,
+                Arc::clone(&room),
                 stop.clone(),
                 user_cancellation.clone(),
             ))
@@ -409,7 +410,7 @@ impl Mp4ExportSettings {
             .filter(|&(_, hit)| !hit)
             .map(|(segment, _)| segment.frame_count())
             .sum();
-        let room = Arc::new(CacheRoom::new(&cache, &plan, &hits));
+        let room = Arc::new(CacheRoom::for_export(&cache, &plan, &hits, self.fps));
         let fits = room.fits(&plan, missing_frames, self.fps);
         if options.turbo
             && base.reserved_encoder_path.is_none()
@@ -496,7 +497,7 @@ impl Mp4ExportSettings {
                 for seg in &plan.segments {
                     cache.delete_video_segment(&seg.key);
                 }
-                let room = Arc::new(CacheRoom::new(&cache, &plan, &[]));
+                let room = Arc::new(CacheRoom::for_export(&cache, &plan, &[], self.fps));
                 Box::pin(direct_mux_and_tee(
                     base,
                     DirectMuxParams {
@@ -523,6 +524,7 @@ impl Mp4ExportSettings {
                     &plan,
                     self.fps,
                     &cache,
+                    room,
                     stop.clone(),
                     user_cancellation.clone(),
                 ))

@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cap_editor::{AudioRenderer, InputSounds};
+use cap_editor::{AudioRenderer, InputSounds, music_track_ranges, resolve_music_path};
 use cap_enc_ffmpeg::{aac::AACEncoder, h264::DEFAULT_KEYFRAME_INTERVAL_SECS};
 use cap_media_info::ensure_even;
 use cap_project::{
@@ -352,6 +352,15 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         return Ok(None);
     };
 
+    let missing_music = music_track_ranges(inputs.project)
+        .into_keys()
+        .filter(|path| {
+            let resolved = resolve_music_path(&inputs.recording_meta.project_path, path);
+            *id_cache.lookup(&resolved) == FileIdentityOutcome::Missing
+        })
+        .map(str::to_string)
+        .collect();
+
     Ok(Some(ExportCachePlan {
         encoder_mode,
         output_size,
@@ -359,6 +368,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         total_frames,
         segments,
         audio_key,
+        missing_music,
     }))
 }
 
@@ -742,18 +752,11 @@ fn build_audio_key(
             serde_json::to_value(&timeline.audio_segments).map_err(|e| e.to_string())?;
         hash_json_value(&mut hasher, &audio_segs);
 
-        let mut music_paths: Vec<&str> = cap_editor::music_track_ranges(inputs.project)
-            .into_keys()
-            .collect();
+        let mut music_paths: Vec<&str> = music_track_ranges(inputs.project).into_keys().collect();
         music_paths.sort_unstable();
         hasher.update((music_paths.len() as u64).to_le_bytes());
         for rel in music_paths {
-            let candidate = Path::new(rel);
-            let resolved = if candidate.is_absolute() {
-                candidate.to_path_buf()
-            } else {
-                inputs.recording_meta.project_path.join(candidate)
-            };
+            let resolved = resolve_music_path(&inputs.recording_meta.project_path, rel);
             if !id_cache.hash_optional_file(&mut hasher, &resolved) {
                 return Ok(None);
             }

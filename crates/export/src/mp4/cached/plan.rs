@@ -1,11 +1,14 @@
 use std::{
+    collections::HashSet,
     fs,
     ops::Range,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use cap_project::{CursorEvents, StudioRecordingMeta, XY};
+use cap_editor::{MusicTracks, music_track_ranges};
+use cap_project::{CursorEvents, ProjectConfiguration, StudioRecordingMeta, XY};
 use cap_rendering::{HoverChanges, RenderOptions, export_segment_key::SegmentKeyClipInput};
+use cap_utils::{disk_space::free_bytes_for_path, export_resources::DISK_RESERVE};
 use rayon::prelude::*;
 use tracing::warn;
 
@@ -16,7 +19,9 @@ use super::{
 use crate::{
     ExporterBase, PreparedMp4Metadata,
     mp4::{Mp4ExportSettings, turbo},
-    segment_cache::{CacheKey, CachedVideoSegment, SegmentCache, VerifiedVideoMeta},
+    segment_cache::{
+        CacheKey, CachedAudioTrack, CachedVideoSegment, SegmentCache, VerifiedVideoMeta,
+    },
 };
 
 const IN_MEMORY_SEGMENT_BYTES_LIMIT: u64 = 128 * 1024 * 1024;
@@ -42,6 +47,25 @@ pub(crate) struct ExportCachePlan {
     pub total_frames: u32,
     pub segments: Vec<SegmentPlanEntry>,
     pub audio_key: CacheKey,
+    pub missing_music: HashSet<String>,
+}
+
+impl ExportCachePlan {
+    fn encoded_bytes(&self, frames: u32, fps: u32) -> u64 {
+        self.encoder_mode.bitrate() as u64 / 8 * u64::from(frames) / u64::from(fps.max(1))
+    }
+
+    /// The audio key covers music files that are missing, but not files that
+    /// exist and could not be read this time.
+    pub(super) fn has_all_music(
+        &self,
+        project: &ProjectConfiguration,
+        loaded: &MusicTracks,
+    ) -> bool {
+        music_track_ranges(project)
+            .into_keys()
+            .all(|path| loaded.contains_key(path) || self.missing_music.contains(path))
+    }
 }
 
 pub(super) fn missing_runs(hits: &[bool]) -> Vec<Range<usize>> {
@@ -120,7 +144,35 @@ pub(super) struct CacheRoom {
 }
 
 impl CacheRoom {
-    pub(super) fn new(cache: &SegmentCache, plan: &ExportCachePlan, hits: &[bool]) -> Self {
+    pub(super) fn for_preparation(
+        cache: &SegmentCache,
+        plan: &ExportCachePlan,
+        hits: &[bool],
+    ) -> Self {
+        Self::new(cache, plan, hits, u64::MAX, u64::MAX)
+    }
+
+    pub(super) fn for_export(
+        cache: &SegmentCache,
+        plan: &ExportCachePlan,
+        hits: &[bool],
+        fps: u32,
+    ) -> Self {
+        let spare_bytes = free_bytes_for_path(cache.directory())
+            .unwrap_or(0)
+            .saturating_sub(plan.encoded_bytes(plan.total_frames, fps))
+            .saturating_sub(DISK_RESERVE);
+        let settled_frames = u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE;
+        Self::new(cache, plan, hits, spare_bytes, settled_frames)
+    }
+
+    pub(super) fn new(
+        cache: &SegmentCache,
+        plan: &ExportCachePlan,
+        hits: &[bool],
+        spare_bytes: u64,
+        settled_frames: u64,
+    ) -> Self {
         let mut frames = 0u64;
         let mut bytes = 0u64;
         for (segment, _) in plan.segments.iter().zip(hits).filter(|&(_, hit)| *hit) {
@@ -128,14 +180,17 @@ impl CacheRoom {
             bytes += fs::metadata(cache.video_path(&segment.key)).map_or(0, |m| m.len());
         }
         let room = Self {
-            budget: cache.budget_bytes(),
+            budget: cache.budget_bytes().min(bytes.saturating_add(spare_bytes)),
             total_frames: u64::from(plan.total_frames),
-            settled_frames: u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE,
+            settled_frames,
             frames: AtomicU64::new(frames),
             bytes: AtomicU64::new(bytes),
             full: AtomicBool::new(false),
         };
         if frames < room.total_frames {
+            if bytes >= room.budget {
+                room.mark_full();
+            }
             room.project(frames, bytes);
         }
         room
@@ -157,6 +212,18 @@ impl CacheRoom {
         }
     }
 
+    pub(super) fn store_audio(
+        &self,
+        cache: &SegmentCache,
+        key: &CacheKey,
+        track: &CachedAudioTrack,
+    ) {
+        let bytes = self.bytes.load(Ordering::Relaxed) + track.packet_bytes();
+        if !self.is_full() && bytes <= self.budget {
+            let _ = cache.put_audio_track(key, track);
+        }
+    }
+
     pub(super) fn mark_full(&self) {
         self.full.store(true, Ordering::Relaxed);
     }
@@ -172,8 +239,7 @@ impl CacheRoom {
         if missing_frames == 0 || self.frames.load(Ordering::Relaxed) >= self.settled_frames {
             return true;
         }
-        let missing = plan.encoder_mode.bitrate() as u64 / 8 * u64::from(missing_frames)
-            / u64::from(fps.max(1));
+        let missing = plan.encoded_bytes(missing_frames, fps);
         self.bytes.load(Ordering::Relaxed).saturating_add(missing) <= self.budget
     }
 }
