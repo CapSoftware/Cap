@@ -431,6 +431,53 @@ const _: fn(
 
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn the_camera_mask_after_a_transition_follows_both_clips() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 4, 10);
+    let settings = Mp4ExportSettings {
+        fps: 10,
+        resolution_base: XY::new(160, 120),
+        compression: ExportCompression::Web,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let mut config = base_two_clip_config(4.0);
+    config.timeline.as_mut().unwrap().transitions = vec![ClipTransition {
+        segment_index: 1,
+        kind: ClipTransitionType::CrossFade,
+        duration: 1.8,
+    }];
+    let base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(config.clone())
+            .with_force_ffmpeg_decoder(true)
+            .with_output_path(dir.path().join("out.mp4"))
+            .build(),
+    )
+    .await
+    .unwrap();
+
+    for (mode, expected) in [
+        (cap_project::BackgroundBlurMode::Off, vec![0, 1]),
+        (cap_project::BackgroundBlurMode::Light, vec![0, 1, 2]),
+    ] {
+        config.camera.background_blur.mode = mode;
+        let mut moved = config.clone();
+        moved.clips[0].offsets.camera = 0.1;
+        let before = plan_for_config(&base, &config, settings);
+        let after = plan_for_config(&base, &moved, settings);
+        assert_eq!(before.segments.len(), 4);
+        let changed: Vec<usize> = (0..4)
+            .filter(|&i| before.segments[i].key != after.segments[i].key)
+            .collect();
+        assert_eq!(changed, expected, "{mode:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn precision_edits_invalidate_only_expected_segments() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");

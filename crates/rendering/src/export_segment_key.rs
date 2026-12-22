@@ -404,6 +404,106 @@ fn evaluate_single_segment(
         }))
     };
 
+    let build_outgoing_state = |frame_number: u32| -> Result<
+        Option<(EvaluatedFrame, ClipTransitionType, f64)>,
+        RenderingError,
+    > {
+        let Some(timeline) = project
+            .timeline
+            .as_ref()
+            .filter(|timeline| !timeline.transitions.is_empty())
+        else {
+            return Ok(None);
+        };
+        let frame_time = f64::from(frame_number) / f64::from(ctx.fps.max(1));
+        let Some(TimelineFrameMapping::Transition {
+            outgoing,
+            kind,
+            progress,
+            ..
+        }) = timeline.get_frame_mapping(frame_time)
+        else {
+            return Ok(None);
+        };
+        let out_clip_index = outgoing.segment.recording_clip as usize;
+        let out_clip =
+            ctx.clips
+                .get(out_clip_index)
+                .ok_or(RenderingError::MissingRecordingSegment {
+                    segment: out_clip_index as u32,
+                    available: ctx.clips.len(),
+                })?;
+        let out_timing = clip_timings[out_clip_index];
+        let out_camera_offset = project
+            .clips
+            .iter()
+            .find(|c| c.index as usize == out_clip_index)
+            .map(|c| c.offsets.camera)
+            .unwrap_or(0.0);
+        let out_seg_offset = out_timing.latest_start_time.unwrap_or(0.0);
+        let out_seg_time = outgoing.source_time as f32;
+        let (out_cam_req, out_rec_time) = segment_timing::segment_frame_times(
+            out_seg_time,
+            out_seg_offset,
+            cap_project::ClipOffsets {
+                camera: out_camera_offset,
+                mic: 0.0,
+                system_audio: 0.0,
+            },
+        );
+        let out_has_camera = out_clip.camera_size.is_some()
+            && (out_cam_req + out_timing.camera_offset as f32) >= 0.0;
+        let out_frames = DecodedSegmentFrames {
+            screen_size: out_clip.screen_size,
+            screen_frame: None,
+            camera_frame: None,
+            segment_time: out_seg_time,
+            recording_time: out_rec_time,
+            segment_has_camera: out_has_camera,
+            display_placeholder: ctx.studio_meta.segment_hides_display(out_clip_index),
+        };
+        let out_ctx = UniformsContext {
+            options: &ctx.options,
+            meta: ctx.studio_meta,
+            project_styles: &style_cache,
+            camera_picture_size,
+            camera_frame_size_override: out_frames
+                .segment_has_camera
+                .then_some(out_clip.camera_size)
+                .flatten(),
+            audio_levels: ctx.audio_levels.clone(),
+        };
+        let out_zoom = outgoing_zoom_timelines
+            .map(|timelines| &timelines[out_clip_index])
+            .unwrap_or(&zoom_timelines[out_clip_index]);
+        let out_uniforms = ProjectUniforms::new_with_precomputed_cursor_and_context(
+            &out_ctx,
+            FrameInputs {
+                project,
+                frame_number,
+                fps: ctx.fps,
+                resolution_base: ctx.resolution_base,
+                cursor_events: out_clip.cursor,
+                segment_frames: &out_frames,
+                total_duration: duration,
+                zoom_timeline: out_zoom,
+            },
+            &precomputed_cursors[out_clip_index],
+        )
+        .with_quality(RenderQuality::Export);
+        let outgoing_frame = EvaluatedFrame {
+            frame_number,
+            clip_index: out_clip_index,
+            source_start_bits: Some(outgoing.source_time.to_bits()),
+            source_end_bits: Some(outgoing.segment.end.to_bits()),
+            camera_offset_bits: out_camera_offset.to_bits(),
+            camera_request_time_bits: out_cam_req.to_bits(),
+            segment_frames: out_frames,
+            uniforms: out_uniforms,
+        };
+        Ok(Some((outgoing_frame, kind, progress)))
+    };
+
     if start_frame > 0 {
         hash_u8(&mut hasher, 1);
         if let Some(prev) = build_frame_state(start_frame - 1)? {
@@ -445,110 +545,19 @@ fn evaluate_single_segment(
             &mut uses_fonts,
         )?;
 
-        let frame_time = f64::from(frame_number) / f64::from(ctx.fps.max(1));
-        let transition_mapping = project.timeline.as_ref().and_then(|timeline| {
-            if timeline.transitions.is_empty() {
-                return None;
-            }
-            match timeline.get_frame_mapping(frame_time) {
-                Some(TimelineFrameMapping::Transition {
-                    outgoing,
-                    kind,
-                    progress,
-                    ..
-                }) => Some((outgoing, kind, progress)),
-                _ => None,
-            }
-        });
-        if let Some((outgoing, kind, progress)) = transition_mapping {
+        if let Some((outgoing, kind, progress)) = build_outgoing_state(frame_number)? {
             hash_u8(&mut hasher, 1);
             hash_transition_kind(&mut hasher, kind);
             hash_u32(&mut hasher, (progress as f32).to_bits());
-            let out_clip_index = outgoing.segment.recording_clip as usize;
-            let out_clip =
-                ctx.clips
-                    .get(out_clip_index)
-                    .ok_or(RenderingError::MissingRecordingSegment {
-                        segment: out_clip_index as u32,
-                        available: ctx.clips.len(),
-                    })?;
-            referenced_clips.insert(out_clip_index);
-            let out_timing = clip_timings[out_clip_index];
-            let out_camera_offset = project
-                .clips
-                .iter()
-                .find(|c| c.index as usize == out_clip_index)
-                .map(|c| c.offsets.camera)
-                .unwrap_or(0.0);
-            let out_seg_offset = out_timing.latest_start_time.unwrap_or(0.0);
-            let out_seg_time = outgoing.source_time as f32;
-            let (out_cam_req, out_rec_time) = segment_timing::segment_frame_times(
-                out_seg_time,
-                out_seg_offset,
-                cap_project::ClipOffsets {
-                    camera: out_camera_offset,
-                    mic: 0.0,
-                    system_audio: 0.0,
-                },
-            );
-            let out_has_camera = out_clip.camera_size.is_some()
-                && (out_cam_req + out_timing.camera_offset as f32) >= 0.0;
-            let out_frames = DecodedSegmentFrames {
-                screen_size: out_clip.screen_size,
-                screen_frame: None,
-                camera_frame: None,
-                segment_time: out_seg_time,
-                recording_time: out_rec_time,
-                segment_has_camera: out_has_camera,
-                display_placeholder: ctx.studio_meta.segment_hides_display(out_clip_index),
-            };
-            let out_ctx = UniformsContext {
-                options: &ctx.options,
-                meta: ctx.studio_meta,
-                project_styles: &style_cache,
-                camera_picture_size,
-                camera_frame_size_override: out_frames
-                    .segment_has_camera
-                    .then_some(out_clip.camera_size)
-                    .flatten(),
-                audio_levels: ctx.audio_levels.clone(),
-            };
-            let out_zoom = outgoing_zoom_timelines
-                .map(|timelines| &timelines[out_clip_index])
-                .unwrap_or(&zoom_timelines[out_clip_index]);
-            let out_uniforms = ProjectUniforms::new_with_precomputed_cursor_and_context(
-                &out_ctx,
-                FrameInputs {
-                    project,
-                    frame_number,
-                    fps: ctx.fps,
-                    resolution_base: ctx.resolution_base,
-                    cursor_events: out_clip.cursor,
-                    segment_frames: &out_frames,
-                    total_duration: duration,
-                    zoom_timeline: out_zoom,
-                },
-                &precomputed_cursors[out_clip_index],
-            )
-            .with_quality(RenderQuality::Export);
-            if out_uniforms.camera_background_effect_mode().is_some() {
+            referenced_clips.insert(outgoing.clip_index);
+            if outgoing.uniforms.camera_background_effect_mode().is_some() {
                 has_camera_blur = true;
             }
-            let out_eval = EvaluatedFrame {
-                frame_number,
-                clip_index: out_clip_index,
-                source_start_bits: Some(outgoing.source_time.to_bits()),
-                source_end_bits: Some(outgoing.segment.end.to_bits()),
-                camera_offset_bits: out_camera_offset.to_bits(),
-                camera_request_time_bits: out_cam_req.to_bits(),
-                segment_frames: out_frames,
-                uniforms: out_uniforms,
-            };
             hash_evaluated_frame(
                 &mut hasher,
                 ctx,
                 project,
-                &out_eval,
+                &outgoing,
                 &mut referenced_assets,
                 &mut uses_fonts,
             )?;
@@ -562,26 +571,24 @@ fn evaluate_single_segment(
         let preroll = camera_blur_preroll_frames(ctx.fps, start_frame);
         hash_u32(&mut hasher, preroll);
         for frame_number in (start_frame - preroll)..start_frame {
-            if let Some(preroll_frame) = build_frame_state(frame_number)? {
+            let frame = build_frame_state(frame_number)?;
+            let outgoing = build_outgoing_state(frame_number)?.map(|(frame, ..)| frame);
+            for frame in [frame, outgoing] {
+                let Some(frame) = frame else {
+                    hash_u8(&mut hasher, 0);
+                    continue;
+                };
                 hash_u8(&mut hasher, 1);
-                if preroll_frame.source_start_bits.is_some() {
-                    referenced_clips.insert(preroll_frame.clip_index);
+                if frame.source_start_bits.is_some() {
+                    referenced_clips.insert(frame.clip_index);
                 }
-                hash_u32(&mut hasher, preroll_frame.clip_index as u32);
-                hash_opt_u64(&mut hasher, preroll_frame.source_start_bits);
-                hash_u32(&mut hasher, preroll_frame.camera_offset_bits);
-                hash_u32(&mut hasher, preroll_frame.camera_request_time_bits);
-                hash_u32(
-                    &mut hasher,
-                    preroll_frame.segment_frames.recording_time.to_bits(),
-                );
-                hash_bool(&mut hasher, preroll_frame.segment_frames.segment_has_camera);
-                hash_opt_blur_mode(
-                    &mut hasher,
-                    preroll_frame.uniforms.camera_background_effect_mode(),
-                );
-            } else {
-                hash_u8(&mut hasher, 0);
+                hash_u32(&mut hasher, frame.clip_index as u32);
+                hash_opt_u64(&mut hasher, frame.source_start_bits);
+                hash_u32(&mut hasher, frame.camera_offset_bits);
+                hash_u32(&mut hasher, frame.camera_request_time_bits);
+                hash_u32(&mut hasher, frame.segment_frames.recording_time.to_bits());
+                hash_bool(&mut hasher, frame.segment_frames.segment_has_camera);
+                hash_opt_blur_mode(&mut hasher, frame.uniforms.camera_background_effect_mode());
             }
         }
     }
