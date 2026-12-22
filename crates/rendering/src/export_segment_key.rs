@@ -123,7 +123,7 @@ pub struct EvaluatedSegmentInputs {
 }
 
 fn camera_blur_preroll_frames(fps: u32, start: u32) -> u32 {
-    (fps / 2).max(16).min(start)
+    (fps / 2).clamp(16.min(start), start)
 }
 
 pub fn evaluate_segments(
