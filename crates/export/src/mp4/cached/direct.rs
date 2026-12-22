@@ -460,9 +460,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     .then({
         let stop = stop.clone();
         move |res| async move {
-            let result = res
-                .map_err(|e| Mp4PipelineError::Failure(e.to_string()))
-                .and_then(|v| v);
+            let result = res.unwrap_or_else(|e| Err(Mp4PipelineError::Failure(e.to_string())));
             if result.is_err() {
                 stop.store(true, Ordering::Relaxed);
             }

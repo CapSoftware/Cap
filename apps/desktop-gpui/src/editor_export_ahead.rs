@@ -996,7 +996,15 @@ pub(crate) fn install_window_input_listeners(
     note_pointer_events::<gpui::MouseDownEvent>(editor.clone(), window);
     note_pointer_events::<gpui::MouseUpEvent>(editor.clone(), window);
     note_pointer_events::<gpui::ScrollWheelEvent>(editor.clone(), window);
-    note_pointer_events::<gpui::PinchEvent>(editor, window);
+    note_pointer_events::<gpui::PinchEvent>(editor.clone(), window);
+    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+        if phase == gpui::DispatchPhase::Capture && event.button == gpui::MouseButton::Left {
+            let editor = editor.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = editor.update(cx, |this, cx| this.finish_released_drags(window, cx));
+            });
+        }
+    });
 }
 
 fn note_pointer_events<Event: gpui::MouseEvent>(

@@ -4444,6 +4444,19 @@ impl EditorWindow {
                 .is_some_and(|export| export.bpp_dragging)
     }
 
+    pub(crate) fn finish_released_drags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas_mouse_up(window, cx);
+        self.crop_mouse_up(window, cx);
+        self.panel_resize_end(cx);
+        self.export_bpp_mouse_up(window, cx);
+        if self.timeline_resize.take().is_some() {
+            cx.notify();
+        }
+        if std::mem::take(&mut self.zoom_slider_drag) {
+            cx.notify();
+        }
+    }
+
     /// Every way an editor window goes away takes its engine first: closing,
     /// reloading after an import, and the editor's own Delete.
     pub fn take_instance(&mut self) -> Option<Arc<EditorInstance>> {

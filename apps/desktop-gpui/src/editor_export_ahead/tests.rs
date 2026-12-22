@@ -473,7 +473,11 @@ struct EditorHost {
 
 impl gpui::Render for EditorHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-        gpui::div()
+        let editor = self.editor.downgrade();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| install_window_input_listeners(editor.clone(), window),
+        )
     }
 }
 
@@ -524,6 +528,33 @@ fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppC
     assert!(after > before);
     other.sync_activity();
     assert!(other.policy.idle_deadline() > other_before);
+}
+
+#[gpui::test]
+fn a_release_before_the_next_paint_ends_the_drag(cx: &mut gpui::TestAppContext) {
+    use crate::editor_crop::{CropBounds, CropDrag, CropState, Vec2};
+
+    let (editor, cx) = open_editor(cx);
+    editor.update(cx, |editor, _| {
+        editor.panel.resize = Some((0., editor.panel.width));
+        let bounds = CropBounds::new(100., 50., 100., 50.);
+        let mut crop = CropState::new((1920, 1080), (401., 226.), bounds);
+        crop.drag = Some(CropDrag::Region {
+            start_offset: Vec2::new(0., 0.),
+            bounds,
+        });
+        editor.crop = Some(crop);
+        assert!(editor.is_export_ahead_dragging());
+    });
+    let position = gpui::point(gpui::px(1.), gpui::px(1.));
+    let modifiers = gpui::Modifiers::default();
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, modifiers);
+    assert!(editor.read_with(cx, |editor, _| editor.is_export_ahead_dragging()));
+    cx.simulate_mouse_up(position, gpui::MouseButton::Left, modifiers);
+    editor.read_with(cx, |editor, _| {
+        assert!(!editor.is_export_ahead_dragging());
+        assert!(editor.crop.is_some());
+    });
 }
 
 #[test]

@@ -4276,7 +4276,7 @@ impl EditorWindow {
         cx.notify();
     }
 
-    fn export_bpp_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn export_bpp_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ui) = self.export.as_mut() else {
             return;
         };
