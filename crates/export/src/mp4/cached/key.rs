@@ -33,6 +33,7 @@ use crate::{mp4::Mp4ExportSettings, segment_cache::CacheKey};
 
 const VIDEO_KEY_FORMAT_VERSION: u32 = 1;
 const AUDIO_KEY_FORMAT_VERSION: u32 = 1;
+const MAX_CACHED_SECONDS: f64 = 6.0 * 60.0 * 60.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BuildIdentity {
@@ -279,7 +280,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         inputs.project,
     );
     let total_frames = (fps as f64 * duration).ceil() as u32;
-    if total_frames == 0 {
+    if total_frames == 0 || duration > MAX_CACHED_SECONDS {
         return Ok(None);
     }
     let gop = (DEFAULT_KEYFRAME_INTERVAL_SECS * fps).max(1);

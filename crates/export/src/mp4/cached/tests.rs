@@ -314,6 +314,14 @@ fn plan_for_config(
     config: &ProjectConfiguration,
     settings: Mp4ExportSettings,
 ) -> ExportCachePlan {
+    try_plan_for_config(base, config, settings).expect("supported plan")
+}
+
+fn try_plan_for_config(
+    base: &ExporterBase,
+    config: &ProjectConfiguration,
+    settings: Mp4ExportSettings,
+) -> Option<ExportCachePlan> {
     let mut cloned = base.project_config.clone();
     let _ = std::mem::replace(&mut cloned, config.clone());
     let clips = clip_inputs_from_base(base);
@@ -335,9 +343,7 @@ fn plan_for_config(
         audio_levels: base.render_constants.audio_levels(),
         cancelled: None,
     };
-    build_export_cache_plan(settings, &inputs, true)
-        .unwrap()
-        .expect("supported plan")
+    build_export_cache_plan(settings, &inputs, true).unwrap()
 }
 
 fn hash_nv12_frame(frame: &Nv12RenderedFrame) -> [u8; 32] {
@@ -2346,7 +2352,7 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     let dir = tempfile::tempdir().unwrap();
     let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
     let plan = small_plan(Vec::new());
-    let room = || CacheRoom::new(&cache, &plan, &[], None, u64::MAX, false);
+    let room = || CacheRoom::new(&cache, &plan, &[], u64::MAX, false);
 
     let small = room();
     let large = room();
@@ -2370,14 +2376,13 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     long.mark_full();
     assert!(!long.fits());
 
-    let short_plan = small_plan(vec![0..60, 60..540]);
-    assert_eq!(short_plan.output_bytes(None), 990_000);
+    let short_plan = small_plan(vec![0..60, 60..1_200]);
     let short = CacheRoom::for_preparation(&cache, &short_plan, &[]);
-    short.stored(0, 10_000);
+    short.stored(600, 800_000);
     assert!(short.fits());
     short.stored(0, 1);
     assert!(!short.fits());
-    short.stored(540, 0);
+    short.stored(600, 0);
     assert!(short.fits());
 }
 
@@ -2392,7 +2397,7 @@ fn cached_segments_count_together_before_the_size_is_projected() {
     }
 
     let fits = |cache: &SegmentCache, hits: &[bool], spare_bytes| {
-        CacheRoom::new(cache, &plan, hits, None, spare_bytes, false).fits()
+        CacheRoom::new(cache, &plan, hits, spare_bytes, false).fits()
     };
     let mut hits = vec![true; 60];
     assert!(fits(&cache, &hits, u64::MAX));
@@ -2488,7 +2493,7 @@ fn nothing_is_written_without_space_beside_the_output() {
         }],
     };
     let store_audio = |spare_bytes| {
-        let room = CacheRoom::new(&cache, &plan, &[], None, spare_bytes, false);
+        let room = CacheRoom::new(&cache, &plan, &[], spare_bytes, false);
         room.store_audio(&cache, &plan.audio_key, &track);
         (room.is_full(), cache.audio_path(&plan.audio_key).exists())
     };
@@ -2505,7 +2510,7 @@ fn nothing_is_written_without_space_beside_the_output() {
         packets: track.packets.clone(),
     };
     let store_video = |index: usize, hits: &[bool], spare_bytes| {
-        let room = CacheRoom::new(&cache, &plan, hits, None, spare_bytes, false);
+        let room = CacheRoom::new(&cache, &plan, hits, spare_bytes, false);
         let room = Arc::new(room);
         let (tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None, || false);
         for entry in &plan.segments[..=index] {
@@ -2689,6 +2694,11 @@ async fn preparing_without_an_output_writes_nothing_to_the_project() {
     )
     .await
     .unwrap();
+    let mut endless = base_two_clip_config(2.0);
+    for hours in [7.0, 1e12] {
+        endless.timeline.as_mut().unwrap().segments[0].end = hours * 3600.0;
+        assert!(try_plan_for_config(&base.0, &endless, settings).is_none());
+    }
     let options = CachedExportOptions {
         cache: SegmentCache::open(dir.path().join("cache"), 64 * 1024 * 1024).unwrap(),
         turbo: true,
