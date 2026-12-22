@@ -1533,12 +1533,7 @@ impl VerifiedCleanup {
         }
         drop(self);
         require_project_uploadable(project).map_err(std::io::Error::other)?;
-        crate::editor_export_ahead::stop_active_for_recording(project);
-        let result = std::fs::remove_dir_all(project);
-        if result.is_ok() {
-            crate::editor_export_ahead::remove_recording_cache(project);
-        }
-        result
+        crate::editor_export_ahead::remove_recording_and_cache(project)
     }
 }
 

@@ -314,6 +314,13 @@ pub(crate) fn stop_active_for_recording(project_path: &Path) {
     let _ = cvar.wait_timeout_while(guard, STOP_FOR_DELETE_TIMEOUT, |done| !*done);
 }
 
+pub(crate) fn remove_recording_and_cache(project_path: &Path) -> std::io::Result<()> {
+    stop_active_for_recording(project_path);
+    std::fs::remove_dir_all(project_path)?;
+    remove_recording_cache(project_path);
+    Ok(())
+}
+
 pub(crate) fn remove_recording_cache(project_path: &Path) {
     remove_recording_cache_at(&export_cache_dir(), project_path);
 }

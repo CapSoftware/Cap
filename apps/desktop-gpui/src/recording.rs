@@ -1592,16 +1592,11 @@ impl ActiveRecording {
             }
             let output = directory.clone();
             let result = tokio::task::spawn_blocking(move || {
-                crate::editor_export_ahead::stop_active_for_recording(&directory);
-                let removed = std::fs::remove_dir_all(&directory);
-                if removed.is_ok() {
-                    crate::editor_export_ahead::remove_recording_cache(&directory);
-                }
-                removed
+                crate::editor_export_ahead::remove_recording_and_cache(&directory)
             })
-                .await
-                .context("Studio discard task failed")
-                .and_then(|result| result.map_err(anyhow::Error::from));
+            .await
+            .context("Studio discard task failed")
+            .and_then(|result| result.map_err(anyhow::Error::from));
             (true, result.map(|_| output))
         }))
     }
@@ -1927,12 +1922,7 @@ impl ActiveRecording {
                         ));
                     }
                 }
-                crate::editor_export_ahead::stop_active_for_recording(&dir);
-                let removed = std::fs::remove_dir_all(&dir);
-                if removed.is_ok() {
-                    crate::editor_export_ahead::remove_recording_cache(&dir);
-                }
-                removed
+                crate::editor_export_ahead::remove_recording_and_cache(&dir)
             }
         })
         .await

@@ -452,18 +452,17 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
 
     let cache_dir = export_cache_dir();
     let cache = SegmentCache::open(cache_dir.clone(), 16 * 1024 * 1024).unwrap();
-    let tag_a = cache.for_recording(&rec_a).owner_tag_hex().unwrap();
-    let tag_b = cache.for_recording(&rec_b).owner_tag_hex().unwrap();
-    assert_ne!(tag_a, tag_b);
+    let cache_a = cache.for_recording(&rec_a);
+    let cache_b = cache.for_recording(&rec_b);
 
     record_cache_owner(&cache_dir, &rec_a);
     record_cache_owner(&cache_dir, &rec_b);
 
-    let a_vid = cache_dir.join(format!("{tag_a}-{}.vseg", "1".repeat(64)));
-    let a_aud = cache_dir.join(format!("{tag_a}-{}.aseg", "2".repeat(64)));
-    let a_shutdown = cache_dir.join(format!("{tag_a}-{}.vseg", "3".repeat(64)));
-    let b_vid = cache_dir.join(format!("{tag_b}-{}.vseg", "4".repeat(64)));
-    let b_aud = cache_dir.join(format!("{tag_b}-{}.aseg", "5".repeat(64)));
+    let a_vid = cache_a.video_path(&[1; 32]);
+    let a_aud = cache_a.audio_path(&[2; 32]);
+    let a_shutdown = cache_a.video_path(&[3; 32]);
+    let b_vid = cache_b.video_path(&[1; 32]);
+    let b_aud = cache_b.audio_path(&[2; 32]);
     std::fs::write(&a_vid, b"a-video").unwrap();
     std::fs::write(&a_aud, b"a-audio").unwrap();
     std::fs::write(&b_vid, b"b-video").unwrap();
@@ -521,13 +520,11 @@ fn startup_purge_drops_entries_for_deleted_recording_folders() {
     std::fs::create_dir_all(&rec_kept).unwrap();
 
     let cache = SegmentCache::open(cache_dir.clone(), 16 * 1024 * 1024).unwrap();
-    let tag_deleted = cache.for_recording(&rec_deleted).owner_tag_hex().unwrap();
-    let tag_kept = cache.for_recording(&rec_kept).owner_tag_hex().unwrap();
     record_cache_owner(&cache_dir, &rec_deleted);
     record_cache_owner(&cache_dir, &rec_kept);
 
-    let deleted_seg = cache_dir.join(format!("{tag_deleted}-{}.vseg", "a".repeat(64)));
-    let kept_seg = cache_dir.join(format!("{tag_kept}-{}.vseg", "b".repeat(64)));
+    let deleted_seg = cache.for_recording(&rec_deleted).video_path(&[1; 32]);
+    let kept_seg = cache.for_recording(&rec_kept).video_path(&[1; 32]);
     std::fs::write(&deleted_seg, b"deleted").unwrap();
     std::fs::write(&kept_seg, b"kept").unwrap();
 
