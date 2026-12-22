@@ -298,13 +298,13 @@ async fn estimate(
                 decoders: sample.decoders.clone(),
             })
             .collect(),
+        force_ffmpeg_decoder: settings.force_ffmpeg_decoder(),
         output_path: temp.path().join("sample.mp4"),
         reserved_encoder_path: None,
         streaming_audio: None,
         staged_output: None,
         audio_cancellation: None,
         user_cancellation: None,
-        force_ffmpeg_decoder: settings.force_ffmpeg_decoder(),
         sample_windows: Some(windows.clone()),
         sample_timing: Some(timing.clone()),
         #[cfg(feature = "test-hooks")]
