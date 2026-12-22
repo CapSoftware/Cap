@@ -46,11 +46,16 @@ struct DirectTeeSink<'a> {
     cache_tx: mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     room: Arc<CacheRoom>,
     caching_enabled: bool,
+    next_frame: u32,
     substituted_segments: HashSet<usize>,
 }
 
 impl DirectTeeSink<'_> {
     fn before_encoding(&mut self, input: &ExportFrame, gop: u32) {
+        if input.frame_number != self.next_frame {
+            self.caching_enabled = false;
+        }
+        self.next_frame = input.frame_number + 1;
         if input.substituted {
             self.substituted_segments
                 .insert((input.frame_number / gop) as usize);
@@ -308,6 +313,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             cache_tx,
             room: enc_room,
             caching_enabled: true,
+            next_frame: 0,
             substituted_segments: HashSet::new(),
         };
 
@@ -321,9 +327,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
                 failed_or_cancelled = Some(Mp4PipelineError::Interrupted);
                 break;
             }
-            if input.frame_number == 0
-                && let Some(tx) = thumb_tx.take()
-            {
+            if let Some(tx) = thumb_tx.take() {
                 thumb_guard.set(spawn_thumbnail_encoder(
                     &input,
                     screenshot_project_path.clone(),
@@ -547,9 +551,9 @@ mod tests {
     use cap_project::XY;
     use cap_rendering::SharedNv12Buffer;
 
-    #[test]
-    fn segments_with_repeated_pictures_are_not_cached() {
-        const GOP: u32 = 4;
+    const GOP: u32 = 4;
+
+    fn cached_segments(pictures: impl Iterator<Item = (u32, bool)>) -> Vec<bool> {
         let dir = tempfile::tempdir().unwrap();
         let settings = Mp4ExportSettings {
             fps: 4,
@@ -597,10 +601,11 @@ mod tests {
             cache_tx,
             room,
             caching_enabled: true,
+            next_frame: 0,
             substituted_segments: HashSet::new(),
         };
         let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 64, 64);
-        for frame_number in 0..plan.total_frames {
+        for (frame_number, substituted) in pictures {
             let input = ExportFrame {
                 payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(vec![
                     frame_number
@@ -613,7 +618,7 @@ mod tests {
                 y_stride: 64,
                 frame_number,
                 timeline_frame: frame_number,
-                substituted: frame_number == GOP + 1,
+                substituted,
             };
             sink.before_encoding(&input, GOP);
             queue_input_frame(
@@ -631,11 +636,21 @@ mod tests {
         drop(sink);
         writer.join().unwrap();
 
-        let cached: Vec<bool> = plan
-            .segments
+        plan.segments
             .iter()
             .map(|segment| cache.get_video_segment(&segment.key, GOP).is_some())
-            .collect();
-        assert_eq!(cached, [true, false, true]);
+            .collect()
+    }
+
+    #[test]
+    fn segments_with_repeated_pictures_are_not_cached() {
+        let pictures = (0..3 * GOP).map(|frame| (frame, frame == GOP + 1));
+        assert_eq!(cached_segments(pictures), [true, false, true]);
+    }
+
+    #[test]
+    fn nothing_is_cached_when_the_first_picture_is_missing() {
+        let pictures = (1..3 * GOP).map(|frame| (frame, false));
+        assert_eq!(cached_segments(pictures), [false; 3]);
     }
 }

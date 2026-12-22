@@ -127,17 +127,13 @@ pub(crate) struct CachedAudioTrack {
 }
 
 pub(crate) struct PinGuard {
-    cache: Arc<SegmentCacheInner>,
+    cache: SegmentCache,
     entries: Vec<EntryId>,
 }
 
 impl Drop for PinGuard {
     fn drop(&mut self) {
-        let mut pinned = self
-            .cache
-            .pinned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pinned = self.cache.lock_pinned();
         for entry in &self.entries {
             if let Some(count) = pinned.get_mut(entry) {
                 if *count <= 1 {
@@ -147,6 +143,9 @@ impl Drop for PinGuard {
                 }
             }
         }
+        drop(pinned);
+        let mut used_bytes = self.cache.inner.lock_used_bytes();
+        self.cache.make_room_for(0, &mut used_bytes);
     }
 }
 
@@ -167,6 +166,12 @@ impl SegmentCacheInner {
 
 impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
+        let cache = Self::open_untrimmed(directory)?;
+        cache.set_budget(budget_bytes);
+        Ok(cache)
+    }
+
+    pub fn open_untrimmed(directory: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
         let inner = {
             let mut open_caches = OPEN_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -178,7 +183,7 @@ impl SegmentCache {
                 .unwrap_or_else(|| {
                     let inner = Arc::new(SegmentCacheInner {
                         directory,
-                        budget_bytes: AtomicU64::new(budget_bytes),
+                        budget_bytes: AtomicU64::new(u64::MAX),
                         pinned: Mutex::new(HashMap::new()),
                         lru_clock: AtomicU64::new(1),
                         lru_order: Mutex::new(HashMap::new()),
@@ -188,17 +193,16 @@ impl SegmentCache {
                     inner
                 })
         };
-        let cache = Self { inner, owner: None };
-        {
-            let mut used_bytes = cache.inner.lock_used_bytes();
-            cache
-                .inner
-                .budget_bytes
-                .store(budget_bytes, Ordering::Relaxed);
-            *used_bytes = scan_directory_bytes(&cache.inner.directory);
-            cache.make_room_for(0, &mut used_bytes);
-        }
-        Ok(cache)
+        *inner.lock_used_bytes() = scan_directory_bytes(&inner.directory);
+        Ok(Self { inner, owner: None })
+    }
+
+    pub fn set_budget(&self, budget_bytes: u64) {
+        let mut used_bytes = self.inner.lock_used_bytes();
+        self.inner
+            .budget_bytes
+            .store(budget_bytes, Ordering::Relaxed);
+        self.make_room_for(0, &mut used_bytes);
     }
 
     pub fn evicted_entries() -> u64 {
@@ -335,16 +339,12 @@ impl SegmentCache {
 
     pub(crate) fn pin(&self, keys: impl IntoIterator<Item = CacheKey>) -> PinGuard {
         let entries: Vec<EntryId> = keys.into_iter().map(|key| (self.owner, key)).collect();
-        let mut pinned = self
-            .inner
-            .pinned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pinned = self.lock_pinned();
         for entry in &entries {
             *pinned.entry(*entry).or_insert(0) += 1;
         }
         PinGuard {
-            cache: Arc::clone(&self.inner),
+            cache: self.clone(),
             entries,
         }
     }
@@ -513,8 +513,8 @@ impl SegmentCache {
         key: &CacheKey,
         payload: &[u8],
     ) -> io::Result<u64> {
-        let mut used_bytes = self.inner.lock_used_bytes();
         let _pin = self.pin([*key]);
+        let mut used_bytes = self.inner.lock_used_bytes();
         if let Some((_, stored, _)) =
             self.read_and_verify_with_size(path, kind, key, Some(frame_count))
         {
@@ -1431,15 +1431,39 @@ mod tests {
         for key in 1..=3 {
             cache.put_video_segment(&[key; 32], &seg).unwrap();
         }
-        let pin = cache.pin([[1; 32]]);
+        let pin = cache.pin([[1; 32], [2; 32]]);
         open(1);
         assert!(cache.video_path(&[1; 32]).exists());
-        assert!(!cache.video_path(&[2; 32]).exists());
+        assert!(cache.video_path(&[2; 32]).exists());
         assert!(!cache.video_path(&[3; 32]).exists());
 
-        drop((pin, cache));
+        drop(pin);
+        assert!(!cache.video_path(&[1; 32]).exists());
+        assert!(cache.video_path(&[2; 32]).exists());
+        assert_eq!(*cache.inner.lock_used_bytes(), seg.stored_bytes());
+
+        drop(cache);
         open(0);
         assert_eq!(scan_directory_bytes(dir.path()), 0);
+    }
+
+    #[test]
+    fn a_deleted_recording_makes_room_before_others_are_evicted() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let cache = SegmentCache::open(dir.path().to_path_buf(), u64::MAX).unwrap();
+        let kept = cache.for_recording("/recordings/kept.cap");
+        let deleted = cache.for_recording("/recordings/deleted.cap");
+        kept.put_video_segment(&[1; 32], &seg).unwrap();
+        deleted.put_video_segment(&[2; 32], &seg).unwrap();
+        let kept_path = kept.video_path(&[1; 32]);
+        drop((cache, kept, deleted));
+
+        let cache = SegmentCache::open_untrimmed(dir.path().to_path_buf()).unwrap();
+        cache.remove_recording("/recordings/deleted.cap").unwrap();
+        cache.set_budget(seg.stored_bytes());
+        assert!(kept_path.exists());
+        assert_eq!(scan_directory_bytes(dir.path()), seg.stored_bytes());
     }
 
     #[test]

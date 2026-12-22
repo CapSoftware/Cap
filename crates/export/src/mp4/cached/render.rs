@@ -66,6 +66,10 @@ pub(super) fn missing_run_window_and_preroll(
     (window, preroll)
 }
 
+pub(super) fn is_cacheable(input: &ExportFrame, window_start: u32) -> bool {
+    !input.substituted && input.timeline_frame == window_start + input.frame_number
+}
+
 pub(super) fn spawn_cache_writer(
     cache: SegmentCache,
     room: Arc<CacheRoom>,
@@ -364,7 +368,10 @@ pub(super) async fn render_and_encode_missing_run(
                 enc_stop.store(true, Ordering::Relaxed);
                 return Err(CachedExportError::Cancelled);
             }
-            if room.is_full() || input.substituted {
+            if room.is_full() {
+                return Err(CachedExportError::Full);
+            }
+            if !is_cacheable(&input, run_start_frame - preroll) {
                 return Err(CachedExportError::Unsupported);
             }
             let Some(run_local_frame) = input.frame_number.checked_sub(preroll) else {
@@ -404,7 +411,7 @@ pub(super) async fn render_and_encode_missing_run(
         thumb_guard.join_now();
         _writer_guard.join_now();
         if room.is_full() {
-            return Err(CachedExportError::Unsupported);
+            return Err(CachedExportError::Full);
         }
 
         Ok((completed, mismatch))

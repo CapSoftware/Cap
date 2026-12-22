@@ -104,6 +104,7 @@ impl<F: FnMut(u32) -> bool> MonotonicProgress<F> {
 
 pub(super) enum CachedExportError {
     Cancelled,
+    Full,
     Unsupported,
     Fallback(String),
     Fatal(String),
@@ -232,7 +233,8 @@ impl Mp4ExportSettings {
                     }
                 }
                 Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
-                Err(CachedExportError::Unsupported) => return Ok(PrepareOutcome::Incomplete),
+                Err(CachedExportError::Full) => return Ok(PrepareOutcome::Incomplete),
+                Err(CachedExportError::Unsupported) => return Ok(PrepareOutcome::Unsupported),
                 Err(CachedExportError::Fallback(err) | CachedExportError::Fatal(err)) => {
                     warn!(%err, "Segment preparation failed");
                     return Err(err);
@@ -256,7 +258,7 @@ impl Mp4ExportSettings {
             .await
             {
                 Ok(_) if cache.has_valid_audio_track(&plan.audio_key) => {}
-                Ok(_) | Err(CachedExportError::Unsupported) => {
+                Ok(_) | Err(CachedExportError::Full | CachedExportError::Unsupported) => {
                     return Ok(PrepareOutcome::Incomplete);
                 }
                 Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
@@ -302,7 +304,7 @@ impl Mp4ExportSettings {
             Ok(path) => base.finish_mp4_output(path),
             Err(CachedExportError::Cancelled) => Err(STOPPED.to_string()),
             Err(CachedExportError::Fatal(err)) => Err(err),
-            Err(CachedExportError::Unsupported) => {
+            Err(CachedExportError::Full | CachedExportError::Unsupported) => {
                 Box::pin(self.fallback_after_cached(base, options.turbo, progress)).await
             }
             Err(CachedExportError::Fallback(err)) => {
@@ -670,7 +672,7 @@ impl Mp4ExportSettings {
                     Err(CachedExportError::Fallback(err) | CachedExportError::Fatal(err)) => {
                         warn!(%err, "Fast cached stitch failed; continuing with full cached export");
                     }
-                    Err(CachedExportError::Unsupported) => {}
+                    Err(CachedExportError::Full | CachedExportError::Unsupported) => {}
                 }
             }
         }

@@ -23,7 +23,10 @@ use super::{
         CacheRoom, ExportCachePlan, SegmentPlanEntry, build_plan_from_base, clip_inputs_from_base,
         try_plan_fast_without_gpu,
     },
-    render::{missing_run_window_and_preroll, render_segments_from_media, spawn_cache_writer},
+    render::{
+        is_cacheable, missing_run_window_and_preroll, render_segments_from_media,
+        spawn_cache_writer,
+    },
 };
 use crate::{
     ExporterBase,
@@ -36,7 +39,7 @@ use crate::{
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, XY};
 use cap_rendering::{
     HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, RenderOptions, SegmentRecordings,
-    Video, export_segment_key::SegmentKeyClipInput,
+    SharedNv12Buffer, Video, export_segment_key::SegmentKeyClipInput,
 };
 
 use cap_project::{
@@ -2590,10 +2593,37 @@ async fn plans_made_without_a_gpu_match_the_full_export() {
         keys.push(plan.audio_key);
         keys
     };
+    let cursor = CursorEvents {
+        clicks: Vec::new(),
+        moves: [
+            (0, "arrow"),
+            (149, "hand"),
+            (299, "arrow"),
+            (448, "hand"),
+            (598, "arrow"),
+            (747, "hand"),
+            (897, "arrow"),
+            (1046, "arrow"),
+        ]
+        .map(|(time_ms, shape)| CursorMoveEvent {
+            active_modifiers: Vec::new(),
+            cursor_id: shape.into(),
+            time_ms: f64::from(time_ms),
+            x: 0.5,
+            y: 0.5,
+        })
+        .into(),
+    };
+    fs::write(
+        project.join("content/segments/segment-0/cursor.json"),
+        serde_json::to_vec(&cursor).unwrap(),
+    )
+    .unwrap();
     let meta_path = project.join("recording-meta.json");
     for blank in [false, true] {
         let mut meta: serde_json::Value =
             serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta["cursorShapeVersion"] = cap_project::CURSOR_SHAPE_VERSION.into();
         meta["blank"] = blank.into();
         fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
 
@@ -2615,6 +2645,23 @@ async fn plans_made_without_a_gpu_match_the_full_export() {
             .unwrap();
         assert_eq!(keys(fast), keys(full));
     }
+}
+
+#[test]
+fn only_pictures_in_their_own_place_are_cached() {
+    let picture = |frame_number, timeline_frame, substituted| ExportFrame {
+        payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(Vec::new())),
+        width: 0,
+        height: 0,
+        y_stride: 0,
+        frame_number,
+        timeline_frame,
+        substituted,
+    };
+    assert!(is_cacheable(&picture(0, 59, false), 59));
+    assert!(is_cacheable(&picture(3, 62, false), 59));
+    assert!(!is_cacheable(&picture(0, 60, false), 59));
+    assert!(!is_cacheable(&picture(3, 62, true), 59));
 }
 
 #[test]

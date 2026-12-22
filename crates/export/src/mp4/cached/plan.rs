@@ -329,10 +329,7 @@ pub(super) fn try_plan_fast_without_gpu(
         }
         StudioRecordingMeta::MultipleSegments { inner } => {
             for segment in &inner.segments {
-                let mut cursor = segment.cursor_events(&prepared.recording_meta);
-                prepared
-                    .studio_meta
-                    .stabilize_cursor_shapes(Some(segment), &mut cursor);
+                let cursor = segment.cursor_events(&prepared.recording_meta);
                 let display_path = prepared.recording_meta.path(&segment.display.path);
                 let hover = HoverChanges::new(
                     cap_editor::hover_analysis::cached_changes(&display_path).unwrap_or_default(),
