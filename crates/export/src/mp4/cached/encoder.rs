@@ -50,7 +50,7 @@ impl CacheEncoderMode {
             ffmpeg::codec::encoder::find_by_name("libx264")?;
             let capped_crf = turbo::constant_quality(bpp, settings.fps);
             return Some(Self::Libx264Turbo {
-                threads,
+                threads: turbo::chunk_threads(threads),
                 capped_crf,
                 max_bitrate: bitrate,
             });

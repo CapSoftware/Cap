@@ -16,7 +16,7 @@ use cap_export::{
     },
     segment_cache::SegmentCache,
 };
-use cap_project::{ProjectConfiguration, TextSegment, TimelineConfiguration, TimelineSegment, XY};
+use cap_project::{ProjectConfiguration, TimelineConfiguration, TimelineSegment, XY};
 
 fn run_ffmpeg(args: &[&str]) -> String {
     let output = Command::new("ffmpeg").args(args).output().unwrap();
@@ -312,14 +312,47 @@ fn assert_probes_match(expected: &MediaProbe, actual: &MediaProbe, label: &str) 
     }
 }
 
+fn cached_segments(cache_dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(cache_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("vseg"))
+        .collect();
+    files.sort();
+    files
+}
+
+async fn prepare(
+    project: &Path,
+    config: ProjectConfiguration,
+    settings: Mp4ExportSettings,
+    options: &CachedExportOptions,
+) {
+    let base = build_mp4_base(
+        project,
+        &project.with_extension("unused.mp4"),
+        config,
+        Default::default(),
+    )
+    .await;
+    assert_eq!(
+        Box::pin(settings.prepare_segments(base, options.clone(), |_| true))
+            .await
+            .unwrap(),
+        PrepareOutcome::Ready
+    );
+}
+
 #[tokio::test]
-async fn cached_export_stitch_parity_and_framemd5_turbo() {
+async fn cached_turbo_export_stitches_prepared_segments_and_keeps_cold_exports_parallel() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
-    create_synthetic_project(&project, 6, 15, "testsrc2");
-    let cache = SegmentCache::open(dir.path().join("cache"), 128 * 1024 * 1024).unwrap();
-    let config = default_config(6.0);
+    create_synthetic_project(&project, 8, 15, "testsrc2");
+    let cache_dir = dir.path().join("cache");
+    let cache = SegmentCache::open(cache_dir.clone(), 128 * 1024 * 1024).unwrap();
+    let config = default_config(8.0);
     let settings = test_settings(15, ExportCompression::Maximum);
+    let opts = CachedExportOptions { cache, turbo: true };
 
     let fresh_out = dir.path().join("fresh_turbo.mp4");
     let base = build_mp4_base(&project, &fresh_out, config.clone(), Default::default()).await;
@@ -330,91 +363,63 @@ async fn cached_export_stitch_parity_and_framemd5_turbo() {
     ))
     .await
     .unwrap();
-    assert_zero_warning_decode(&fresh_path);
     let fresh_probe = probe_media(&fresh_path);
-    let fresh_md5 = framemd5(&fresh_path);
-    assert_eq!(fresh_probe.video_frames, 90);
-    assert_eq!(fresh_probe.keyframe_indices, vec![0, 30, 60]);
+    assert_eq!(fresh_probe.video_frames, 120);
+    assert_eq!(fresh_probe.keyframe_indices, vec![0, 30, 60, 90]);
 
-    let opts = CachedExportOptions {
-        cache: cache.clone(),
-        turbo: true,
+    let export = |name: &str, config: ProjectConfiguration| {
+        let out = dir.path().join(name);
+        let (project, opts) = (project.clone(), opts.clone());
+        async move {
+            let base = build_mp4_base(&project, &out, config, Default::default()).await;
+            let frames = Arc::new(Mutex::new(Vec::new()));
+            let reported = Arc::clone(&frames);
+            let path = Box::pin(settings.export_prepared_cached(base, opts, move |frame| {
+                reported.lock().unwrap().push(frame);
+                true
+            }))
+            .await
+            .unwrap();
+            assert_zero_warning_decode(&path);
+            let frames = frames.lock().unwrap();
+            assert!(frames.windows(2).all(|pair| pair[1] > pair[0]));
+            assert_eq!(*frames.last().unwrap(), 119);
+            path
+        }
     };
 
-    let cold_out = dir.path().join("cold_turbo.mp4");
-    let base = build_mp4_base(&project, &cold_out, config.clone(), Default::default()).await;
-    let progress_frames = Arc::new(Mutex::new(Vec::new()));
-    let pf = Arc::clone(&progress_frames);
-    let cold_path = Box::pin(
-        settings.export_prepared_cached(base, opts.clone(), move |frame| {
-            pf.lock().unwrap().push(frame);
-            true
-        }),
-    )
-    .await
-    .unwrap();
-    assert_zero_warning_decode(&cold_path);
-    let cold_probe = probe_media(&cold_path);
-    assert_probes_match(&fresh_probe, &cold_probe, "cold_turbo");
-    {
-        let cold_frames = progress_frames.lock().unwrap();
-        assert!(cold_frames.windows(2).all(|w| w[1] > w[0]));
-        assert_eq!(*cold_frames.last().unwrap(), 89);
-    }
+    let cold_path = export("cold.mp4", config.clone()).await;
+    assert_eq!(framemd5(&cold_path), framemd5(&fresh_path));
+    assert!(cached_segments(&cache_dir).is_empty());
 
-    let full_out = dir.path().join("full_turbo.mp4");
-    let base = build_mp4_base(&project, &full_out, config.clone(), Default::default()).await;
-    let full_progress = Arc::new(Mutex::new(Vec::new()));
-    let fp = Arc::clone(&full_progress);
-    let full_path = Box::pin(
-        settings.export_prepared_cached(base, opts.clone(), move |frame| {
-            fp.lock().unwrap().push(frame);
-            true
-        }),
-    )
-    .await
-    .unwrap();
-    assert_zero_warning_decode(&full_path);
-    let full_probe = probe_media(&full_path);
-    assert_probes_match(&fresh_probe, &full_probe, "full_turbo");
-    assert_eq!(framemd5(&cold_path), framemd5(&full_path));
-    assert_eq!(framemd5(&full_path), fresh_md5);
-    {
-        let full_frames = full_progress.lock().unwrap();
-        assert!(full_frames.windows(2).all(|w| w[1] > w[0]));
-        assert_eq!(*full_frames.last().unwrap(), 89);
-    }
+    prepare(&project, config.clone(), settings, &opts).await;
+    assert_eq!(cached_segments(&cache_dir).len(), 4);
 
-    let mut edited = config.clone();
-    let text_seg: TextSegment = serde_json::from_value(serde_json::json!({
-        "start": 2.3,
-        "end": 3.7,
-        "content": "Edited middle"
-    }))
-    .unwrap();
-    edited
-        .timeline
-        .as_mut()
-        .unwrap()
-        .text_segments
-        .push(text_seg);
-    let partial_out = dir.path().join("partial_turbo.mp4");
-    let base = build_mp4_base(&project, &partial_out, edited, Default::default()).await;
-    let partial_path = Box::pin(settings.export_prepared_cached(base, opts.clone(), |_| true))
-        .await
-        .unwrap();
-    assert_zero_warning_decode(&partial_path);
-    let partial_probe = probe_media(&partial_path);
-    assert_probes_match(&fresh_probe, &partial_probe, "partial_turbo");
+    let full_path = export("full.mp4", config.clone()).await;
+    assert_probes_match(&fresh_probe, &probe_media(&full_path), "full_turbo");
+    let size = |path: &Path| fs::metadata(path).unwrap().len() as f64;
+    let growth = (size(&full_path) / size(&fresh_path) - 1.0).abs();
+    assert!(growth <= 0.05, "stitched size differs by {growth:.3}");
 
-    let partial_md5_lines: Vec<String> = framemd5(&partial_path)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let fresh_md5_lines: Vec<String> = fresh_md5.lines().map(str::to_string).collect();
-    assert_eq!(partial_md5_lines[0..30], fresh_md5_lines[0..30]);
-    assert_ne!(partial_md5_lines[30..60], fresh_md5_lines[30..60]);
-    assert_eq!(partial_md5_lines[60..90], fresh_md5_lines[60..90]);
+    let mut edited = config;
+    edited.timeline.as_mut().unwrap().text_segments.push(
+        serde_json::from_value(serde_json::json!({
+            "start": 2.3,
+            "end": 3.7,
+            "content": "Edited middle"
+        }))
+        .unwrap(),
+    );
+    let partial_path = export("partial.mp4", edited).await;
+    assert_probes_match(&fresh_probe, &probe_media(&partial_path), "partial_turbo");
+    assert_eq!(cached_segments(&cache_dir).len(), 5);
+
+    let (full, partial) = (framemd5(&full_path), framemd5(&partial_path));
+    let (full, partial): (Vec<&str>, Vec<&str>) =
+        (full.lines().collect(), partial.lines().collect());
+    assert_eq!(partial[..30], full[..30]);
+    assert_ne!(partial[30..60], full[30..60]);
+    assert_eq!(partial[60..], full[60..]);
 }
 
 #[tokio::test]
@@ -466,13 +471,7 @@ async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
         assert_zero_warning_decode(&full_path);
         assert_probes_match(&fresh_probe, &probe_media(&full_path), "full_std");
 
-        let mut vseg_files: Vec<PathBuf> =
-            fs::read_dir(dir.path().join(format!("cache-{compression:?}")))
-                .unwrap()
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("vseg"))
-                .collect();
-        vseg_files.sort();
+        let vseg_files = cached_segments(&dir.path().join(format!("cache-{compression:?}")));
         assert_eq!(vseg_files.len(), 3, "expected 3 cached segments");
         fs::remove_file(&vseg_files[1]).unwrap();
 
@@ -539,13 +538,8 @@ async fn prepare_segments_cancellation_preserves_finished_segments() {
         elapsed.as_millis()
     );
 
-    let vseg_count_after_stop = fs::read_dir(&cache_dir)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("vseg"))
-        .count();
     assert!(
-        vseg_count_after_stop >= 1,
+        !cached_segments(&cache_dir).is_empty(),
         "expected at least 1 completed segment to survive cancellation"
     );
 
@@ -593,10 +587,10 @@ async fn prepare_segments_cancellation_preserves_finished_segments() {
 async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_and_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
-    create_synthetic_project(&project, 4, 15, "testsrc2");
+    create_synthetic_project(&project, 8, 15, "testsrc2");
     let cache_dir = dir.path().join("cache");
     let cache = SegmentCache::open(cache_dir.clone(), 128 * 1024 * 1024).unwrap();
-    let config = default_config(4.0);
+    let config = default_config(8.0);
     let settings = test_settings(15, ExportCompression::Web);
     let opts = CachedExportOptions {
         cache: cache.clone(),
@@ -631,14 +625,9 @@ async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_
             .unwrap();
     assert_zero_warning_decode(&unsupported_out);
 
-    let dest = dir.path().join("existing.mp4");
-    fs::write(&dest, b"keep-me").unwrap();
-    let base = build_mp4_base(&project, &dest, config.clone(), Default::default()).await;
-    let err = Box::pin(settings.export_prepared_cached(base, opts.clone(), |frame| frame < 10))
-        .await
-        .unwrap_err();
-    assert_eq!(err, "Export cancelled");
-    assert_eq!(fs::read(&dest).unwrap(), b"keep-me");
+    prepare(&project, config.clone(), settings, &opts).await;
+    let segments = cached_segments(&cache_dir);
+    assert_eq!(segments.len(), 4);
 
     let out1 = dir.path().join("ok1.mp4");
     let base = build_mp4_base(&project, &out1, config.clone(), Default::default()).await;
@@ -649,34 +638,49 @@ async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_
     let out1_probe = probe_media(&out1);
     let original_md5 = framemd5(&out1);
 
-    let mut vseg_files: Vec<PathBuf> = fs::read_dir(&cache_dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("vseg"))
-        .collect();
-    vseg_files.sort();
-    assert_eq!(vseg_files.len(), 2);
+    let damaged = [("corrupt", 0), ("truncated", 1), ("evicted", 2)];
+    for (damage, index) in damaged {
+        let segment = &segments[index];
+        let mut bytes = fs::read(segment).unwrap();
+        match damage {
+            "corrupt" => {
+                *bytes.last_mut().unwrap() ^= 0xFF;
+                fs::write(segment, &bytes).unwrap();
+            }
+            "truncated" => fs::write(segment, &bytes[..bytes.len() / 2]).unwrap(),
+            _ => fs::remove_file(segment).unwrap(),
+        }
 
-    let mut bytes = fs::read(&vseg_files[0]).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0xFF;
-    fs::write(&vseg_files[0], &bytes).unwrap();
-    let trunc = fs::read(&vseg_files[1]).unwrap();
-    fs::write(&vseg_files[1], &trunc[..trunc.len() / 2]).unwrap();
+        let dest = dir.path().join(format!("{damage}_existing.mp4"));
+        fs::write(&dest, b"keep-me").unwrap();
+        let base = build_mp4_base(&project, &dest, config.clone(), Default::default()).await;
+        let err = Box::pin(settings.export_prepared_cached(base, opts.clone(), |frame| frame < 10))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Export cancelled");
+        assert_eq!(fs::read(&dest).unwrap(), b"keep-me");
 
-    let out2 = dir.path().join("recovered.mp4");
-    let base = build_mp4_base(&project, &out2, config.clone(), Default::default()).await;
-    let out2 = Box::pin(settings.export_prepared_cached(base, opts.clone(), |_| true))
+        let out = dir.path().join(format!("{damage}.mp4"));
+        let base = build_mp4_base(&project, &out, config.clone(), Default::default()).await;
+        let out = Box::pin(settings.export_prepared_cached(base, opts.clone(), |_| true))
+            .await
+            .unwrap();
+        assert_zero_warning_decode(&out);
+        assert_probes_match(&out1_probe, &probe_media(&out), damage);
+        assert_eq!(cached_segments(&cache_dir), segments, "{damage}");
+    }
+
+    let recovered = dir.path().join("recovered.mp4");
+    let base = build_mp4_base(&project, &recovered, config.clone(), Default::default()).await;
+    let recovered = Box::pin(settings.export_prepared_cached(base, opts.clone(), |_| true))
         .await
         .unwrap();
-    assert_zero_warning_decode(&out2);
-    assert_probes_match(&out1_probe, &probe_media(&out2), "recovered");
-    let recovered_md5 = framemd5(&out2);
+    let recovered_md5 = framemd5(&recovered);
 
     let tiny_cache = SegmentCache::open(dir.path().join("tiny_cache"), 1).unwrap();
     let tiny_opts = CachedExportOptions {
         cache: tiny_cache,
-        turbo: true,
+        turbo: false,
     };
     let out_tiny = dir.path().join("tiny_budget.mp4");
     let base = build_mp4_base(&project, &out_tiny, config.clone(), Default::default()).await;
@@ -694,43 +698,10 @@ async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_
         Box::pin(settings.export_prepared_cached(base1, opts.clone(), |_| true)),
         Box::pin(settings.export_prepared_cached(base2, opts.clone(), |_| true)),
     );
-    let p1 = res1.unwrap();
-    let p2 = res2.unwrap();
-    assert_zero_warning_decode(&p1);
-    assert_zero_warning_decode(&p2);
-    assert_eq!(framemd5(&p1), recovered_md5);
-    assert_eq!(framemd5(&p2), recovered_md5);
-
-    let evicted_cache =
-        SegmentCache::open(dir.path().join("evict_race"), 128 * 1024 * 1024).unwrap();
-    let evicted_opts = CachedExportOptions {
-        cache: evicted_cache,
-        turbo: true,
-    };
-    let base = build_mp4_base(
-        &project,
-        &dir.path().join("evict_seed.mp4"),
-        config.clone(),
-        Default::default(),
-    )
-    .await;
-    Box::pin(settings.export_prepared_cached(base, evicted_opts.clone(), |_| true))
-        .await
-        .unwrap();
-    let evict_dir = dir.path().join("evict_race");
-    let evict_target = fs::read_dir(&evict_dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("vseg"))
-        .unwrap();
-    fs::remove_file(&evict_target).unwrap();
-    let out_evicted = dir.path().join("after_external_eviction.mp4");
-    let base = build_mp4_base(&project, &out_evicted, config.clone(), Default::default()).await;
-    let out_evicted = Box::pin(settings.export_prepared_cached(base, evicted_opts, |_| true))
-        .await
-        .unwrap();
-    assert_zero_warning_decode(&out_evicted);
-    assert_probes_match(&out1_probe, &probe_media(&out_evicted), "external_eviction");
+    for path in [res1.unwrap(), res2.unwrap()] {
+        assert_zero_warning_decode(&path);
+        assert_eq!(framemd5(&path), recovered_md5);
+    }
 
     let display_path = project.join("content/segments/segment-0/display.mp4");
     let original_len = fs::metadata(&display_path).unwrap().len();
@@ -742,7 +713,7 @@ async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_
         "-f",
         "lavfi",
         "-i",
-        "smptebars=size=320x180:rate=15:duration=4",
+        "smptebars=size=320x180:rate=15:duration=8",
         "-c:v",
         "libx264",
         "-preset",

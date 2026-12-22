@@ -381,6 +381,20 @@ impl Mp4ExportSettings {
             "Exporting MP4 with segment cache"
         );
 
+        let missing_frames: u32 = plan
+            .segments
+            .iter()
+            .zip(&hits)
+            .filter(|&(_, hit)| !hit)
+            .map(|(segment, _)| segment.frame_count())
+            .sum();
+        if options.turbo
+            && base.reserved_encoder_path.is_none()
+            && !turbo::one_encoder_is_faster(missing_frames, plan.total_frames)
+        {
+            return Err(CachedExportError::Unsupported);
+        }
+
         let output_path = base.output_path.clone();
 
         if hit_count == 0 {
@@ -404,13 +418,6 @@ impl Mp4ExportSettings {
             let runs = missing_runs(&hits);
             let mut ref_first = reference.as_ref().map(|(_, first)| first.clone());
             let mut rendered_frames = 0u32;
-            let total_missing_frames: u32 = plan
-                .segments
-                .iter()
-                .zip(&hits)
-                .filter(|&(_, hit)| !hit)
-                .map(|(s, _)| s.frame_count())
-                .sum();
             let mut any_mismatch = false;
 
             for run in runs {
@@ -432,9 +439,9 @@ impl Mp4ExportSettings {
                     },
                     move || {
                         let done = shared_rendered_cb.fetch_add(1, Ordering::Relaxed) + 1;
-                        let mapped = if total_missing_frames > 0 {
+                        let mapped = if missing_frames > 0 {
                             ((u64::from(done) * u64::from(total_frames.saturating_sub(1)))
-                                / u64::from(total_missing_frames))
+                                / u64::from(missing_frames))
                             .min(u64::from(total_frames.saturating_sub(1)))
                                 as u32
                         } else {
