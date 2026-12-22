@@ -297,13 +297,13 @@ impl SegmentCache {
         }
     }
 
-    pub(crate) fn video_path(&self, key: &CacheKey) -> PathBuf {
+    pub fn video_path(&self, key: &CacheKey) -> PathBuf {
         self.inner
             .directory
             .join(self.entry_filename(key, VIDEO_EXT))
     }
 
-    pub(crate) fn audio_path(&self, key: &CacheKey) -> PathBuf {
+    pub fn audio_path(&self, key: &CacheKey) -> PathBuf {
         self.inner
             .directory
             .join(self.entry_filename(key, AUDIO_EXT))

@@ -402,6 +402,18 @@ async fn render_all_nv12_hashes(
     consumer.await.unwrap()
 }
 
+#[allow(dead_code)]
+fn cached_exports_can_be_spawned(
+    settings: Mp4ExportSettings,
+    base: crate::Mp4ExporterBase,
+    prepared: crate::PreparedMp4Metadata,
+    options: CachedExportOptions,
+) {
+    fn assert_send(_: impl Send) {}
+    assert_send(settings.prepare_segments(base, options.clone(), |_| true));
+    assert_send(settings.export_prepared_metadata_cached(prepared, options, |_| true));
+}
+
 #[tokio::test]
 async fn precision_edits_invalidate_only_expected_segments() {
     let dir = tempfile::tempdir().unwrap();

@@ -267,7 +267,7 @@ impl PacketSink for RunSegmentSink {
 
 pub(super) struct MissingRunParams<'a> {
     pub settings: Mp4ExportSettings,
-    pub base: &'a ExporterBase,
+    pub base: &'a mut ExporterBase,
     pub plan: &'a ExportCachePlan,
     pub run_segs: Range<usize>,
     pub cache: &'a SegmentCache,

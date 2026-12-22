@@ -184,7 +184,7 @@ impl Mp4ExportSettings {
             let result = Box::pin(render_and_encode_missing_run(
                 MissingRunParams {
                     settings: self,
-                    base: &base,
+                    base: &mut base,
                     plan: &plan,
                     run_segs: run,
                     cache: &cache,
@@ -373,6 +373,7 @@ impl Mp4ExportSettings {
 
         info!(
             hit_segments = hit_count,
+            rendered_segments = total_segments - hit_count,
             total_segments,
             audio_hit = cached_audio.is_some(),
             turbo = options.turbo,
@@ -568,9 +569,15 @@ impl Mp4ExportSettings {
             };
 
             if params_ok && let Some(audio_track) = cached_audio {
+                let total_segments = fast_plan.segments.len();
                 info!(
-                    total_segments = fast_plan.segments.len(),
-                    plan_ms, "Fast-path stitching fully cached MP4 export"
+                    hit_segments = total_segments,
+                    rendered_segments = 0,
+                    total_segments,
+                    audio_hit = true,
+                    turbo = options.turbo,
+                    plan_ms,
+                    "Stitching a fully cached MP4 export"
                 );
                 if prepared.reserved_encoder_path.is_none() && prepared.staged_output.is_none() {
                     prepared.output_path.set_extension("mp4");
