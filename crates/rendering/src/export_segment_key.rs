@@ -48,6 +48,14 @@ pub struct SegmentKeyContext<'a> {
     pub audio_levels: Option<Arc<AudioLevels>>,
 }
 
+#[derive(thiserror::Error, Debug)]
+pub enum SegmentKeyError {
+    #[error(transparent)]
+    Rendering(#[from] RenderingError),
+    #[error("Failed to serialize segment key input: {0}")]
+    Serialization(#[from] serde_json::Error),
+}
+
 #[derive(Clone, Debug)]
 pub struct EvaluatedSegmentInputs {
     pub start_frame: u32,
@@ -86,7 +94,7 @@ pub fn evaluate_segments(
     ctx: &SegmentKeyContext<'_>,
     gop: u32,
     total_frames: u32,
-) -> Result<Vec<EvaluatedSegmentInputs>, RenderingError> {
+) -> Result<Vec<EvaluatedSegmentInputs>, SegmentKeyError> {
     let gop = gop.max(1);
     crate::validate_timeline(ctx.project, ctx.clips.len())?;
 
@@ -186,7 +194,7 @@ pub fn evaluate_segments(
         clip_timings: &clip_timings,
     };
     let segment_count = total_frames.div_ceil(gop);
-    let results: Result<Vec<EvaluatedSegmentInputs>, RenderingError> = (0..segment_count)
+    let results: Result<Vec<EvaluatedSegmentInputs>, SegmentKeyError> = (0..segment_count)
         .into_par_iter()
         .map(|seg_idx| {
             let start_frame = seg_idx * gop;
@@ -212,7 +220,7 @@ fn evaluate_single_segment(
     shared: &SegmentEvalShared<'_>,
     start_frame: u32,
     end_frame: u32,
-) -> Result<EvaluatedSegmentInputs, RenderingError> {
+) -> Result<EvaluatedSegmentInputs, SegmentKeyError> {
     let SegmentEvalShared {
         ctx,
         project,
@@ -369,7 +377,7 @@ fn evaluate_single_segment(
             &frame,
             &mut referenced_assets,
             &mut uses_fonts,
-        );
+        )?;
 
         let frame_time = f64::from(frame_number) / f64::from(ctx.fps.max(1));
         let transition_mapping = project.timeline.as_ref().and_then(|timeline| {
@@ -475,7 +483,7 @@ fn evaluate_single_segment(
                 &out_eval,
                 &mut referenced_assets,
                 &mut uses_fonts,
-            );
+            )?;
         } else {
             hash_u8(&mut hasher, 0);
         }
@@ -539,7 +547,7 @@ fn hash_evaluated_frame(
     frame: &EvaluatedFrame,
     referenced_assets: &mut BTreeSet<PathBuf>,
     uses_fonts: &mut bool,
-) {
+) -> Result<(), SegmentKeyError> {
     hash_u32(hasher, frame.frame_number);
     hash_u32(hasher, frame.clip_index as u32);
     hash_opt_u64(hasher, frame.source_start_bits);
@@ -701,13 +709,13 @@ fn hash_evaluated_frame(
     hash_opt_blur_mode(hasher, frame.uniforms.camera_background_effect_mode());
 
     if !*black_background {
-        hash_background_source(hasher, &project.background.source, referenced_assets);
+        hash_background_source(hasher, &project.background.source, referenced_assets)?;
         hash_u64(hasher, project.background.blur.to_bits());
     }
 
     if !Arc::ptr_eq(project, base_project) {
         hash_u8(hasher, 1);
-        hash_resolved_style_project(hasher, project);
+        hash_resolved_style_project(hasher, project)?;
     } else {
         hash_u8(hasher, 0);
     }
@@ -761,7 +769,7 @@ fn hash_evaluated_frame(
     if let Some(caption) = active_caption_for_key(&frame.uniforms) {
         *uses_fonts = true;
         hash_u8(hasher, 1);
-        hash_json_serialized(hasher, &caption.segment);
+        hash_json_serialized(hasher, &caption.segment)?;
         hash_u32(hasher, caption.fade_opacity_bits);
         hash_u64(hasher, caption.bounce_offset_bits);
         hash_u64(hasher, caption.pop_scale_bits);
@@ -774,7 +782,7 @@ fn hash_evaluated_frame(
             |h, &bits| hash_u32(h, bits),
         );
         if let Some(captions_data) = &project.captions {
-            let mut val = serde_json::to_value(&captions_data.settings).unwrap_or_default();
+            let mut val = serde_json::to_value(&captions_data.settings)?;
             if let Some(obj) = val.as_object_mut() {
                 obj.remove("exportWithSubtitles");
             }
@@ -787,7 +795,7 @@ fn hash_evaluated_frame(
     if let Some(keyboard) = active_keyboard_for_key(&frame.uniforms) {
         *uses_fonts = true;
         hash_u8(hasher, 1);
-        hash_json_serialized(hasher, &keyboard.segment);
+        hash_json_serialized(hasher, &keyboard.segment)?;
         hash_str(hasher, &keyboard.visible_text);
         hash_u32(hasher, keyboard.fade_opacity_bits);
         hash_u64(hasher, keyboard.bounce_offset_bits);
@@ -805,7 +813,7 @@ fn hash_evaluated_frame(
             },
         );
         if let Some(keyboard_data) = &project.keyboard {
-            let mut val = serde_json::to_value(&keyboard_data.settings).unwrap_or_default();
+            let mut val = serde_json::to_value(&keyboard_data.settings)?;
             if let Some(obj) = val.as_object_mut() {
                 obj.remove("keySounds");
                 obj.remove("keySoundType");
@@ -834,25 +842,30 @@ fn hash_evaluated_frame(
     } else {
         hash_u8(hasher, 0);
     }
+    Ok(())
 }
 
-fn hash_resolved_style_project(hasher: &mut Sha256, project: &ProjectConfiguration) {
-    hash_json_serialized(hasher, &project.background);
-    hash_json_serialized(hasher, &project.camera);
-    let mut cursor_val = serde_json::to_value(&project.cursor).unwrap_or_default();
+fn hash_resolved_style_project(
+    hasher: &mut Sha256,
+    project: &ProjectConfiguration,
+) -> Result<(), SegmentKeyError> {
+    hash_json_serialized(hasher, &project.background)?;
+    hash_json_serialized(hasher, &project.camera)?;
+    let mut cursor_val = serde_json::to_value(&project.cursor)?;
     if let Some(obj) = cursor_val.as_object_mut() {
         obj.remove("clickSounds");
         obj.remove("clickSoundType");
         obj.remove("clickSoundVolume");
     }
     hash_json_value(hasher, &cursor_val);
+    Ok(())
 }
 
 fn hash_background_source(
     hasher: &mut Sha256,
     source: &BackgroundSource,
     referenced_assets: &mut BTreeSet<PathBuf>,
-) {
+) -> Result<(), SegmentKeyError> {
     match source {
         BackgroundSource::Wallpaper { path } => {
             hash_u8(hasher, 0);
@@ -909,9 +922,10 @@ fn hash_background_source(
         }
         BackgroundSource::AnimatedGradient { config } => {
             hash_u8(hasher, 4);
-            hash_json_serialized(hasher, config);
+            hash_json_serialized(hasher, config)?;
         }
     }
+    Ok(())
 }
 
 fn hash_cursor_type(hasher: &mut Sha256, cursor_type: &CursorType) {
@@ -1255,10 +1269,13 @@ pub fn hash_json_value(hasher: &mut Sha256, value: &serde_json::Value) {
     }
 }
 
-fn hash_json_serialized<T: serde::Serialize>(hasher: &mut Sha256, value: &T) {
-    if let Ok(json) = serde_json::to_value(value) {
-        hash_json_value(hasher, &json);
-    }
+fn hash_json_serialized<T: serde::Serialize>(
+    hasher: &mut Sha256,
+    value: &T,
+) -> Result<(), SegmentKeyError> {
+    let json = serde_json::to_value(value)?;
+    hash_json_value(hasher, &json);
+    Ok(())
 }
 
 fn hash_option<T>(hasher: &mut Sha256, value: Option<&T>, f: impl FnOnce(&mut Sha256, &T)) {
@@ -1309,5 +1326,25 @@ fn hash_str(hasher: &mut Sha256, s: &str) {
 fn hash_f32_slice(hasher: &mut Sha256, slice: &[f32]) {
     for v in slice {
         hash_u32(hasher, v.to_bits());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingSerialize;
+
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("injected serialization failure"))
+        }
+    }
+
+    #[test]
+    fn hash_json_serialized_propagates_errors() {
+        let mut hasher = Sha256::new();
+        let err = hash_json_serialized(&mut hasher, &FailingSerialize).unwrap_err();
+        assert!(matches!(err, SegmentKeyError::Serialization(_)));
     }
 }

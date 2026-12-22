@@ -323,49 +323,13 @@ pub(crate) struct BuildIdentity {
 impl BuildIdentity {
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let meta = fs::metadata(&resolved).ok()?;
-        if !meta.is_file() {
-            return None;
+        match FileIdentity::read_file(&resolved) {
+            FileIdentityOutcome::File(file) => Some(Self {
+                path: resolved,
+                file,
+            }),
+            FileIdentityOutcome::Missing | FileIdentityOutcome::Unsupported => None,
         }
-        let len = meta.len();
-        let (mtime_secs, mtime_nanos) = meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .map(|d| (d.as_secs() as i64, d.subsec_nanos()))
-            .unwrap_or_else(|e| {
-                let d = e.duration();
-                (-(d.as_secs() as i64), d.subsec_nanos())
-            });
-        #[cfg(unix)]
-        let (dev, ino, ctime_secs, ctime_nanos) = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-        };
-        let sample_hash = if len > 0 {
-            sample_file_hash_strict(&resolved, len)?
-        } else {
-            [0u8; 32]
-        };
-        Some(Self {
-            path: resolved,
-            file: FileIdentity {
-                exists: true,
-                is_file: true,
-                len,
-                mtime_secs,
-                mtime_nanos,
-                #[cfg(unix)]
-                dev,
-                #[cfg(unix)]
-                ino,
-                #[cfg(unix)]
-                ctime_secs,
-                #[cfg(unix)]
-                ctime_nanos,
-                sample_hash,
-            },
-        })
     }
 
     pub(crate) fn hash_into(&self, hasher: &mut Sha256) {
@@ -407,9 +371,14 @@ fn sample_file_hash_strict(path: &Path, len: u64) -> Option<[u8; 32]> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum FileIdentityOutcome {
+    File(FileIdentity),
+    Missing,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FileIdentity {
-    exists: bool,
-    is_file: bool,
     len: u64,
     mtime_secs: i64,
     mtime_nanos: u32,
@@ -425,38 +394,28 @@ struct FileIdentity {
 }
 
 impl FileIdentity {
-    fn read(path: &Path) -> Self {
-        let Ok(meta) = fs::metadata(path) else {
-            return Self {
-                exists: false,
-                is_file: false,
-                len: 0,
-                mtime_secs: 0,
-                mtime_nanos: 0,
-                #[cfg(unix)]
-                dev: 0,
-                #[cfg(unix)]
-                ino: 0,
-                #[cfg(unix)]
-                ctime_secs: 0,
-                #[cfg(unix)]
-                ctime_nanos: 0,
-                sample_hash: [0u8; 32],
-            };
+    fn read_file(path: &Path) -> FileIdentityOutcome {
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return FileIdentityOutcome::Missing;
+            }
+            Err(_) => return FileIdentityOutcome::Unsupported,
         };
-        let is_file = meta.is_file();
+        if !meta.is_file() {
+            return FileIdentityOutcome::Unsupported;
+        }
         let len = meta.len();
-        let (mtime_secs, mtime_nanos) = meta
-            .modified()
-            .ok()
-            .map(|t| match t.duration_since(UNIX_EPOCH) {
-                Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
-                Err(e) => {
-                    let d = e.duration();
-                    (-(d.as_secs() as i64), d.subsec_nanos())
-                }
-            })
-            .unwrap_or((0, 0));
+        let Ok(modified) = meta.modified() else {
+            return FileIdentityOutcome::Unsupported;
+        };
+        let (mtime_secs, mtime_nanos) = match modified.duration_since(UNIX_EPOCH) {
+            Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+            Err(e) => {
+                let d = e.duration();
+                (-(d.as_secs() as i64), d.subsec_nanos())
+            }
+        };
 
         #[cfg(unix)]
         let (dev, ino, ctime_secs, ctime_nanos) = {
@@ -464,15 +423,16 @@ impl FileIdentity {
             (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
         };
 
-        let sample_hash = if is_file && len > 0 {
-            sample_file_hash(path, len)
+        let sample_hash = if len > 0 {
+            let Some(hash) = sample_file_hash_strict(path, len) else {
+                return FileIdentityOutcome::Unsupported;
+            };
+            hash
         } else {
             [0u8; 32]
         };
 
-        Self {
-            exists: true,
-            is_file,
+        FileIdentityOutcome::File(Self {
             len,
             mtime_secs,
             mtime_nanos,
@@ -485,14 +445,14 @@ impl FileIdentity {
             #[cfg(unix)]
             ctime_nanos,
             sample_hash,
-        }
+        })
     }
 
     fn hash_into(&self, hasher: &mut Sha256, path: &Path) {
         let path_str = path.to_string_lossy();
         hasher.update((path_str.len() as u64).to_le_bytes());
         hasher.update(path_str.as_bytes());
-        hasher.update([u8::from(self.exists), u8::from(self.is_file)]);
+        hasher.update([1u8]);
         hasher.update(self.len.to_le_bytes());
         hasher.update(self.mtime_secs.to_le_bytes());
         hasher.update(self.mtime_nanos.to_le_bytes());
@@ -507,45 +467,8 @@ impl FileIdentity {
     }
 }
 
-fn sample_file_hash(path: &Path, len: u64) -> [u8; 32] {
-    const CHUNK: usize = 4096;
-    let Ok(mut file) = fs::File::open(path) else {
-        return [0u8; 32];
-    };
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; CHUNK];
-    let offsets = if len <= (CHUNK as u64) * 3 {
-        vec![0u64]
-    } else {
-        vec![0u64, len / 2, len.saturating_sub(CHUNK as u64)]
-    };
-    if offsets.len() == 1 {
-        let mut remaining = len as usize;
-        while remaining > 0 {
-            let to_read = remaining.min(CHUNK);
-            match file.read(&mut buf[..to_read]) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    hasher.update(&buf[..n]);
-                    remaining -= n;
-                }
-            }
-        }
-    } else {
-        for offset in offsets {
-            if file.seek(SeekFrom::Start(offset)).is_ok()
-                && let Ok(n) = file.read(&mut buf)
-            {
-                hasher.update(offset.to_le_bytes().as_slice());
-                hasher.update(&buf[..n]);
-            }
-        }
-    }
-    *hasher.finalize().as_bytes()
-}
-
 struct FileIdentityCache {
-    entries: HashMap<PathBuf, FileIdentity>,
+    entries: HashMap<PathBuf, FileIdentityOutcome>,
 }
 
 impl FileIdentityCache {
@@ -555,12 +478,37 @@ impl FileIdentityCache {
         }
     }
 
-    fn hash_path(&mut self, hasher: &mut Sha256, path: &Path) {
-        let id = self
-            .entries
+    fn lookup(&mut self, path: &Path) -> &FileIdentityOutcome {
+        self.entries
             .entry(path.to_path_buf())
-            .or_insert_with(|| FileIdentity::read(path));
-        id.hash_into(hasher, path);
+            .or_insert_with(|| FileIdentity::read_file(path))
+    }
+
+    fn hash_required_file(&mut self, hasher: &mut Sha256, path: &Path) -> bool {
+        match self.lookup(path) {
+            FileIdentityOutcome::File(id) => {
+                id.hash_into(hasher, path);
+                true
+            }
+            FileIdentityOutcome::Missing | FileIdentityOutcome::Unsupported => false,
+        }
+    }
+
+    fn hash_optional_file(&mut self, hasher: &mut Sha256, path: &Path) -> bool {
+        match self.lookup(path) {
+            FileIdentityOutcome::File(id) => {
+                id.hash_into(hasher, path);
+                true
+            }
+            FileIdentityOutcome::Missing => {
+                let path_str = path.to_string_lossy();
+                hasher.update((path_str.len() as u64).to_le_bytes());
+                hasher.update(path_str.as_bytes());
+                hasher.update([0u8]);
+                true
+            }
+            FileIdentityOutcome::Unsupported => false,
+        }
     }
 }
 
@@ -656,7 +604,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
     let evaluated = evaluate_segments(&key_ctx, gop, total_frames).map_err(|e| e.to_string())?;
 
     let mut id_cache = FileIdentityCache::new();
-    let global_prefix = build_global_video_prefix(
+    let Some(global_prefix) = build_global_video_prefix(
         settings,
         encoder_mode,
         output_size,
@@ -664,33 +612,36 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         build_identity,
         inputs,
         &mut id_cache,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
 
     let font_dirs_hash = evaluated
         .iter()
         .any(|s| s.uses_fonts)
         .then(hash_system_font_dirs);
 
-    let segments = evaluated
-        .into_iter()
-        .map(|eval| {
-            let key = finalize_video_segment_key(
-                &global_prefix,
-                &eval,
-                inputs.recording_meta,
-                inputs.studio_meta,
-                inputs.project,
-                font_dirs_hash,
-                &mut id_cache,
-            );
-            SegmentPlanEntry {
-                start_frame: eval.start_frame,
-                end_frame: eval.end_frame,
-                key,
-                has_camera_blur: eval.has_camera_blur,
-            }
-        })
-        .collect();
+    let mut segments = Vec::with_capacity(evaluated.len());
+    for eval in evaluated {
+        let Some(key) = finalize_video_segment_key(
+            &global_prefix,
+            &eval,
+            inputs.recording_meta,
+            inputs.studio_meta,
+            inputs.project,
+            font_dirs_hash,
+            &mut id_cache,
+        ) else {
+            return Ok(None);
+        };
+        segments.push(SegmentPlanEntry {
+            start_frame: eval.start_frame,
+            end_frame: eval.end_frame,
+            key,
+            has_camera_blur: eval.has_camera_blur,
+        });
+    }
 
     let has_audio = encode_audio_for_export(
         false,
@@ -698,14 +649,17 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         inputs.has_music,
         inputs.has_input_sounds,
     );
-    let audio_key = build_audio_key(
+    let Some(audio_key) = build_audio_key(
         settings,
         total_frames,
         has_audio,
         build_identity,
         inputs,
         &mut id_cache,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
 
     Ok(Some(ExportCachePlan {
         encoder_mode,
@@ -726,7 +680,7 @@ fn build_global_video_prefix(
     build_identity: &BuildIdentity,
     inputs: &KeyInputs<'_>,
     id_cache: &mut FileIdentityCache,
-) -> Result<Sha256, String> {
+) -> Result<Option<Sha256>, String> {
     let mut hasher = Sha256::new();
     hasher.update(b"cap-export-video-seg-key");
     hasher.update(VIDEO_KEY_FORMAT_VERSION.to_le_bytes());
@@ -789,7 +743,9 @@ fn build_global_video_prefix(
                 for (id, cursor_meta) in ordered {
                     hash_str(&mut hasher, id);
                     let path = inputs.recording_meta.path(&cursor_meta.image_path);
-                    id_cache.hash_path(&mut hasher, &path);
+                    if !id_cache.hash_optional_file(&mut hasher, &path) {
+                        return Ok(None);
+                    }
                 }
             }
             cap_project::Cursors::Old(cursors) => {
@@ -799,13 +755,15 @@ fn build_global_video_prefix(
                 for (id, rel_path) in ordered {
                     hash_str(&mut hasher, id);
                     let path = inputs.recording_meta.project_path.join(rel_path);
-                    id_cache.hash_path(&mut hasher, &path);
+                    if !id_cache.hash_optional_file(&mut hasher, &path) {
+                        return Ok(None);
+                    }
                 }
             }
         }
     }
 
-    Ok(hasher)
+    Ok(Some(hasher))
 }
 
 fn scrub_project_config_for_video_key(
@@ -899,7 +857,7 @@ fn finalize_video_segment_key(
     project: &ProjectConfiguration,
     font_dirs_hash: Option<[u8; 32]>,
     id_cache: &mut FileIdentityCache,
-) -> CacheKey {
+) -> Option<CacheKey> {
     let mut hasher = global_prefix.clone();
     hasher.update(eval.frame_inputs_hash);
 
@@ -909,34 +867,69 @@ fn finalize_video_segment_key(
     hasher.update((eval.referenced_clips.len() as u64).to_le_bytes());
     for &clip_index in &eval.referenced_clips {
         hasher.update((clip_index as u32).to_le_bytes());
+        let display_hidden = studio_meta.segment_hides_display(clip_index);
         match studio_meta {
             StudioRecordingMeta::SingleSegment { segment } if clip_index == 0 => {
-                id_cache.hash_path(&mut hasher, &recording_meta.path(&segment.display.path));
-                if let Some(camera) = &segment.camera {
-                    id_cache.hash_path(&mut hasher, &recording_meta.path(&camera.path));
+                let display_path = recording_meta.path(&segment.display.path);
+                let ok = if display_hidden {
+                    id_cache.hash_optional_file(&mut hasher, &display_path)
+                } else {
+                    id_cache.hash_required_file(&mut hasher, &display_path)
+                };
+                if !ok {
+                    return None;
                 }
-                if let Some(cursor) = &segment.cursor {
-                    id_cache.hash_path(&mut hasher, &recording_meta.path(cursor));
+                if let Some(camera) = &segment.camera
+                    && !id_cache.hash_optional_file(&mut hasher, &recording_meta.path(&camera.path))
+                {
+                    return None;
                 }
-                if include_audio_files && let Some(audio) = &segment.audio {
-                    id_cache.hash_path(&mut hasher, &recording_meta.path(&audio.path));
+                if let Some(cursor) = &segment.cursor
+                    && !id_cache.hash_optional_file(&mut hasher, &recording_meta.path(cursor))
+                {
+                    return None;
+                }
+                if include_audio_files
+                    && let Some(audio) = &segment.audio
+                    && !id_cache.hash_optional_file(&mut hasher, &recording_meta.path(&audio.path))
+                {
+                    return None;
                 }
             }
             StudioRecordingMeta::MultipleSegments { inner } => {
                 if let Some(segment) = inner.segments.get(clip_index) {
-                    id_cache.hash_path(&mut hasher, &recording_meta.path(&segment.display.path));
-                    if let Some(camera) = &segment.camera {
-                        id_cache.hash_path(&mut hasher, &recording_meta.path(&camera.path));
+                    let display_path = recording_meta.path(&segment.display.path);
+                    let ok = if display_hidden {
+                        id_cache.hash_optional_file(&mut hasher, &display_path)
+                    } else {
+                        id_cache.hash_required_file(&mut hasher, &display_path)
+                    };
+                    if !ok {
+                        return None;
                     }
-                    if let Some(cursor) = &segment.cursor {
-                        id_cache.hash_path(&mut hasher, &recording_meta.path(cursor));
+                    if let Some(camera) = &segment.camera
+                        && !id_cache
+                            .hash_optional_file(&mut hasher, &recording_meta.path(&camera.path))
+                    {
+                        return None;
+                    }
+                    if let Some(cursor) = &segment.cursor
+                        && !id_cache.hash_optional_file(&mut hasher, &recording_meta.path(cursor))
+                    {
+                        return None;
                     }
                     if include_audio_files {
-                        if let Some(mic) = &segment.mic {
-                            id_cache.hash_path(&mut hasher, &recording_meta.path(&mic.path));
+                        if let Some(mic) = &segment.mic
+                            && !id_cache
+                                .hash_optional_file(&mut hasher, &recording_meta.path(&mic.path))
+                        {
+                            return None;
                         }
-                        if let Some(sys) = segment.usable_system_audio() {
-                            id_cache.hash_path(&mut hasher, &recording_meta.path(&sys.path));
+                        if let Some(sys) = segment.usable_system_audio()
+                            && !id_cache
+                                .hash_optional_file(&mut hasher, &recording_meta.path(&sys.path))
+                        {
+                            return None;
                         }
                     }
                 }
@@ -947,7 +940,9 @@ fn finalize_video_segment_key(
 
     hasher.update((eval.referenced_assets.len() as u64).to_le_bytes());
     for asset in &eval.referenced_assets {
-        id_cache.hash_path(&mut hasher, asset);
+        if !id_cache.hash_optional_file(&mut hasher, asset) {
+            return None;
+        }
     }
 
     if eval.uses_fonts
@@ -959,7 +954,41 @@ fn finalize_video_segment_key(
         hasher.update([0u8]);
     }
 
-    hasher.finalize().into()
+    Some(hasher.finalize().into())
+}
+
+fn hash_dir_identity(hasher: &mut Sha256, dir: &Path) {
+    let path_str = dir.to_string_lossy();
+    hasher.update((path_str.len() as u64).to_le_bytes());
+    hasher.update(path_str.as_bytes());
+    let Ok(meta) = fs::metadata(dir) else {
+        hasher.update([0u8]);
+        return;
+    };
+    if !meta.is_dir() {
+        hasher.update([0u8]);
+        return;
+    }
+    hasher.update([1u8]);
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .map(|t| match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+            Err(e) => {
+                let d = e.duration();
+                (-(d.as_secs() as i64), d.subsec_nanos())
+            }
+        })
+        .unwrap_or((0, 0));
+    hasher.update(mtime_secs.to_le_bytes());
+    hasher.update(mtime_nanos.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hasher.update(meta.dev().to_le_bytes());
+        hasher.update(meta.ino().to_le_bytes());
+    }
 }
 
 fn hash_system_font_dirs() -> [u8; 32] {
@@ -988,8 +1017,7 @@ fn hash_system_font_dirs() -> [u8; 32] {
     }
     let mut hasher = Sha256::new();
     for dir in dirs {
-        let id = FileIdentity::read(&dir);
-        id.hash_into(&mut hasher, &dir);
+        hash_dir_identity(&mut hasher, &dir);
     }
     hasher.finalize().into()
 }
@@ -1001,7 +1029,7 @@ fn build_audio_key(
     build_identity: &BuildIdentity,
     inputs: &KeyInputs<'_>,
     id_cache: &mut FileIdentityCache,
-) -> Result<CacheKey, String> {
+) -> Result<Option<CacheKey>, String> {
     let mut hasher = Sha256::new();
     hasher.update(b"cap-export-audio-key");
     hasher.update(AUDIO_KEY_FORMAT_VERSION.to_le_bytes());
@@ -1080,7 +1108,9 @@ fn build_audio_key(
             } else {
                 inputs.recording_meta.project_path.join(candidate)
             };
-            id_cache.hash_path(&mut hasher, &resolved);
+            if !id_cache.hash_optional_file(&mut hasher, &resolved) {
+                return Ok(None);
+            }
         }
     } else {
         hasher.update([0u8]);
@@ -1118,10 +1148,17 @@ fn build_audio_key(
             if let Some(audio) = &segment.audio {
                 let meta = serde_json::to_value(audio).map_err(|e| e.to_string())?;
                 hash_json_value(&mut hasher, &meta);
-                id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(&audio.path));
+                if !id_cache
+                    .hash_optional_file(&mut hasher, &inputs.recording_meta.path(&audio.path))
+                {
+                    return Ok(None);
+                }
             }
-            if clicks_on && let Some(cursor) = &segment.cursor {
-                id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(cursor));
+            if clicks_on
+                && let Some(cursor) = &segment.cursor
+                && !id_cache.hash_optional_file(&mut hasher, &inputs.recording_meta.path(cursor))
+            {
+                return Ok(None);
             }
         }
         StudioRecordingMeta::MultipleSegments { inner } => {
@@ -1132,7 +1169,11 @@ fn build_audio_key(
                     hasher.update([1u8]);
                     let meta = serde_json::to_value(mic).map_err(|e| e.to_string())?;
                     hash_json_value(&mut hasher, &meta);
-                    id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(&mic.path));
+                    if !id_cache
+                        .hash_optional_file(&mut hasher, &inputs.recording_meta.path(&mic.path))
+                    {
+                        return Ok(None);
+                    }
                 } else {
                     hasher.update([0u8]);
                 }
@@ -1140,16 +1181,27 @@ fn build_audio_key(
                     hasher.update([1u8]);
                     let meta = serde_json::to_value(sys).map_err(|e| e.to_string())?;
                     hash_json_value(&mut hasher, &meta);
-                    id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(&sys.path));
+                    if !id_cache
+                        .hash_optional_file(&mut hasher, &inputs.recording_meta.path(&sys.path))
+                    {
+                        return Ok(None);
+                    }
                 } else {
                     hasher.update([0u8]);
                 }
-                if clicks_on && let Some(cursor) = &segment.cursor {
-                    id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(cursor));
+                if clicks_on
+                    && let Some(cursor) = &segment.cursor
+                    && !id_cache
+                        .hash_optional_file(&mut hasher, &inputs.recording_meta.path(cursor))
+                {
+                    return Ok(None);
                 }
                 if keys_on {
-                    if let Some(kb) = &segment.keyboard {
-                        id_cache.hash_path(&mut hasher, &inputs.recording_meta.path(kb));
+                    if let Some(kb) = &segment.keyboard
+                        && !id_cache
+                            .hash_optional_file(&mut hasher, &inputs.recording_meta.path(kb))
+                    {
+                        return Ok(None);
                     }
                     if let Some(latest) = segment.latest_start_time() {
                         hasher.update(latest.to_bits().to_le_bytes());
@@ -1159,7 +1211,7 @@ fn build_audio_key(
         }
     }
 
-    Ok(hasher.finalize().into())
+    Ok(Some(hasher.finalize().into()))
 }
 
 fn hash_str(hasher: &mut Sha256, s: &str) {
@@ -5550,6 +5602,143 @@ mod tests {
                 sff.key, bff.key,
                 "segment {i} key must match when force_ffmpeg_decoder is set via settings or builder"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_regular_and_unreadable_media_files_return_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let config = base_two_clip_config(3.0);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(160, 120),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let make_plan = |studio_meta: &StudioRecordingMeta| {
+            let clips: Vec<SegmentKeyClipInput<'_>> = base
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(index, segment)| {
+                    let (sw, sh) = segment.decoders.screen_video_dimensions();
+                    let camera_size = segment
+                        .decoders
+                        .camera_video_dimensions()
+                        .map(|(w, h)| XY::new(w, h))
+                        .or_else(|| {
+                            base.recordings
+                                .segments
+                                .get(index)
+                                .and_then(|s| s.camera.as_ref())
+                                .map(|c| XY::new(c.width, c.height))
+                        });
+                    SegmentKeyClipInput {
+                        cursor: &segment.cursor,
+                        hover_changes: &segment.hover_changes,
+                        screen_size: XY::new(sw, sh),
+                        camera_size,
+                    }
+                })
+                .collect();
+            let repairs: Vec<cap_editor::SegmentAudioTimingRepair> = base
+                .segments
+                .iter()
+                .map(|s| s.audio_timing_repair)
+                .collect();
+            let inputs = KeyInputs {
+                options: base.render_constants.options,
+                is_software_adapter: base.render_constants.is_software_adapter,
+                force_ffmpeg_decoder: true,
+                recording_meta: &base.recording_meta,
+                studio_meta,
+                recordings: &base.recordings,
+                project: &config,
+                clips: &clips,
+                audio_timing_repairs: &repairs,
+                audio_levels: base.render_constants.audio_levels(),
+                has_recording_audio: true,
+                has_music: false,
+                has_input_sounds: false,
+            };
+            build_export_cache_plan(settings, &inputs, true).unwrap()
+        };
+
+        assert!(make_plan(&base.studio_meta).is_some());
+
+        let fake_dir = project.join("not-a-file-dir");
+        fs::create_dir_all(&fake_dir).unwrap();
+        let fake_rel = "not-a-file-dir";
+
+        for field in ["display", "camera", "cursor", "mic"] {
+            let mut mutated = base.studio_meta.clone();
+            if let StudioRecordingMeta::MultipleSegments { inner } = &mut mutated {
+                match field {
+                    "display" => inner.segments[0].display.path = fake_rel.into(),
+                    "camera" => {
+                        inner.segments[0].camera.as_mut().unwrap().path = fake_rel.into();
+                    }
+                    "cursor" => inner.segments[0].cursor = Some(fake_rel.into()),
+                    "mic" => {
+                        inner.segments[0].mic = Some(
+                            serde_json::from_value(serde_json::json!({ "path": fake_rel }))
+                                .unwrap(),
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert!(
+                make_plan(&mutated).is_none(),
+                "directory at {field} path must return Unsupported"
+            );
+        }
+
+        let mut missing_optional = base.studio_meta.clone();
+        if let StudioRecordingMeta::MultipleSegments { inner } = &mut missing_optional {
+            inner.segments[0].cursor = Some("does-not-exist-cursor.json".into());
+        }
+        assert!(
+            make_plan(&missing_optional).is_some(),
+            "missing optional cursor file may remain hashed as absent"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable = project.join("unreadable-cursor.json");
+            fs::write(&unreadable, b"{}").unwrap();
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+            let can_still_open = fs::File::open(&unreadable).is_ok();
+            if !can_still_open {
+                assert_eq!(
+                    FileIdentity::read_file(&unreadable),
+                    FileIdentityOutcome::Unsupported
+                );
+                let mut mutated = base.studio_meta.clone();
+                if let StudioRecordingMeta::MultipleSegments { inner } = &mut mutated {
+                    inner.segments[0].cursor = Some("unreadable-cursor.json".into());
+                }
+                assert!(
+                    make_plan(&mutated).is_none(),
+                    "unreadable file must return Unsupported instead of hashing zeros"
+                );
+            }
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
         }
     }
 }
