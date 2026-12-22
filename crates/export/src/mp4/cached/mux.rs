@@ -50,7 +50,7 @@ pub(super) fn write_thumbnail_bytes(project_path: &Path, jpeg: &[u8]) {
         return;
     }
     let dir = project_path.join("screenshots");
-    if fs::create_dir_all(&dir).is_ok() {
+    if fs::create_dir(&dir).is_ok() || dir.is_dir() {
         let _ = fs::write(dir.join("display.jpg"), jpeg);
     }
 }

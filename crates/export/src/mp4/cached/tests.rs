@@ -3142,3 +3142,18 @@ fn audio_key_follows_the_sounds_that_play() {
     assert_eq!(audio_key(&silent), silent_key);
     assert_ne!(audio_key(&clicking), clicking_key);
 }
+
+#[test]
+fn the_thumbnail_does_not_bring_back_a_deleted_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    let thumbnail = project.join("screenshots/display.jpg");
+    super::mux::write_thumbnail_bytes(&project, b"first");
+    assert!(!project.exists());
+
+    fs::create_dir(&project).unwrap();
+    for jpeg in [b"first", b"again"] {
+        super::mux::write_thumbnail_bytes(&project, jpeg);
+        assert_eq!(fs::read(&thumbnail).unwrap(), jpeg);
+    }
+}
