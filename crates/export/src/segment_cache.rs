@@ -630,7 +630,7 @@ impl SegmentCache {
             return false;
         };
         if *used_bytes > limit
-            && let Ok(remaining) = self.evict_down_to(limit)
+            && let Ok(remaining) = self.evict_down_to(limit, bytes > 0)
         {
             *used_bytes = remaining;
         }
@@ -688,7 +688,7 @@ impl SegmentCache {
         Ok(entries)
     }
 
-    fn evict_down_to(&self, budget: u64) -> io::Result<u64> {
+    fn evict_down_to(&self, budget: u64, only_if_reachable: bool) -> io::Result<u64> {
         let mut entries = self.list_entries()?;
         let mut total_bytes = entries
             .iter()
@@ -713,6 +713,14 @@ impl SegmentCache {
         });
 
         let pinned = self.lock_pinned();
+        let pinned_bytes: u64 = entries
+            .iter()
+            .filter(|entry| pinned.contains_key(&entry.id))
+            .map(|entry| entry.len)
+            .sum();
+        if only_if_reachable && pinned_bytes > budget {
+            return Ok(total_bytes);
+        }
         for entry in entries {
             if total_bytes <= budget {
                 break;
@@ -1508,6 +1516,24 @@ mod tests {
         drop(pin);
         assert!(cache.video_path(&[1; 32]).exists());
         assert_eq!(scan_directory_bytes(dir.path()), seg.stored_bytes());
+    }
+
+    #[test]
+    fn an_entry_that_cannot_fit_evicts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let larger = sample_video(2, 0x43, 8192);
+        let cache =
+            SegmentCache::open(dir.path().to_path_buf(), seg.stored_bytes() * 2 + 100).unwrap();
+        let _pin = cache.pin([[1; 32]]);
+        for key in 1..=2 {
+            cache.put_video_segment(&[key; 32], &seg).unwrap();
+        }
+
+        assert!(cache.put_video_segment(&[3; 32], &larger).is_err());
+        assert!(cache.video_path(&[2; 32]).exists());
+        cache.put_video_segment(&[3; 32], &seg).unwrap();
+        assert!(!cache.video_path(&[2; 32]).exists());
     }
 
     #[test]
