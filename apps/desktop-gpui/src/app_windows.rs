@@ -9539,6 +9539,10 @@ async fn drive_export_ahead(
     if !is_mp4 {
         return true;
     }
+    if !crate::store::prepare_exports_in_background() {
+        tracing::warn!(mode, "auto export skipped: preparing exports is turned off");
+        return false;
+    }
     let timeout = std::time::Duration::from_secs(900);
     let during = mode == "during";
     let supported = wait_for_export_ahead(handle, timeout, cx, |view| {

@@ -331,7 +331,23 @@ pub(crate) fn remove_recording_and_cache(project_path: &Path) -> std::io::Result
 }
 
 pub(crate) fn remove_recording_cache(project_path: &Path) {
-    remove_recording_cache_at(&export_cache_dir(), project_path);
+    let dir = export_cache_dir();
+    let project_path = project_path.to_path_buf();
+    let (removed_tx, removed_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("cap-export-cache-remove".into())
+        .spawn(move || {
+            remove_recording_cache_at(&dir, &project_path);
+            let _ = removed_tx.send(());
+        });
+    let result = worker.map_err(|error| error.to_string()).and_then(|_| {
+        removed_rx
+            .recv_timeout(STOP_FOR_DELETE_TIMEOUT)
+            .map_err(|error| error.to_string())
+    });
+    if let Err(error) = result {
+        tracing::warn!(%error, "export-ahead: the deleted recording's cache is removed later");
+    }
 }
 
 fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
