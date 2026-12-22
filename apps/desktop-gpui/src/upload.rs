@@ -85,7 +85,11 @@ pub(crate) struct ActiveUploadGuard(&'static std::sync::atomic::AtomicUsize);
 
 impl ActiveUploadGuard {
     pub(crate) fn begin() -> Self {
-        Self::count_in(&ACTIVE_UPLOADS)
+        let guard = Self::count_in(&ACTIVE_UPLOADS);
+        crate::editor_export_ahead::stop_active(
+            crate::editor_export_ahead::YieldReason::UploadRunning,
+        );
+        guard
     }
 
     fn count_in(active: &'static std::sync::atomic::AtomicUsize) -> Self {

@@ -531,6 +531,51 @@ fn clear_cache_removes_existing_segment_files() {
     assert!(!cache_dir.join(OWNERS_INDEX_FILE).exists());
 }
 
+type AcquiredRun = (
+    GlobalRunGuard,
+    Arc<AtomicBool>,
+    Arc<Mutex<Option<YieldReason>>>,
+);
+
+fn acquire_global_run(editor_id: u64, project_path: &Path) -> AcquiredRun {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let yield_reason = Arc::new(Mutex::new(None));
+        let acquired = try_acquire_global_run(
+            editor_id,
+            project_path,
+            cancel.clone(),
+            yield_reason.clone(),
+        );
+        if let Some(guard) = acquired {
+            return (guard, cancel, yield_reason);
+        }
+        assert!(Instant::now() < deadline, "acquire global run");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn even_a_short_upload_or_import_stops_the_preparation() {
+    fn assert_stops_preparation<T>(begin: impl FnOnce() -> T) {
+        let project = Path::new("/recordings/a.cap");
+        let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 3, project);
+        let activity = begin();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(matches!(
+            *yield_reason.lock().unwrap(),
+            Some(YieldReason::UploadRunning | YieldReason::ImportRunning)
+        ));
+        drop(guard);
+        let next = try_acquire_global_run(u64::MAX - 3, project, cancel, yield_reason);
+        assert!(next.is_none());
+        drop(activity);
+    }
+    assert_stops_preparation(crate::upload::ActiveUploadGuard::begin);
+    assert_stops_preparation(crate::import::InFlightImport::begin);
+}
+
 #[test]
 fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     let root = tempfile::tempdir().unwrap();
@@ -558,18 +603,7 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     std::fs::write(&b_vid, b"b-video").unwrap();
     std::fs::write(&b_aud, b"b-audio").unwrap();
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    let yield_reason = Arc::new(Mutex::new(None));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let guard = loop {
-        let acquired =
-            try_acquire_global_run(u64::MAX - 1, &rec_a, cancel.clone(), yield_reason.clone());
-        if let Some(guard) = acquired {
-            break guard;
-        }
-        assert!(Instant::now() < deadline, "acquire global run");
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 1, &rec_a);
 
     let stuck = stop_active_for_recording_within(&rec_a, Duration::from_millis(20)).unwrap_err();
     assert_eq!(stuck.kind(), std::io::ErrorKind::TimedOut);
@@ -598,10 +632,12 @@ fn deleting_recording_stops_active_prepare_and_preserves_other_recordings() {
     assert!(!rec_a.exists());
     assert!(cancel.load(Ordering::Acquire));
     assert!(worker_finished.load(Ordering::Acquire));
-    assert_eq!(
+    assert!(matches!(
         *yield_reason.lock().unwrap_or_else(PoisonError::into_inner),
-        Some(YieldReason::RecordingDeleted)
-    );
+        Some(
+            YieldReason::RecordingDeleted | YieldReason::UploadRunning | YieldReason::ImportRunning
+        )
+    ));
     assert!(!a_vid.exists());
     assert!(!a_aud.exists());
     assert!(!a_shutdown.exists());

@@ -434,7 +434,7 @@ impl ActiveGlobalRun {
     }
 }
 
-fn stop_active(reason: YieldReason) {
+pub(crate) fn stop_active(reason: YieldReason) {
     let active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(run) = active.as_ref() {
         run.stop(reason);
@@ -760,7 +760,11 @@ fn try_acquire_global_run(
     yield_reason: Arc<Mutex<Option<YieldReason>>>,
 ) -> Option<GlobalRunGuard> {
     let mut active = GLOBAL_ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    if active.is_some() || export_in_progress() {
+    if active.is_some()
+        || export_in_progress()
+        || crate::upload::uploads_in_flight()
+        || crate::import::import_workers_running()
+    {
         return None;
     }
     let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
