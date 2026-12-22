@@ -431,7 +431,7 @@ const _: fn(
 
 #[tokio::test]
 #[ignore = "requires ffmpeg and a wgpu adapter"]
-async fn the_camera_mask_after_a_transition_follows_both_clips() {
+async fn the_camera_mask_follows_both_clips_and_a_hidden_camera() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
     create_two_clip_project(&project, 4, 10);
@@ -459,20 +459,49 @@ async fn the_camera_mask_after_a_transition_follows_both_clips() {
     .await
     .unwrap();
 
-    for (mode, expected) in [
-        (cap_project::BackgroundBlurMode::Off, vec![0, 1]),
-        (cap_project::BackgroundBlurMode::Light, vec![0, 1, 2]),
+    let mut moved = config.clone();
+    moved.clips[0].offsets.camera = 0.1;
+    let mut hidden = config.clone();
+    let mut camera = config.camera.clone();
+    camera.hide = true;
+    hidden.timeline.as_mut().unwrap().style_segments = vec![StyleSegment {
+        start: 1.0,
+        end: 1.9,
+        overrides: StyleOverrides {
+            camera: Some(camera),
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    for (label, edited, without_mask, with_mask) in [
+        ("moved", moved, vec![0, 1], vec![0, 1, 2]),
+        ("hidden", hidden, vec![0], vec![0, 1]),
     ] {
-        config.camera.background_blur.mode = mode;
-        let mut moved = config.clone();
-        moved.clips[0].offsets.camera = 0.1;
-        let before = plan_for_config(&base, &config, settings);
-        let after = plan_for_config(&base, &moved, settings);
-        assert_eq!(before.segments.len(), 4);
-        let changed: Vec<usize> = (0..4)
-            .filter(|&i| before.segments[i].key != after.segments[i].key)
-            .collect();
-        assert_eq!(changed, expected, "{mode:?}");
+        for (mode, expected) in [
+            (cap_project::BackgroundBlurMode::Off, without_mask),
+            (cap_project::BackgroundBlurMode::Light, with_mask),
+        ] {
+            let plan = |config: &ProjectConfiguration| {
+                let mut config = config.clone();
+                config.camera.background_blur.mode = mode;
+                for style in &mut config.timeline.as_mut().unwrap().style_segments {
+                    style
+                        .overrides
+                        .camera
+                        .as_mut()
+                        .unwrap()
+                        .background_blur
+                        .mode = mode;
+                }
+                plan_for_config(&base, &config, settings)
+            };
+            let (before, after) = (plan(&config), plan(&edited));
+            assert_eq!(before.segments.len(), 4);
+            let changed: Vec<usize> = (0..4)
+                .filter(|&i| before.segments[i].key != after.segments[i].key)
+                .collect();
+            assert_eq!(changed, expected, "{label} {mode:?}");
+        }
     }
 }
 
@@ -3001,6 +3030,45 @@ async fn a_recording_without_a_readable_picture_is_never_prepared() {
     };
     let outcome = settings.prepare_segments(base, options, |_| true).await;
     assert_eq!(outcome, Ok(PrepareOutcome::Unsupported));
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn a_camera_that_ends_early_is_still_prepared() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 4, 15);
+    let short = dir.path().join("short.cap");
+    create_two_clip_project(&short, 1, 15);
+    let camera = "content/segments/segment-0/camera.mp4";
+    fs::copy(short.join(camera), project.join(camera)).unwrap();
+
+    for force_ffmpeg_decoder in [true, false] {
+        let settings = Mp4ExportSettings {
+            fps: 15,
+            resolution_base: XY::new(320, 180),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(base_two_clip_config(4.0))
+                .with_force_ffmpeg_decoder(force_ffmpeg_decoder)
+                .without_output()
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap();
+        let cache = dir.path().join(format!("cache-{force_ffmpeg_decoder}"));
+        let options = CachedExportOptions {
+            cache: SegmentCache::open(cache, 64 * 1024 * 1024).unwrap(),
+            turbo: true,
+        };
+        let outcome = settings.prepare_segments(base, options, |_| true).await;
+        assert_eq!(outcome, Ok(PrepareOutcome::Ready), "{force_ffmpeg_decoder}");
+    }
 }
 
 #[test]

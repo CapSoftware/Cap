@@ -588,6 +588,8 @@ fn evaluate_single_segment(
                 hash_u32(&mut hasher, frame.camera_request_time_bits);
                 hash_u32(&mut hasher, frame.segment_frames.recording_time.to_bits());
                 hash_bool(&mut hasher, frame.segment_frames.segment_has_camera);
+                hash_bool(&mut hasher, frame.uniforms.camera.is_some());
+                hash_bool(&mut hasher, frame.uniforms.camera_only.is_some());
                 hash_opt_blur_mode(&mut hasher, frame.uniforms.camera_background_effect_mode());
             }
         }

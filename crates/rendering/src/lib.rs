@@ -31,6 +31,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -2196,6 +2197,7 @@ pub async fn render_video_to_channel_nv12(
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
     let mut in_flight = InFlightFrame::default();
+    let mut incomplete_frames = HashSet::new();
 
     let mut channel_frames_sent = 0u32;
     let mut stopped_after_frame_limit = false;
@@ -2323,6 +2325,15 @@ pub async fn render_video_to_channel_nv12(
 
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
+            let misses_camera = |frames: &DecodedSegmentFrames| {
+                needs_camera && frames.segment_has_camera && frames.camera_frame.is_none()
+            };
+            if (transition_mapping.is_some() && outgoing_frames.is_none())
+                || misses_camera(&segment_frames)
+                || outgoing_frames.as_ref().is_some_and(misses_camera)
+            {
+                let _added = incomplete_frames.insert(current_frame_number);
+            }
 
             let zoom_timeline = &zoom_timelines[segment_clip_index];
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
@@ -2568,8 +2579,9 @@ pub async fn render_video_to_channel_nv12(
             }
 
             match render_result {
-                Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
+                Ok(Some(mut frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    frame.mark_incomplete(&mut incomplete_frames);
                     if record_first_frame_nv12_phases {
                         if let Some(ref slot) = startup_breakdown_ms
                             && let Ok(mut guard) = slot.lock()
@@ -2632,11 +2644,12 @@ pub async fn render_video_to_channel_nv12(
                         return Err(e);
                     }
                     // A substitute must not overtake the frame still in the GPU.
-                    if let Some(frame) =
+                    if let Some(mut frame) =
                         in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                         && frame.width > 0
                         && frame.height > 0
                     {
+                        frame.mark_incomplete(&mut incomplete_frames);
                         last_successful_frame = Some(frame.clone_metadata_with_data());
                         sender.send((frame, current_frame_number)).await?;
                         channel_frames_sent += 1;
@@ -2703,10 +2716,12 @@ pub async fn render_video_to_channel_nv12(
                     "Frame decode failed after retries - using previous NV12 frame"
                 );
                 // A substitute must not overtake the frame still in the GPU.
-                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                if let Some(mut frame) =
+                    in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                     && frame.width > 0
                     && frame.height > 0
                 {
+                    frame.mark_incomplete(&mut incomplete_frames);
                     last_successful_frame = Some(frame.clone_metadata_with_data());
                     sender.send((frame, current_frame_number)).await?;
                     channel_frames_sent += 1;
@@ -2745,10 +2760,12 @@ pub async fn render_video_to_channel_nv12(
     }
 
     if !stopped_after_frame_limit
-        && let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+        && let Some(mut final_frame) =
+            in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
         && final_frame.width > 0
         && final_frame.height > 0
     {
+        final_frame.mark_incomplete(&mut incomplete_frames);
         sender.send((final_frame, last_frame_number)).await?;
     }
 
@@ -8890,6 +8907,98 @@ mod export_order_tests {
                         );
                         assert!(!order.contains(&10));
                         assert_eq!(order.first(), Some(&0));
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn frames_without_a_camera_or_a_transition_side_are_marked() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let Some(mut constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for the missing side test");
+                            return;
+                        };
+                        constants.options.camera_size = Some(XY::new(SIZE, SIZE));
+                        let clip_end = f64::from(FRAMES) / f64::from(FPS) - 0.001;
+                        let project = ProjectConfiguration {
+                            timeline: Some(
+                                serde_json::from_value(serde_json::json!({
+                                    "segments": [
+                                        { "recordingSegment": 0, "timescale": 1.0,
+                                          "start": 0.0, "end": clip_end },
+                                        { "recordingSegment": 1, "timescale": 1.0,
+                                          "start": 0.0, "end": clip_end }
+                                    ],
+                                    "transitions": [{
+                                        "segmentIndex": 1,
+                                        "type": "crossFade",
+                                        "duration": 4.0 / f64::from(FPS)
+                                    }],
+                                    "zoomSegments": []
+                                }))
+                                .unwrap(),
+                            ),
+                            ..Default::default()
+                        };
+                        let clip = |screen, camera| RenderSegment {
+                            cursor: Arc::default(),
+                            hover_changes: Arc::default(),
+                            keyboard: Arc::default(),
+                            decoders: RecordingSegmentDecoders {
+                                screen: scripted_decoder(None, screen),
+                                display_placeholder: false,
+                                camera: Some(scripted_decoder(None, camera)),
+                                source_video: None,
+                                segment_offset: 0.0,
+                                transition_readers: None,
+                            },
+                            render_display: true,
+                        };
+                        let recordings = ProjectRecordingsMeta { segments: vec![] };
+                        let (sender, mut receiver) = mpsc::channel(8);
+                        let render = render_video_to_channel_nv12(
+                            &constants,
+                            &project,
+                            sender,
+                            &constants.recording_meta,
+                            &constants.meta,
+                            vec![clip(Some(9), Some(10)), clip(None, Some(8))],
+                            FPS,
+                            XY::new(SIZE, SIZE),
+                            &recordings,
+                            None,
+                            None,
+                            None,
+                        );
+                        let collect = async {
+                            let mut frames = Vec::new();
+                            while let Some((frame, _)) = receiver.recv().await {
+                                frames.push((frame.frame_number, frame.substituted));
+                            }
+                            frames
+                        };
+                        let (result, frames) = tokio::join!(render, collect);
+                        result.unwrap();
+                        let expected: Vec<_> = (0..FRAMES * 2 - 4)
+                            .map(|frame| {
+                                let missing = [9, 10, 16].contains(&frame);
+                                (frame, missing.then_some(FrameSubstitution::DecodeFailed))
+                            })
+                            .collect();
+                        assert_eq!(frames, expected);
                     });
             })
             .unwrap()
