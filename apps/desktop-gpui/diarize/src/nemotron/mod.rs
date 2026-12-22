@@ -12,7 +12,7 @@
 pub mod cache;
 pub mod mel;
 
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -556,11 +556,20 @@ impl Schedule {
     }
 }
 
+/// Where an `AfterStop` runner keeps the speech instead of the temp folder.
+pub struct SpoolDir {
+    pub path: PathBuf,
+    /// Whether the disk holding a path can spare room for speech; asked
+    /// before every write, as the meeting's own audio may need what is left.
+    pub has_room: fn(&std::path::Path) -> bool,
+}
+
 /// The speech of an `AfterStop` meeting, kept on disk until Stop: raw f32
 /// samples (exactly what a live run would have heard) and where each segment
 /// starts. The file goes when the spool does.
 struct Spool {
     path: PathBuf,
+    has_room: fn(&std::path::Path) -> bool,
     file: Option<BufWriter<std::fs::File>>,
     index: Vec<(Track, u64, usize)>,
 }
@@ -605,14 +614,17 @@ fn remove_stale_spools(dir: &std::path::Path, own_pid: u32, alive: impl Fn(u32) 
     removed
 }
 
-/// Removes the speech files a crash or quit left in the temp folder before
-/// their pass ran. The app calls it once at launch with a check of whether
-/// a pid runs; returns how many went.
-pub fn clear_stale_spools(alive: impl Fn(u32) -> bool) -> usize {
-    remove_stale_spools(&std::env::temp_dir(), std::process::id(), alive)
+/// Removes the speech files a crash or quit left before their pass ran, in
+/// `dir` and in the temp folder (where earlier versions and the fallback keep
+/// them). The app calls it once at launch with a check of whether a pid runs;
+/// returns how many went.
+pub fn clear_stale_spools(dir: Option<&std::path::Path>, alive: impl Fn(u32) -> bool) -> usize {
+    let own_pid = std::process::id();
+    remove_stale_spools(&std::env::temp_dir(), own_pid, &alive)
+        + dir.map_or(0, |dir| remove_stale_spools(dir, own_pid, &alive))
 }
 
-/// The meeting's speech sits in the shared temp folder until Stop, so the
+/// The meeting's speech may sit in the shared temp folder until Stop, so the
 /// name can't be guessed from the process id alone.
 fn spool_name(pid: u32, n: u64) -> String {
     use std::hash::BuildHasher;
@@ -636,31 +648,55 @@ fn open_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+fn open_spool(dir: &std::path::Path, n: u64) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut attempt = 0;
+    loop {
+        let path = dir.join(spool_name(std::process::id(), n));
+        match open_private(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// A folder over its quota still makes an empty file, and only refuses what
+/// is written to it.
+fn check_writable(file: &mut std::fs::File) -> std::io::Result<()> {
+    file.write_all(&vec![0; 1 << 20])?;
+    file.set_len(0)?;
+    file.rewind()
+}
+
 impl Spool {
-    fn create() -> Result<Self, String> {
+    /// In `dir`, or in the temp folder without one or when it takes no speech.
+    fn create(dir: Option<SpoolDir>) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir();
         if n == 0 {
-            remove_stale_spools(&dir, std::process::id(), |_| true);
+            clear_stale_spools(dir.as_ref().map(|dir| dir.path.as_path()), |_| true);
         }
-        let mut attempt = 0;
-        let (path, file) = loop {
-            let path = dir.join(spool_name(std::process::id(), n));
-            match open_private(&path) {
-                Ok(file) => break (path, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                    attempt += 1
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "could not keep the meeting's speech for Nemotron: {e}"
-                    ));
-                }
-            }
+        let temp = SpoolDir {
+            path: std::env::temp_dir(),
+            has_room: |_| true,
         };
+        let open =
+            |dir: SpoolDir| open_spool(&dir.path, n).map(|(path, file)| (path, file, dir.has_room));
+        let (path, file, has_room) = dir
+            .filter(|dir| (dir.has_room)(&dir.path))
+            .and_then(|dir| open(dir).ok())
+            .and_then(|(path, mut file, has_room)| {
+                if check_writable(&mut file).is_ok() {
+                    return Some((path, file, has_room));
+                }
+                let _ = std::fs::remove_file(&path);
+                None
+            })
+            .map_or_else(|| open(temp), Ok)
+            .map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
         Ok(Self {
             path,
+            has_room,
             file: Some(BufWriter::with_capacity(1 << 20, file)),
             index: Vec::new(),
         })
@@ -669,8 +705,17 @@ impl Spool {
     fn write(&mut self, track: Track, start_ms: u64, samples: &[f32]) -> Result<(), String> {
         let file = self.file.as_mut().ok_or("the speech file is closed")?;
         let bytes: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
-        file.write_all(&bytes)
-            .map_err(|e| format!("could not keep the meeting's speech for Nemotron: {e}"))?;
+        let written = if (self.has_room)(&self.path) {
+            file.write_all(&bytes)
+        } else {
+            Err(std::io::ErrorKind::StorageFull.into())
+        };
+        if let Err(e) = written {
+            self.discard();
+            return Err(format!(
+                "could not keep the meeting's speech for Nemotron: {e}"
+            ));
+        }
         self.index.push((track, start_ms, samples.len()));
         Ok(())
     }
@@ -708,12 +753,16 @@ impl Spool {
         }
         Ok(())
     }
+
+    fn discard(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl Drop for Spool {
     fn drop(&mut self) {
-        drop(self.file.take());
-        let _ = std::fs::remove_file(&self.path);
+        self.discard();
     }
 }
 
@@ -727,20 +776,22 @@ pub struct NemoRunner {
 
 impl NemoRunner {
     pub fn start(model: Box<dyn NemoModel>) -> Self {
-        Self::start_with(model, Schedule::Live, || {})
+        Self::start_with(model, Schedule::Live, || {}, None)
     }
 
     /// `lower_priority` runs on the model's thread before an `AfterStop`
-    /// pass, which then never competes with the app.
+    /// pass, which then never competes with the app. `spool_dir` is where it
+    /// keeps the speech until then, the temp folder when None.
     pub fn start_with(
         mut model: Box<dyn NemoModel>,
         schedule: Schedule,
         lower_priority: fn(),
+        spool_dir: Option<SpoolDir>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         let (mut spool, mut failed) = match schedule {
             Schedule::Live => (None, None),
-            Schedule::AfterStop => match Spool::create() {
+            Schedule::AfterStop => match Spool::create(spool_dir) {
                 Ok(s) => (Some(s), None),
                 Err(e) => (None, Some(e)),
             },

@@ -312,7 +312,7 @@ fn main() {
         let model = cap_diarize::nemotron::OnnxNemotron::load(Path::new(path), nemo_threads).expect("load nemotron");
         nemo_load_ms = t.elapsed().as_secs_f64() * 1000.0;
         if nemo_after {
-            diarizer.set_nemotron_with(Box::new(model), cap_diarize::nemotron::Schedule::AfterStop, || {});
+            diarizer.set_nemotron_with(Box::new(model), cap_diarize::nemotron::Schedule::AfterStop, || {}, None);
         } else {
             diarizer.set_nemotron(Box::new(model));
         }

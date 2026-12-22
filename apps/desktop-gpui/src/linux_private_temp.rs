@@ -27,18 +27,33 @@ fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<Pat
         }
     }
     if let Some(cache) = cache.filter(|dir| dir.is_absolute()) {
-        let parent = cache.join("so.cap.desktop");
-        let made = DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&parent)
-            .and_then(|()| close_to_others(&parent));
-        match made.and_then(|()| private_dir(&parent.join("temp"))) {
+        match cache_subdir(&cache, "temp") {
             Ok(dir) => return Ok(dir),
             Err(error) => last = error,
         }
     }
     Err(last)
+}
+
+/// For large files: the runtime folder `root` prefers is memory (tmpfs).
+pub fn on_disk(name: &str) -> io::Result<PathBuf> {
+    let cache = if cfg!(test) || crate::store::app_data_override().is_some() {
+        crate::store::app_data_dir()
+    } else {
+        dirs::cache_dir()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no cache folder"))?
+    };
+    cache_subdir(&cache, name)
+}
+
+fn cache_subdir(cache: &Path, name: &str) -> io::Result<PathBuf> {
+    let parent = cache.join("so.cap.desktop");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&parent)?;
+    close_to_others(&parent)?;
+    private_dir(&parent.join(name))
 }
 
 pub fn subdir(name: &str) -> io::Result<PathBuf> {
@@ -288,6 +303,16 @@ mod tests {
         assert_eq!(root, own.join("temp"));
         assert_eq!(mode(&own), 0o755);
         assert_eq!(mode(&root), 0o700);
+    }
+
+    #[test]
+    fn a_folder_on_disk_is_the_cache_folders_own_and_0700() {
+        let (cache, elsewhere) = (private_tempdir(), private_tempdir());
+        let dir = cache_subdir(cache.path(), "speech").unwrap();
+        assert_eq!(dir, cache.path().join("so.cap.desktop").join("speech"));
+        assert_eq!(mode(&dir), 0o700);
+        std::os::unix::fs::symlink(elsewhere.path(), dir.with_file_name("link")).unwrap();
+        assert!(cache_subdir(cache.path(), "link").is_err());
     }
 
     #[test]

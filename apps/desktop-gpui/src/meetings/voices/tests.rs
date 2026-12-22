@@ -395,6 +395,22 @@ fn after_stop_nemotron_moves_the_same_lines_as_live_nemotron_only_later() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_meetings_speech_waits_for_nemotron_in_the_cache_folder() {
+    let dir = spool_dir().expect("a cache folder");
+    assert_eq!(super::super::persist::mode(&dir), 0o700);
+    let after_stop = cap_diarize::nemotron::Schedule::AfterStop;
+    let mut v = voices(0, None).with_nemotron(Box::new(Alternate { step: 0 }), after_stop);
+    speak(&mut v, Source::System, 0, &[(1, 5_000)]);
+    let own = format!("cap-nemotron-{}-", std::process::id());
+    let waiting = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .any(|f| f.file_name().to_string_lossy().starts_with(&own));
+    assert!(waiting, "no speech file in {}", dir.display());
+}
+
 #[test]
 fn the_farm_standing_in_means_no_after_stop_pass() {
     let mut v = voices(0, None).with_nemotron(Box::new(Alternate { step: 0 }), cap_diarize::nemotron::Schedule::AfterStop);

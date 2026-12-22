@@ -116,6 +116,13 @@ impl NemoModel for AfterStopOnly {
     }
 }
 
+fn roomy(dir: &std::path::Path) -> SpoolDir {
+    SpoolDir {
+        path: dir.to_path_buf(),
+        has_room: |_| true,
+    }
+}
+
 fn meeting(runner: &NemoRunner) {
     for k in 0..3u64 {
         runner.push(Track::Mic, k * 50_000, &tone(300.0, 20.0));
@@ -130,9 +137,15 @@ fn after_stop_hears_nothing_while_recording_then_exactly_what_live_hears() {
     meeting(&live);
     let live = live.finish().expect("live voices");
 
-    let later = NemoRunner::start_with(Box::new(AfterStopOnly(Tones { steps: 0, fail_after: None })), Schedule::AfterStop, stop);
+    let dir = tempfile::tempdir().unwrap();
+    let model = AfterStopOnly(Tones {
+        steps: 0,
+        fail_after: None,
+    });
+    let later = NemoRunner::start_with(Box::new(model), Schedule::AfterStop, stop, Some(roomy(dir.path())));
     assert_eq!(later.schedule(), Schedule::AfterStop);
     let spool = later.spool_path().expect("a speech file").to_path_buf();
+    assert_eq!(spool.parent(), Some(dir.path()));
     meeting(&later);
     let voices = later.finish_later().recv().expect("an answer").expect("after-Stop voices");
     assert!(STOPPED.load(std::sync::atomic::Ordering::SeqCst), "the pass lowered its priority first");
@@ -146,7 +159,7 @@ fn after_stop_hears_nothing_while_recording_then_exactly_what_live_hears() {
 
 #[test]
 fn an_after_stop_runner_dropped_unfinished_leaves_no_file() {
-    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: None }), Schedule::AfterStop, || {});
+    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: None }), Schedule::AfterStop, || {}, None);
     let spool = runner.spool_path().expect("a speech file").to_path_buf();
     assert!(spool.exists());
     runner.push(Track::Mic, 0, &tone(300.0, 5.0));
@@ -163,7 +176,7 @@ fn an_after_stop_runner_dropped_unfinished_leaves_no_file() {
 
 #[test]
 fn an_after_stop_model_failure_is_an_answer_not_a_hang() {
-    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: Some(1) }), Schedule::AfterStop, || {});
+    let runner = NemoRunner::start_with(Box::new(Tones { steps: 0, fail_after: Some(1) }), Schedule::AfterStop, || {}, None);
     for k in 0..4 {
         runner.push(Track::System, k * 40_000, &tone(300.0, 35.0));
     }
@@ -203,7 +216,9 @@ fn spools_whose_process_is_gone_are_cleared_but_not_running_ones() {
 
 #[test]
 fn the_speech_spool_is_private_and_named_unguessably() {
-    let spool = Spool::create().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let spool = Spool::create(Some(roomy(dir.path()))).unwrap();
+    assert_eq!(spool.path.parent(), Some(dir.path()));
     let name = spool.path.file_name().unwrap().to_string_lossy().into_owned();
     let own = format!("cap-nemotron-{}-", std::process::id());
     assert!(name.starts_with(&own) && name.ends_with(".f32"), "{name}");
@@ -217,6 +232,64 @@ fn the_speech_spool_is_private_and_named_unguessably() {
     let path = spool.path.clone();
     drop(spool);
     assert!(!path.exists());
+}
+
+#[test]
+fn without_a_folder_that_takes_files_the_speech_goes_to_the_temp_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "keep").unwrap();
+    let full = SpoolDir {
+        path: dir.path().to_path_buf(),
+        has_room: |_| false,
+    };
+    let missing = roomy(&dir.path().join("missing"));
+    for refused in [None, Some(missing), Some(roomy(&file)), Some(full)] {
+        let spool = Spool::create(refused).unwrap();
+        assert_eq!(spool.path.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(spool.path.exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_can_be_made_but_not_written_is_noticed() {
+    let mut full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let error = check_writable(&mut full).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+}
+
+#[test]
+fn a_spool_gives_its_room_back_once_the_disk_can_spare_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let limited = SpoolDir {
+        path: dir.path().to_path_buf(),
+        has_room: |path| path.is_dir() || std::fs::metadata(path).unwrap().len() < 1_000_000,
+    };
+    let mut spool = Spool::create(Some(limited)).unwrap();
+    spool.write(Track::Mic, 0, &tone(300.0, 20.0)).unwrap();
+    assert!(spool.path.exists());
+    assert!(spool.write(Track::Mic, 20_000, &tone(300.0, 1.0)).is_err());
+    assert!(!spool.path.exists(), "gone before Stop");
+}
+
+#[test]
+fn launch_clears_what_a_crash_left_in_the_spool_folder_and_the_temp_folder() {
+    // pids no system hands out: other Caps' files in the real temp folder stay
+    let crashed_pid = u32::MAX - std::process::id();
+    let running_pid = crashed_pid / 2;
+    let dir = tempfile::tempdir().unwrap();
+    let temp = std::env::temp_dir();
+    let left = |pid| [temp.as_path(), dir.path()].map(|d| d.join(spool_name(pid, 0)));
+    let (crashed, running) = (left(crashed_pid), left(running_pid));
+    for path in crashed.iter().chain(&running) {
+        std::fs::write(path, b"x").unwrap();
+    }
+    assert!(clear_stale_spools(Some(dir.path()), |pid| pid != crashed_pid) >= 2);
+    let kept = running.iter().filter(|path| path.exists()).count();
+    std::fs::remove_file(&running[0]).unwrap();
+    assert_eq!(kept, 2, "a running process's speech stays in both");
+    assert!(crashed.iter().all(|path| !path.exists()));
 }
 
 #[test]

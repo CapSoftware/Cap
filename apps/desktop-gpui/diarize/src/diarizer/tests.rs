@@ -1321,6 +1321,7 @@ fn after_stop_nemotron_corrects_the_final_pass_exactly_as_live_nemotron_does() {
         Box::new(Alternate { step: 0 }),
         crate::nemotron::Schedule::AfterStop,
         || {},
+        None,
     );
     one_voice_call(&mut later);
     let first = later.finish();
@@ -1350,6 +1351,7 @@ fn the_farm_standing_in_cancels_the_after_stop_pass() {
         Box::new(Alternate { step: 0 }),
         crate::nemotron::Schedule::AfterStop,
         || {},
+        None,
     );
     one_voice_call(&mut d);
     d.cancel_after_stop_nemotron();

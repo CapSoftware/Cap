@@ -132,6 +132,28 @@ fn in_document_ids(
     (segments, pass)
 }
 
+/// Where a meeting's speech waits for Nemotron. The temp folder is memory on
+/// many Linux systems (tmpfs), so there it goes to the cache folder; None is
+/// the temp folder.
+pub fn spool_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return crate::linux_private_temp::on_disk("speech")
+        .inspect_err(|error| tracing::warn!(%error, "no folder on disk for meeting speech, using the temp folder"))
+        .ok();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// The speech grows some twenty times faster than the meeting's saved audio,
+/// so what a disk low on space has left is kept for the audio.
+fn spool() -> Option<cap_diarize::nemotron::SpoolDir> {
+    use super::health::{LOW_DISK_BYTES, free_bytes};
+    spool_dir().map(|path| cap_diarize::nemotron::SpoolDir {
+        path,
+        has_room: |path| free_bytes(path).is_none_or(|free| free >= LOW_DISK_BYTES),
+    })
+}
+
 enum State {
     Unloaded(LoadEmbedder),
     Ready(Box<MeetingDiarizer>),
@@ -339,11 +361,12 @@ impl Voices {
                             model,
                             cap_diarize::nemotron::Schedule::for_this_machine(),
                             crate::transcription::lower_thread_priority,
+                            spool(),
                         );
                     }
                     #[cfg(test)]
                     if let Some((model, schedule)) = self.test_nemotron.take() {
-                        diarizer.set_nemotron_with(model, schedule, || {});
+                        diarizer.set_nemotron_with(model, schedule, || {}, spool());
                     }
                     diarizer.set_echo_stretches(&self.echo_stretches);
                     self.state = State::Ready(Box::new(diarizer));
