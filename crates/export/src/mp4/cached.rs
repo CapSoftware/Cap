@@ -591,6 +591,7 @@ pub(crate) struct ExportCachePlan {
 pub(crate) struct KeyInputs<'a> {
     pub options: RenderOptions,
     pub is_software_adapter: bool,
+    pub force_ffmpeg_decoder: bool,
     pub recording_meta: &'a RecordingMeta,
     pub studio_meta: &'a StudioRecordingMeta,
     pub recordings: &'a ProjectRecordingsMeta,
@@ -753,6 +754,7 @@ fn build_global_video_prefix(
     hasher.update([
         u8::from(inputs.options.preserve_screen_alpha),
         u8::from(inputs.is_software_adapter),
+        u8::from(settings.force_ffmpeg_decoder || inputs.force_ffmpeg_decoder),
     ]);
 
     hasher.update([u8::from(inputs.project.screen_enhancement.enabled)]);
@@ -1378,6 +1380,7 @@ fn build_plan_from_base(
     let inputs = KeyInputs {
         options: base.render_constants.options,
         is_software_adapter: base.render_constants.is_software_adapter,
+        force_ffmpeg_decoder: settings.force_ffmpeg_decoder || base.force_ffmpeg_decoder,
         recording_meta: &base.recording_meta,
         studio_meta: &base.studio_meta,
         recordings: &base.recordings,
@@ -3721,6 +3724,7 @@ fn try_plan_fast_without_gpu(
     let inputs = KeyInputs {
         options,
         is_software_adapter,
+        force_ffmpeg_decoder: settings.force_ffmpeg_decoder || prepared.force_ffmpeg_decoder,
         recording_meta: &prepared.recording_meta,
         studio_meta: &prepared.studio_meta,
         recordings: &prepared.recordings,
@@ -4050,6 +4054,7 @@ mod tests {
         let inputs = KeyInputs {
             options: base.render_constants.options,
             is_software_adapter: base.render_constants.is_software_adapter,
+            force_ffmpeg_decoder: settings.force_ffmpeg_decoder || base.force_ffmpeg_decoder,
             recording_meta: &base.recording_meta,
             studio_meta: &base.studio_meta,
             recordings: &base.recordings,
@@ -5443,6 +5448,7 @@ mod tests {
         let inputs = KeyInputs {
             options: base.render_constants.options,
             is_software_adapter: base.render_constants.is_software_adapter,
+            force_ffmpeg_decoder: settings.force_ffmpeg_decoder || base.force_ffmpeg_decoder,
             recording_meta: &base.recording_meta,
             studio_meta: &base.studio_meta,
             recordings: &base.recordings,
@@ -5483,5 +5489,67 @@ mod tests {
             missing.is_none(),
             "missing build identity must be Unsupported"
         );
+    }
+
+    #[tokio::test]
+    async fn force_ffmpeg_decoder_changes_all_video_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let config = base_two_clip_config(3.0);
+        let settings_hw = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(160, 120),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: false,
+            optimize_filesize: false,
+        };
+        let settings_ffmpeg = Mp4ExportSettings {
+            force_ffmpeg_decoder: true,
+            ..settings_hw
+        };
+        let base_hw = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(false)
+                .with_output_path(dir.path().join("out_hw.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+        let base_ffmpeg = Box::pin(
+            ExporterBase::builder(project)
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out_ff.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let plan_hw = plan_for_config(&base_hw, &config, settings_hw);
+        let plan_settings_ff = plan_for_config(&base_hw, &config, settings_ffmpeg);
+        let plan_builder_ff = plan_for_config(&base_ffmpeg, &config, settings_hw);
+
+        assert!(!plan_hw.segments.is_empty());
+        assert_eq!(plan_hw.segments.len(), plan_settings_ff.segments.len());
+        assert_eq!(plan_hw.segments.len(), plan_builder_ff.segments.len());
+        for (i, ((hw, sff), bff)) in plan_hw
+            .segments
+            .iter()
+            .zip(&plan_settings_ff.segments)
+            .zip(&plan_builder_ff.segments)
+            .enumerate()
+        {
+            assert_ne!(
+                hw.key, sff.key,
+                "segment {i} key must differ when settings.force_ffmpeg_decoder changes"
+            );
+            assert_eq!(
+                sff.key, bff.key,
+                "segment {i} key must match when force_ffmpeg_decoder is set via settings or builder"
+            );
+        }
     }
 }

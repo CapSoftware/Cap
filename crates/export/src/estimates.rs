@@ -304,6 +304,7 @@ async fn estimate(
         staged_output: None,
         audio_cancellation: None,
         user_cancellation: None,
+        force_ffmpeg_decoder: settings.force_ffmpeg_decoder(),
         sample_windows: Some(windows.clone()),
         sample_timing: Some(timing.clone()),
         #[cfg(feature = "test-hooks")]

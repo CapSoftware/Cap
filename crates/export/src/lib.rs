@@ -437,6 +437,7 @@ impl PreparedMp4Metadata {
             staged_output,
             audio_cancellation,
             user_cancellation,
+            force_ffmpeg_decoder,
             sample_windows: None,
             sample_timing: None,
             #[cfg(feature = "test-hooks")]
@@ -767,6 +768,7 @@ pub struct ExporterBase {
     staged_output: Option<Arc<mp4::TemporaryExportOutput>>,
     audio_cancellation: Option<ExportAudioCancellation>,
     user_cancellation: Option<Arc<AtomicBool>>,
+    force_ffmpeg_decoder: bool,
     sample_windows: Option<cap_rendering::FrameWindows>,
     sample_timing: Option<Arc<estimates::SampleTiming>>,
     #[cfg(feature = "test-hooks")]
