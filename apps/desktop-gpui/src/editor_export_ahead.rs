@@ -187,13 +187,11 @@ fn open_cache_for_prepare(project_path: &Path, free_bytes: u64) -> Result<Segmen
     Ok(cache.for_recording(project_path))
 }
 
-fn open_cache_for_cleanup(dir: &Path) -> std::io::Result<SegmentCache> {
-    let budget = cap_utils::disk_space::free_bytes_for_path(dir)
-        .ok()
-        .map(cache_budget_bytes)
-        .unwrap_or(MAX_CACHE_BUDGET_BYTES)
-        .max(1);
-    SegmentCache::open(dir.to_path_buf(), budget)
+fn trim_cache(cache: &SegmentCache, dir: &Path) {
+    cache.set_budget(
+        cap_utils::disk_space::free_bytes_for_path(dir)
+            .map_or(MAX_CACHE_BUDGET_BYTES, cache_budget_bytes),
+    );
 }
 
 fn normalize_recording_path(path: &Path) -> PathBuf {
@@ -291,7 +289,7 @@ fn clear_cache_at(dir: &Path) {
     if !dir.exists() {
         return;
     }
-    match open_cache_for_cleanup(dir).and_then(|cache| cache.remove_all()) {
+    match SegmentCache::open_untrimmed(dir.to_path_buf()).and_then(|cache| cache.remove_all()) {
         Ok(()) => tracing::info!(dir = %dir.display(), "export-ahead: cleared segment cache"),
         Err(error) => {
             tracing::warn!(dir = %dir.display(), %error, "export-ahead: failed to clear segment cache");
@@ -352,7 +350,12 @@ fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
     if !dir.exists() {
         return;
     }
-    if let Err(error) = open_cache_for_cleanup(dir).and_then(|c| c.remove_recording(project_path)) {
+    let removed = SegmentCache::open_untrimmed(dir.to_path_buf()).and_then(|cache| {
+        cache.remove_recording(project_path)?;
+        trim_cache(&cache, dir);
+        Ok(())
+    });
+    if let Err(error) = removed {
         tracing::warn!(
             dir = %dir.display(),
             project = %project_path.display(),
@@ -368,11 +371,13 @@ fn purge_stale_entries_in(dir: &Path, max_age: Duration) -> usize {
     if !dir.exists() {
         return 0;
     }
-    let Ok(cache) = open_cache_for_cleanup(dir) else {
+    let Ok(cache) = SegmentCache::open_untrimmed(dir.to_path_buf()) else {
         return 0;
     };
     let orphaned = purge_orphaned_recordings(&cache, dir);
-    orphaned + cache.remove_unused(max_age).unwrap_or(0)
+    let unused = cache.remove_unused(max_age).unwrap_or(0);
+    trim_cache(&cache, dir);
+    orphaned + unused
 }
 
 fn purge_orphaned_recordings(cache: &SegmentCache, dir: &Path) -> usize {

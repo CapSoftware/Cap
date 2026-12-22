@@ -29,6 +29,7 @@ use gpui::{
 };
 
 use crate::{
+    editor_export_ahead::ForegroundExport,
     i18n::tr,
     platform,
     theme::{LocaleFont as _, Theme},
@@ -226,6 +227,7 @@ struct Entry {
     audio_only: bool,
     state: ActionState,
     cancel: Arc<AtomicBool>,
+    saving: Option<ForegroundExport>,
     task: Option<Task<()>>,
     settle: Option<Task<()>>,
 }
@@ -827,6 +829,7 @@ impl Overlay {
                 audio_only,
                 state: ActionState::Idle,
                 cancel: Arc::new(AtomicBool::new(false)),
+                saving: None,
                 task: None,
                 settle: None,
             },
@@ -880,6 +883,9 @@ impl Overlay {
             ActionState::Failed(..) => Some(FAILURE_VISIBLE),
             _ => None,
         };
+        if !state.is_busy() {
+            entry.saving = None;
+        }
         entry.state = state;
         entry.settle = settle_after.map(|delay| {
             cx.spawn(async move |this, cx| {
@@ -912,6 +918,8 @@ impl Overlay {
             return false;
         }
         entry.cancel = Arc::new(AtomicBool::new(false));
+        entry.saving = (kind == ActionKind::Save && entry.kind == MediaKind::Recording)
+            .then(ForegroundExport::begin);
         self.set_state(id, ActionState::Busy(kind, stage), cx);
         true
     }
@@ -1338,7 +1346,7 @@ async fn render_for_project(
     cancel: &Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf, String> {
-    let mut foreground = crate::editor_export_ahead::ForegroundExport::begin();
+    let mut foreground = ForegroundExport::begin();
     if destination.is_none() {
         // A Studio rule can be rendering or uploading this same output file.
         crate::automation::studio_rules_finished(project_path).await;
