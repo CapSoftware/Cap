@@ -84,9 +84,9 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const giftDiscounted = gift && giftCode && giftOfferLive;
 	const theme = capFriday ? CAP_FRIDAY_THEME : MODE_THEME.instant;
 
-	const card = useRef({ collapsed, onToggle });
+	const card = useRef({ collapsed, onToggle, gift });
 	useLayoutEffect(() => {
-		card.current = { collapsed, onToggle };
+		card.current = { collapsed, onToggle, gift };
 	});
 	const scrollWhenOpen = useRef(false);
 
@@ -219,6 +219,8 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				quantity: users,
 				...(giftDiscounted ? { promo: PRO_GIFT_OFFER.code } : {}),
 			});
+			// The buyer left gift mode while this was loading.
+			if (!card.current.gift) return;
 			if (result.ok) {
 				if (giftDiscounted && !result.discounted) {
 					setGiftCode(false);
@@ -251,8 +253,12 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 		(link: PricingLink) => {
 			setPromo(link.promo);
 			setGiftCode(isProGiftOffer(link.promo));
-			if (link.gift) openGift();
-			else setGift(false);
+			if (link.gift) {
+				openGift();
+				return;
+			}
+			setGift(false);
+			setAnnual(false);
 		},
 		[openGift],
 	);

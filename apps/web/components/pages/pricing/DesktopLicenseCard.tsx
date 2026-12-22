@@ -5,7 +5,13 @@ import NumberFlow from "@number-flow/react";
 import { useCurrency } from "hooks/useCurrency";
 import { ArrowUpRight, Gift } from "lucide-react";
 import Link from "next/link";
-import { Suspense, useCallback, useState } from "react";
+import {
+	Suspense,
+	useCallback,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
 import { useEnded } from "@/components/pages/blackfriday/Claim";
@@ -34,6 +40,11 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const giftOfferLive = useGiftOfferLive();
 	const offerEnded = useEnded();
 	const offer = codeApplied && !offerEnded;
+
+	const currentGift = useRef(gift);
+	useLayoutEffect(() => {
+		currentGift.current = gift;
+	});
 
 	const followLink = useCallback((link: PricingLink) => {
 		setGift(link.gift);
@@ -76,6 +87,8 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 				}),
 			});
 			const data = await response.json();
+			// The buyer switched between gift and purchase while this was loading.
+			if (currentGift.current !== gift) return;
 			if (response.ok && data.url && offer && data.discounted !== true) {
 				setCodeApplied(false);
 				toast.error(
