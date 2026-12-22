@@ -42,8 +42,7 @@ async function LoadedPost(post: Post) {
 /**
  * A real X embed, rendered on the server by react-tweet from X's public
  * syndication data, so it looks like X and needs no third-party script.
- * When X refuses that data, the post's own words are shown instead, with a
- * link to it. `x-embed` undoes the forced prose sizes in globals.css.
+ * `x-embed` undoes the forced prose sizes in globals.css.
  */
 export function Tweet(post: Post) {
 	return (
