@@ -5258,7 +5258,8 @@ mod tests {
         ExportDestination, ExportFormatKind, ExportPhase, ExportResolution, ExportSource, ExportUi,
         GifQualityPreset, TrackKind, TrackOption, cancel_matching_export, capture_fps,
         estimated_tracks_bytes, export_file_name, export_fps_options, export_name_stem,
-        export_resolutions, highest_recorded_fps, normalize_export_options, selected_tracks,
+        export_resolutions, gif_preview_bgra, highest_recorded_fps, normalize_export_options,
+        selected_tracks,
     };
     use crate::store::ExportPrefs;
     use cap_export::mp4::ExportCompression;

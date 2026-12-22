@@ -797,7 +797,7 @@ fn encode_preview_jpeg(frame: &RenderedFrame, quality: u8) -> Result<Vec<u8>, Ex
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{video_only_preview_tests::settings, *};
 
     #[test]
     fn sparse_frame_windows_preserve_exactly_the_requested_indices() {
@@ -1135,7 +1135,7 @@ mod video_only_preview_tests {
         project
     }
 
-    fn settings(cursor_only: bool) -> ExportPreviewSettings {
+    pub(super) fn settings(cursor_only: bool) -> ExportPreviewSettings {
         ExportPreviewSettings {
             fps: 15,
             resolution_base: XY::new(64, 64),
@@ -1540,6 +1540,8 @@ mod video_only_preview_tests {
             .unwrap();
             let expected = render_preview_with_base(base, 0.5, settings(cursor_only))
                 .await
+                .unwrap()
+                .into_serialized()
                 .unwrap();
             let actual = render_preview(
                 project.path().to_path_buf(),
