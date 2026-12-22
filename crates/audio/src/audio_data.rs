@@ -113,7 +113,6 @@ impl<'a> AudioFileDecoder<'a> {
         })
     }
 
-    /// Makes decoding fail as soon as `is_cancelled` returns true.
     pub fn with_cancellation(self, is_cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
         Self {
             is_cancelled,

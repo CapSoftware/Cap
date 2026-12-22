@@ -178,8 +178,6 @@ pub fn load_music_tracks_uncached(
     load_music_tracks(project, project_path, &mut cache)
 }
 
-/// Like [`load_music_tracks_uncached`], but stops decoding and returns `None`
-/// once `is_cancelled` returns true.
 pub fn load_music_tracks_unless_cancelled(
     project: &ProjectConfiguration,
     project_path: &Path,
