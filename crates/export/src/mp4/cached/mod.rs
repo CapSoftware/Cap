@@ -137,20 +137,24 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Unsupported);
         }
 
-        let Some(plan) = build_plan_from_base(self, &base, options.turbo)? else {
+        let user_cancellation = base.user_cancellation.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let plan = build_plan_from_base(self, &base, options.turbo);
+        if is_cancelled(&stop, user_cancellation.as_ref()) {
+            return Ok(PrepareOutcome::Stopped);
+        }
+        let Some(plan) = plan? else {
             return Ok(PrepareOutcome::Unsupported);
         };
 
         let cache = options.cache.for_recording(&base.project_path);
         let _pin = pin_plan_keys(&cache, &plan);
 
-        let user_cancellation = base.user_cancellation.clone();
-        let stop = Arc::new(AtomicBool::new(false));
+        let (mut metas, mut loaded) =
+            verify_hit_segments(&cache, &plan, user_cancellation.as_deref());
         if is_cancelled(&stop, user_cancellation.as_ref()) {
             return Ok(PrepareOutcome::Stopped);
         }
-
-        let (mut metas, mut loaded) = verify_hit_segments(&cache, &plan);
         let reference = resolve_hit_parameter_sets(&cache, &plan, &mut metas, &mut loaded);
         drop(loaded);
 
@@ -354,17 +358,6 @@ impl Mp4ExportSettings {
         options: &CachedExportOptions,
         progress: Arc<MonotonicProgress<F>>,
     ) -> Result<PathBuf, CachedExportError> {
-        let plan_start = std::time::Instant::now();
-        let Some(plan) =
-            build_plan_from_base(self, base, options.turbo).map_err(CachedExportError::Fallback)?
-        else {
-            return Err(CachedExportError::Unsupported);
-        };
-        let plan_ms = plan_start.elapsed().as_millis() as u64;
-
-        let cache = options.cache.for_recording(&base.project_path);
-        let _pin = pin_plan_keys(&cache, &plan);
-
         let user_cancellation = base.user_cancellation.clone();
         let stop = base
             .audio_cancellation
@@ -372,7 +365,24 @@ impl Mp4ExportSettings {
             .map(|c| c.stop.clone())
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
 
-        let (mut metas, mut loaded) = verify_hit_segments(&cache, &plan);
+        let plan_start = std::time::Instant::now();
+        let plan = build_plan_from_base(self, base, options.turbo);
+        if is_cancelled(&stop, user_cancellation.as_ref()) {
+            return Err(CachedExportError::Cancelled);
+        }
+        let Some(plan) = plan.map_err(CachedExportError::Fallback)? else {
+            return Err(CachedExportError::Unsupported);
+        };
+        let plan_ms = plan_start.elapsed().as_millis() as u64;
+
+        let cache = options.cache.for_recording(&base.project_path);
+        let _pin = pin_plan_keys(&cache, &plan);
+
+        let (mut metas, mut loaded) =
+            verify_hit_segments(&cache, &plan, user_cancellation.as_deref());
+        if is_cancelled(&stop, user_cancellation.as_ref()) {
+            return Err(CachedExportError::Cancelled);
+        }
         let reference = resolve_hit_parameter_sets(&cache, &plan, &mut metas, &mut loaded);
         let cached_audio = cache.get_audio_track(&plan.audio_key);
 
@@ -581,7 +591,8 @@ impl Mp4ExportSettings {
             let plan_ms = fast_plan_start.elapsed().as_millis() as u64;
             let _pin = pin_plan_keys(&scoped_cache, &fast_plan);
 
-            let (mut metas, loaded) = verify_hit_segments(&scoped_cache, &fast_plan);
+            let (mut metas, loaded) =
+                verify_hit_segments(&scoped_cache, &fast_plan, prepared.cancellation.as_deref());
             let all_video_hit = metas.iter().all(Option::is_some);
             let params_ok = all_video_hit && check_parameter_sets_match(&metas).is_ok();
             let cached_audio = if params_ok {

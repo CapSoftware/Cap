@@ -6,7 +6,7 @@ use std::{
     process::Command,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
 };
@@ -328,6 +328,7 @@ fn plan_for_config(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
+        cancelled: None,
     };
     build_export_cache_plan(settings, &inputs, true)
         .unwrap()
@@ -1580,6 +1581,7 @@ async fn build_identity_changes_all_video_and_audio_keys() {
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
+        cancelled: None,
     };
 
     let plan_a = build_export_cache_plan_with_build_identity(settings, &inputs, true, Some(&id_a))
@@ -1716,6 +1718,7 @@ async fn non_regular_and_unreadable_media_files_return_unsupported() {
             clips: &clips,
             audio_timing_repairs: &repairs,
             audio_levels: base.render_constants.audio_levels(),
+            cancelled: None,
         };
         build_export_cache_plan(settings, &inputs, true).unwrap()
     };
@@ -2732,11 +2735,18 @@ fn audio_key_follows_the_sounds_that_play() {
             clips: &clips,
             audio_timing_repairs: &[],
             audio_levels: None,
+            cancelled: None,
         };
-        build_export_cache_plan(settings, &inputs, true)
+        let plan = build_export_cache_plan(settings, &inputs, true)
             .unwrap()
-            .unwrap()
-            .audio_key
+            .unwrap();
+        let stop = AtomicBool::new(true);
+        let cancelled = KeyInputs {
+            cancelled: Some(&stop),
+            ..inputs
+        };
+        assert!(build_export_cache_plan(settings, &cancelled, true).is_err());
+        plan.audio_key
     };
 
     let mut silent = ProjectConfiguration {

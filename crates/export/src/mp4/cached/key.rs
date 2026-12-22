@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -240,6 +240,7 @@ pub(crate) struct KeyInputs<'a> {
     pub clips: &'a [SegmentKeyClipInput<'a>],
     pub audio_timing_repairs: &'a [cap_editor::SegmentAudioTimingRepair],
     pub audio_levels: Option<Arc<AudioLevels>>,
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 pub(crate) fn build_export_cache_plan(
@@ -290,6 +291,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         fps,
         resolution_base: settings.resolution_base,
         audio_levels: inputs.audio_levels.clone(),
+        cancelled: inputs.cancelled,
     };
     let evaluated = evaluate_segments(&key_ctx, gop, total_frames).map_err(|e| e.to_string())?;
 

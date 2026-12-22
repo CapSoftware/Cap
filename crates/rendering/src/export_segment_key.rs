@@ -2,7 +2,10 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::UNIX_EPOCH,
 };
 
@@ -95,10 +98,13 @@ pub struct SegmentKeyContext<'a> {
     pub fps: u32,
     pub resolution_base: XY<u32>,
     pub audio_levels: Option<Arc<AudioLevels>>,
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum SegmentKeyError {
+    #[error("Planning the export was cancelled")]
+    Cancelled,
     #[error(transparent)]
     Rendering(#[from] RenderingError),
     #[error("Failed to serialize segment key input: {0}")]
@@ -227,6 +233,12 @@ pub fn evaluate_segments(
     let results: Result<Vec<EvaluatedSegmentInputs>, SegmentKeyError> = (0..segment_count)
         .into_par_iter()
         .map(|seg_idx| {
+            if ctx
+                .cancelled
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                return Err(SegmentKeyError::Cancelled);
+            }
             let start_frame = seg_idx * gop;
             let end_frame = ((seg_idx + 1) * gop).min(total_frames);
             evaluate_single_segment(&shared, start_frame, end_frame)

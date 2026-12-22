@@ -64,6 +64,7 @@ pub(super) fn missing_runs(hits: &[bool]) -> Vec<Range<usize>> {
 pub(super) fn verify_hit_segments(
     cache: &SegmentCache,
     plan: &ExportCachePlan,
+    cancelled: Option<&AtomicBool>,
 ) -> (
     Vec<Option<VerifiedVideoMeta>>,
     Vec<Option<CachedVideoSegment>>,
@@ -82,7 +83,12 @@ pub(super) fn verify_hit_segments(
     let results: Vec<Option<(VerifiedVideoMeta, Option<CachedVideoSegment>)>> = plan
         .segments
         .par_iter()
-        .map(|seg| cache.verify_video_segment(&seg.key, seg.frame_count(), keep_in_memory))
+        .map(|seg| {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return None;
+            }
+            cache.verify_video_segment(&seg.key, seg.frame_count(), keep_in_memory)
+        })
         .collect();
 
     let mut metas = Vec::with_capacity(results.len());
@@ -282,6 +288,7 @@ pub(super) fn build_plan_from_base(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
+        cancelled: base.user_cancellation.as_deref(),
     };
     build_export_cache_plan(settings, &inputs, turbo)
 }
@@ -359,6 +366,7 @@ pub(super) fn try_plan_fast_without_gpu(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: None,
+        cancelled: prepared.cancellation.as_deref(),
     };
 
     build_export_cache_plan(settings, &inputs, turbo)
