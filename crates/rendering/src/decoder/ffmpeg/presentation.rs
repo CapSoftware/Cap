@@ -652,6 +652,32 @@ mod tests {
         assert!(!reorder(30, 31, 30, 30));
     }
 
+    // `push_sample` can raise a queued time by a few ticks after
+    // `readahead_satisfies` accepted it; a later time must stay accepted.
+    #[test]
+    fn a_later_sample_still_ends_a_request() {
+        for fps in [0, 24, 30, 60] {
+            for step in (0..400).step_by(20) {
+                let request = ClipRequest {
+                    time: step as f32 * 0.0037,
+                    end: 1.1,
+                    fps,
+                    time_base: ffmpeg::Rational::new(1, 90_000),
+                };
+                let mut ended = false;
+                for ticks in 0..135_000 {
+                    let ends = request.ends_at(pts_secs(ticks, request.time_base));
+                    assert!(
+                        ends || !ended,
+                        "fps={fps} time={} pts={ticks}",
+                        request.time
+                    );
+                    ended = ends;
+                }
+            }
+        }
+    }
+
     fn y_rows(frame: &DecodedFrame) -> Vec<u8> {
         let stride = frame.y_stride() as usize;
         let width = frame.width() as usize;
