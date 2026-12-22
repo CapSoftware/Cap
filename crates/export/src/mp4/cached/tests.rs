@@ -2380,6 +2380,7 @@ fn cached_segments_count_together_before_the_size_is_projected() {
     hits[59] = false;
     assert!(CacheRoom::new(&cache, &plan, &hits).fits(&plan, 60, 30));
 
+    let _pin = cache.pin(plan.segments.iter().map(|segment| segment.key));
     let smaller = SegmentCache::open(dir.path().to_path_buf(), 700_000).unwrap();
     assert!(!CacheRoom::new(&smaller, &plan, &hits).fits(&plan, 60, 30));
     hits[59] = true;

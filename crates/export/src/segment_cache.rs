@@ -50,6 +50,13 @@ struct SegmentCacheInner {
     used_bytes: Mutex<u64>,
 }
 
+struct CacheFile {
+    id: EntryId,
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedPacket {
     pub pts: i64,
@@ -161,28 +168,37 @@ impl SegmentCacheInner {
 impl SegmentCache {
     pub fn open(directory: PathBuf, budget_bytes: u64) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
-        let mut open_caches = OPEN_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
-        open_caches.retain(|_, cache| cache.strong_count() > 0);
-        let key = fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
-        if let Some(inner) = open_caches.get(&key).and_then(Weak::upgrade) {
-            inner.budget_bytes.store(budget_bytes, Ordering::Relaxed);
-            {
-                let mut used_bytes = inner.lock_used_bytes();
-                *used_bytes = scan_directory_bytes(&directory);
-            }
-            return Ok(Self { inner, owner: None });
+        let inner = {
+            let mut open_caches = OPEN_CACHES.lock().unwrap_or_else(PoisonError::into_inner);
+            open_caches.retain(|_, cache| cache.strong_count() > 0);
+            let key = fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
+            open_caches
+                .get(&key)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let inner = Arc::new(SegmentCacheInner {
+                        directory,
+                        budget_bytes: AtomicU64::new(budget_bytes),
+                        pinned: Mutex::new(HashMap::new()),
+                        lru_clock: AtomicU64::new(1),
+                        lru_order: Mutex::new(HashMap::new()),
+                        used_bytes: Mutex::new(0),
+                    });
+                    open_caches.insert(key, Arc::downgrade(&inner));
+                    inner
+                })
+        };
+        let cache = Self { inner, owner: None };
+        {
+            let mut used_bytes = cache.inner.lock_used_bytes();
+            cache
+                .inner
+                .budget_bytes
+                .store(budget_bytes, Ordering::Relaxed);
+            *used_bytes = scan_directory_bytes(&cache.inner.directory);
+            cache.make_room_for(0, &mut used_bytes);
         }
-        let used_bytes = scan_directory_bytes(&directory);
-        let inner = Arc::new(SegmentCacheInner {
-            directory,
-            budget_bytes: AtomicU64::new(budget_bytes),
-            pinned: Mutex::new(HashMap::new()),
-            lru_clock: AtomicU64::new(1),
-            lru_order: Mutex::new(HashMap::new()),
-            used_bytes: Mutex::new(used_bytes),
-        });
-        open_caches.insert(key, Arc::downgrade(&inner));
-        Ok(Self { inner, owner: None })
+        Ok(cache)
     }
 
     pub fn evicted_entries() -> u64 {
@@ -243,6 +259,25 @@ impl SegmentCache {
         }
         *used_bytes = used_bytes.saturating_sub(removed_bytes);
         Ok(())
+    }
+
+    pub fn remove_unused(&self, max_age: Duration) -> io::Result<usize> {
+        let now = SystemTime::now();
+        let mut used_bytes = self.inner.lock_used_bytes();
+        let entries = self.list_entries()?;
+        let pinned = self.lock_pinned();
+        let mut removed = 0;
+        for entry in entries {
+            let unused = now
+                .duration_since(entry.modified)
+                .is_ok_and(|age| age >= max_age);
+            if unused && !pinned.contains_key(&entry.id) && fs::remove_file(&entry.path).is_ok() {
+                self.forget_touched(&entry.id);
+                *used_bytes = used_bytes.saturating_sub(entry.len);
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     pub(crate) fn has_any_video_entries(&self) -> bool {
@@ -651,92 +686,97 @@ impl SegmentCache {
         *used_bytes <= limit
     }
 
-    fn evict_down_to(&self, budget: u64) -> io::Result<u64> {
-        let now = SystemTime::now();
-        let mut entries = Vec::new();
-        let mut total_bytes = 0u64;
+    fn lock_pinned(&self) -> MutexGuard<'_, HashMap<EntryId, usize>> {
+        self.inner
+            .pinned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
+    fn forget_touched(&self, entry_id: &EntryId) {
+        self.inner
+            .lru_order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(entry_id);
+    }
+
+    fn list_entries(&self) -> io::Result<Vec<CacheFile>> {
+        let now = SystemTime::now();
         let read_dir = match fs::read_dir(&self.inner.directory) {
             Ok(rd) => rd,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-
-        for item in read_dir {
-            let Ok(item) = item else { continue };
+        let mut entries = Vec::new();
+        for item in read_dir.flatten() {
             let path = item.path();
             let Ok(meta) = item.metadata() else { continue };
             if !meta.is_file() {
                 continue;
             }
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
             if is_temp_file(&path) {
-                if meta
-                    .modified()
-                    .ok()
-                    .and_then(|modified| now.duration_since(modified).ok())
-                    .is_some_and(|age| age > STALE_TEMP_AGE)
+                if now
+                    .duration_since(modified)
+                    .is_ok_and(|age| age > STALE_TEMP_AGE)
                 {
                     let _ = fs::remove_file(&path);
                 }
                 continue;
             }
-            let Some(entry_id) = parse_cache_filename(&path) else {
-                continue;
-            };
-            let len = meta.len();
-            total_bytes = total_bytes.saturating_add(len);
-            let mtime_nanos = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            entries.push((entry_id, path, len, mtime_nanos));
+            if let Some(id) = parse_cache_filename(&path) {
+                entries.push(CacheFile {
+                    id,
+                    path,
+                    len: meta.len(),
+                    modified,
+                });
+            }
         }
+        Ok(entries)
+    }
 
+    fn evict_down_to(&self, budget: u64) -> io::Result<u64> {
+        let mut entries = self.list_entries()?;
+        let mut total_bytes = entries
+            .iter()
+            .fold(0u64, |total, entry| total.saturating_add(entry.len));
         if total_bytes <= budget {
             return Ok(total_bytes);
         }
 
-        let pinned_entries: Vec<EntryId> = self
-            .inner
-            .pinned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect();
         let lru_snapshot: HashMap<EntryId, (u128, u64)> = self
             .inner
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-
-        entries.sort_by_key(|(entry_id, path, _, mtime_nanos)| {
-            let (mem_nanos, mem_tick) = lru_snapshot.get(entry_id).copied().unwrap_or((0, 0));
-            ((*mtime_nanos).max(mem_nanos), mem_tick, path.clone())
+        entries.sort_by_key(|entry| {
+            let (mem_nanos, mem_tick) = lru_snapshot.get(&entry.id).copied().unwrap_or((0, 0));
+            let modified_nanos = entry
+                .modified
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |age| age.as_nanos());
+            (modified_nanos.max(mem_nanos), mem_tick, entry.path.clone())
         });
 
-        for (entry_id, path, len, _) in entries {
+        let pinned = self.lock_pinned();
+        for entry in entries {
             if total_bytes <= budget {
                 break;
             }
-            if pinned_entries.contains(&entry_id) {
+            if pinned.contains_key(&entry.id) {
                 continue;
             }
-            match fs::remove_file(&path) {
+            match fs::remove_file(&entry.path) {
                 Ok(()) => {
                     EVICTED_ENTRIES.fetch_add(1, Ordering::AcqRel);
-                    total_bytes = total_bytes.saturating_sub(len);
-                    self.inner
-                        .lru_order
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&entry_id);
+                    total_bytes = total_bytes.saturating_sub(entry.len);
+                    self.forget_touched(&entry.id);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    total_bytes = total_bytes.saturating_sub(len);
+                    total_bytes = total_bytes.saturating_sub(entry.len);
                 }
                 Err(_) => {}
             }
@@ -1378,6 +1418,55 @@ mod tests {
         assert!(first.get_video_segment(&[1; 32], 2).is_some());
         assert!(first.get_video_segment(&[2; 32], 2).is_none());
         assert_eq!(scan_directory_bytes(dir.path()), budget);
+    }
+
+    #[test]
+    fn opening_with_a_smaller_budget_evicts_unpinned_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let open = |entries: u64| {
+            SegmentCache::open(dir.path().to_path_buf(), seg.stored_bytes() * entries).unwrap()
+        };
+        let cache = open(3);
+        for key in 1..=3 {
+            cache.put_video_segment(&[key; 32], &seg).unwrap();
+        }
+        let pin = cache.pin([[1; 32]]);
+        open(1);
+        assert!(cache.video_path(&[1; 32]).exists());
+        assert!(!cache.video_path(&[2; 32]).exists());
+        assert!(!cache.video_path(&[3; 32]).exists());
+
+        drop((pin, cache));
+        open(0);
+        assert_eq!(scan_directory_bytes(dir.path()), 0);
+    }
+
+    #[test]
+    fn removing_unused_entries_keeps_pinned_and_recent_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let budget = seg.stored_bytes() * 2;
+        let cache = SegmentCache::open(dir.path().to_path_buf(), budget * 2).unwrap();
+        let max_age = Duration::from_secs(24 * 60 * 60);
+        for key in 1..=3 {
+            cache.put_video_segment(&[key; 32], &seg).unwrap();
+        }
+        for key in 1..=2 {
+            let file = fs::File::options()
+                .write(true)
+                .open(cache.video_path(&[key; 32]))
+                .unwrap();
+            file.set_modified(SystemTime::now().checked_sub(max_age * 2).unwrap())
+                .unwrap();
+        }
+        let _pin = cache.pin([[1; 32]]);
+
+        assert_eq!(cache.remove_unused(max_age).unwrap(), 1);
+        assert!(cache.video_path(&[1; 32]).exists());
+        assert!(!cache.video_path(&[2; 32]).exists());
+        assert!(cache.video_path(&[3; 32]).exists());
+        assert_eq!(*cache.inner.lock_used_bytes(), budget);
     }
 
     #[test]
