@@ -675,6 +675,13 @@ impl Mp4ExportSettings {
             }
         }
 
+        if prepared
+            .cancellation
+            .as_ref()
+            .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+        {
+            return Err(STOPPED.to_string());
+        }
         let base = Box::pin(prepared.finish_build_for_mp4())
             .await
             .map_err(|e| format!("Exporter build error: {e}"))?;
