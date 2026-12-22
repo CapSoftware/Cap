@@ -1587,11 +1587,17 @@ impl LibraryWindow {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let visible = filter_visible(&self.scan.items, self.section_indexes(), &self.query);
-        if matches!(self.section, Section::Home) {
-            self.home_gallery = HomeGallery::select(&visible, &self.scan.items);
-        }
         self.visible = Rc::new(visible);
+        self.update_home_gallery();
         cx.notify();
+    }
+
+    fn update_home_gallery(&mut self) {
+        self.home_gallery = if uses_home_gallery(&self.section, self.layout, &self.query) {
+            HomeGallery::select(&self.visible, &self.scan.items)
+        } else {
+            HomeGallery::default()
+        };
     }
 
     fn set_recording_filter(&mut self, filter: RecordingModeFilter, cx: &mut Context<Self>) {
@@ -1611,6 +1617,7 @@ impl LibraryWindow {
             return;
         }
         self.layout = layout;
+        self.update_home_gallery();
         // The store write syncs to disk: never on the frame that switches.
         cx.background_spawn(async move {
             crate::store::set_store_setting(
@@ -2378,6 +2385,10 @@ fn when_line(item: &Item, today: NaiveDate) -> String {
             format::clock(local)
         )
     }
+}
+
+fn uses_home_gallery(section: &Section, layout: Layout, query: &str) -> bool {
+    matches!(section, Section::Home) && layout == Layout::Grid && query.is_empty()
 }
 
 #[derive(Default)]
@@ -4523,7 +4534,7 @@ impl Render for LibraryWindow {
             {
                 self.render_empty()
             }
-            (Section::Home, Layout::Grid) if self.query.is_empty() => {
+            _ if uses_home_gallery(&self.section, self.layout, &self.query) => {
                 self.render_home_gallery(window, cx)
             }
             (Section::Home, Layout::List) if self.query.is_empty() => self.render_home_calm(cx),
@@ -5263,6 +5274,14 @@ mod save_tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn home_gallery_is_used_only_by_unfiltered_home_grid() {
+        assert!(uses_home_gallery(&Section::Home, Layout::Grid, ""));
+        assert!(!uses_home_gallery(&Section::Home, Layout::Grid, "search"));
+        assert!(!uses_home_gallery(&Section::Home, Layout::List, ""));
+        assert!(!uses_home_gallery(&Section::Trash, Layout::Grid, ""));
     }
 
     #[test]
