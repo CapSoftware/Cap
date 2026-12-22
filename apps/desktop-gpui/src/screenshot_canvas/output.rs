@@ -437,6 +437,7 @@ fn write_edit_marked(
     since: Option<u64>,
     check_project: bool,
 ) -> Result<PathBuf, String> {
+    let _foreground = crate::editor_export_ahead::ForegroundExport::begin();
     let (width, height) = image.dimensions();
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
     let png = mark(image_meta::tag_png(png, &file_meta(bundle)));
@@ -491,6 +492,7 @@ fn encode_image(
     format: SaveFormat,
     meta: &ImageMeta,
 ) -> Result<Vec<u8>, String> {
+    let _foreground = crate::editor_export_ahead::ForegroundExport::begin();
     let bytes = match format {
         SaveFormat::Png => {
             let (width, height) = image.dimensions();
@@ -1963,6 +1965,7 @@ pub(super) async fn render_output(
     config: cap_project::ProjectConfiguration,
     cx: &mut AsyncWindowContext,
 ) -> Result<RgbaImage, String> {
+    let _foreground = crate::editor_export_ahead::ForegroundExport::begin();
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     let request = ExportRequest::Render {
         config: config.clone(),

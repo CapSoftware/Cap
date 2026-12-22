@@ -640,8 +640,32 @@ pub(crate) fn assert_stops_preparation<T>(begin: impl FnOnce() -> T) {
 
 #[test]
 fn even_a_short_upload_or_import_stops_the_preparation() {
+    let _imports = crate::import::IMPORT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     assert_stops_preparation(crate::upload::ActiveUploadGuard::begin);
     assert_stops_preparation(crate::import::InFlightImport::begin);
+}
+
+#[test]
+fn saving_a_screenshot_stops_the_preparation() {
+    use crate::screenshot_canvas::output::{SaveFormat, write_edit, write_image};
+    use cap_gpui_kernels::image_meta::ImageMeta;
+
+    let bundle = tempfile::tempdir().unwrap();
+    let image = image::RgbaImage::new(4, 4);
+    let saves: [&dyn Fn(); 2] = [
+        &|| drop(write_edit(&image, bundle.path()).unwrap()),
+        &|| {
+            let path = bundle.path().join("copy.jpg");
+            write_image(&image, SaveFormat::Jpeg, &path, &ImageMeta::default()).unwrap();
+        },
+    ];
+    for save in saves {
+        let (_guard, cancel, _) = acquire_global_run(u64::MAX - 4, bundle.path());
+        save();
+        assert!(cancel.load(Ordering::Acquire));
+    }
 }
 
 #[test]
