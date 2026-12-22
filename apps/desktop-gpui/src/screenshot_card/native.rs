@@ -104,30 +104,45 @@ pub async fn choose_save_path_in(
     }
 }
 
-/// Watches for mouse presses anywhere while it lives, in other apps and in
-/// Cap's own windows, sending one message per press. Nothing is watched
-/// where the platform has no such monitor; the card window still closes
-/// the preview on its own presses there.
+/// Watches the mouse anywhere while it lives, in other apps and in Cap's own
+/// windows. Nothing is watched where the platform has no such monitor.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub struct ClickWatch {
+pub struct MouseWatch {
     #[cfg(target_os = "macos")]
     monitors: Vec<std::ptr::NonNull<objc2::runtime::AnyObject>>,
 }
 
+/// One message per press. Without a monitor the card window still closes the
+/// preview on its own presses.
 #[cfg(target_os = "macos")]
-pub fn watch_clicks_elsewhere(clicked: flume::Sender<()>) -> Option<ClickWatch> {
-    use objc2::{class, msg_send, runtime::AnyObject};
+pub fn watch_clicks_elsewhere(clicked: flume::Sender<()>) -> Option<MouseWatch> {
     // NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
-    let mask: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+    watch_mouse((1 << 1) | (1 << 3) | (1 << 25), clicked)
+}
+
+/// A message when the pointer moves, with or without a button held. Moves are
+/// dropped while a bounded channel is full. `None` unless moves over Cap's own
+/// windows and over other apps are both reported.
+#[cfg(target_os = "macos")]
+pub fn watch_mouse_moves(moved: flume::Sender<()>) -> Option<MouseWatch> {
+    // NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged
+    // | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged
+    watch_mouse((1 << 5) | (1 << 6) | (1 << 7) | (1 << 27), moved)
+        .filter(|watch| watch.monitors.len() == 2)
+}
+
+#[cfg(target_os = "macos")]
+fn watch_mouse(mask: u64, happened: flume::Sender<()>) -> Option<MouseWatch> {
+    use objc2::{class, msg_send, runtime::AnyObject};
     let elsewhere = {
-        let clicked = clicked.clone();
+        let happened = happened.clone();
         block2::RcBlock::new(move |_: std::ptr::NonNull<AnyObject>| {
-            let _ = clicked.send(());
+            let _ = happened.try_send(());
         })
     };
-    // Presses in Cap's own windows; the event goes on as usual.
+    // Events in Cap's own windows; the event goes on as usual.
     let here = block2::RcBlock::new(move |event: std::ptr::NonNull<AnyObject>| -> *mut AnyObject {
-        let _ = clicked.send(());
+        let _ = happened.try_send(());
         event.as_ptr()
     });
     let mut monitors = Vec::new();
@@ -149,16 +164,16 @@ pub fn watch_clicks_elsewhere(clicked: flume::Sender<()>) -> Option<ClickWatch> 
             }
         }
     }
-    (!monitors.is_empty()).then_some(ClickWatch { monitors })
+    (!monitors.is_empty()).then_some(MouseWatch { monitors })
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch_clicks_elsewhere(_clicked: flume::Sender<()>) -> Option<ClickWatch> {
+pub fn watch_clicks_elsewhere(_clicked: flume::Sender<()>) -> Option<MouseWatch> {
     None
 }
 
 #[cfg(target_os = "macos")]
-impl Drop for ClickWatch {
+impl Drop for MouseWatch {
     fn drop(&mut self) {
         use objc2::{class, msg_send, runtime::AnyObject};
         for monitor in &self.monitors {

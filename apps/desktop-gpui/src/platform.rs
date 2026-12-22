@@ -4345,6 +4345,10 @@ mod stub {
             CLIENT_MESSAGE_EVENT, ClientMessageEvent, ConnectionExt, EventMask,
         };
 
+        // gpui's test windows panic when asked for a platform handle.
+        if cfg!(test) {
+            return;
+        }
         let Ok(handle) = HasWindowHandle::window_handle(window) else {
             return;
         };
@@ -4465,6 +4469,10 @@ mod stub {
     #[cfg(target_os = "linux")]
     pub fn x11_window_id(window: &Window) -> Option<u32> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        // gpui's test windows panic when asked for a platform handle.
+        if cfg!(test) {
+            return None;
+        }
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
             RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
@@ -4690,6 +4698,10 @@ mod stub {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::ConnectionExt;
 
+        // gpui's test windows panic when asked for a platform handle.
+        if cfg!(test) {
+            return Ok(());
+        }
         let window_id = match HasWindowHandle::window_handle(window)?.as_raw() {
             RawWindowHandle::Xlib(handle) => u32::try_from(handle.window)?,
             RawWindowHandle::Xcb(handle) => handle.window.get(),
