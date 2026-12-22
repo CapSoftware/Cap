@@ -1508,7 +1508,7 @@ pub struct TimelineModel {
     pub keyboard: Vec<Segment>,
     /// `clipTimelineOffsets` (`ED/clip-transitions.ts:91-106`) -- where each
     /// clip's box starts in output time, transitions subtracted.
-    pub clip_boundaries: Arc<Vec<f64>>,
+    pub clip_boundaries: Vec<f64>,
     /// `totalDuration()` (`ED/context.ts:1374-1380`).
     pub total_duration: f64,
     /// `gainToScale(project.audio.micVolumeDb)` inputs.
@@ -1871,7 +1871,7 @@ impl TimelineModel {
             audio,
             caption,
             keyboard,
-            clip_boundaries: Arc::new(offsets),
+            clip_boundaries: offsets,
             total_duration,
             mic_volume_db: config.audio.mic_volume_db as f64,
             system_volume_db: config.audio.system_volume_db as f64,
@@ -2533,45 +2533,12 @@ impl MinimapDrag {
     }
 }
 
-pub(crate) struct MinimapMarks {
-    pub boundaries: Arc<Vec<f64>>,
-    pub duration: f64,
-}
-
-impl gpui::Render for MinimapMarks {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        minimap_marks(&self.boundaries, self.duration)
-    }
-}
-
-fn minimap_marks(boundaries: &[f64], total: f64) -> AnyElement {
-    div()
-        .size_full()
-        .relative()
-        .children(boundaries.iter().copied().filter_map(|offset| {
-            if offset <= 0. || offset >= total {
-                return None;
-            }
-            Some(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(gpui::relative((offset / total) as f32))
-                    .w(px(1.))
-                    .bg(with_alpha(TrackKind::Clip.color(), 0.5)),
-            )
-        }))
-        .into_any_element()
-}
-
 pub fn render_minimap(
     theme: &Theme,
     model: &TimelineModel,
     view: TimelineView,
     bar_width: f32,
     duration: f64,
-    cached_marks: Option<AnyElement>,
 ) -> AnyElement {
     let total = duration.max(0.001);
     let bar_width = bar_width.max(1.);
@@ -2587,7 +2554,16 @@ pub fn render_minimap(
         .bg(Hsla::from(theme.editor.ctl_active))
         .when(!zoomed_in, |this| this.opacity(0.));
 
-    let marks = cached_marks.unwrap_or_else(|| minimap_marks(&model.clip_boundaries, total));
+    let marks = zoomed_in.then(|| {
+        minimap_marks(
+            model
+                .clip_boundaries
+                .iter()
+                .filter(|offset| **offset > 0. && **offset < total)
+                .map(|offset| (offset / total) as f32)
+                .collect(),
+        )
+    });
 
     div()
         .w_full()
@@ -2595,7 +2571,7 @@ pub fn render_minimap(
         .flex()
         .items_center()
         .child(
-            bar.child(marks).child(
+            bar.children(marks).child(
                 div()
                     .id("timeline-minimap-chip")
                     .absolute()
@@ -2620,6 +2596,36 @@ pub fn render_minimap(
             ),
         )
         .into_any_element()
+}
+
+fn minimap_marks(fractions: Vec<f32>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            // Matches the edges gpui layout gives 1px absolute children: rounded
+            // half toward zero in device pixels, before dividing by the scale.
+            let scale = window.scale_factor();
+            let snap = |value: f32| (value.abs() - 0.5).ceil().copysign(value);
+            let bar_left = snap(f32::from(bounds.origin.x) * scale);
+            let bar_width = snap(f32::from(bounds.size.width) * scale);
+            let mark_width = snap(scale);
+            let color = with_alpha(TrackKind::Clip.color(), 0.5);
+            for fraction in fractions {
+                let start = bar_left + bar_width * fraction;
+                let left = snap(start);
+                let right = snap(start + mark_width);
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(px(left / scale), bounds.origin.y),
+                        gpui::size(px((right - left) / scale), bounds.size.height),
+                    ),
+                    color,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// One track row, drawn as a single band across the gutter and the lane so a
@@ -6187,7 +6193,7 @@ mod tests {
         .unwrap();
 
         let model = TimelineModel::build(&config, false, true);
-        assert_eq!(model.clip_boundaries.as_slice(), [0.0, 9.4]);
+        assert_eq!(model.clip_boundaries, vec![0.0, 9.4]);
         assert!((model.total_duration - 19.4).abs() < 1e-9);
         // More than one recording clip, so the labels are numbered.
         let SegmentDetail::Clip { name, .. } = &model.clips[1].detail else {

@@ -1426,12 +1426,12 @@ impl Render for EditorSectionView {
                     let viewport_width: f32 = window.viewport_size().width.into();
                     let viewport_height: f32 = window.viewport_size().height.into();
                     editor
-                        .render_timeline(viewport_width, viewport_height, window.scale_factor(), cx)
+                        .render_timeline(viewport_width, viewport_height, cx)
                         .into_any_element()
                 }
                 EditorSection::TimelineOverlay => {
                     let viewport_width: f32 = window.viewport_size().width.into();
-                    editor.render_timeline_overlay(viewport_width, window.scale_factor(), cx)
+                    editor.render_timeline_overlay(viewport_width, cx)
                 }
             }
         })
@@ -2108,7 +2108,6 @@ pub struct EditorWindow {
     /// ghost follows.
     timeline_rows_key: Cell<Option<TimelineRowsKey>>,
     timeline_overlay_merged: Cell<Option<bool>>,
-    minimap_marks: RefCell<Option<(MinimapMarksKey, Entity<timeline::MinimapMarks>)>>,
     /// The timeline view the overlay draws: the playhead runs ahead of the
     /// last engine sample while playing.
     timeline_drawn: TimelineView,
@@ -3006,7 +3005,6 @@ impl EditorWindow {
             timeline_overlay_view,
             timeline_rows_key: Cell::new(None),
             timeline_overlay_merged: Cell::new(None),
-            minimap_marks: RefCell::new(None),
             timeline_drawn: TimelineView::default(),
             frame_layout: None,
             instance: None,
@@ -14439,7 +14437,6 @@ impl EditorWindow {
         &mut self,
         viewport_width: f32,
         _viewport_height: f32,
-        scale: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -14549,7 +14546,7 @@ impl EditorWindow {
         if self.blank_start_leaving(cx).is_some() {
             return div()
                 .size_full()
-                .child(self.with_timeline_overlay(timeline, viewport_width, scale, cx))
+                .child(self.with_timeline_overlay(timeline, viewport_width, cx))
                 .with_animation(
                     "timeline-after-blank-start",
                     Animation::new(Duration::from_millis(260)),
@@ -14567,42 +14564,11 @@ impl EditorWindow {
         !self.project_ready() || self.blank_start_shown() || self.blank_start_leaving(cx).is_some()
     }
 
-    fn cached_minimap_marks(
-        &self,
-        duration: f64,
-        width: f32,
-        scale: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let mut cached = self.minimap_marks.borrow_mut();
-        let key = MinimapMarksKey {
-            boundaries: self.timeline.clip_boundaries.clone(),
-            duration,
-            width,
-            scale,
-        };
-        if cached.as_ref().is_none_or(|(previous, _)| previous != &key) {
-            let view = cx.new(|_| timeline::MinimapMarks {
-                boundaries: key.boundaries.clone(),
-                duration,
-            });
-            *cached = Some((key, view));
-        }
-        cached
-            .as_ref()
-            .expect("minimap marks initialized")
-            .1
-            .clone()
-            .cached(StyleRefinement::default().w_full().h_full())
-            .into_any_element()
-    }
-
     /// The lines drawn over the rows. A playhead tick or a ghost-line move
     /// repaints only this layer; the rows stay cached under it.
     fn render_timeline_overlay(
         &mut self,
         viewport_width: f32,
-        scale: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let merged = self.timeline_merged(cx);
@@ -14610,7 +14576,7 @@ impl EditorWindow {
         if merged {
             return div().size_full().into_any_element();
         }
-        self.with_timeline_overlay(timeline_layer(), viewport_width, scale, cx)
+        self.with_timeline_overlay(timeline_layer(), viewport_width, cx)
             .into_any_element()
     }
 
@@ -14618,7 +14584,6 @@ impl EditorWindow {
         &self,
         layer: gpui::Div,
         viewport_width: f32,
-        scale: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let theme = self.theme;
@@ -14627,9 +14592,6 @@ impl EditorWindow {
         let playhead_x = timeline::playhead_offset(self.timeline_drawn, content_width);
         let ghost_x = timeline::ghost_offset(self.view, content_width);
         let (_, minimap_width) = timeline::minimap_bounds(viewport_width);
-        let duration = self.total_duration();
-        let marks = (duration.max(0.001) - self.view.transform.zoom > 0.01)
-            .then(|| self.cached_minimap_marks(duration.max(0.001), minimap_width, scale, cx));
         layer
             // The minimap's 4px scroll indicator sits in the card's bottom
             // padding, under the last row rather than over it.
@@ -14659,8 +14621,7 @@ impl EditorWindow {
                         &self.timeline,
                         self.view,
                         minimap_width,
-                        duration,
-                        marks,
+                        self.total_duration(),
                     )),
             )
             // The hover ghost (`TL/index.tsx:1246-1278`). Drawn only
@@ -15604,22 +15565,6 @@ struct TimelineRowsKey {
     merged: bool,
 }
 
-struct MinimapMarksKey {
-    boundaries: Arc<Vec<f64>>,
-    duration: f64,
-    width: f32,
-    scale: f32,
-}
-
-impl PartialEq for MinimapMarksKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.boundaries, &other.boundaries)
-            && self.duration == other.duration
-            && self.width == other.width
-            && self.scale == other.scale
-    }
-}
-
 /// The zoom and 3D lanes draw a create ghost at the pointer time while they
 /// are hovered; every other lane ignores where the pointer is.
 fn timeline_rows_key(view: TimelineView, merged: bool) -> TimelineRowsKey {
@@ -16532,23 +16477,6 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn minimap_mark_cache_key_tracks_geometry_and_boundary_revision() {
-        let boundaries = Arc::new(vec![0., 3.25, 3.3]);
-        let key = |boundaries, duration, width, scale| MinimapMarksKey {
-            boundaries,
-            duration,
-            width,
-            scale,
-        };
-        let first = key(boundaries.clone(), 10., 300., 1.);
-        assert!(first == key(boundaries.clone(), 10., 300., 1.));
-        assert!(first != key(boundaries.clone(), 11., 300., 1.));
-        assert!(first != key(boundaries.clone(), 10., 301., 1.));
-        assert!(first != key(boundaries.clone(), 10., 300., 2.));
-        assert!(first != key(Arc::new(boundaries.as_ref().clone()), 10., 300., 1.));
-    }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
@@ -19104,6 +19032,322 @@ mod tests {
             let lane = cx.debug_bounds("zoom-generate-prompt").unwrap();
             press(cx, point(lane.left() + px(24.), lane.center().y));
             editor.read_with(cx, |editor, _| assert!(editor.drag.is_none()));
+        }
+    }
+
+    // gpui's test windows have no platform window handle on macOS or Windows, which the editor needs.
+    #[cfg(target_os = "linux")]
+    mod minimap_marks {
+        use super::*;
+        use gpui::{AppContext, Background, HeadlessAppContext, Quad, Scene, size};
+        use std::{borrow::Cow, sync::Mutex};
+
+        type RecordedQuads = Arc<Mutex<Vec<Quad>>>;
+        struct SceneRecorder(RecordedQuads);
+
+        impl gpui::PlatformHeadlessRenderer for SceneRecorder {
+            fn render_scene_to_image(
+                &mut self,
+                scene: &Scene,
+                size: gpui::Size<gpui::DevicePixels>,
+            ) -> anyhow::Result<image::RgbaImage> {
+                self.render_scene(scene, size)?;
+                Ok(image::RgbaImage::new(0, 0))
+            }
+
+            fn render_scene(
+                &mut self,
+                scene: &Scene,
+                _: gpui::Size<gpui::DevicePixels>,
+            ) -> anyhow::Result<()> {
+                *self.0.lock().unwrap() = scene.quads.clone();
+                Ok(())
+            }
+
+            fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
+                Arc::new(EmptyAtlas)
+            }
+        }
+
+        struct EmptyAtlas;
+
+        impl gpui::PlatformAtlas for EmptyAtlas {
+            fn get_or_insert_with<'a>(
+                &self,
+                _: &gpui::AtlasKey,
+                _: &mut dyn FnMut() -> anyhow::Result<
+                    Option<(gpui::Size<gpui::DevicePixels>, Cow<'a, [u8]>)>,
+                >,
+            ) -> anyhow::Result<Option<gpui::AtlasTile>> {
+                Ok(None)
+            }
+            fn remove(&self, _: &gpui::AtlasKey) {}
+            fn get_or_update_stream(
+                &self,
+                _: gpui::StreamingImageId,
+                _: &gpui::StreamFrame,
+            ) -> anyhow::Result<Option<gpui::AtlasTile>> {
+                Ok(None)
+            }
+            fn remove_stream(&self, _: gpui::StreamingImageId) {}
+        }
+
+        fn headless() -> (HeadlessAppContext, RecordedQuads) {
+            let quads = RecordedQuads::default();
+            let recorded = quads.clone();
+            let cx = HeadlessAppContext::with_platform(
+                Arc::new(gpui::NoopTextSystem),
+                Arc::new(()),
+                move || Some(Box::new(SceneRecorder(recorded.clone()))),
+            );
+            (cx, quads)
+        }
+
+        fn draw<V: Render>(
+            cx: &mut HeadlessAppContext,
+            window: gpui::WindowHandle<V>,
+            quads: &RecordedQuads,
+        ) -> Vec<Quad> {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+            cx.capture_screenshot(window.into()).unwrap();
+            quads.lock().unwrap().clone()
+        }
+
+        fn cut_marks(quads: &[Quad]) -> Vec<&Quad> {
+            quads
+                .iter()
+                .filter(|quad| {
+                    quad.bounds.size.width.as_f32() == 2. && quad.bounds.size.height.as_f32() == 8.
+                })
+                .collect()
+        }
+
+        fn cut_marks_by_color(quads: &[Quad]) -> Vec<String> {
+            let mut marks: Vec<String> = quads
+                .iter()
+                .filter(|quad| quad.background == mark_color(1.))
+                .map(|quad| format!("{:?} {:?}", quad.bounds, quad.content_mask.bounds))
+                .collect();
+            marks.sort_unstable();
+            marks
+        }
+
+        fn mark_color(opacity: f32) -> Background {
+            Background::from(
+                Hsla {
+                    a: 0.5,
+                    ..TrackKind::Clip.color()
+                }
+                .opacity(opacity),
+            )
+        }
+
+        struct FadingOverlay {
+            editor: Entity<EditorWindow>,
+            opacity: f32,
+            _driver: TransportDriver,
+            _project: tempfile::TempDir,
+        }
+
+        impl Render for FadingOverlay {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .opacity(self.opacity)
+                    .child(self.editor.read(cx).timeline_overlay_view.clone())
+            }
+        }
+
+        fn overlay(cx: &mut HeadlessAppContext, zoom: f64) -> gpui::WindowHandle<FadingOverlay> {
+            let project = tempfile::tempdir().unwrap();
+            let (handle, driver, _) = transport();
+            cx.open_window(size(px(900.), px(300.)), move |window, cx| {
+                let editor = cx.new(|cx| EditorWindow::new(project.path().into(), window, cx));
+                editor.update(cx, |editor, cx| {
+                    let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+                        "timeline": {
+                            "segments": [
+                                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+                                { "recordingSegment": 0, "timescale": 1.0, "start": 4.0, "end": 10.0 }
+                            ],
+                            "zoomSegments": []
+                        }
+                    }))
+                    .unwrap();
+                    editor.set_summary(
+                        ProjectSummary {
+                            platform: None,
+                            blank: false,
+                            has_keyboard_capture: false,
+                            recordings: Arc::new(ProjectRecordingsMeta {
+                                segments: Vec::new(),
+                            }),
+                            pretty_name: "Recording".into(),
+                            timeline: TimelineModel::build(&config, false, false),
+                            duration: 10.,
+                            has_camera: false,
+                            has_cursor_data: false,
+                            recorded_cursor_family: None,
+                            clip_display_durations: vec![10.],
+                            recording_duration: 10.,
+                            multiple_clips: false,
+                            has_microphone: false,
+                            has_system_audio: false,
+                            has_stereo_mic: false,
+                            recording_clips: 1,
+                            recorded_fps: Vec::new(),
+                        },
+                        window,
+                        cx,
+                    );
+                    editor.set_project(config, window, cx);
+                    editor.transport = Some(handle);
+                    editor.headless_editor = true;
+                    editor.view.transform.zoom = zoom;
+                    assert!(!editor.timeline_merged(cx));
+                });
+                cx.new(|_| FadingOverlay {
+                    editor,
+                    opacity: 1.,
+                    _driver: driver,
+                    _project: project,
+                })
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn cut_marks_follow_a_fade_of_the_layer_holding_them() {
+            let (mut cx, quads) = headless();
+            let window = overlay(&mut cx, 5.);
+            let shown = draw(&mut cx, window, &quads);
+            assert_eq!(cut_marks(&shown).len(), 1);
+            assert_eq!(cut_marks(&shown)[0].background, mark_color(1.));
+            cx.update_window(window.into(), |view, _, cx| {
+                view.downcast::<FadingOverlay>()
+                    .unwrap()
+                    .update(cx, |view, cx| {
+                        view.opacity = 0.5;
+                        cx.notify();
+                    });
+            })
+            .unwrap();
+            let faded = draw(&mut cx, window, &quads);
+            assert_eq!(cut_marks(&faded).len(), 1);
+            assert_eq!(cut_marks(&faded)[0].background, mark_color(0.5));
+        }
+
+        struct MarkBars {
+            model: TimelineModel,
+            origin: f32,
+            width: f32,
+            elements: bool,
+        }
+
+        impl Render for MarkBars {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let theme = crate::theme::Theme::dark();
+                let total = self.model.total_duration;
+                let mut view = TimelineView::default();
+                view.transform.zoom = total / 2.;
+                let minimap = if self.elements {
+                    div()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(timeline::MINIMAP_BAR_HEIGHT))
+                                .overflow_hidden()
+                                .rounded(px(2.))
+                                .children(
+                                    self.model
+                                        .clip_boundaries
+                                        .iter()
+                                        .filter(|offset| **offset > 0. && **offset < total)
+                                        .map(|offset| {
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left(gpui::relative((offset / total) as f32))
+                                                .w(px(1.))
+                                                .bg(Hsla {
+                                                    a: 0.5,
+                                                    ..TrackKind::Clip.color()
+                                                })
+                                        }),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    timeline::render_minimap(&theme, &self.model, view, self.width, total)
+                };
+                div().size_full().relative().child(
+                    div()
+                        .absolute()
+                        .left(px(self.origin))
+                        .top(px(self.origin))
+                        .w(px(self.width))
+                        .h(px(timeline::MINIMAP_HEIGHT))
+                        .child(minimap),
+                )
+            }
+        }
+
+        #[test]
+        fn cut_marks_paint_the_same_pixels_as_one_element_per_cut() {
+            let (mut cx, quads) = headless();
+            let window = cx
+                .open_window(size(px(900.), px(100.)), |_, cx| {
+                    cx.new(|_| MarkBars {
+                        model: TimelineModel::build(&ProjectConfiguration::default(), false, false),
+                        origin: 0.,
+                        width: 1.,
+                        elements: true,
+                    })
+                })
+                .unwrap();
+            let total = 97.3;
+            let mut boundaries = vec![-1., 0., total, total + 1.];
+            for parts in [2., 3., 4., 7., 8., 16., 101., 640.] {
+                boundaries.extend((1..parts as u32).map(|part| total * f64::from(part) / parts));
+            }
+            boundaries.extend([1e-9, total - 1e-9]);
+            for width in [1., 3., 101., 250., 333.3, 640., 799.5] {
+                for origin in [0., 1., 7.25, 13.5, 40.75] {
+                    let mut paint = |elements| {
+                        cx.update_window(window.into(), |view, _, cx| {
+                            view.downcast::<MarkBars>().unwrap().update(cx, |bars, cx| {
+                                bars.model.total_duration = total;
+                                bars.model.clip_boundaries = boundaries.clone();
+                                bars.origin = origin;
+                                bars.width = width;
+                                bars.elements = elements;
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                        cut_marks_by_color(&draw(&mut cx, window, &quads))
+                    };
+                    let expected = paint(true);
+                    assert!(!expected.is_empty());
+                    assert_eq!(paint(false), expected, "width {width}, origin {origin}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_hidden_minimap_paints_no_cut_marks() {
+            let (mut cx, quads) = headless();
+            let window = overlay(&mut cx, 10.);
+            let painted = draw(&mut cx, window, &quads);
+            assert!(cut_marks(&painted).is_empty());
         }
     }
 
