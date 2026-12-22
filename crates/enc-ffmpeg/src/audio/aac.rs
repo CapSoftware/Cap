@@ -308,58 +308,128 @@ mod tests {
             .decoder()
             .audio()
             .unwrap();
-        let layout = if decoder.channel_layout().is_empty() {
-            ChannelLayout::default(decoder.channels() as i32)
-        } else {
-            decoder.channel_layout()
-        };
-        let mut resampler = ffmpeg::software::resampler(
-            (decoder.format(), layout, decoder.rate()),
-            (Sample::F32(Type::Packed), ChannelLayout::STEREO, BENCH_RATE),
-        )
-        .unwrap();
+        // Built from the decoded frames, not the decoder context: the context
+        // can be wrong about the rate or layout until the first frame (AAC
+        // with implicit SBR), and the frames can change mid-stream.
+        let mut resampler = None;
         let mut samples = Vec::new();
-        let (mut decoded, mut resampled) = (frame::Audio::empty(), frame::Audio::empty());
-        let mut drain = |decoder: &mut ffmpeg::decoder::Audio, samples: &mut Vec<f32>| {
-            while decoder.receive_frame(&mut decoded).is_ok() {
-                decoded.set_channel_layout(layout);
-                resampler.run(&decoded, &mut resampled).unwrap();
-                // Interleaved stereo: `plane` would count samples per channel.
-                let bytes = &resampled.data(0)[..resampled.samples() * 2 * 4];
-                samples.extend(
-                    bytes
-                        .chunks_exact(4)
-                        .map(|sample| f32::from_ne_bytes(sample.try_into().unwrap())),
-                );
-            }
-        };
+        let mut decoded = frame::Audio::empty();
         for (stream, packet) in input.packets() {
             if stream.index() == index {
                 decoder.send_packet(&packet).unwrap();
-                drain(&mut decoder, &mut samples);
+                while decoder.receive_frame(&mut decoded).is_ok() {
+                    resample_frame(&mut resampler, &mut decoded, &mut samples);
+                }
             }
         }
         decoder.send_eof().unwrap();
-        drain(&mut decoder, &mut samples);
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            resample_frame(&mut resampler, &mut decoded, &mut samples);
+        }
+        // The resampler still holds the end of the audio.
+        if let Some(resampler) = resampler.as_mut() {
+            resample_into(resampler, None, &mut samples);
+        }
         samples
+    }
+
+    /// Resamples one decoded frame, first rebuilding the resampler if the
+    /// frame's format, layout or rate differ from the one it was built for.
+    fn resample_frame(
+        resampler: &mut Option<ffmpeg::software::resampling::Context>,
+        decoded: &mut frame::Audio,
+        samples: &mut Vec<f32>,
+    ) {
+        if decoded.channel_layout().is_empty() {
+            decoded.set_channel_layout(ChannelLayout::default(i32::from(decoded.channels())));
+        }
+        let source = (decoded.format(), decoded.channel_layout(), decoded.rate());
+        let changed = resampler.as_ref().is_none_or(|resampler| {
+            let input = resampler.input();
+            (input.format, input.channel_layout, input.rate) != source
+        });
+        if changed {
+            if let Some(previous) = resampler.as_mut() {
+                resample_into(previous, None, samples);
+            }
+            *resampler = Some(
+                ffmpeg::software::resampler(
+                    source,
+                    (Sample::F32(Type::Packed), ChannelLayout::STEREO, BENCH_RATE),
+                )
+                .unwrap(),
+            );
+        }
+        resample_into(resampler.as_mut().unwrap(), Some(decoded), samples);
+    }
+
+    /// Appends the resampler's output for `input` to `samples`, or with no
+    /// `input`, the audio the resampler still holds.
+    fn resample_into(
+        resampler: &mut ffmpeg::software::resampling::Context,
+        input: Option<&frame::Audio>,
+        samples: &mut Vec<f32>,
+    ) {
+        loop {
+            // libswresample fills an output frame only up to its sample
+            // count, so each call gets a fresh frame with room for the audio
+            // it holds plus the new input at the output rate.
+            let held = resampler.delay().map_or(0, |delay| delay.output as usize);
+            let incoming = input.map_or(0, |frame| {
+                frame.samples() * BENCH_RATE as usize / resampler.input().rate as usize
+            });
+            let mut resampled = frame::Audio::new(
+                Sample::F32(Type::Packed),
+                held + incoming + 64,
+                ChannelLayout::STEREO,
+            );
+            match input {
+                Some(frame) => resampler.run(frame, &mut resampled),
+                None => resampler.flush(&mut resampled),
+            }
+            .unwrap();
+            // Interleaved stereo: `plane` would count samples per channel.
+            let bytes = &resampled.data(0)[..resampled.samples() * 2 * 4];
+            samples.extend(
+                bytes
+                    .chunks_exact(4)
+                    .map(|sample| f32::from_ne_bytes(sample.try_into().unwrap())),
+            );
+            if input.is_some() || resampled.samples() == 0 {
+                break;
+            }
+        }
     }
 
     /// Signal-to-noise ratio of `decoded` against `source`, at the alignment
     /// that matches best (the encoder's priming shifts the decoded audio).
-    fn snr_db(source: &[f32], decoded: &[f32]) -> f64 {
-        let snr = |offset: usize| {
-            let len = source.len().min(decoded.len().saturating_sub(offset));
-            let (mut signal, mut noise) = (0f64, 0f64);
-            for (a, b) in source[..len].iter().zip(&decoded[offset..offset + len]) {
-                signal += f64::from(*a) * f64::from(*a);
-                noise += (f64::from(*b) - f64::from(*a)).powi(2);
-            }
-            10. * (signal / noise.max(f64::MIN_POSITIVE)).log10()
-        };
-        (0..4096).step_by(2).map(snr).fold(f64::MIN, f64::max)
+    /// `None` when the clip is too short to compare or the source is silent.
+    fn snr_db(source: &[f32], decoded: &[f32]) -> Option<f64> {
+        const MAX_OFFSET: usize = 4096;
+        // Every offset is scored over the same samples, so none can win by
+        // leaving fewer of them to compare.
+        let len = source.len().min(decoded.len().saturating_sub(MAX_OFFSET));
+        let signal = source[..len]
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>();
+        if signal == 0. {
+            return None;
+        }
+        (0..MAX_OFFSET)
+            .step_by(2)
+            .map(|offset| {
+                let noise = source[..len]
+                    .iter()
+                    .zip(&decoded[offset..offset + len])
+                    .map(|(a, b)| (f64::from(*b) - f64::from(*a)).powi(2))
+                    .sum::<f64>();
+                10. * (signal / noise.max(f64::MIN_POSITIVE)).log10()
+            })
+            .reduce(f64::max)
     }
 
-    /// `CAP_AAC_BENCH_WAV=voice.wav cargo test -p cap-enc-ffmpeg --release benchmark_export_aac -- --ignored --nocapture`
+    /// `CAP_AAC_BENCH_WAV=voice.wav cargo test -p cap-enc-ffmpeg --release audio::aac::tests::benchmark_export_aac -- --ignored --exact --nocapture`
     ///
     /// Encodes the file with FFmpeg's AAC at the export bitrate, with and
     /// without the mid/side search the export turns off.
@@ -417,9 +487,10 @@ mod tests {
             drop(output);
 
             let bytes = std::fs::metadata(&path).unwrap().len() as f64;
-            let snr = snr_db(&samples, &decode_stereo(&path));
+            let snr = snr_db(&samples, &decode_stereo(&path))
+                .map_or_else(|| "n/a".to_string(), |snr| format!("{snr:.2} dB"));
             println!(
-                "| {name} | {elapsed:.2} s | {:.0}x | {:.0} kbps | {snr:.2} dB |",
+                "| {name} | {elapsed:.2} s | {:.0}x | {:.0} kbps | {snr} |",
                 seconds / elapsed,
                 bytes * 8. / seconds / 1000.,
             );
