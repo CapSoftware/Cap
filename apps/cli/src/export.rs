@@ -7,7 +7,10 @@ use std::{
     },
 };
 
-use cap_export::{ExporterBase, ExporterBuilder, Mp4ExporterBase, make_cursor_only_project};
+use cap_export::{
+    ExporterBase, ExporterBuilder, Mp4ExporterBase, PreparedMp4Metadata, make_cursor_only_project,
+    mp4::CachedExportOptions, segment_cache::SegmentCache,
+};
 use cap_project::{ProjectConfiguration, RecordingMeta, RecordingMetaInner, XY};
 use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -98,7 +101,9 @@ pub struct Export {
     tracks: Option<String>,
 }
 
-#[derive(Args, Clone, Copy, Default)]
+const DEFAULT_CLI_SEGMENT_CACHE_BUDGET_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+#[derive(Args, Clone, Default)]
 struct ExportInput {
     #[arg(
         long,
@@ -115,6 +120,12 @@ struct ExportInput {
         help = "Require a finished recording and skip all recording recovery and repair"
     )]
     no_recovery: bool,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Directory for caching encoded MP4 export segments across runs"
+    )]
+    cache_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -150,21 +161,46 @@ pub enum CliExportSettings {
 
 impl CliExportSettings {
     async fn prepare(self, builder: ExporterBuilder) -> Result<PreparedExport, String> {
+        self.prepare_with_cache(builder, None).await
+    }
+
+    async fn prepare_with_cache(
+        self,
+        builder: ExporterBuilder,
+        cache_dir: Option<&Path>,
+    ) -> Result<PreparedExport, String> {
         match self {
-            Self::Mp4(settings) => builder
-                .build_for_mp4(Arc::new(AtomicBool::new(false)))
-                .await
-                .map(|base| PreparedExport::Mp4(settings, base)),
+            Self::Mp4(settings) => {
+                if let Some(dir) = cache_dir {
+                    let cache = SegmentCache::open(
+                        dir.to_path_buf(),
+                        DEFAULT_CLI_SEGMENT_CACHE_BUDGET_BYTES,
+                    )
+                    .map_err(|error| format!("Failed to open segment cache: {error}"))?;
+                    builder
+                        .prepare_for_mp4_cached(Arc::new(AtomicBool::new(false)))
+                        .await
+                        .map(|prepared| PreparedExport::Mp4Cached(settings, prepared, cache))
+                        .map_err(|error| format!("Exporter build error: {error}"))
+                } else {
+                    builder
+                        .build_for_mp4(Arc::new(AtomicBool::new(false)))
+                        .await
+                        .map(|base| PreparedExport::Mp4(settings, base))
+                        .map_err(|error| format!("Exporter build error: {error}"))
+                }
+            }
             Self::Gif(settings) => builder
                 .build()
                 .await
-                .map(|base| PreparedExport::Gif(settings, base)),
+                .map(|base| PreparedExport::Gif(settings, base))
+                .map_err(|error| format!("Exporter build error: {error}")),
             Self::Mov(settings) => builder
                 .build()
                 .await
-                .map(|base| PreparedExport::Mov(settings, base)),
+                .map(|base| PreparedExport::Mov(settings, base))
+                .map_err(|error| format!("Exporter build error: {error}")),
         }
-        .map_err(|error| format!("Exporter build error: {error}"))
     }
 
     fn fps(&self) -> u32 {
@@ -208,6 +244,11 @@ impl CliExportSettings {
 
 enum PreparedExport {
     Mp4(cap_export::mp4::Mp4ExportSettings, Mp4ExporterBase),
+    Mp4Cached(
+        cap_export::mp4::Mp4ExportSettings,
+        PreparedMp4Metadata,
+        SegmentCache,
+    ),
     Gif(cap_export::gif::GifExportSettings, ExporterBase),
     Mov(cap_export::mov::MovExportSettings, ExporterBase),
 }
@@ -216,6 +257,7 @@ impl PreparedExport {
     fn total_frames(&self, fps: u32) -> u32 {
         match self {
             Self::Mp4(_, base) => base.total_frames(fps),
+            Self::Mp4Cached(_, prepared, _) => prepared.total_frames(fps),
             Self::Gif(_, base) | Self::Mov(_, base) => base.total_frames(fps),
         }
     }
@@ -226,6 +268,18 @@ impl PreparedExport {
     ) -> Result<PathBuf, String> {
         match self {
             Self::Mp4(settings, base) => settings.export_prepared(base, on_progress).await,
+            Self::Mp4Cached(settings, prepared, cache) => {
+                settings
+                    .export_prepared_metadata_cached(
+                        prepared,
+                        CachedExportOptions {
+                            cache,
+                            turbo: false,
+                        },
+                        on_progress,
+                    )
+                    .await
+            }
             Self::Gif(settings, base) => settings.export(base, on_progress).await,
             Self::Mov(settings, base) => settings.export(base, on_progress).await,
         }
@@ -649,7 +703,7 @@ impl Export {
                 project,
                 Some(destination.clone()),
                 settings,
-                self.input,
+                self.input.clone(),
                 progress_json,
                 completion_json,
                 stdout,
@@ -696,6 +750,7 @@ impl Export {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn export_project(
         project_path: &Path,
         output: Option<PathBuf>,
@@ -755,7 +810,9 @@ impl Export {
             .with_screen_enhancement(input.enhance_screen)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
 
-        let exporter = settings.prepare(builder).await?;
+        let exporter = settings
+            .prepare_with_cache(builder, input.cache_dir.as_deref())
+            .await?;
         let total_frames = exporter.total_frames(settings.fps());
 
         if progress_json {
@@ -828,6 +885,8 @@ impl Export {
             Some("--quality")
         } else if self.optimize_filesize {
             Some("--optimize-filesize")
+        } else if self.input.cache_dir.is_some() {
+            Some("--cache-dir")
         } else {
             None
         }

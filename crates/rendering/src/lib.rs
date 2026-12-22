@@ -47,6 +47,7 @@ mod cursor_interpolation;
 pub mod d3d_texture;
 pub mod decoder;
 mod export_activity;
+pub mod export_segment_key;
 pub mod frame_chrome;
 mod frame_pipeline;
 mod frame_windows;
@@ -3741,6 +3742,15 @@ pub struct ClickRipple {
     pub progress: f32,
 }
 
+struct UniformsContext<'a> {
+    options: &'a RenderOptions,
+    meta: &'a StudioRecordingMeta,
+    project_styles: &'a ProjectStyleCache,
+    camera_picture_size: Option<XY<u32>>,
+    camera_frame_size_override: Option<XY<u32>>,
+    audio_levels: Option<Arc<AudioLevels>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProjectUniforms {
     pub timeline_tail: bool,
@@ -5183,6 +5193,73 @@ impl ProjectUniforms {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn new_with_precomputed_cursor_cpu(
+        context: &UniformsContext<'_>,
+        project: &Arc<ProjectConfiguration>,
+        frame_number: u32,
+        fps: u32,
+        resolution_base: XY<u32>,
+        cursor_events: &CursorEvents,
+        segment_frames: &DecodedSegmentFrames,
+        total_duration: f64,
+        zoom_timeline: &ZoomTransformTimeline,
+        precomputed_cursor: &PrecomputedCursorTimeline,
+    ) -> Self {
+        let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
+        let cursor = project.cursor_at(frame_time);
+        let current_click = cursor.click_spring_config();
+        let base_click = project.cursor.click_spring_config();
+        let variant = if !cursor.raw
+            && (cursor.raw != project.cursor.raw
+                || cursor.tension != project.cursor.tension
+                || cursor.mass != project.cursor.mass
+                || cursor.friction != project.cursor.friction
+                || current_click.tension != base_click.tension
+                || current_click.mass != base_click.mass
+                || current_click.friction != base_click.friction
+                || CursorAnchors::from_config(cursor)
+                    != CursorAnchors::from_config(&project.cursor))
+        {
+            Some(precomputed_cursor.cached_variant(
+                cursor_events,
+                SpringMassDamperSimulationConfig {
+                    tension: cursor.tension,
+                    mass: cursor.mass,
+                    friction: cursor.friction,
+                },
+                current_click,
+                CursorAnchors::from_config(cursor),
+            ))
+        } else {
+            None
+        };
+        let cursor_interp_fn = |time: f32| -> Option<InterpolatedCursorPosition> {
+            if cursor.raw {
+                precomputed_cursor.interpolate_raw(cursor_events, time)
+            } else {
+                variant
+                    .as_deref()
+                    .unwrap_or(precomputed_cursor)
+                    .interpolate(time)
+            }
+        };
+
+        Self::new_inner_with_context(
+            context,
+            project,
+            frame_number,
+            fps,
+            resolution_base,
+            cursor_events,
+            segment_frames,
+            total_duration,
+            zoom_timeline,
+            &cursor_interp_fn,
+            precomputed_cursor.event_order(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn new_inner(
         constants: &RenderVideoConstants,
         shared_project: &Arc<ProjectConfiguration>,
@@ -5197,7 +5274,59 @@ impl ProjectUniforms {
         cursor_event_order: CursorEventOrder,
     ) -> Self {
         let project = shared_project.as_ref();
-        let options = &constants.options;
+        let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
+        let timeline_tail = segment_frames.display_placeholder
+            && segment_frames.screen_frame.is_none()
+            && project
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| timeline_time >= timeline.video_duration());
+        let camera_picture_size = if timeline_tail {
+            None
+        } else {
+            constants
+                .camera_picture(project)
+                .map(|picture| XY::new(picture.width(), picture.height()))
+        };
+        let context = UniformsContext {
+            options: &constants.options,
+            meta: &constants.meta,
+            project_styles: &constants.project_styles,
+            camera_picture_size,
+            camera_frame_size_override: None,
+            audio_levels: constants.audio_levels(),
+        };
+        Self::new_inner_with_context(
+            &context,
+            shared_project,
+            frame_number,
+            fps,
+            resolution_base,
+            cursor_events,
+            segment_frames,
+            total_duration,
+            zoom_timeline,
+            cursor_interp_fn,
+            cursor_event_order,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_inner_with_context(
+        context: &UniformsContext<'_>,
+        shared_project: &Arc<ProjectConfiguration>,
+        frame_number: u32,
+        fps: u32,
+        resolution_base: XY<u32>,
+        cursor_events: &CursorEvents,
+        segment_frames: &DecodedSegmentFrames,
+        total_duration: f64,
+        zoom_timeline: &ZoomTransformTimeline,
+        cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
+        cursor_event_order: CursorEventOrder,
+    ) -> Self {
+        let project = shared_project.as_ref();
+        let options = context.options;
         let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
         let timeline_tail = segment_frames.display_placeholder
             && segment_frames.screen_frame.is_none()
@@ -5211,19 +5340,21 @@ impl ProjectUniforms {
                     style.overrides.background.is_some() && style.is_active_at(timeline_time)
                 })
             });
-        let camera_picture = if timeline_tail {
+        let camera_picture_size = if timeline_tail {
             None
         } else {
-            constants.camera_picture(project)
+            context.camera_picture_size
         };
-        let camera_size = match &camera_picture {
-            Some(picture) => Some(XY::new(picture.width(), picture.height())),
+        let camera_size = match camera_picture_size {
+            Some(size) => Some(size),
             None if timeline_tail => None,
             None => options.camera_size.map(|size| {
                 segment_frames
                     .camera_frame
                     .as_ref()
-                    .map_or(size, |frame| XY::new(frame.width(), frame.height()))
+                    .map(|frame| XY::new(frame.width(), frame.height()))
+                    .or(context.camera_frame_size_override)
+                    .unwrap_or(size)
             }),
         };
         let output_size = Self::get_output_size(options, project, resolution_base);
@@ -5241,7 +5372,7 @@ impl ProjectUniforms {
             project.cursor_visibility_at(timeline_time) as f32
         };
         let camera_only_padding = project.camera_only_padding_at(timeline_time);
-        let styled_project = constants
+        let styled_project = context
             .project_styles
             .resolve(shared_project, timeline_time);
         let display_layout = Self::styled_or_base_display_layout(
@@ -5348,7 +5479,7 @@ impl ProjectUniforms {
             f64::from(frame_number.saturating_sub(1)) / f64::from(fps.max(1)),
             scene_segments,
         ));
-        let audio_only = constants.is_audio_only();
+        let audio_only = context.meta.is_audio_only();
         if audio_only || segment_frames.display_placeholder {
             scene.screen_opacity = 0.0;
             prev_scene.screen_opacity = 0.0;
@@ -5834,7 +5965,7 @@ impl ProjectUniforms {
             let notch = project
                 .background
                 .notch
-                .and_then(|config| config.resolve(constants.meta.display_notch()))
+                .and_then(|config| config.resolve(context.meta.display_notch()))
                 .and_then(|notch| {
                     let placement = notch_bounds(notch, options, project, layout, &zoom)?;
                     // Rasterize at the unzoomed size and let zoom scale the
@@ -6366,7 +6497,7 @@ impl ProjectUniforms {
 
         let audio_visualizer = match (audio_only, project.audio_visuals.as_ref()) {
             (true, Some(visuals)) if visuals.enabled && !timeline_tail => {
-                let levels = constants.audio_levels().unwrap_or_default();
+                let levels = context.audio_levels.clone().unwrap_or_default();
                 let clip = project
                     .get_segment_time(timeline_time)
                     .map_or(0, |(_, segment)| segment.recording_clip as usize);
@@ -6391,7 +6522,7 @@ impl ProjectUniforms {
             display,
             camera,
             camera_only,
-            camera_is_picture: camera_picture.is_some(),
+            camera_is_picture: camera_picture_size.is_some(),
             frame_chrome,
             notch,
             display_outer_bounds,

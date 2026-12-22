@@ -24,7 +24,10 @@ use std::{
 use tokio::sync::Notify;
 use tracing::{info, trace, warn};
 
+mod cached;
 pub mod turbo;
+
+pub use cached::{CachedExportOptions, PrepareOutcome, PrepareProgress};
 
 enum Mp4PipelineError {
     Interrupted,

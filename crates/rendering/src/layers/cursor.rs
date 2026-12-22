@@ -55,6 +55,118 @@ fn recorded_image_shape(image: &image::RgbaImage) -> Option<cap_cursor_info::Cur
         .map(Into::into)
 }
 
+pub(crate) struct CursorKeyDynamicState {
+    pub scaled_motion_bits: [u32; 2],
+    pub cursor_strength_positive: bool,
+    pub cursor_opacity_bits: u32,
+    pub click_scale_factor_bits: u32,
+    pub screen_blur_bits: [u32; 4],
+    pub screen_card_bits: [u32; 4],
+    pub screen_reach_bits: u32,
+    pub path_kernel_bits: u32,
+}
+
+pub(crate) fn cursor_dynamic_state_for_key(
+    recording_time: f32,
+    cursor: &CursorEvents,
+    uniforms: &ProjectUniforms,
+) -> Option<CursorKeyDynamicState> {
+    let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
+    if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
+        return None;
+    }
+    let interpolated_cursor = uniforms.interpolated_cursor.as_ref()?;
+    let cursor_uv = &interpolated_cursor.position.coord;
+    if !cursor_uv.x.is_finite() || !cursor_uv.y.is_finite() {
+        return None;
+    }
+    let fps = uniforms.frame_rate.max(1) as f32;
+    let fps_scale = fps / CURSOR_BASELINE_FPS;
+    let cursor_strength = (uniforms.motion_blur_amount * CURSOR_MULTIPLIER * fps_scale)
+        .clamp(0.0, CURSOR_MAX_STRENGTH);
+    let carrying_motion = uniforms
+        .display_motion
+        .filter(|_| !screen_smears_pan(&uniforms.display));
+    let frame_motion = uniforms
+        .prev_cursor
+        .as_ref()
+        .filter(|prev| prev.cursor_id == interpolated_cursor.cursor_id)
+        .map(|prev| {
+            let current = uniforms
+                .display
+                .source_uv_to_target(interpolated_cursor.position.coord);
+            let previous = uniforms.display.source_uv_to_target(prev.position.coord);
+            let own = (current - previous).map(|value| value as f32);
+            let carried = carrying_motion.map_or(XY::new(0.0, 0.0), |motion| {
+                motion.carried(previous.map(|value| value as f32))
+            });
+            own + carried
+        })
+        .unwrap_or_else(|| XY::new(0.0, 0.0));
+    let combined_motion_px = if cursor_strength <= f32::EPSILON {
+        XY::new(0.0, 0.0)
+    } else {
+        cursor_own_motion(
+            frame_motion,
+            carrying_motion.map_or(XY::new(0.0, 0.0), |motion| motion.size_delta),
+        )
+    };
+    let scaled_motion = if cursor_strength > f32::EPSILON {
+        cursor_blur_vector(combined_motion_px, cursor_strength)
+    } else {
+        XY::new(0.0, 0.0)
+    };
+    let mut cursor_opacity = 1.0f32;
+    if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
+        let hide_delay_secs = uniforms
+            .project
+            .cursor
+            .hide_when_idle_delay
+            .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
+        let hide_delay_ms = (hide_delay_secs as f64 * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
+        cursor_opacity = compute_cursor_idle_opacity(
+            cursor,
+            recording_time as f64 * 1000.0,
+            hide_delay_ms,
+            uniforms.cursor_event_order.moves,
+        );
+        if cursor_opacity <= f32::EPSILON {
+            cursor_opacity = 0.0;
+        }
+    }
+    cursor_opacity *= clip_visibility;
+    let time_ms = (recording_time as f64) * 1000.0;
+    let cursor_config = &uniforms.project.cursor;
+    let click_scale_factor = match cursor_config.press_animation {
+        CursorPressAnimation::Quick => {
+            let click_t = get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
+            click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
+        }
+        CursorPressAnimation::Held => held_press_scale(
+            &cursor.clicks,
+            time_ms,
+            uniforms.cursor_event_order.clicks,
+            (!cursor_config.raw).then_some(PressSpring {
+                tension: f64::from(cursor_config.tension),
+                mass: f64::from(cursor_config.mass),
+                friction: f64::from(cursor_config.friction),
+            }),
+        ),
+    };
+    let (screen_blur, screen_card, screen_reach) =
+        screen_blur_over_cursor(&uniforms.display, uniforms.display.target_bounds);
+    Some(CursorKeyDynamicState {
+        scaled_motion_bits: [scaled_motion.x.to_bits(), scaled_motion.y.to_bits()],
+        cursor_strength_positive: cursor_strength > f32::EPSILON,
+        cursor_opacity_bits: cursor_opacity.to_bits(),
+        click_scale_factor_bits: click_scale_factor.to_bits(),
+        screen_blur_bits: screen_blur.map(f32::to_bits),
+        screen_card_bits: screen_card.map(f32::to_bits),
+        screen_reach_bits: screen_reach.to_bits(),
+        path_kernel_bits: cursor_path_kernel(&uniforms.project).to_bits(),
+    })
+}
+
 pub struct CursorLayer {
     statics: Statics,
     bind_group: Option<BindGroup>,

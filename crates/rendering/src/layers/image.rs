@@ -101,6 +101,22 @@ struct CachedDraw {
     group: wgpu::BindGroup,
 }
 
+pub(crate) fn visible_images_for_key(
+    segments: &[ImageSegment],
+    frame_number: u32,
+    frame_rate: u32,
+    output_size: (u32, u32),
+) -> Vec<(u32, String, [u8; 48])> {
+    visible_images(segments, frame_number, frame_rate, output_size)
+        .into_iter()
+        .map(|(segment, uniforms)| {
+            let mut bytes = [0u8; 48];
+            bytes.copy_from_slice(bytemuck::bytes_of(&uniforms));
+            (segment.track, segment.path.clone(), bytes)
+        })
+        .collect()
+}
+
 fn visible_images(
     segments: &[ImageSegment],
     frame_number: u32,
