@@ -276,7 +276,10 @@ fn portal_file_response_and_choice(
             (path, picked)
         }
         Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => (Ok(None), None),
-        Err(error) => (Err(LinuxFileDialogError::NativeResponse(error.to_string())), None),
+        Err(error) => (
+            Err(LinuxFileDialogError::NativeResponse(error.to_string())),
+            None,
+        ),
     }
 }
 
@@ -947,13 +950,9 @@ pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
     let _ = cx;
 }
 
-/// Text renders grayscale-antialiased with no stroke dilation, the way the
-/// web app's `-webkit-font-smoothing: antialiased` draws it. gpui only
-/// dilates glyphs when `AppleFontSmoothing` allows it, and reads that once,
-/// so this must run before the first frame.
-pub fn use_antialiased_text() {
+pub fn clear_forced_font_smoothing() {
     #[cfg(target_os = "macos")]
-    mac::use_antialiased_text();
+    mac::clear_forced_font_smoothing();
 }
 
 pub fn macos_major_version() -> Option<u32> {
@@ -1021,9 +1020,12 @@ mod macos_occlusion;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    pub fn use_antialiased_text() {
+    // Earlier builds (e8c4cf8911) persisted `AppleFontSmoothing = 0` into Cap's
+    // per-app plist, disabling CoreGraphics font smoothing for both GPUI and
+    // native AppKit controls. Clearing the per-app key restores native macOS
+    // font smoothing while still respecting the user's global preference.
+    pub fn clear_forced_font_smoothing() {
         use core_foundation::base::TCFType;
-        use core_foundation::number::CFNumber;
         use core_foundation::string::{CFString, CFStringRef};
 
         unsafe extern "C" {
@@ -1033,16 +1035,17 @@ mod mac {
                 value: core_foundation::base::CFTypeRef,
                 application: CFStringRef,
             );
+            fn CFPreferencesAppSynchronize(application: CFStringRef) -> u8;
         }
 
         let key = CFString::new("AppleFontSmoothing");
-        let value = CFNumber::from(0i32);
         unsafe {
             CFPreferencesSetAppValue(
                 key.as_concrete_TypeRef(),
-                value.as_CFTypeRef(),
+                std::ptr::null(),
                 kCFPreferencesCurrentApplication,
             );
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
         }
     }
 
@@ -4659,7 +4662,13 @@ mod stub {
         };
         x11rb::connect(None)
             .ok()
-            .and_then(|(connection, _)| connection.get_window_attributes(window_id).ok()?.reply().ok())
+            .and_then(|(connection, _)| {
+                connection
+                    .get_window_attributes(window_id)
+                    .ok()?
+                    .reply()
+                    .ok()
+            })
             .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
     }
 
@@ -4672,7 +4681,15 @@ mod stub {
         let (connection, _) = x11rb::connect(None)?;
         if click_through {
             connection
-                .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window_id, 0, 0, &[])?
+                .shape_rectangles(
+                    SO::SET,
+                    SK::INPUT,
+                    ClipOrdering::UNSORTED,
+                    window_id,
+                    0,
+                    0,
+                    &[],
+                )?
                 .check()?;
         } else {
             // No mask: the input shape is the window's whole area again.
@@ -4927,7 +4944,12 @@ pub use stub::*;
 
 /// The level a picker overlay takes: shielding for a screenshot picker once
 /// Screen Recording is granted, the recording pickers' level otherwise.
-pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+pub fn picker_level_for(
+    screenshot: bool,
+    screen_granted: bool,
+    shielding: isize,
+    picker: isize,
+) -> isize {
     if screenshot && screen_granted {
         shielding
     } else {
@@ -4959,12 +4981,24 @@ mod tests {
     #[test]
     fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
         let (shielding, picker) = (2_147_483_628, 26);
-        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        assert_eq!(
+            super::picker_level_for(true, true, shielding, picker),
+            shielding
+        );
         // Until it is granted the system's prompt must be able to show.
-        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        assert_eq!(
+            super::picker_level_for(true, false, shielding, picker),
+            picker
+        );
         // Recording pickers keep their level.
-        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
-        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+        assert_eq!(
+            super::picker_level_for(false, true, shielding, picker),
+            picker
+        );
+        assert_eq!(
+            super::picker_level_for(false, false, shielding, picker),
+            picker
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -5331,7 +5365,9 @@ mod dialog_thread_tests {
 
     #[test]
     fn a_dialog_that_ends_without_an_answer_counts_as_dismissed() {
-        let future = pin!(off_main_thread(|| -> bool { panic!("the dialog process failed") }));
+        let future = pin!(off_main_thread(|| -> bool {
+            panic!("the dialog process failed")
+        }));
         assert!(!wait(future));
     }
 }
