@@ -564,8 +564,6 @@ impl ClipsState {
         self.thumb_requests
     }
 
-    /// Stores a finished decode only in the slot its own request is waiting
-    /// on: a key dropped while decoding belongs to no card any more.
     fn fill_thumbnail(&mut self, key: ThumbKey, request: u64, entry: ClipThumb) {
         if let Some(slot) = self.thumbs.get_mut(&key)
             && matches!(slot, ClipThumb::Loading(waiting) if *waiting == request)
@@ -3941,8 +3939,6 @@ mod tests {
             }
         }
 
-        /// A picture whose key no clip has, such as the one a trim left behind,
-        /// leaves with the next editor render, even with the Clips tab closed.
         #[gpui::test]
         fn stale_clip_thumbnails_are_released_with_the_clips_tab_closed(
             cx: &mut gpui::TestAppContext,
@@ -3979,7 +3975,6 @@ mod tests {
         clips.start_thumbnail((0, 6000));
         clips.thumbs.insert((1, 0), ClipThumb::Failed);
 
-        // The second clip now starts at 2.5 s and the third is gone.
         clips.retain_thumbnails(&HashSet::from([(0, 0), (0, 2500)]));
 
         assert_eq!(clips.thumbs.keys().copied().collect::<Vec<_>>(), [(0, 0)]);
@@ -3995,7 +3990,6 @@ mod tests {
         clips.fill_thumbnail((0, 0), dropped, ready_thumb());
         assert!(clips.thumbs.is_empty());
 
-        // The key comes back while the first decode is still running.
         let older = clips.start_thumbnail((0, 0));
         let latest = clips.start_thumbnail((0, 0));
         clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
