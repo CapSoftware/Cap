@@ -7746,12 +7746,15 @@ fn update_camera_presentation(force: bool, cx: &mut App) {
                 return None;
             }
             handle
-                .update(cx, |_, window, _| {
+                .update(cx, |camera, window, cx| {
                     #[cfg(target_os = "windows")]
                     if !inline {
+                        camera.expire_live_preview(window, cx);
                         platform::show_window_without_focus(window);
                         return None;
                     }
+                    #[cfg(not(target_os = "windows"))]
+                    let _ = (camera, cx);
                     platform::native_window(window)
                 })
                 .ok()
@@ -11080,7 +11083,8 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
                 if shown {
                     if !camera_preview_is_inline(cx) {
                         handle
-                            .update(cx, |_, window, _| {
+                            .update(cx, |camera, window, cx| {
+                                camera.expire_live_preview(window, cx);
                                 platform::show_window_without_focus(window)
                             })
                             .ok();

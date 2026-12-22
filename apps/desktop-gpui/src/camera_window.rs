@@ -1094,6 +1094,23 @@ fn parked_preview_remaining(arrived_at: Instant, now: Instant) -> Option<Duratio
     (!remaining.is_zero()).then_some(remaining)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn live_preview_expired(arrived_at: Option<Instant>, now: Instant) -> bool {
+    arrived_at.is_some_and(|arrived_at| parked_preview_remaining(arrived_at, now).is_none())
+}
+
+#[test]
+fn stale_live_preview_is_discarded_when_presented_again() {
+    let arrived_at = Instant::now();
+    let before_expiry = arrived_at + Duration::from_secs(59);
+    let expiry = arrived_at + Duration::from_secs(60);
+
+    assert!(!live_preview_expired(None, expiry));
+    assert!(!live_preview_expired(Some(arrived_at), before_expiry));
+    assert!(live_preview_expired(Some(arrived_at), expiry));
+    assert!(!live_preview_expired(Some(expiry), expiry));
+}
+
 #[test]
 fn parking_preserves_the_remaining_preview_lifetime() {
     let arrived_at = Instant::now();
@@ -2360,6 +2377,24 @@ impl CameraWindow {
             self.sync_preview_chrome(cx);
             cx.notify();
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn expire_live_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.preview.update(cx, |preview, cx| {
+            if !live_preview_expired(preview.latest_frame_arrived_at, now) {
+                return;
+            }
+            if let Some(image) = preview.latest_frame.take() {
+                let _ = window.drop_image(image);
+            }
+            preview.latest_frame_arrived_at = None;
+            preview.frame_dims = None;
+            preview.frame_revision = None;
+            cx.notify();
+            window.refresh();
+        });
     }
 
     #[cfg(not(target_os = "macos"))]
