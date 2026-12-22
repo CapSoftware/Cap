@@ -140,6 +140,7 @@ impl Mp4ExportSettings {
 
         let user_cancellation = base.user_cancellation.clone();
         let stop = Arc::new(AtomicBool::new(false));
+        let cache = options.cache.scoped_to(&base.project_path);
         let plan = build_plan_from_base(self, &base, options.turbo);
         if is_cancelled(&stop, user_cancellation.as_ref()) {
             return Ok(PrepareOutcome::Stopped);
@@ -148,7 +149,6 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Unsupported);
         };
 
-        let cache = options.cache.for_recording(&base.project_path);
         let _pin = pin_plan_keys(&cache, &plan);
 
         let (mut metas, mut loaded) =
@@ -368,6 +368,7 @@ impl Mp4ExportSettings {
             .map(|c| c.stop.clone())
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
 
+        let cache = options.cache.scoped_to(&base.project_path);
         let plan_start = std::time::Instant::now();
         let plan = build_plan_from_base(self, base, options.turbo);
         if is_cancelled(&stop, user_cancellation.as_ref()) {
@@ -378,7 +379,6 @@ impl Mp4ExportSettings {
         };
         let plan_ms = plan_start.elapsed().as_millis() as u64;
 
-        let cache = options.cache.for_recording(&base.project_path);
         let _pin = pin_plan_keys(&cache, &plan);
 
         let (mut metas, mut loaded) =
@@ -582,14 +582,15 @@ impl Mp4ExportSettings {
     pub async fn export_prepared_metadata_cached(
         self,
         mut prepared: PreparedMp4Metadata,
-        options: CachedExportOptions,
+        mut options: CachedExportOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
         let _export_activity = cap_rendering::ExportActivity::begin();
         let total_frames = prepared.total_frames(self.fps);
         let progress = Arc::new(MonotonicProgress::new(total_frames, on_progress));
 
-        let scoped_cache = options.cache.for_recording(&prepared.project_path);
+        options.cache = options.cache.scoped_to(&prepared.project_path);
+        let scoped_cache = options.cache.clone();
         let can_fast_path = scoped_cache.has_any_video_entries()
             && !(prepared.studio_meta.is_audio_only()
                 && prepared

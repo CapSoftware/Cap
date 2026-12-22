@@ -123,7 +123,7 @@ struct ExportInput {
     #[arg(
         long,
         value_name = "DIR",
-        help = "Directory for caching encoded MP4 export segments across runs"
+        help = "Directory for caching encoded MP4 export segments across runs, for one export at a time"
     )]
     cache_dir: Option<PathBuf>,
 }

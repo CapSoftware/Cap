@@ -203,7 +203,7 @@ impl SegmentCache {
                         used_bytes: Mutex::new(0),
                         recordings: Mutex::new(HashMap::new()),
                     });
-                    open_caches.insert(key, Arc::downgrade(&inner));
+                    let _closed = open_caches.insert(key, Arc::downgrade(&inner));
                     inner
                 })
         };
@@ -257,6 +257,14 @@ impl SegmentCache {
             owner: Some(owner),
             recording_deleted,
             keeps_other_recordings: false,
+        }
+    }
+
+    pub(crate) fn scoped_to(&self, project_path: &Path) -> Self {
+        if self.owner.is_some() {
+            self.clone()
+        } else {
+            self.for_recording(project_path)
         }
     }
 
@@ -640,7 +648,8 @@ impl SegmentCache {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        self.inner
+        let _previous = self
+            .inner
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

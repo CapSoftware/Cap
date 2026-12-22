@@ -2660,6 +2660,24 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .unwrap();
     assert_eq!(frame_count(&direct), 120);
     assert!(used() <= replaced * 3 / 2);
+
+    let options = open(64 * 1024 * 1024);
+    for deleted_during_setup in [false, true] {
+        options.cache.remove_all().unwrap();
+        let export = CachedExportOptions {
+            cache: options.cache.for_recording(&project),
+            turbo: false,
+        };
+        if deleted_during_setup {
+            options.cache.remove_recording(&project).unwrap();
+        }
+        let finished = settings
+            .export_prepared_cached(base(&config, "deleted.mp4").await, export, |_| true)
+            .await
+            .unwrap();
+        assert_eq!(frame_count(&finished), 120);
+        assert_eq!(used() == 0, deleted_during_setup);
+    }
 }
 
 #[tokio::test]
