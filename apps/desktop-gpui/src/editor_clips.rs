@@ -464,7 +464,9 @@ fn clip_thumb_key(segment: &TimelineSegment) -> ThumbKey {
 }
 
 enum ClipThumb {
-    Loading,
+    /// The request that will fill this slot. A key dropped and asked for again
+    /// can have an older decode still running, which must not fill it.
+    Loading(u64),
     Ready(Arc<RenderImage>),
     Failed,
 }
@@ -517,6 +519,7 @@ pub(crate) struct ClipsState {
     /// stays in memory and in the window's sprite atlas until the editor
     /// closes.
     retired_thumbs: Vec<Arc<RenderImage>>,
+    thumb_requests: u64,
 }
 
 impl Default for ClipsState {
@@ -537,12 +540,12 @@ impl Default for ClipsState {
             thumbs: HashMap::new(),
             thumbs_inflight: 0,
             retired_thumbs: Vec::new(),
+            thumb_requests: 0,
         }
     }
 }
 
 impl ClipsState {
-    /// Drops every thumbnail whose key no clip has now.
     fn retain_thumbnails(&mut self, live: &HashSet<ThumbKey>) {
         let retired = &mut self.retired_thumbs;
         self.thumbs.retain(|key, thumb| {
@@ -554,12 +557,18 @@ impl ClipsState {
         });
     }
 
-    /// Stores a finished decode. Only a key still waiting takes it: a key
-    /// dropped while decoding belongs to no card, and when a dropped key comes
-    /// back and is decoded twice, the first result stays.
-    fn fill_thumbnail(&mut self, key: ThumbKey, entry: ClipThumb) {
+    fn start_thumbnail(&mut self, key: ThumbKey) -> u64 {
+        self.thumb_requests += 1;
+        self.thumbs
+            .insert(key, ClipThumb::Loading(self.thumb_requests));
+        self.thumb_requests
+    }
+
+    /// Stores a finished decode only in the slot its own request is waiting
+    /// on: a key dropped while decoding belongs to no card any more.
+    fn fill_thumbnail(&mut self, key: ThumbKey, request: u64, entry: ClipThumb) {
         if let Some(slot) = self.thumbs.get_mut(&key)
-            && matches!(slot, ClipThumb::Loading)
+            && matches!(slot, ClipThumb::Loading(waiting) if *waiting == request)
         {
             *slot = entry;
         }
@@ -873,7 +882,7 @@ impl EditorWindow {
         {
             return;
         }
-        self.clips.thumbs.insert(key, ClipThumb::Loading);
+        let request = self.clips.start_thumbnail(key);
         self.clips.thumbs_inflight += 1;
         let project_path = self.project_path.clone();
         cx.spawn(async move |this, cx| {
@@ -894,7 +903,7 @@ impl EditorWindow {
                         ClipThumb::Failed
                     }
                 };
-                this.clips.fill_thumbnail(key, entry);
+                this.clips.fill_thumbnail(key, request, entry);
                 cx.notify();
             })
             .ok();
@@ -3967,7 +3976,7 @@ mod tests {
         for key in [(0, 0), (0, 2000), (0, 4000)] {
             clips.thumbs.insert(key, ready_thumb());
         }
-        clips.thumbs.insert((0, 6000), ClipThumb::Loading);
+        clips.start_thumbnail((0, 6000));
         clips.thumbs.insert((1, 0), ClipThumb::Failed);
 
         // The second clip now starts at 2.5 s and the third is gone.
@@ -3979,25 +3988,26 @@ mod tests {
     }
 
     #[test]
-    fn only_a_waiting_key_takes_a_finished_decode() {
+    fn only_the_latest_request_for_a_key_fills_it() {
         let mut clips = ClipsState::default();
-        clips.fill_thumbnail((0, 0), ready_thumb());
+        let dropped = clips.start_thumbnail((0, 0));
+        clips.retain_thumbnails(&HashSet::new());
+        clips.fill_thumbnail((0, 0), dropped, ready_thumb());
         assert!(clips.thumbs.is_empty());
 
-        clips.thumbs.insert((0, 0), ClipThumb::Loading);
-        let first = ready_thumb();
-        let ClipThumb::Ready(shown) = &first else {
-            unreachable!()
-        };
-        let shown = shown.clone();
-        clips.fill_thumbnail((0, 0), first);
-
-        // A second decode of the same key, finishing later either way.
-        clips.fill_thumbnail((0, 0), ClipThumb::Failed);
-        clips.fill_thumbnail((0, 0), ready_thumb());
+        // The key comes back while the first decode is still running.
+        let older = clips.start_thumbnail((0, 0));
+        let latest = clips.start_thumbnail((0, 0));
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
         assert!(matches!(
             clips.thumbs.get(&(0, 0)),
-            Some(ClipThumb::Ready(image)) if Arc::ptr_eq(image, &shown)
+            Some(ClipThumb::Loading(_))
+        ));
+        clips.fill_thumbnail((0, 0), latest, ready_thumb());
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Ready(_))
         ));
         assert!(clips.take_retired_thumbnails().is_empty());
     }
