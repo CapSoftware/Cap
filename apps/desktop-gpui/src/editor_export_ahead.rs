@@ -1,7 +1,7 @@
 mod platform;
 mod policy;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -52,6 +52,7 @@ type GlobalWakerList = Mutex<Vec<(u64, flume::Sender<()>)>>;
 
 static GLOBAL_ACTIVE: LazyLock<Mutex<Option<ActiveGlobalRun>>> = LazyLock::new(Default::default);
 static GLOBAL_WAKERS: LazyLock<GlobalWakerList> = LazyLock::new(Default::default);
+static LAST_PLAYBACK: Mutex<Option<Instant>> = Mutex::new(None);
 static OWNER_INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
 
 struct ActiveGlobalRun {
@@ -457,6 +458,11 @@ pub(crate) fn stop_active(reason: YieldReason) {
     }
 }
 
+fn note_playback() {
+    *LAST_PLAYBACK.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    stop_active(YieldReason::Interaction(InteractionKind::Playback));
+}
+
 fn preparation_running() -> bool {
     GLOBAL_ACTIVE
         .lock()
@@ -645,7 +651,7 @@ pub(crate) struct EditorExportAhead {
     wake_tx: flume::Sender<()>,
     wake_rx: Option<flume::Receiver<()>>,
     active: Option<ActiveEditorRun>,
-    watcher: Option<gpui::Task<()>>,
+    watcher: Option<(gpui::Task<()>, gpui::Subscription)>,
 }
 
 impl EditorExportAhead {
@@ -711,6 +717,12 @@ impl EditorExportAhead {
         }
         if should_wake {
             let _ = self.wake_tx.try_send(());
+        }
+    }
+
+    fn sync_playback(&mut self) {
+        if let Some(at) = *LAST_PLAYBACK.lock().unwrap_or_else(PoisonError::into_inner) {
+            self.policy.advance_interaction(at);
         }
     }
 
@@ -780,7 +792,7 @@ impl Drop for GlobalRunGuard {
 
 fn try_acquire_global_run(
     editor_id: u64,
-    project_path: &Path,
+    project_path: PathBuf,
     cancel: Arc<AtomicBool>,
     yield_reason: Arc<Mutex<Option<YieldReason>>>,
 ) -> Option<GlobalRunGuard> {
@@ -789,6 +801,7 @@ fn try_acquire_global_run(
         || export_in_progress()
         || crate::upload::uploads_in_flight()
         || crate::import::import_workers_running()
+        || EditorWindow::any_voiceover_recording()
     {
         return None;
     }
@@ -796,7 +809,7 @@ fn try_acquire_global_run(
     let sync_done = Arc::new((Mutex::new(false), Condvar::new()));
     *active = Some(ActiveGlobalRun {
         editor_id,
-        project_path: normalize_recording_path(project_path),
+        project_path,
         cancel,
         yield_reason,
         finished_rx,
@@ -1000,7 +1013,7 @@ pub(crate) fn install_window_input_listeners(
 impl EditorWindow {
     pub(crate) fn note_export_ahead_interaction(&mut self, kind: InteractionKind) {
         if kind == InteractionKind::Playback {
-            stop_active(YieldReason::Interaction(kind));
+            note_playback();
         }
         self.export_ahead.note_interaction(kind);
     }
@@ -1064,6 +1077,7 @@ impl EditorWindow {
 
     fn editor_export_ahead_conditions(&mut self, cx: &App) -> EditorConditions {
         self.export_ahead.sync_cache_epoch();
+        self.export_ahead.sync_playback();
         let media_ready = self.is_export_ahead_media_ready();
         let export_running = self
             .export
@@ -1105,9 +1119,16 @@ impl EditorWindow {
         register_waker(editor_id, self.export_ahead.wake_tx.clone());
         let wake_tx = self.export_ahead.wake_tx.clone();
         self.export_ahead.policy = PolicyMachine::new(Instant::now());
-        self.export_ahead.watcher = Some(cx.spawn_in(window, async move |this, cx| {
+        let own_window = window.window_handle();
+        let shortcuts = cx.observe_keystrokes(move |this, _, window, _| {
+            if window.window_handle() == own_window {
+                this.note_export_ahead_interaction(InteractionKind::KeyPress);
+            }
+        });
+        let scheduler = cx.spawn_in(window, async move |this, cx| {
             run_editor_scheduler(this, editor_id, wake_rx, wake_tx, cx).await;
-        }));
+        });
+        self.export_ahead.watcher = Some((scheduler, shortcuts));
     }
 }
 
@@ -1144,7 +1165,7 @@ struct StartedRun {
 
 enum SchedulerStep {
     Wait(Option<Duration>),
-    Probe(u64),
+    Probe(u64, PathBuf),
     Started(Box<StartedRun>),
 }
 
@@ -1181,26 +1202,31 @@ async fn run_editor_scheduler(
             if now < deadline {
                 return SchedulerStep::Wait(Some(deadline.saturating_duration_since(now)));
             }
-            SchedulerStep::Probe(fingerprint)
+            SchedulerStep::Probe(fingerprint, view.project_path.clone())
         }) else {
             return;
         };
 
-        let expected_fingerprint = match step {
+        let (expected_fingerprint, project_path) = match step {
             SchedulerStep::Wait(timeout) => {
                 if !wait_for_wake(&wake_rx, timeout, cx).await {
                     return;
                 }
                 continue;
             }
-            SchedulerStep::Probe(fp) => fp,
+            SchedulerStep::Probe(fingerprint, project_path) => (fingerprint, project_path),
             SchedulerStep::Started(_) => unreachable!(),
         };
 
         let cache_dir = export_cache_dir();
-        let system = cx
+        let (system, run_path) = cx
             .background_executor()
-            .spawn(async move { platform::probe_system_conditions(&cache_dir) })
+            .spawn(async move {
+                (
+                    platform::probe_system_conditions(&cache_dir),
+                    normalize_recording_path(&project_path),
+                )
+            })
             .await;
 
         let Ok(decision) = this.update(cx, |view, cx| {
@@ -1232,7 +1258,7 @@ async fn run_editor_scheduler(
                     let yield_reason = Arc::new(Mutex::new(None));
                     let Some(guard) = try_acquire_global_run(
                         editor_id,
-                        &spec.project_path,
+                        run_path,
                         cancel.clone(),
                         yield_reason.clone(),
                     ) else {
@@ -1278,7 +1304,7 @@ async fn run_editor_scheduler(
                 continue;
             }
             SchedulerStep::Started(started) => *started,
-            SchedulerStep::Probe(_) => unreachable!(),
+            SchedulerStep::Probe(..) => unreachable!(),
         };
 
         if !run_and_monitor_prepare(&this, started, &wake_rx, &wake_tx, cx).await {

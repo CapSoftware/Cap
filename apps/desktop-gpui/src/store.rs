@@ -558,9 +558,9 @@ pub fn prepare_exports_in_background() -> bool {
 pub fn prepare_exports_setting() -> Option<bool> {
     match cached_store(&tauri_store_path())?.get(GENERAL_SETTINGS) {
         None => Some(true),
-        Some(Value::Object(settings)) => {
-            Some(bool_at(settings, PREPARE_EXPORTS_IN_BACKGROUND_KEY, true))
-        }
+        Some(Value::Object(settings)) => settings
+            .get(PREPARE_EXPORTS_IN_BACKGROUND_KEY)
+            .map_or(Some(true), Value::as_bool),
         Some(_) => None,
     }
 }
@@ -4502,6 +4502,10 @@ mod tests {
             (
                 Some(r#"{ "general_settings": { "prepareExportsInBackground": false } }"#),
                 Some(false),
+            ),
+            (
+                Some(r#"{ "general_settings": { "prepareExportsInBackground": null } }"#),
+                None,
             ),
             (Some(r#"{ "general_settings": 1 }"#), None),
             (Some(r#"{ "general_settings": { "prep"#), None),

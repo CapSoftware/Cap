@@ -82,8 +82,12 @@ impl Signal {
         VOICEOVER_IN_FLIGHT
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()?;
+        let claim = VoiceoverClaim;
+        crate::editor_export_ahead::stop_active(
+            crate::editor_export_ahead::YieldReason::RecordingActive,
+        );
         Some(Arc::new(Self {
-            _claim: Some(VoiceoverClaim),
+            _claim: Some(claim),
             ..Self::default()
         }))
     }
@@ -946,6 +950,9 @@ mod tests {
 
     #[test]
     fn capture_stays_exclusive_until_the_worker_releases_it() {
+        crate::editor_export_ahead::tests::assert_stops_preparation(|| {
+            Signal::try_claim().unwrap()
+        });
         let panel = Signal::try_claim().unwrap();
         let worker = panel.clone();
         drop(panel);

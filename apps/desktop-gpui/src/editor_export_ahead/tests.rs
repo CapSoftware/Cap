@@ -428,7 +428,7 @@ async fn exports_wait_only_briefly_for_the_preparation_to_stop() {
     assert!(export_in_progress());
     let acquired = try_acquire_global_run(
         u64::MAX - 2,
-        Path::new("/recordings/a.cap"),
+        "/recordings/a.cap".into(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(None)),
     );
@@ -452,6 +452,54 @@ async fn exports_wait_only_briefly_for_the_preparation_to_stop() {
         export.wait_for_preparation(&AtomicBool::new(false)).await,
         Ok(())
     );
+}
+
+#[test]
+fn playback_in_any_editor_restarts_the_countdown() {
+    let mut ahead = EditorExportAhead::new();
+    let before = ahead.policy.idle_deadline();
+    std::thread::sleep(Duration::from_millis(2));
+    note_playback();
+    ahead.sync_playback();
+    assert!(ahead.policy.idle_deadline() > before);
+}
+
+gpui::actions!(export_ahead_tests, [SelectEverything]);
+
+struct EditorHost {
+    editor: gpui::Entity<EditorWindow>,
+    _project: tempfile::TempDir,
+}
+
+impl gpui::Render for EditorHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+#[gpui::test]
+fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        crate::session::RecordingSession::init(cx);
+        cx.on_action(|_: &SelectEverything, _| {});
+        cx.bind_keys([gpui::KeyBinding::new("ctrl-a", SelectEverything, None)]);
+    });
+    let project = tempfile::tempdir().unwrap();
+    let (host, cx) = cx.add_window_view(move |window, cx| EditorHost {
+        editor: gpui::AppContext::new(cx, |cx| {
+            EditorWindow::new(project.path().into(), window, cx)
+        }),
+        _project: project,
+    });
+    let editor = host.read_with(cx, |host, _| host.editor.clone());
+    let before = editor.update_in(cx, |editor, window, cx| {
+        editor.arm_export_ahead(window, cx);
+        editor.export_ahead.policy.idle_deadline()
+    });
+    std::thread::sleep(Duration::from_millis(2));
+    cx.simulate_keystrokes("ctrl-a");
+    let after = editor.read_with(cx, |editor, _| editor.export_ahead.policy.idle_deadline());
+    assert!(after > before);
 }
 
 #[test]
@@ -544,7 +592,7 @@ fn acquire_global_run(editor_id: u64, project_path: &Path) -> AcquiredRun {
         let yield_reason = Arc::new(Mutex::new(None));
         let acquired = try_acquire_global_run(
             editor_id,
-            project_path,
+            normalize_recording_path(project_path),
             cancel.clone(),
             yield_reason.clone(),
         );
@@ -556,19 +604,20 @@ fn acquire_global_run(editor_id: u64, project_path: &Path) -> AcquiredRun {
     }
 }
 
+pub(crate) fn assert_stops_preparation<T>(begin: impl FnOnce() -> T) {
+    let project = Path::new("/recordings/a.cap");
+    let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 3, project);
+    let activity = begin();
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(yield_reason.lock().unwrap().is_some());
+    drop(guard);
+    let next = try_acquire_global_run(u64::MAX - 3, project.into(), cancel, yield_reason);
+    assert!(next.is_none());
+    drop(activity);
+}
+
 #[test]
 fn even_a_short_upload_or_import_stops_the_preparation() {
-    fn assert_stops_preparation<T>(begin: impl FnOnce() -> T) {
-        let project = Path::new("/recordings/a.cap");
-        let (guard, cancel, yield_reason) = acquire_global_run(u64::MAX - 3, project);
-        let activity = begin();
-        assert!(cancel.load(Ordering::Acquire));
-        assert!(yield_reason.lock().unwrap().is_some());
-        drop(guard);
-        let next = try_acquire_global_run(u64::MAX - 3, project, cancel, yield_reason);
-        assert!(next.is_none());
-        drop(activity);
-    }
     assert_stops_preparation(crate::upload::ActiveUploadGuard::begin);
     assert_stops_preparation(crate::import::InFlightImport::begin);
 }
