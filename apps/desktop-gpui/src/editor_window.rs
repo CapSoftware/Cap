@@ -2535,6 +2535,8 @@ const TEXT_MENU_WIDTH: f32 = 250.;
 /// the card opens on.
 const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 510.;
 
+const LOOK_HOVER_BATCH: Duration = Duration::from_millis(16);
+
 #[derive(Default)]
 struct LookHoverIntent {
     target: Option<usize>,
@@ -10335,24 +10337,23 @@ impl EditorWindow {
         self.apply_project_preset(next, window, cx);
     }
 
-    fn queue_look_hover(
-        &mut self,
-        index: usize,
-        hovered: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn queue_look_hover(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
         if self.look_hover.update(index, hovered) {
-            cx.on_next_frame(window, |this, _, cx| {
-                let target = this.look_hover.flush();
-                if this.presets_menu.is_some()
-                    && let Some(index) = target
-                {
-                    this.preview_look(index, cx);
-                } else {
-                    this.end_look_preview(cx);
-                }
-            });
+            // A parked macOS frame pacer can run on_next_frame before the next vsync.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOK_HOVER_BATCH).await;
+                let _ = this.update(cx, |this, cx| {
+                    let target = this.look_hover.flush();
+                    if this.presets_menu.is_some()
+                        && let Some(index) = target
+                    {
+                        this.preview_look(index, cx);
+                    } else {
+                        this.end_look_preview(cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -10425,8 +10426,8 @@ impl EditorWindow {
                     .rounded(px(12.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(Hsla::from(editor.ctl)))
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        this.queue_look_hover(index, *hovered, window, cx);
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.queue_look_hover(index, *hovered, cx);
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.apply_look_at(index, window, cx);
