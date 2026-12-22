@@ -55,6 +55,46 @@ pub(crate) struct CachedPacket {
     pub data: Vec<u8>,
 }
 
+impl CachedPacket {
+    pub(crate) fn from_ffmpeg(packet: &ffmpeg::Packet) -> Self {
+        Self {
+            pts: packet.pts().unwrap_or(0),
+            dts: packet.dts().unwrap_or(0),
+            duration: packet.duration(),
+            is_key: packet.is_key(),
+            data: packet.data().unwrap_or_default().to_vec(),
+        }
+    }
+
+    pub(crate) fn from_local_video(local_idx: i64, packet: &ffmpeg::Packet) -> Self {
+        Self {
+            pts: local_idx,
+            dts: local_idx,
+            duration: 1,
+            is_key: packet.is_key(),
+            data: packet.data().unwrap_or_default().to_vec(),
+        }
+    }
+
+    pub(crate) fn to_ffmpeg_rescaled(
+        &self,
+        stream_idx: usize,
+        in_tb: ffmpeg::Rational,
+        out_tb: ffmpeg::Rational,
+    ) -> ffmpeg::Packet {
+        let mut pkt = ffmpeg::Packet::copy(&self.data);
+        pkt.set_pts(Some(self.pts));
+        pkt.set_dts(Some(self.dts));
+        pkt.set_duration(self.duration);
+        if self.is_key {
+            pkt.set_flags(ffmpeg::packet::Flags::KEY);
+        }
+        pkt.set_stream(stream_idx);
+        pkt.rescale_ts(in_tb, out_tb);
+        pkt
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CachedVideoSegment {
     pub frame_count: u32,

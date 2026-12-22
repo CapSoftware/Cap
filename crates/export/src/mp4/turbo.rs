@@ -198,7 +198,7 @@ impl EncoderSettings {
     }
 }
 
-const STOPPED: &str = "Export cancelled";
+pub(crate) const STOPPED: &str = "Export cancelled";
 
 fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
     shared: RenderShared,
@@ -260,7 +260,7 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
         })
 }
 
-fn fill_input(
+pub(super) fn fill_input(
     input: &ExportFrame,
     frame: &mut ffmpeg::frame::Video,
     pts: i64,
