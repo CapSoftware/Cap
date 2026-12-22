@@ -3164,12 +3164,14 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Unsupported);
         };
 
+        let cache = options.cache.for_recording(&base.project_path);
+
         let pin_keys = plan
             .segments
             .iter()
             .map(|s| s.key)
             .chain(std::iter::once(plan.audio_key));
-        let _pin = options.cache.pin(pin_keys);
+        let _pin = cache.pin(pin_keys);
 
         let user_cancellation = base.user_cancellation.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -3177,8 +3179,8 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Stopped);
         }
 
-        let (mut metas, mut loaded) = verify_hit_segments(&options.cache, &plan);
-        let reference = resolve_hit_parameter_sets(&options.cache, &plan, &mut metas, &mut loaded);
+        let (mut metas, mut loaded) = verify_hit_segments(&cache, &plan);
+        let reference = resolve_hit_parameter_sets(&cache, &plan, &mut metas, &mut loaded);
         drop(loaded);
 
         let hits: Vec<bool> = metas.iter().map(Option::is_some).collect();
@@ -3215,7 +3217,7 @@ impl Mp4ExportSettings {
                     base: &base,
                     plan: &plan,
                     run_segs: run,
-                    cache: &options.cache,
+                    cache: &cache,
                     capture_thumbnail_on_frame_zero: base.reserved_encoder_path.is_none(),
                     reference_first_packet: ref_first.clone(),
                     committed_frames: Some(Arc::clone(&ready_counter)),
@@ -3262,12 +3264,12 @@ impl Mp4ExportSettings {
             return Ok(PrepareOutcome::Stopped);
         }
 
-        if !options.cache.has_valid_audio_track(&plan.audio_key) {
+        if !cache.has_valid_audio_track(&plan.audio_key) {
             match Box::pin(encode_audio_detached_to_cache(
                 &mut base,
                 &plan,
                 self.fps,
-                &options.cache,
+                &cache,
                 stop.clone(),
                 user_cancellation.clone(),
             ))
@@ -3394,12 +3396,14 @@ impl Mp4ExportSettings {
         };
         let plan_ms = plan_start.elapsed().as_millis() as u64;
 
+        let cache = options.cache.for_recording(&base.project_path);
+
         let pin_keys = plan
             .segments
             .iter()
             .map(|s| s.key)
             .chain(std::iter::once(plan.audio_key));
-        let _pin = options.cache.pin(pin_keys);
+        let _pin = cache.pin(pin_keys);
 
         let user_cancellation = base.user_cancellation.clone();
         let stop = base
@@ -3408,9 +3412,9 @@ impl Mp4ExportSettings {
             .map(|c| c.stop.clone())
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
 
-        let (mut metas, mut loaded) = verify_hit_segments(&options.cache, &plan);
-        let reference = resolve_hit_parameter_sets(&options.cache, &plan, &mut metas, &mut loaded);
-        let cached_audio = options.cache.get_audio_track(&plan.audio_key);
+        let (mut metas, mut loaded) = verify_hit_segments(&cache, &plan);
+        let reference = resolve_hit_parameter_sets(&cache, &plan, &mut metas, &mut loaded);
+        let cached_audio = cache.get_audio_track(&plan.audio_key);
 
         let hits: Vec<bool> = metas.iter().map(Option::is_some).collect();
         let hit_count = hits.iter().filter(|&&h| h).count();
@@ -3434,7 +3438,7 @@ impl Mp4ExportSettings {
                     settings: self,
                     plan: &plan,
                     cached_audio,
-                    cache: &options.cache,
+                    cache: &cache,
                     progress,
                     stop,
                     user_cancellation,
@@ -3468,7 +3472,7 @@ impl Mp4ExportSettings {
                         base,
                         plan: &plan,
                         run_segs: run.clone(),
-                        cache: &options.cache,
+                        cache: &cache,
                         capture_thumbnail_on_frame_zero: base.reserved_encoder_path.is_none(),
                         reference_first_packet: ref_first.clone(),
                         committed_frames: None,
@@ -3507,7 +3511,7 @@ impl Mp4ExportSettings {
                     "Parameter sets mismatched between cached and newly rendered segments; re-rendering all segments"
                 );
                 for seg in &plan.segments {
-                    options.cache.delete_video_segment(&seg.key);
+                    cache.delete_video_segment(&seg.key);
                 }
                 Box::pin(direct_mux_and_tee(
                     base,
@@ -3533,7 +3537,7 @@ impl Mp4ExportSettings {
                     base,
                     &plan,
                     self.fps,
-                    &options.cache,
+                    &cache,
                     stop.clone(),
                     user_cancellation.clone(),
                 ))
@@ -3556,7 +3560,6 @@ impl Mp4ExportSettings {
             .reserved_encoder_path
             .is_none()
             .then(|| base.project_path.clone());
-        let cache = options.cache.clone();
         let fps = self.fps;
 
         tokio::task::spawn_blocking(move || {
@@ -3593,7 +3596,8 @@ impl Mp4ExportSettings {
         let total_frames = prepared.total_frames(self.fps);
         let progress = Arc::new(MonotonicProgress::new(total_frames, on_progress));
 
-        let can_fast_path = options.cache.has_any_video_entries()
+        let scoped_cache = options.cache.for_recording(&prepared.project_path);
+        let can_fast_path = scoped_cache.has_any_video_entries()
             && !(prepared.studio_meta.is_audio_only()
                 && prepared
                     .project_config
@@ -3611,13 +3615,13 @@ impl Mp4ExportSettings {
                 .iter()
                 .map(|s| s.key)
                 .chain(std::iter::once(fast_plan.audio_key));
-            let _pin = options.cache.pin(pin_keys);
+            let _pin = scoped_cache.pin(pin_keys);
 
-            let (mut metas, loaded) = verify_hit_segments(&options.cache, &fast_plan);
+            let (mut metas, loaded) = verify_hit_segments(&scoped_cache, &fast_plan);
             let all_video_hit = metas.iter().all(Option::is_some);
             let params_ok = all_video_hit && check_parameter_sets_match(&metas).is_ok();
             let cached_audio = if params_ok {
-                options.cache.get_audio_track(&fast_plan.audio_key)
+                scoped_cache.get_audio_track(&fast_plan.audio_key)
             } else {
                 None
             };
@@ -3647,7 +3651,7 @@ impl Mp4ExportSettings {
                     .and_then(Option::take)
                     .map(|m| m.extradata)
                     .unwrap_or_default();
-                let cache = options.cache.clone();
+                let cache = scoped_cache.clone();
                 let fps = self.fps;
                 let stop = Arc::new(AtomicBool::new(false));
                 let mux_cancel = prepared.cancellation.clone();

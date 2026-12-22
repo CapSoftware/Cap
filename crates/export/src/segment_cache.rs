@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -13,6 +13,8 @@ use std::{
 use cap_enc_ffmpeg::aac::AacStreamParams;
 
 pub(crate) type CacheKey = [u8; 32];
+type OwnerTag = [u8; 8];
+type EntryId = (Option<OwnerTag>, CacheKey);
 
 const MAGIC_VERSION: &[u8; 8] = b"CAPSEGC1";
 const HEADER_LEN: usize = 88;
@@ -32,14 +34,15 @@ const _: fn() = || {
 #[derive(Clone)]
 pub struct SegmentCache {
     inner: Arc<SegmentCacheInner>,
+    owner: Option<OwnerTag>,
 }
 
 struct SegmentCacheInner {
     directory: PathBuf,
     budget_bytes: u64,
-    pinned: Mutex<HashMap<CacheKey, usize>>,
+    pinned: Mutex<HashMap<EntryId, usize>>,
     lru_clock: AtomicU64,
-    lru_order: Mutex<HashMap<CacheKey, (u128, u64)>>,
+    lru_order: Mutex<HashMap<EntryId, (u128, u64)>>,
     approx_bytes: AtomicU64,
 }
 
@@ -74,7 +77,7 @@ pub(crate) struct CachedAudioTrack {
 
 pub(crate) struct PinGuard {
     cache: Arc<SegmentCacheInner>,
-    keys: Vec<CacheKey>,
+    entries: Vec<EntryId>,
 }
 
 impl Drop for PinGuard {
@@ -84,10 +87,10 @@ impl Drop for PinGuard {
             .pinned
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for key in &self.keys {
-            if let Some(count) = pinned.get_mut(key) {
+        for entry in &self.entries {
+            if let Some(count) = pinned.get_mut(entry) {
                 if *count <= 1 {
-                    pinned.remove(key);
+                    pinned.remove(entry);
                 } else {
                     *count -= 1;
                 }
@@ -109,7 +112,70 @@ impl SegmentCache {
                 lru_order: Mutex::new(HashMap::new()),
                 approx_bytes: AtomicU64::new(initial_bytes),
             }),
+            owner: None,
         })
+    }
+
+    pub fn for_recording(&self, project_path: impl AsRef<Path>) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            owner: Some(owner_tag_for_project(project_path.as_ref())),
+        }
+    }
+
+    pub fn remove_recording(&self, project_path: impl AsRef<Path>) -> io::Result<()> {
+        let target_owner = owner_tag_for_project(project_path.as_ref());
+        let entries = match fs::read_dir(&self.inner.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut removed_bytes = 0u64;
+        let mut removed_ids = Vec::new();
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let path = entry.path();
+            let Some((Some(owner), key)) = parse_cache_filename(&path) else {
+                continue;
+            };
+            if owner != target_owner {
+                continue;
+            }
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    removed_bytes = removed_bytes.saturating_add(len);
+                    removed_ids.push((Some(owner), key));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    removed_ids.push((Some(owner), key));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !removed_ids.is_empty() {
+            let mut lru = self
+                .inner
+                .lru_order
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for id in removed_ids {
+                lru.remove(&id);
+            }
+        }
+        if removed_bytes > 0 {
+            let _ =
+                self.inner
+                    .approx_bytes
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                        Some(cur.saturating_sub(removed_bytes))
+                    });
+        }
+        Ok(())
     }
 
     pub(crate) fn has_any_video_entries(&self) -> bool {
@@ -117,7 +183,17 @@ impl SegmentCache {
             return false;
         };
         for entry in entries.flatten() {
-            if entry.path().extension().and_then(|ext| ext.to_str()) == Some(VIDEO_EXT) {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some(VIDEO_EXT) {
+                continue;
+            }
+            if let Some(expected_owner) = self.owner {
+                if let Some((Some(owner), _)) = parse_cache_filename(&path)
+                    && owner == expected_owner
+                {
+                    return true;
+                }
+            } else if parse_cache_filename(&path).is_some() {
                 return true;
             }
         }
@@ -155,31 +231,42 @@ impl SegmentCache {
     }
 
     pub(crate) fn pin(&self, keys: impl IntoIterator<Item = CacheKey>) -> PinGuard {
-        let keys: Vec<CacheKey> = keys.into_iter().collect();
+        let entries: Vec<EntryId> = keys.into_iter().map(|key| (self.owner, key)).collect();
         let mut pinned = self
             .inner
             .pinned
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for key in &keys {
-            *pinned.entry(*key).or_insert(0) += 1;
+        for entry in &entries {
+            *pinned.entry(*entry).or_insert(0) += 1;
         }
         PinGuard {
             cache: Arc::clone(&self.inner),
-            keys,
+            entries,
+        }
+    }
+
+    fn entry_id(&self, key: &CacheKey) -> EntryId {
+        (self.owner, *key)
+    }
+
+    fn entry_filename(&self, key: &CacheKey, ext: &str) -> String {
+        match self.owner {
+            Some(owner) => format!("{}-{}.{ext}", hex_bytes(&owner), hex_key(key)),
+            None => format!("{}.{ext}", hex_key(key)),
         }
     }
 
     pub(crate) fn video_path(&self, key: &CacheKey) -> PathBuf {
         self.inner
             .directory
-            .join(format!("{}.{VIDEO_EXT}", hex_key(key)))
+            .join(self.entry_filename(key, VIDEO_EXT))
     }
 
     pub(crate) fn audio_path(&self, key: &CacheKey) -> PathBuf {
         self.inner
             .directory
-            .join(format!("{}.{AUDIO_EXT}", hex_key(key)))
+            .join(self.entry_filename(key, AUDIO_EXT))
     }
 
     pub(crate) fn delete_video_segment(&self, key: &CacheKey) {
@@ -214,14 +301,15 @@ impl SegmentCache {
         }
         let path = self.video_path(key);
         let written = self.write_entry(&path, KIND_VIDEO, segment.frame_count, key, &payload)?;
-        self.note_touched(key);
+        let entry_id = self.entry_id(key);
+        self.note_touched(entry_id);
         let approx = self
             .inner
             .approx_bytes
             .fetch_add(written, Ordering::Relaxed)
             .saturating_add(written);
         if approx > self.inner.budget_bytes {
-            let _ = self.evict_if_needed(Some(*key));
+            let _ = self.evict_if_needed(Some(entry_id));
         }
         Ok(())
     }
@@ -236,7 +324,7 @@ impl SegmentCache {
             self.read_and_verify(&path, KIND_VIDEO, key, Some(expected_frame_count))?;
         match decode_video_payload(frame_count, &payload) {
             Some(segment) => {
-                self.note_touched(key);
+                self.note_touched(self.entry_id(key));
                 Some(segment)
             }
             None => {
@@ -265,14 +353,14 @@ impl SegmentCache {
                 extradata: segment.extradata.clone(),
                 first_packet,
             };
-            self.note_touched(key);
+            self.note_touched(self.entry_id(key));
             Some((meta, Some(segment)))
         } else {
             let Some(meta) = verify_video_payload_only(frame_count, &payload) else {
                 let _ = fs::remove_file(&path);
                 return None;
             };
-            self.note_touched(key);
+            self.note_touched(self.entry_id(key));
             Some((meta, None))
         }
     }
@@ -313,14 +401,15 @@ impl SegmentCache {
         let path = self.audio_path(key);
         let written =
             self.write_entry(&path, KIND_AUDIO, track.packets.len() as u32, key, &payload)?;
-        self.note_touched(key);
+        let entry_id = self.entry_id(key);
+        self.note_touched(entry_id);
         let approx = self
             .inner
             .approx_bytes
             .fetch_add(written, Ordering::Relaxed)
             .saturating_add(written);
         if approx > self.inner.budget_bytes {
-            let _ = self.evict_if_needed(Some(*key));
+            let _ = self.evict_if_needed(Some(entry_id));
         }
         Ok(())
     }
@@ -330,7 +419,7 @@ impl SegmentCache {
         let (packet_count, payload) = self.read_and_verify(&path, KIND_AUDIO, key, None)?;
         match decode_audio_payload(packet_count, &payload) {
             Some(track) => {
-                self.note_touched(key);
+                self.note_touched(self.entry_id(key));
                 Some(track)
             }
             None => {
@@ -468,7 +557,7 @@ impl SegmentCache {
         Some((frame_count, file_len, payload))
     }
 
-    fn note_touched(&self, key: &CacheKey) {
+    fn note_touched(&self, entry_id: EntryId) {
         let tick = self.inner.lru_clock.fetch_add(1, Ordering::Relaxed);
         let now_nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -478,10 +567,10 @@ impl SegmentCache {
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(*key, (now_nanos, tick));
+            .insert(entry_id, (now_nanos, tick));
     }
 
-    fn evict_if_needed(&self, protect: Option<CacheKey>) -> io::Result<()> {
+    fn evict_if_needed(&self, protect: Option<EntryId>) -> io::Result<()> {
         let budget = self.inner.budget_bytes;
         let now = SystemTime::now();
         let mut entries = Vec::new();
@@ -511,7 +600,7 @@ impl SegmentCache {
                 }
                 continue;
             }
-            let Some(key) = parse_cache_filename(&path) else {
+            let Some(entry_id) = parse_cache_filename(&path) else {
                 continue;
             };
             let len = meta.len();
@@ -522,7 +611,7 @@ impl SegmentCache {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
-            entries.push((key, path, len, mtime_nanos));
+            entries.push((entry_id, path, len, mtime_nanos));
         }
 
         if total_bytes <= budget {
@@ -532,7 +621,7 @@ impl SegmentCache {
             return Ok(());
         }
 
-        let pinned_keys: Vec<CacheKey> = self
+        let pinned_entries: Vec<EntryId> = self
             .inner
             .pinned
             .lock()
@@ -540,23 +629,23 @@ impl SegmentCache {
             .keys()
             .copied()
             .collect();
-        let lru_snapshot: HashMap<CacheKey, (u128, u64)> = self
+        let lru_snapshot: HashMap<EntryId, (u128, u64)> = self
             .inner
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
 
-        entries.sort_by_key(|(key, path, _, mtime_nanos)| {
-            let (mem_nanos, mem_tick) = lru_snapshot.get(key).copied().unwrap_or((0, 0));
+        entries.sort_by_key(|(entry_id, path, _, mtime_nanos)| {
+            let (mem_nanos, mem_tick) = lru_snapshot.get(entry_id).copied().unwrap_or((0, 0));
             ((*mtime_nanos).max(mem_nanos), mem_tick, path.clone())
         });
 
-        for (key, path, len, _) in entries {
+        for (entry_id, path, len, _) in entries {
             if total_bytes <= budget {
                 break;
             }
-            if protect == Some(key) || pinned_keys.contains(&key) {
+            if protect == Some(entry_id) || pinned_entries.contains(&entry_id) {
                 continue;
             }
             match fs::remove_file(&path) {
@@ -566,7 +655,7 @@ impl SegmentCache {
                         .lru_order
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&key);
+                        .remove(&entry_id);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     total_bytes = total_bytes.saturating_sub(len);
@@ -829,32 +918,103 @@ fn decode_audio_payload(expected_packet_count: u32, payload: &[u8]) -> Option<Ca
     }
 }
 
-pub(crate) fn hex_key(key: &CacheKey) -> String {
+fn canonicalize_project_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+
+    if let Ok(canonical) = fs::canonicalize(&normalized) {
+        return canonical;
+    }
+
+    let mut suffix = Vec::new();
+    let mut current = normalized.as_path();
+    while let Some(name) = current.file_name() {
+        suffix.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if let Ok(mut canonical_parent) = fs::canonicalize(parent) {
+            for part in suffix.into_iter().rev() {
+                canonical_parent.push(part);
+            }
+            return canonical_parent;
+        }
+        current = parent;
+    }
+
+    normalized
+}
+
+fn owner_tag_for_project(project_path: &Path) -> OwnerTag {
+    let canonical = canonicalize_project_path(project_path);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"cap-segment-cache-owner-v1\0");
+    hasher.update(canonical.as_os_str().as_encoded_bytes());
+    let digest = hasher.finalize();
+    let mut tag = [0u8; 8];
+    tag.copy_from_slice(&digest.as_bytes()[..8]);
+    tag
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for byte in key {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
         out.push(HEX[(byte >> 4) as usize] as char);
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }
 
-fn parse_cache_filename(path: &Path) -> Option<CacheKey> {
+pub(crate) fn hex_key(key: &CacheKey) -> String {
+    hex_bytes(key)
+}
+
+fn decode_hex_exact<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (index, chunk) in bytes.chunks_exact(2).enumerate() {
+        let hi = hex_nibble(chunk[0])?;
+        let lo = hex_nibble(chunk[1])?;
+        out[index] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn parse_cache_filename(path: &Path) -> Option<EntryId> {
     let ext = path.extension()?.to_str()?;
     if ext != VIDEO_EXT && ext != AUDIO_EXT {
         return None;
     }
-    let stem = path.file_stem()?.to_str()?;
-    if stem.len() != 64 {
-        return None;
+    let stem = path.file_stem()?.to_str()?.as_bytes();
+    if stem.len() == 81 && stem[16] == b'-' {
+        let owner = decode_hex_exact::<8>(&stem[..16])?;
+        let key = decode_hex_exact::<32>(&stem[17..])?;
+        return Some((Some(owner), key));
     }
-    let mut key = [0u8; 32];
-    for (index, chunk) in stem.as_bytes().chunks_exact(2).enumerate() {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
-        key[index] = (hi << 4) | lo;
+    if stem.len() == 64 {
+        let key = decode_hex_exact::<32>(stem)?;
+        return Some((None, key));
     }
-    Some(key)
+    None
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -963,5 +1123,115 @@ mod tests {
         assert!(cache.get_video_segment(&k1, 2).is_some());
         assert!(cache.get_video_segment(&k2, 2).is_none());
         assert!(cache.get_video_segment(&k3, 2).is_some());
+    }
+
+    #[test]
+    fn remove_recording_isolates_owners_and_works_after_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let cache_dir = root.path().join("cache");
+        let rec_a = root.path().join("recording-a.cap");
+        let rec_b = root.path().join("recording-b.cap");
+        fs::create_dir_all(&rec_a).unwrap();
+        fs::create_dir_all(&rec_b).unwrap();
+
+        let shared = SegmentCache::open(cache_dir.clone(), 10 * 1024 * 1024).unwrap();
+        let cache_a = shared.for_recording(&rec_a);
+        let cache_b = shared.for_recording(&rec_b);
+
+        let k_shared = [9u8; 32];
+        let k_audio = [10u8; 32];
+        let seg_a = sample_video(2, 0xAA, 256);
+        let seg_b = sample_video(2, 0xBB, 256);
+        let empty_audio = CachedAudioTrack {
+            params: None,
+            packets: Vec::new(),
+        };
+
+        cache_a.put_video_segment(&k_shared, &seg_a).unwrap();
+        cache_a.put_audio_track(&k_audio, &empty_audio).unwrap();
+        cache_b.put_video_segment(&k_shared, &seg_b).unwrap();
+        cache_b.put_audio_track(&k_audio, &empty_audio).unwrap();
+
+        assert_ne!(cache_a.video_path(&k_shared), cache_b.video_path(&k_shared));
+        assert!(cache_a.has_any_video_entries());
+        assert!(cache_b.has_any_video_entries());
+
+        fs::remove_dir_all(&rec_a).unwrap();
+        assert!(!rec_a.exists());
+
+        shared.remove_recording(&rec_a).unwrap();
+
+        assert!(cache_a.get_video_segment(&k_shared, 2).is_none());
+        assert!(cache_a.get_audio_track(&k_audio).is_none());
+        assert!(!cache_a.has_any_video_entries());
+
+        let loaded_b = cache_b.get_video_segment(&k_shared, 2).unwrap();
+        assert_eq!(loaded_b.packets[0].data[0], 0xBB);
+        assert!(cache_b.get_audio_track(&k_audio).is_some());
+        assert!(cache_b.has_any_video_entries());
+
+        #[cfg(unix)]
+        {
+            let link_parent = root.path().join("alias");
+            std::os::unix::fs::symlink(root.path().join("recording-b.cap"), &link_parent).unwrap();
+            let rec_c_real_parent = root.path().join("real-parent");
+            let rec_c_link_parent = root.path().join("link-parent");
+            fs::create_dir_all(&rec_c_real_parent).unwrap();
+            std::os::unix::fs::symlink(&rec_c_real_parent, &rec_c_link_parent).unwrap();
+            let rec_c_real = rec_c_real_parent.join("recording-c.cap");
+            let rec_c_via_link = rec_c_link_parent.join("recording-c.cap");
+            fs::create_dir_all(&rec_c_real).unwrap();
+
+            let cache_c = shared.for_recording(&rec_c_real);
+            cache_c.put_video_segment(&k_shared, &seg_a).unwrap();
+            fs::remove_dir_all(&rec_c_real).unwrap();
+            shared.remove_recording(&rec_c_via_link).unwrap();
+            assert!(cache_c.get_video_segment(&k_shared, 2).is_none());
+        }
+    }
+
+    #[test]
+    fn shared_budget_lru_evicts_across_recordings() {
+        let root = tempfile::tempdir().unwrap();
+        let cache_dir = root.path().join("cache");
+        let rec_a = root.path().join("rec-a.cap");
+        let rec_b = root.path().join("rec-b.cap");
+        fs::create_dir_all(&rec_a).unwrap();
+        fs::create_dir_all(&rec_b).unwrap();
+
+        let seg = sample_video(2, 0x55, 4096);
+        let k1 = [1u8; 32];
+        let k2 = [2u8; 32];
+        let k3 = [3u8; 32];
+
+        let probe = SegmentCache::open(cache_dir.clone(), 100 * 1024).unwrap();
+        let probe_a = probe.for_recording(&rec_a);
+        probe_a.put_video_segment(&k1, &seg).unwrap();
+        let entry_size = fs::metadata(probe_a.video_path(&k1)).unwrap().len();
+        probe.remove_all().unwrap();
+        drop(probe);
+
+        let budget = entry_size * 2 + entry_size / 2;
+        let shared = SegmentCache::open(cache_dir, budget).unwrap();
+        let cache_a = shared.for_recording(&rec_a);
+        let cache_b = shared.for_recording(&rec_b);
+
+        cache_a.put_video_segment(&k1, &seg).unwrap();
+        cache_b.put_video_segment(&k2, &seg).unwrap();
+        cache_b.put_video_segment(&k3, &seg).unwrap();
+
+        assert!(cache_a.get_video_segment(&k1, 2).is_none());
+        assert!(cache_b.get_video_segment(&k2, 2).is_some());
+        assert!(cache_b.get_video_segment(&k3, 2).is_some());
+
+        shared.remove_all().unwrap();
+        cache_a.put_video_segment(&k1, &seg).unwrap();
+        let _pin_a = cache_a.pin([k1]);
+        cache_b.put_video_segment(&k2, &seg).unwrap();
+        cache_b.put_video_segment(&k3, &seg).unwrap();
+
+        assert!(cache_a.get_video_segment(&k1, 2).is_some());
+        assert!(cache_b.get_video_segment(&k2, 2).is_none());
+        assert!(cache_b.get_video_segment(&k3, 2).is_some());
     }
 }
