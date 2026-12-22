@@ -622,9 +622,15 @@ pub fn clear_frozen(cx: &mut App) {
         return;
     }
     let current = state(cx);
-    current.frozen.clear();
-    current.backdrop.clear();
+    let frozen = std::mem::take(&mut current.frozen);
     current.frozen_desktop.clear();
+    if stills_under_gnome_picker() {
+        if current.backdrop.is_empty() {
+            current.backdrop = frozen;
+        }
+    } else {
+        current.backdrop.clear();
+    }
     current.freeze_tried = false;
 }
 
@@ -785,79 +791,46 @@ fn gnome_backdrop(
     allowed: bool,
     needs_still: impl FnOnce() -> bool,
 ) -> Option<OpeningGrab> {
-    (allowed && matches!(mode, TargetType::Display | TargetType::Area) && needs_still())
-        .then_some(OpeningGrab::Backdrop)
+    (allowed
+        && matches!(
+            mode,
+            TargetType::Display | TargetType::Area | TargetType::Window
+        )
+        && needs_still())
+    .then_some(OpeningGrab::Backdrop)
 }
 
 pub fn opening_grab_needed(grab: OpeningGrab, magnifier: bool) -> bool {
     grab == OpeningGrab::Freeze
         || crate::overlay_backdrop::SUPPORTED
         || magnifier
-        || stills_under_gnome_picker(|| scap_targets::Display::list().len())
+        || stills_under_gnome_picker()
 }
 
 #[cfg(target_os = "linux")]
-static GNOME_SHELL_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-#[cfg(target_os = "linux")]
-fn gnome_picker_needs_still(
-    gnome_wayland: bool,
-    version: Option<&str>,
-    display_count: impl FnOnce() -> usize,
-) -> bool {
-    gnome_wayland && (black_fullscreen_background(version) || display_count() > 1)
-}
-
-#[cfg(target_os = "linux")]
-fn black_fullscreen_background(version: Option<&str>) -> bool {
-    version.and_then(|v| v.split('.').next()) == Some("46")
+fn is_gnome_wayland() -> bool {
+    static GNOME_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GNOME_WAYLAND.get_or_init(|| {
+        crate::app_windows::uses_wayland() && crate::linux_portal_id::is_gnome_session()
+    })
 }
 
 #[cfg(target_os = "linux")]
 pub fn leave_fullscreen_for_copy() -> bool {
-    black_fullscreen_background(GNOME_SHELL_VERSION.get().map(String::as_str))
+    is_gnome_wayland()
 }
 
-#[cfg(target_os = "linux")]
-pub async fn probe_gnome_picker() {
-    if !crate::app_windows::uses_wayland() || !crate::linux_portal_id::is_gnome_session() {
-        return;
-    }
-    let probe = async {
-        let bus = ashpd::zbus::Connection::session().await?;
-        ashpd::zbus::Proxy::new(
-            &bus,
-            "org.gnome.Shell",
-            "/org/gnome/Shell",
-            "org.gnome.Shell",
-        )
-        .await?
-        .get_property::<String>("ShellVersion")
-        .await
-    };
-    if let Ok(Ok(version)) = tokio::time::timeout(Duration::from_millis(300), probe).await {
-        let _ = GNOME_SHELL_VERSION.set(version);
-    }
-}
-
-// Mutter 46 paints black behind a transparent fullscreen window even on one
-// display. Only the picker uses this still. The final crop must stay live.
-pub fn stills_under_gnome_picker(display_count: impl FnOnce() -> usize) -> bool {
+// Mutter's `maybe_configure_black_background` inserts an opaque black actor
+// behind any transparent fullscreen xdg_toplevel on GNOME 46 through 50+, on
+// single-display and multi-display setups alike. Paint an opening still in the
+// picker so the desktop stays visible, and leave fullscreen before live crops.
+pub fn stills_under_gnome_picker() -> bool {
     #[cfg(target_os = "linux")]
     {
-        static GNOME_WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let gnome_wayland = *GNOME_WAYLAND.get_or_init(|| {
-            crate::app_windows::uses_wayland() && crate::linux_portal_id::is_gnome_session()
-        });
-        gnome_picker_needs_still(
-            gnome_wayland,
-            GNOME_SHELL_VERSION.get().map(String::as_str),
-            display_count,
-        )
+        is_gnome_wayland()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = display_count;
         false
     }
 }
@@ -876,14 +849,19 @@ pub fn freeze_first(
     cx: &mut App,
 ) -> bool {
     let first = armed_timer(cx).is_none()
-        && cx.global::<crate::app_windows::AppWindows>().overlays.is_empty();
+        && cx
+            .global::<crate::app_windows::AppWindows>()
+            .overlays
+            .is_empty();
     let settings = CaptureSettings::load();
     let grab = opening_grab(mode, recording_mode, settings.freeze_enabled());
     #[cfg(target_os = "linux")]
     let grab = grab.or_else(|| {
-        gnome_backdrop(mode, crate::screenshot::can_grab_picker_backdrop(), || {
-            stills_under_gnome_picker(|| scap_targets::Display::list().len())
-        })
+        gnome_backdrop(
+            mode,
+            crate::screenshot::can_grab_picker_backdrop(),
+            stills_under_gnome_picker,
+        )
     });
     let Some(grab) = grab
         .filter(|_| first)

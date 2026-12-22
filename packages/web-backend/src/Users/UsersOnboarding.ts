@@ -188,7 +188,9 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 								]);
 								const fileExtension = allowedExt.get(contentType);
 								if (!fileExtension)
-									throw new Error("Unsupported icon content type");
+									return yield* Effect.fail(
+										new Error("Unsupported icon content type"),
+									);
 
 								yield* imageUploads.applyUpdate({
 									payload: Option.some({

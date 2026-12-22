@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { CapBrand, DoodleBoilFilter } from "../shared/cap-brand";
 import { formatRecordedDuration } from "../shared/format-duration";
 import { mountPageNav } from "../shared/page-nav";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	COMPLETED_SPOOLS_KEY,
@@ -425,7 +426,14 @@ function App() {
 					Tune where Cap uploads and how your camera shows up by default.
 				</p>
 
-				<div className="sheet">
+				<form
+					className="sheet"
+					noValidate
+					onSubmit={(event) => {
+						event.preventDefault();
+						void save();
+					}}
+				>
 					<section className="card card-1">
 						<h2>Connection</h2>
 						<label className="field">
@@ -624,7 +632,7 @@ function App() {
 					<RecoveredRecordingsSection />
 
 					<div className="actions">
-						<button type="button" className="cta" onClick={() => void save()}>
+						<button type="submit" className="cta" aria-keyshortcuts="Enter">
 							Save changes
 						</button>
 						<button
@@ -653,7 +661,7 @@ function App() {
 						)}
 					</div>
 					{error && <p className="paper-pill error">{error}</p>}
-				</div>
+				</form>
 			</main>
 			<p className="footnote">
 				Changes apply the next time you open the recorder.
@@ -662,4 +670,5 @@ function App() {
 	);
 }
 
+enablePrimaryAction();
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);

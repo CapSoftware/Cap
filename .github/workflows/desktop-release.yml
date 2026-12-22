@@ -227,6 +227,11 @@ jobs:
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      # Calendar sign-in for Notes. The app reads these at compile time and
+      # leaves the option off when they are empty.
+      CAP_GOOGLE_CALENDAR_CLIENT_ID: ${{ secrets.CAP_GOOGLE_CALENDAR_CLIENT_ID }}
+      CAP_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.CAP_GOOGLE_CALENDAR_CLIENT_SECRET }}
+      CAP_MICROSOFT_CALENDAR_CLIENT_ID: ${{ secrets.CAP_MICROSOFT_CALENDAR_CLIENT_ID }}
       CN_CHANNEL_FLAG: ${{ inputs.channel == 'nightly' && '--channel nightly' || '' }}
       # Cap ships as the GPUI app only, under the platform names every
       # existing install already updates from.

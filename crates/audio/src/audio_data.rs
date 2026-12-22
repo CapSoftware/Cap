@@ -36,7 +36,7 @@ impl AudioData {
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::decode(path.as_ref(), None, true)
+        AudioFileDecoder::open(path.as_ref())?.decode(None, false)
     }
 
     pub fn from_file_range(
@@ -44,38 +44,39 @@ impl AudioData {
         source_start_sample: usize,
         source_end_sample: usize,
     ) -> Result<Self, String> {
-        Self::decode(
-            path.as_ref(),
-            Some(source_start_sample..source_end_sample.max(source_start_sample)),
-            true,
-        )
+        AudioFileDecoder::open(path.as_ref())?.decode_range(source_start_sample..source_end_sample)
     }
+}
 
-    fn decode(path: &Path, range: Option<Range<usize>>, allow_seek: bool) -> Result<Self, String> {
-        let mut input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
+pub struct AudioFileDecoder<'a> {
+    path: &'a Path,
+    input_ctx: avformat::context::Input,
+    decoder: avcodec::decoder::Audio,
+    resampler: resampling::Context,
+    index: usize,
+    stream_start_time: i64,
+    stream_time_base: f64,
+    stream_duration: i64,
+    compressed_bytes: u64,
+    target_channels: u16,
+    used: bool,
+}
+
+impl<'a> AudioFileDecoder<'a> {
+    pub fn open(path: &'a Path) -> Result<Self, String> {
+        let input_ctx = cap_enc_ffmpeg::decode_limit::open_input(path)
             .map_err(|e| format!("Input Open / {e}"))?;
         let input_stream = input_ctx
             .streams()
             .best(ffmpeg::media::Type::Audio)
             .ok_or_else(|| "No Stream".to_string())?;
 
-        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
-            .map_err(|e| format!("AudioData Parameters / {e}"))?;
-        let mut decoder = decoder_ctx
-            .decoder()
-            .audio()
-            .map_err(|e| format!("Set Parameters / {e}"))?;
-
+        let decoder = Self::open_codec(&input_stream)?;
         let source_channels = decoder.channels().max(1);
-        if decoder.channel_layout().is_empty() {
-            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
-        }
         let stream_time_base = input_stream.time_base();
-        decoder.set_packet_time_base(stream_time_base);
-
         let target_channels = target_channels_for_source(source_channels);
         let target_channel_layout = ChannelLayout::default(target_channels as i32);
-        let mut resampler = resampling::Context::get_with(
+        let resampler = resampling::Context::get_with(
             decoder.format(),
             decoder.channel_layout(),
             decoder.rate(),
@@ -95,39 +96,111 @@ impl AudioData {
         };
         let stream_time_base = f64::from(stream_time_base);
         let stream_duration = input_stream.duration();
+        Ok(Self {
+            path,
+            input_ctx,
+            decoder,
+            resampler,
+            index,
+            stream_start_time,
+            stream_time_base,
+            stream_duration,
+            compressed_bytes: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            target_channels,
+            used: false,
+        })
+    }
+
+    fn open_codec(
+        input_stream: &avformat::stream::Stream<'_>,
+    ) -> Result<avcodec::decoder::Audio, String> {
+        let decoder_ctx = avcodec::Context::from_parameters(input_stream.parameters())
+            .map_err(|e| format!("AudioData Parameters / {e}"))?;
+        let mut decoder = decoder_ctx
+            .decoder()
+            .audio()
+            .map_err(|e| format!("Set Parameters / {e}"))?;
+
+        let source_channels = decoder.channels().max(1);
+        if decoder.channel_layout().is_empty() {
+            decoder.set_channel_layout(ChannelLayout::default(source_channels as i32));
+        }
+        decoder.set_packet_time_base(input_stream.time_base());
+
+        Ok(decoder)
+    }
+
+    pub fn decode_range(&mut self, range: Range<usize>) -> Result<AudioData, String> {
+        self.decode(Some(range.start..range.end.max(range.start)), true)
+    }
+
+    fn decode_from_start(&mut self, range: Option<Range<usize>>) -> Result<AudioData, String> {
+        *self = Self::open(self.path)?;
+        self.decode(range, false)
+    }
+
+    fn decode(
+        &mut self,
+        range: Option<Range<usize>>,
+        allow_seek: bool,
+    ) -> Result<AudioData, String> {
         let source_start_sample = range.as_ref().map_or(0, |window| window.start);
         let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
-        let mut sought = false;
-
-        if allow_seek && source_start_sample > AudioData::SAMPLE_RATE as usize * 2 {
-            let seek_sample =
-                source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
+        let seek_sample = source_start_sample.saturating_sub(AudioData::SAMPLE_RATE as usize * 2);
+        let use_timestamps = allow_seek && seek_sample > 0;
+        let rewind_aac = self.used && seek_sample == 0 && self.decoder.id() == avcodec::Id::AAC;
+        if self.used || use_timestamps {
             let seek_seconds = seek_sample as f64 / AudioData::SAMPLE_RATE as f64
-                + stream_start_time as f64 * stream_time_base;
-            let seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
-            sought = input_ctx.seek(seek_timestamp, ..seek_timestamp).is_ok();
+                + self.stream_start_time as f64 * self.stream_time_base;
+            let mut seek_timestamp = (seek_seconds * 1_000_000.0).round() as i64;
+            // A seek to timestamp zero skips the negative-PTS AAC priming packet in M4A.
+            if rewind_aac {
+                seek_timestamp = seek_timestamp.saturating_sub(1_000_000);
+            }
+            if self
+                .input_ctx
+                .seek(seek_timestamp, ..seek_timestamp)
+                .is_err()
+            {
+                return self.decode_from_start(range);
+            }
         }
-
+        if self.used {
+            if rewind_aac {
+                // Flushing AAC leaves the noise substitution generator advanced across rewinds.
+                let stream = self.input_ctx.stream(self.index).ok_or("No Stream")?;
+                self.decoder = Self::open_codec(&stream)?;
+            } else {
+                self.decoder.flush();
+            }
+            let result = unsafe { ffmpeg::ffi::swr_init(self.resampler.as_mut_ptr()) };
+            if result < 0 {
+                return Err(format!("Reset Resampler / {}", ffmpeg::Error::from(result)));
+            }
+        }
+        self.used = true;
+        let decoder = &mut self.decoder;
+        let resampler = &mut self.resampler;
+        let target_channels = self.target_channels;
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
         let mut resampler_output = ResamplerOutput::new();
         let mut samples = Vec::new();
-        let compressed_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let _ = samples.try_reserve(decoded_sample_capacity(
-            stream_duration,
-            stream_time_base,
+            self.stream_duration,
+            self.stream_time_base,
             target_channels,
             range.as_ref(),
-            compressed_bytes,
+            self.compressed_bytes,
         ));
         let mut resampled_samples = Vec::new();
-        let mut next_source_sample = if sought { None } else { Some(0usize) };
+        let mut next_source_sample = if use_timestamps { None } else { Some(0usize) };
         let mut complete = source_start_sample == covered_source_end_sample;
 
-        'packets: for (stream, packet) in input_ctx.packets() {
+        'packets: for (stream, packet) in self.input_ctx.packets() {
             if complete {
                 break;
             }
-            if stream.index() != index {
+            if stream.index() != self.index {
                 continue;
             }
 
@@ -138,7 +211,7 @@ impl AudioData {
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
                 if range.is_none() {
                     run_resampler(
-                        &mut resampler,
+                        resampler,
                         &decoded_frame,
                         &mut resampler_output,
                         &mut samples,
@@ -149,22 +222,20 @@ impl AudioData {
                 if next_source_sample.is_none() {
                     let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
                     else {
-                        return Self::decode(path, range, false);
+                        return self.decode_from_start(range);
                     };
-                    let position = ((timestamp.saturating_sub(stream_start_time)) as f64
-                        * stream_time_base
-                        * AudioData::SAMPLE_RATE as f64)
-                        .round()
-                        .max(0.0) as usize;
+                    let elapsed = timestamp.saturating_sub(self.stream_start_time).max(0) as f64
+                        * self.stream_time_base;
+                    let position = align_resampler_after_seek(resampler, elapsed)?;
                     if position > source_start_sample {
-                        return Self::decode(path, range, false);
+                        return self.decode_from_start(range);
                     }
                     next_source_sample = Some(position);
                 }
 
                 resampled_samples.clear();
                 run_resampler(
-                    &mut resampler,
+                    resampler,
                     &decoded_frame,
                     &mut resampler_output,
                     &mut resampled_samples,
@@ -189,7 +260,7 @@ impl AudioData {
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
                 if range.is_none() {
                     run_resampler(
-                        &mut resampler,
+                        resampler,
                         &decoded_frame,
                         &mut resampler_output,
                         &mut samples,
@@ -199,7 +270,7 @@ impl AudioData {
 
                 resampled_samples.clear();
                 run_resampler(
-                    &mut resampler,
+                    resampler,
                     &decoded_frame,
                     &mut resampler_output,
                     &mut resampled_samples,
@@ -220,11 +291,7 @@ impl AudioData {
             if !complete {
                 if range.is_some() {
                     resampled_samples.clear();
-                    flush_resampler(
-                        &mut resampler,
-                        &mut resampler_output,
-                        &mut resampled_samples,
-                    )?;
+                    flush_resampler(resampler, &mut resampler_output, &mut resampled_samples)?;
                     append_sample_window(
                         &mut samples,
                         &resampled_samples,
@@ -234,7 +301,7 @@ impl AudioData {
                         covered_source_end_sample,
                     );
                 } else {
-                    flush_resampler(&mut resampler, &mut resampler_output, &mut samples)?;
+                    flush_resampler(resampler, &mut resampler_output, &mut samples)?;
                 }
             }
         }
@@ -246,7 +313,9 @@ impl AudioData {
             covered_source_end_sample,
         })
     }
+}
 
+impl AudioData {
     pub fn from_memory(bytes: &[u8]) -> Result<Self, String> {
         let mut input = MemoryInput::open(bytes)?;
         let (samples, channels) = decode_all(input.input()?)?;
@@ -438,6 +507,31 @@ impl ResamplerOutput {
             .map(|bytes| unsafe { cast_bytes_to_f32_slice(bytes) })
             .ok_or_else(|| "Resampled frame data shorter than expected".to_string())
     }
+}
+
+fn align_resampler_after_seek(
+    resampler: &mut resampling::Context,
+    elapsed: f64,
+) -> Result<usize, String> {
+    let rate = resampler.input().rate;
+    let input_frame = (elapsed * f64::from(rate)).round() as usize;
+    if rate == AudioData::SAMPLE_RATE {
+        return Ok(input_frame);
+    }
+
+    // Seeking resets swresample's fractional phase. Start at the preceding
+    // common sample boundary, padding only the part discarded by preroll.
+    let ratio = ffmpeg::Rational(rate as i32, AudioData::SAMPLE_RATE as i32).reduce();
+    let period = ratio.numerator() as usize;
+    let padding = input_frame % period;
+    if padding != 0 {
+        let result =
+            unsafe { ffmpeg::ffi::swr_inject_silence(resampler.as_mut_ptr(), padding as i32) };
+        if result < 0 {
+            return Err(format!("Align Resampler / {}", ffmpeg::Error::from(result)));
+        }
+    }
+    Ok((input_frame / period).saturating_mul(ratio.denominator() as usize))
 }
 
 fn run_resampler(
@@ -1003,6 +1097,170 @@ mod tests {
         assert!(range.covers_source_range(start, end));
         assert!(!range.covers_source_range(start.saturating_sub(1), end));
         assert!(!range.covers_source_range(start, end.saturating_add(1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_decoder_keeps_the_open_source_across_seeks() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.wav");
+        let rate = AudioData::SAMPLE_RATE as usize;
+        write_pcm_wav(&path, AudioData::SAMPLE_RATE, rate * 6, &[8192]);
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        std::fs::remove_file(path.as_path()).unwrap();
+        for start in [0, rate * 5, 0] {
+            let data = decoder.decode_range(start..start + 256).unwrap();
+            assert_eq!(data.samples(), &[0.25; 256]);
+        }
+    }
+
+    fn encode_tone(path: &Path, codec: &str, options: &[&str]) -> bool {
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=997:sample_rate=44100:duration=8",
+            ])
+            .args(["-ac", "2", "-c:a", codec])
+            .args(options)
+            .arg(path)
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            eprintln!("ffmpeg CLI with {codec} unavailable, skipping");
+            return false;
+        }
+        true
+    }
+
+    fn assert_window_matches(full: &AudioData, window: &AudioData, start: usize) {
+        let channels = usize::from(full.channels());
+        let expected = &full.samples()[start * channels..(start + 4096) * channels];
+        assert_eq!(window.samples().len(), expected.len());
+        for (index, (actual, expected)) in window.samples().iter().zip(expected).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "seek {start}, frame {}",
+                start + index / channels
+            );
+        }
+    }
+
+    fn check_compressed_seeks(extension: &str, codec: &str) {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("tone.{extension}"));
+        if !encode_tone(&path, codec, &["-b:a", "192k"]) {
+            return;
+        }
+        let full = AudioData::from_file(&path).unwrap();
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        let rate = AudioData::SAMPLE_RATE as usize;
+        for start in [6 * rate + 137, 0, 3 * rate + 71, 50, 6 * rate + 137] {
+            let window = decoder.decode_range(start..start + 4096).unwrap();
+            assert_window_matches(&full, &window, start);
+        }
+    }
+
+    #[test]
+    fn shared_decoder_rewinds_to_aac_priming_packet() {
+        check_compressed_seeks("m4a", "aac");
+    }
+
+    #[test]
+    fn shared_decoder_resets_aac_noise_substitution_on_rewind() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("noise.m4a");
+        if !encode_tone(
+            &path,
+            "aac",
+            &["-b:a", "256k", "-aac_coder", "twoloop", "-aac_pns", "1"],
+        ) {
+            return;
+        }
+        let full = AudioData::from_file(&path).unwrap();
+        let mut decoder = AudioFileDecoder::open(&path).unwrap();
+        let rate = AudioData::SAMPLE_RATE as usize;
+        for (late, start) in [(6 * rate + 137, 0), (3 * rate + 71, 50)] {
+            decoder.decode_range(late..late + 4096).unwrap();
+            let window = decoder.decode_range(start..start + 4096).unwrap();
+            assert_window_matches(&full, &window, start);
+        }
+    }
+
+    #[test]
+    fn shared_decoder_repeated_mp3_seeks_match_continuous_decode() {
+        check_compressed_seeks("mp3", "libmp3lame");
+    }
+
+    #[test]
+    fn shared_decoder_matches_continuous_and_independent_ranges_after_seeks() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for rate in [48_000, 44_100] {
+            let path = dir.path().join(format!("seek-{rate}.wav"));
+            write_pcm_wav(&path, rate, rate as usize * 10, &[0, 0]);
+            let mut bytes = std::fs::read(&path).unwrap();
+            for (index, sample) in bytes[44..].chunks_exact_mut(2).enumerate() {
+                sample.copy_from_slice(&(index as i16).wrapping_mul(137).to_le_bytes());
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let full = AudioData::from_file(&path).unwrap();
+            let mut decoder = AudioFileDecoder::open(&path).unwrap();
+            let eof = full.sample_count();
+            for range in [
+                0..1024,
+                155_333..157_777,
+                eof - 3333..eof + 4096,
+                0..2048,
+                80..80,
+                211_333..218_777,
+                123..4567,
+            ] {
+                let independent =
+                    AudioData::from_file_range(&path, range.start, range.end).unwrap();
+                let shared = decoder.decode_range(range.clone()).unwrap();
+                assert_eq!(shared.source_start_sample(), range.start);
+                assert_eq!(shared.covered_source_end_sample(), range.end);
+                for expected in [
+                    independent.samples(),
+                    &full.samples()[range.start * 2..range.end.min(eof) * 2],
+                ] {
+                    assert_eq!(shared.samples().len(), expected.len(), "{rate} {range:?}");
+                    assert!(
+                        shared
+                            .samples()
+                            .iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{rate} {range:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_resampling_after_seek_matches_continuous_decode() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fractional.wav");
+        write_pcm_wav(&path, 44_100, 44_100 * 6, &[0]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for (index, sample) in bytes[44..].chunks_exact_mut(2).enumerate() {
+            sample.copy_from_slice(&(index as i16).wrapping_mul(137).to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let full = AudioData::from_file(&path).unwrap();
+        let start = 4 * AudioData::SAMPLE_RATE as usize + 137;
+        let end = start + 48_000;
+        let range = AudioData::from_file_range(&path, start, end).unwrap();
+        assert_eq!(range.samples(), &full.samples()[start..end]);
     }
 
     #[test]

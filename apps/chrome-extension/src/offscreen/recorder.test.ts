@@ -50,6 +50,7 @@ class Stream {
 
 let onMessage: MessageListener;
 let capturedStream: Stream;
+let latestRecorder: { ondataavailable?: (event: { data: Blob }) => void };
 let speakerStreams: Stream[];
 let mixContextOptions: unknown[];
 let spool: Pick<
@@ -93,6 +94,7 @@ beforeEach(async () => {
 		class {
 			ondataavailable?: (event: { data: Blob }) => void;
 			onstop?: () => void;
+			state = "inactive";
 
 			static isTypeSupported() {
 				return true;
@@ -100,11 +102,25 @@ beforeEach(async () => {
 
 			constructor(stream: Stream) {
 				capturedStream = stream;
+				latestRecorder = this;
 			}
 
-			start() {}
+			start() {
+				this.state = "recording";
+			}
+
+			pause() {
+				this.state = "paused";
+			}
+
+			resume() {
+				this.state = "recording";
+			}
+
+			requestData() {}
 
 			stop() {
+				this.state = "inactive";
 				for (const data of chunks) this.ondataavailable?.({ data });
 				this.onstop?.();
 			}
@@ -338,6 +354,216 @@ describe("streaming upload completion", () => {
 			status: { phase: "error", message: "No recording data was captured" },
 		});
 		expect(finalize).not.toHaveBeenCalled();
+	});
+});
+
+describe("restarting a recording", () => {
+	const restart = (startedAt: number) =>
+		send({ type: "restart-recording", startedAt });
+	const nextSpool = async (sessionId: string) => {
+		const { RecordingSpool } = await import("@cap/recorder-core");
+		const next: typeof spool = {
+			...spool,
+			sessionId,
+			appendChunk: vi.fn(async (_data: Blob) => undefined),
+			dispose: vi.fn(async () => undefined),
+		};
+		vi.mocked(RecordingSpool.create).mockResolvedValueOnce(
+			next as RecordingSpool,
+		);
+		return next;
+	};
+
+	const setup = async (mode: RecordingMode = "fullscreen") => {
+		const main = new Stream([new Track("video"), new Track("audio")]);
+		const mic = new Track("audio");
+		const devices = {
+			getDisplayMedia: vi.fn(async () => main),
+			getUserMedia: vi.fn(async (constraints: MediaStreamConstraints) =>
+				constraints.video ? main : new Stream([mic]),
+			),
+		};
+		vi.stubGlobal("navigator", {
+			userAgent: "Chrome/152.0.0.0",
+			mediaDevices: devices,
+		});
+		const { InstantRecordingUploader } = await import("@cap/recorder-core");
+		const finalize = vi
+			.spyOn(InstantRecordingUploader.prototype, "finalize")
+			.mockResolvedValue();
+		const first = await start(
+			{
+				microphone: { enabled: true, deviceId: null },
+				systemAudio: { enabled: true },
+			},
+			mode,
+		);
+		if (!first.ok || first.status?.phase !== "recording")
+			throw new Error("Setup failed");
+		return { first: first.status, devices, mic, finalize };
+	};
+
+	it.each(["fullscreen", "window", "tab", "camera"] as const)(
+		"reuses the %s capture, mute state and link without mixing chunks",
+		async (mode) => {
+			const { first, devices, mic, finalize } = await setup(mode);
+			const storage = await import("../shared/storage");
+			const originalStream = capturedStream;
+			const lateChunk = latestRecorder.ondataavailable;
+			chunks = [new Blob(["discarded"])];
+			lateChunk?.({ data: chunks[0] });
+			await vi.advanceTimersByTimeAsync(2100);
+			await send({ type: "toggle-microphone-mute", muted: true });
+			await send({ type: "pause-recording" });
+			const next = await nextSpool("second");
+			const restarted = await restart(first.startedAt);
+			expect(restarted).toMatchObject({
+				ok: true,
+				status: {
+					phase: "recording",
+					videoId: first.videoId,
+					microphone: "muted",
+					durationMs: 0,
+					startedAt: Date.now(),
+				},
+			});
+			lateChunk?.({ data: new Blob(["late"]) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(finalize).not.toHaveBeenCalled();
+			expect(mic.enabled).toBe(false);
+			expect(capturedStream).toBe(originalStream);
+			expect(
+				capturedStream
+					.getTracks()
+					.every((track) => track.readyState === "live"),
+			).toBe(true);
+			expect(
+				devices.getDisplayMedia.mock.calls.length +
+					devices.getUserMedia.mock.calls.length,
+			).toBe(2);
+			expect(mixContextOptions).toHaveLength(1);
+			expect(spool.dispose).toHaveBeenCalledOnce();
+			expect(spool.recoverBlob).not.toHaveBeenCalled();
+			expect(next.appendChunk).not.toHaveBeenCalled();
+			expect(await storage.loadLiveRecordingManifests()).toMatchObject([
+				{ sessionId: "second", videoId: first.videoId },
+			]);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			chunks = [new Blob(["new"])];
+			await vi.advanceTimersByTimeAsync(1200);
+			await send({ type: "stop-recording" });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(next.appendChunk).toHaveBeenCalledExactlyOnceWith(chunks[0]);
+			expect(finalize).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ durationSeconds: 1 }),
+			);
+			expect(await send({ type: "get-recording-status" })).toMatchObject({
+				status: {
+					phase: "completed",
+					videoId: first.videoId,
+					shareUrl: "https://cap.test/s/video-test",
+				},
+			});
+			expect(await storage.loadLiveRecordingManifests()).toEqual([]);
+			expect(await storage.loadFailedRecordings()).toEqual([]);
+		},
+	);
+
+	it("ignores duplicate confirmations and restarts while upload setup is pending", async () => {
+		const { first, finalize } = await setup();
+		const { InstantRecordingUploader, RecordingSpool } = await import(
+			"@cap/recorder-core"
+		);
+		let release = () => {};
+		const pending = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.spyOn(
+			InstantRecordingUploader.prototype,
+			"restartSession",
+		).mockImplementationOnce(async () => {
+			await pending;
+			return { uploadId: "new", provider: "s3" };
+		});
+		const handle = vi.spyOn(InstantRecordingUploader.prototype, "handleChunk");
+		await nextSpool("second");
+		const [second] = await Promise.all([
+			restart(first.startedAt),
+			restart(first.startedAt),
+		]);
+		if (!second.ok || second.status?.phase !== "recording")
+			throw new Error("Restart failed");
+		latestRecorder.ondataavailable?.({ data: new Blob(["discard"]) });
+		await restart(first.startedAt);
+		expect(RecordingSpool.create).toHaveBeenCalledTimes(2);
+		const last = await nextSpool("third");
+		await restart(second.status.startedAt);
+		chunks = [new Blob(["last"])];
+		await send({ type: "stop-recording" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(last.appendChunk).toHaveBeenCalledOnce();
+		expect(finalize).not.toHaveBeenCalled();
+		release();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(handle.mock.calls).toEqual([[chunks[0], 4]]);
+		expect(finalize).toHaveBeenCalledOnce();
+	});
+
+	it("keeps only the new take for retry if the replacement upload fails", async () => {
+		const { first, finalize } = await setup();
+		const { InstantRecordingUploader } = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(
+			InstantRecordingUploader.prototype,
+			"restartSession",
+		).mockRejectedValueOnce(new Error("offline"));
+		const next = await nextSpool("second");
+		await restart(first.startedAt);
+		chunks = [new Blob(["new take"])];
+		await send({ type: "stop-recording" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(finalize).not.toHaveBeenCalled();
+		expect(next.appendChunk).toHaveBeenCalledWith(chunks[0]);
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "second", videoId: first.videoId },
+		]);
+	});
+
+	it("preserves the original take if Chrome cannot start the replacement", async () => {
+		const { first, finalize } = await setup();
+		const next = await nextSpool("failed");
+		const fail = () => {
+			throw new Error("No encoder");
+		};
+		vi.spyOn(MediaRecorder.prototype, "start").mockImplementation(fail);
+		expect(await restart(first.startedAt)).toMatchObject({
+			ok: false,
+			error: "No encoder",
+		});
+		expect(next.dispose).toHaveBeenCalledOnce();
+		expect(spool.dispose).not.toHaveBeenCalled();
+		expect(await send({ type: "get-recording-status" })).toMatchObject({
+			status: first,
+		});
+		chunks = [new Blob(["original"])];
+		await send({ type: "stop-recording" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(finalize).toHaveBeenCalledOnce();
+		expect(spool.appendChunk).toHaveBeenCalledWith(chunks[0]);
+	});
+
+	it("lets stop win while allocating storage for a restart", async () => {
+		const { first, finalize } = await setup();
+		const next = await nextSpool("unused");
+		const start = vi.spyOn(MediaRecorder.prototype, "start");
+		chunks = [new Blob(["original"])];
+		const restarting = restart(first.startedAt);
+		await send({ type: "stop-recording" });
+		await restarting;
+		await vi.advanceTimersByTimeAsync(0);
+		expect(start).not.toHaveBeenCalled();
+		expect(next.dispose).toHaveBeenCalledOnce();
+		expect(finalize).toHaveBeenCalledOnce();
 	});
 });
 
