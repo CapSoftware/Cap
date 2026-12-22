@@ -9,7 +9,7 @@ use std::{
         Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use cap_export::{
@@ -187,6 +187,15 @@ fn open_cache_for_prepare(project_path: &Path, free_bytes: u64) -> Result<Segmen
     Ok(cache.for_recording(project_path))
 }
 
+fn open_cache_for_cleanup(dir: &Path) -> std::io::Result<SegmentCache> {
+    let budget = cap_utils::disk_space::free_bytes_for_path(dir)
+        .ok()
+        .map(cache_budget_bytes)
+        .unwrap_or(MAX_CACHE_BUDGET_BYTES)
+        .max(1);
+    SegmentCache::open(dir.to_path_buf(), budget)
+}
+
 fn normalize_recording_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -282,12 +291,7 @@ fn clear_cache_at(dir: &Path) {
     if !dir.exists() {
         return;
     }
-    let budget = cap_utils::disk_space::free_bytes_for_path(dir)
-        .ok()
-        .map(cache_budget_bytes)
-        .unwrap_or(MAX_CACHE_BUDGET_BYTES)
-        .max(1);
-    match SegmentCache::open(dir.to_path_buf(), budget).and_then(|cache| cache.remove_all()) {
+    match open_cache_for_cleanup(dir).and_then(|cache| cache.remove_all()) {
         Ok(()) => tracing::info!(dir = %dir.display(), "export-ahead: cleared segment cache"),
         Err(error) => {
             tracing::warn!(dir = %dir.display(), %error, "export-ahead: failed to clear segment cache");
@@ -348,14 +352,7 @@ fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
     if !dir.exists() {
         return;
     }
-    let budget = cap_utils::disk_space::free_bytes_for_path(dir)
-        .ok()
-        .map(cache_budget_bytes)
-        .unwrap_or(MAX_CACHE_BUDGET_BYTES)
-        .max(1);
-    if let Err(error) =
-        SegmentCache::open(dir.to_path_buf(), budget).and_then(|c| c.remove_recording(project_path))
-    {
+    if let Err(error) = open_cache_for_cleanup(dir).and_then(|c| c.remove_recording(project_path)) {
         tracing::warn!(
             dir = %dir.display(),
             project = %project_path.display(),
@@ -367,53 +364,18 @@ fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
     forget_cache_owner(dir, project_path);
 }
 
-pub(crate) fn purge_stale_entries_in(dir: &Path, max_age: Duration, now: SystemTime) -> usize {
+fn purge_stale_entries_in(dir: &Path, max_age: Duration) -> usize {
     if !dir.exists() {
         return 0;
     }
-    let mut removed = purge_orphaned_recordings_in(dir);
-    let mut stack = vec![dir.to_path_buf()];
-    let mut visited_dirs = Vec::new();
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.file_name().and_then(|n| n.to_str()) == Some(OWNERS_INDEX_FILE) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push(path.clone());
-                visited_dirs.push(path);
-                continue;
-            }
-            if !meta.is_file() {
-                continue;
-            }
-            let last_used = match (meta.modified().ok(), meta.accessed().ok()) {
-                (Some(m), Some(a)) => Some(m.max(a)),
-                (m, a) => m.or(a),
-            };
-            if last_used
-                .and_then(|ts| now.duration_since(ts).ok())
-                .is_some_and(|age| age >= max_age)
-                && std::fs::remove_file(&path).is_ok()
-            {
-                removed += 1;
-            }
-        }
-    }
-    for subdir in visited_dirs.into_iter().rev() {
-        let _ = std::fs::remove_dir(&subdir);
-    }
-    removed
+    let Ok(cache) = open_cache_for_cleanup(dir) else {
+        return 0;
+    };
+    let orphaned = purge_orphaned_recordings(&cache, dir);
+    orphaned + cache.remove_unused(max_age).unwrap_or(0)
 }
 
-fn purge_orphaned_recordings_in(dir: &Path) -> usize {
+fn purge_orphaned_recordings(cache: &SegmentCache, dir: &Path) -> usize {
     let _lock = OWNER_INDEX_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -421,14 +383,6 @@ fn purge_orphaned_recordings_in(dir: &Path) -> usize {
     if owners.is_empty() {
         return 0;
     }
-    let budget = cap_utils::disk_space::free_bytes_for_path(dir)
-        .ok()
-        .map(cache_budget_bytes)
-        .unwrap_or(MAX_CACHE_BUDGET_BYTES)
-        .max(1);
-    let Ok(cache) = SegmentCache::open(dir.to_path_buf(), budget) else {
-        return 0;
-    };
     let mut kept = Vec::with_capacity(owners.len());
     let mut removed_owners = 0usize;
     for owner in owners {
@@ -493,7 +447,7 @@ pub(crate) struct ForegroundExport {
 }
 
 impl ForegroundExport {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         Self::after(cancel_active(YieldReason::ExportRunning))
     }
 
@@ -596,7 +550,7 @@ pub(crate) fn init(cx: &mut App) {
                     return;
                 }
                 let dir = export_cache_dir();
-                let removed = purge_stale_entries_in(&dir, CACHE_STALE_AGE, SystemTime::now());
+                let removed = purge_stale_entries_in(&dir, CACHE_STALE_AGE);
                 if removed > 0 {
                     tracing::info!(
                         dir = %dir.display(),

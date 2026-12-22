@@ -474,12 +474,12 @@ fn cache_budget_is_capped_at_five_percent_or_two_gib() {
 #[test]
 fn stale_purge_removes_only_entries_older_than_seven_days() {
     let dir = tempfile::tempdir().unwrap();
-    let old_file = dir.path().join("old.vseg");
-    let fresh_file = dir.path().join("fresh.vseg");
+    let old_file = dir.path().join(format!("{}.vseg", "a".repeat(64)));
+    let fresh_file = dir.path().join(format!("{}.vseg", "b".repeat(64)));
     std::fs::write(&old_file, b"old").unwrap();
     std::fs::write(&fresh_file, b"fresh").unwrap();
 
-    let now = SystemTime::now();
+    let now = std::time::SystemTime::now();
     let set_age = |path: &Path, days: u64| {
         let ts = now
             .checked_sub(Duration::from_secs(days * 24 * 60 * 60))
@@ -491,7 +491,7 @@ fn stale_purge_removes_only_entries_older_than_seven_days() {
     set_age(&old_file, 8);
     set_age(&fresh_file, 2);
 
-    assert_eq!(purge_stale_entries_in(dir.path(), CACHE_STALE_AGE, now), 1);
+    assert_eq!(purge_stale_entries_in(dir.path(), CACHE_STALE_AGE), 1);
     assert!(!old_file.exists());
     assert!(fresh_file.exists());
 }
@@ -603,7 +603,7 @@ fn a_cleanup_that_fails_is_tried_again_at_startup() {
 
     std::fs::remove_dir(&blocked).unwrap();
     std::fs::write(&blocked, b"video").unwrap();
-    purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE, SystemTime::now());
+    purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE);
     assert!(!blocked.exists());
     assert!(read_owners_index(&cache_dir).is_empty());
 }
@@ -628,7 +628,7 @@ fn startup_purge_drops_entries_for_deleted_recording_folders() {
 
     std::fs::remove_dir_all(&rec_deleted).unwrap();
 
-    let removed = purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE, SystemTime::now());
+    let removed = purge_stale_entries_in(&cache_dir, CACHE_STALE_AGE);
     assert!(removed >= 1);
     assert!(!deleted_seg.exists());
     assert!(kept_seg.exists());

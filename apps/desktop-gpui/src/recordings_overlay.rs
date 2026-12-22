@@ -1338,6 +1338,7 @@ async fn render_for_project(
     cancel: &Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf, String> {
+    let mut foreground = crate::editor_export_ahead::ForegroundExport::begin();
     if destination.is_none() {
         // A Studio rule can be rendering or uploading this same output file.
         crate::automation::studio_rules_finished(project_path).await;
@@ -1380,6 +1381,7 @@ async fn render_for_project(
     let export_project = project_path.to_path_buf();
     let export_cancel = cancel.clone();
     let export = gpui_tokio::Tokio::spawn(cx, async move {
+        foreground.wait_for_preparation(&export_cancel).await?;
         let stopped = export_cancel.clone();
         resources
             .supervise(
