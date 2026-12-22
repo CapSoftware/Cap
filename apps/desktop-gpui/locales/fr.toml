@@ -274,7 +274,7 @@ description = "Émet un son bref lorsque vous ajoutez un repère pendant un enre
 label = "Émettre un son pour les repères"
 
 [settings.general.recording.prepare_exports]
-description = "Effectue le rendu des segments MP4 lorsque l'éditeur est inactif pour accélérer l'export."
+description = "Effectue le rendu de la vidéo lorsque l'éditeur est inactif pour que les exports MP4 se terminent bien plus vite."
 label = "Préparer les exports en arrière-plan"
 
 [settings.general.storage]

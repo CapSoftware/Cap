@@ -274,7 +274,7 @@ description = "Spielt einen kurzen Ton ab, wenn Sie während einer Studio-Aufnah
 label = "Ton für Marker abspielen"
 
 [settings.general.recording.prepare_exports]
-description = "Rendert MP4-Segmente, während der Editor im Leerlauf ist, damit das Exportieren schneller abschließt."
+description = "Rendert das Video, während der Editor im Leerlauf ist, damit MP4-Exporte viel schneller fertig sind."
 label = "Exporte im Hintergrund vorbereiten"
 
 [settings.general.storage]

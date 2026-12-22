@@ -81,18 +81,22 @@ pub struct InstantUpload {
 
 static ACTIVE_UPLOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub(crate) struct ActiveUploadGuard;
+pub(crate) struct ActiveUploadGuard(&'static std::sync::atomic::AtomicUsize);
 
 impl ActiveUploadGuard {
     pub(crate) fn begin() -> Self {
-        ACTIVE_UPLOADS.fetch_add(1, Ordering::AcqRel);
-        Self
+        Self::count_in(&ACTIVE_UPLOADS)
+    }
+
+    fn count_in(active: &'static std::sync::atomic::AtomicUsize) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self(active)
     }
 }
 
 impl Drop for ActiveUploadGuard {
     fn drop(&mut self) {
-        ACTIVE_UPLOADS.fetch_sub(1, Ordering::AcqRel);
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -6016,15 +6020,14 @@ mod exported_upload_cancellation_tests {
 
     #[test]
     fn active_upload_guard_tracks_concurrent_uploads() {
-        let before = uploads_in_flight();
-        let first = ActiveUploadGuard::begin();
-        assert!(uploads_in_flight());
-        let second = ActiveUploadGuard::begin();
-        assert!(uploads_in_flight());
+        static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let first = ActiveUploadGuard::count_in(&ACTIVE);
+        let second = ActiveUploadGuard::count_in(&ACTIVE);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 2);
         drop(first);
-        assert!(uploads_in_flight());
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 1);
         drop(second);
-        assert_eq!(uploads_in_flight(), before);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

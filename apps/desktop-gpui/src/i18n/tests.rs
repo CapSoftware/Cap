@@ -488,7 +488,7 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (
             tr::settings::general::recording::prepare_exports::description(),
-            "Renders MP4 segments while the editor is idle so exporting finishes faster.".into(),
+            "Renders the video while the editor is idle, so MP4 exports finish much faster.".into(),
         ),
         (
             tr::settings::general::storage::choose_folder(),

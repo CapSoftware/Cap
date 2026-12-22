@@ -274,7 +274,7 @@ description = "Studio रिकॉर्डिंग के दौरान म�
 label = "मार्कर के लिए आवाज़ चलाएँ"
 
 [settings.general.recording.prepare_exports]
-description = "एडिटर निष्क्रिय होने पर MP4 सेगमेंट रेंडर करता है ताकि एक्सपोर्ट जल्दी पूरा हो सके।"
+description = "एडिटर निष्क्रिय होने पर वीडियो रेंडर करता है, ताकि MP4 एक्सपोर्ट बहुत जल्दी पूरा हो।"
 label = "बैकग्राउंड में एक्सपोर्ट तैयार करें"
 
 [settings.general.storage]

@@ -195,53 +195,45 @@ fn linux_power_conditions() -> (bool, PowerSource) {
         .ok()
         .is_some_and(|profile| profile.trim() == "low-power");
 
-    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
-        return (low_power, PowerSource::Unknown);
-    };
+    (
+        low_power,
+        power_supply_source(Path::new("/sys/class/power_supply")),
+    )
+}
 
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+pub(super) fn power_supply_source(root: &Path) -> PowerSource {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return PowerSource::Unknown;
+    };
     let mut saw_battery = false;
-    let mut best_battery_pct: Option<u8> = None;
+    let mut percent: Option<u8> = None;
     for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = std::fs::read_to_string(path.join("type")) else {
-            continue;
+        let read = |name: &str| {
+            std::fs::read_to_string(entry.path().join(name))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default()
         };
-        match kind.trim() {
-            "Mains" => {
-                if std::fs::read_to_string(path.join("online"))
-                    .ok()
-                    .is_some_and(|online| online.trim() == "1")
-                {
-                    return (low_power, PowerSource::Ac);
+        match read("type").as_str() {
+            "Mains" if read("online") == "1" => return PowerSource::Ac,
+            "Battery" if read("scope") != "Device" => {
+                if matches!(
+                    read("status").as_str(),
+                    "Charging" | "Full" | "Not charging"
+                ) {
+                    return PowerSource::Ac;
                 }
-            }
-            "Battery" => {
                 saw_battery = true;
-                let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-                if matches!(status.trim(), "Charging" | "Full") {
-                    return (low_power, PowerSource::Ac);
-                }
-                if let Ok(cap) = std::fs::read_to_string(path.join("capacity"))
-                    && let Ok(pct) = cap.trim().parse::<u8>()
-                {
-                    let pct = pct.min(100);
-                    best_battery_pct = Some(best_battery_pct.map_or(pct, |prev| prev.max(pct)));
+                if let Ok(capacity) = read("capacity").parse::<u8>() {
+                    percent = percent.max(Some(capacity.min(100)));
                 }
             }
             _ => {}
         }
     }
-
-    if !saw_battery {
-        return (low_power, PowerSource::Ac);
-    }
-    match best_battery_pct {
-        Some(percent) => (
-            low_power,
-            PowerSource::Battery {
-                percent: Some(percent),
-            },
-        ),
-        None => (low_power, PowerSource::Unknown),
+    if saw_battery {
+        PowerSource::Battery { percent }
+    } else {
+        PowerSource::Ac
     }
 }

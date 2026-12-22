@@ -274,7 +274,7 @@ description = "Reproduce un sonido corto cuando añades un marcador durante una 
 label = "Reproducir un sonido con los marcadores"
 
 [settings.general.recording.prepare_exports]
-description = "Renderiza segmentos MP4 mientras el editor está inactivo para que la exportación termine más rápido."
+description = "Renderiza el vídeo mientras el editor está inactivo para que las exportaciones MP4 terminen mucho antes."
 label = "Preparar exportaciones en segundo plano"
 
 [settings.general.storage]

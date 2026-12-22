@@ -712,6 +712,60 @@ fn cache_dir_respects_app_data_override() {
     );
 }
 
+#[test]
+fn power_supplies_ignore_accessories_and_count_plugged_in_batteries_as_ac() {
+    let source = |supplies: &[&[(&str, &str)]]| {
+        let root = tempfile::tempdir().unwrap();
+        for (index, supply) in supplies.iter().enumerate() {
+            let dir = root.path().join(format!("supply{index}"));
+            std::fs::create_dir(&dir).unwrap();
+            for (name, value) in *supply {
+                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            }
+        }
+        platform::power_supply_source(root.path())
+    };
+    let battery = |status, capacity| {
+        [
+            ("type", "Battery"),
+            ("status", status),
+            ("capacity", capacity),
+        ]
+    };
+    let mouse = [
+        ("type", "Battery"),
+        ("scope", "Device"),
+        ("status", "Discharging"),
+        ("capacity", "20"),
+    ];
+
+    assert_eq!(source(&[]), PowerSource::Ac);
+    assert_eq!(source(&[&mouse]), PowerSource::Ac);
+    assert_eq!(
+        source(&[&mouse, &battery("Discharging", "80")]),
+        PowerSource::Battery { percent: Some(80) }
+    );
+    assert_eq!(source(&[&battery("Not charging", "80")]), PowerSource::Ac);
+    assert_eq!(
+        source(&[
+            &battery("Discharging", "30"),
+            &[("type", "Mains"), ("online", "1")]
+        ]),
+        PowerSource::Ac
+    );
+    assert_eq!(
+        source(&[
+            &battery("Discharging", "30"),
+            &[("type", "Mains"), ("online", "0")]
+        ]),
+        PowerSource::Battery { percent: Some(30) }
+    );
+    assert_eq!(
+        source(&[&[("type", "Battery"), ("status", "Discharging")]]),
+        PowerSource::Battery { percent: None }
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_system_probes_return_valid_values() {

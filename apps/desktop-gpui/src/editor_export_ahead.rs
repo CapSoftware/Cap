@@ -861,10 +861,7 @@ async fn execute_prepare_run(
         }
         Ok(PrepareOutcome::Stopped) => (RunCompletion::Stopped, "stopped"),
         Ok(PrepareOutcome::Unsupported) => (RunCompletion::Unsupported, "unsupported"),
-        Err(error) if cancel.load(Ordering::Acquire) => {
-            let _ = error;
-            (RunCompletion::Stopped, "stopped")
-        }
+        Err(_) if cancel.load(Ordering::Acquire) => (RunCompletion::Stopped, "stopped"),
         Err(error) => {
             tracing::warn!(%error, "export-ahead: segment preparation failed");
             (RunCompletion::Failed, "error")
