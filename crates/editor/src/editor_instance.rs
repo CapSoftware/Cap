@@ -21,7 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -73,14 +73,36 @@ async fn playback_started(mut playing: watch::Receiver<bool>) {
     }
 }
 
-async fn decode_preview_sides<P, O>(
+async fn decode_preview_sides<P, O, D: Future<Output = Option<O>>>(
     primary: impl Future<Output = Option<P>>,
-    outgoing: impl Future<Output = Option<O>>,
+    outgoing: impl Future<Output = (bool, D)>,
 ) -> Option<(P, Option<O>)> {
-    tokio::try_join!(async { primary.await.ok_or(()) }, async {
-        Ok::<_, ()>(outgoing.await)
-    })
+    let (primary_answered, primary_answer) = oneshot::channel::<()>();
+    tokio::try_join!(
+        async {
+            let side = primary.await.ok_or(())?;
+            let _ = primary_answered.send(());
+            Ok(side)
+        },
+        async {
+            let (shares_reader, decode) = outgoing.await;
+            if shares_reader {
+                let _ = primary_answer.await;
+            }
+            Ok::<_, ()>(decode.await)
+        }
+    )
     .ok()
+}
+
+fn preview_abandoned(
+    still_now: bool,
+    preview_rx: &watch::Receiver<PreviewRequest>,
+    playing: &watch::Receiver<bool>,
+    last_presented: Option<Instant>,
+) -> bool {
+    preview_superseded(preview_rx, last_presented)
+        || (still_now && (preview_rx.has_changed().unwrap_or(false) || *playing.borrow()))
 }
 
 async fn still_interrupted(
@@ -1646,28 +1668,41 @@ impl EditorInstance {
                                 }
                             },
                             async {
-                                let (outgoing, media, offsets, ..) = outgoing_request?;
-                                let decoders = if outgoing.segment.recording_clip == recording_clip
-                                {
-                                    media.decoders.transition_side().await
-                                } else {
-                                    &media.decoders
+                                let side = match outgoing_request {
+                                    Some((outgoing, media, offsets, ..)) => {
+                                        let decoders =
+                                            if outgoing.segment.recording_clip == recording_clip {
+                                                media.decoders.transition_side().await
+                                            } else {
+                                                &media.decoders
+                                            };
+                                        Some((decoders, outgoing.source_time, offsets))
+                                    }
+                                    None => None,
                                 };
-                                if still_now {
-                                    decoders.get_frames_still(
-                                        outgoing.source_time as f32,
-                                        project.requires_camera(),
-                                        true,
-                                        offsets,
-                                    ).await
-                                } else {
-                                    decoders.get_frames_initial(
-                                        outgoing.source_time as f32,
-                                        project.requires_camera(),
-                                        true,
-                                        offsets,
-                                    ).await
-                                }
+                                let shares_reader = side.is_some_and(|(decoders, ..)| {
+                                    decoders.shares_reader_with(&segment_medias.decoders)
+                                });
+                                let project = &project;
+                                let decode = async move {
+                                    let (decoders, source_time, offsets) = side?;
+                                    if still_now {
+                                        decoders.get_frames_still(
+                                            source_time as f32,
+                                            project.requires_camera(),
+                                            true,
+                                            offsets,
+                                        ).await
+                                    } else {
+                                        decoders.get_frames_initial(
+                                            source_time as f32,
+                                            project.requires_camera(),
+                                            true,
+                                            offsets,
+                                        ).await
+                                    }
+                                };
+                                (shares_reader, decode)
                             },
                         ) => {
                             if preview_superseded(&preview_rx, last_presented)
@@ -1801,7 +1836,12 @@ impl EditorInstance {
                                 &project,
                                 Some(&segment_medias.cursor_timelines),
                             );
-                            if preview_superseded(&preview_rx, last_presented) {
+                            if preview_abandoned(
+                                still_now,
+                                &preview_rx,
+                                &self.playback_active_rx,
+                                last_presented,
+                            ) {
                                 continue;
                             }
 
@@ -2524,7 +2564,6 @@ mod tests {
     use super::*;
     use futures::poll;
     use std::{cell::Cell, pin::pin};
-    use tokio::sync::oneshot;
 
     #[tokio::test]
     async fn preview_sides_are_requested_before_either_answers() {
@@ -2538,8 +2577,10 @@ mod tests {
                 primary_rx.await.ok()
             },
             async {
-                outgoing_requested.set(true);
-                outgoing_rx.await.ok()
+                (false, async {
+                    outgoing_requested.set(true);
+                    outgoing_rx.await.ok()
+                })
             },
         ));
 
@@ -2558,7 +2599,7 @@ mod tests {
         let (primary_tx, primary_rx) = oneshot::channel::<u8>();
         let mut sides = pin!(decode_preview_sides(
             async { primary_rx.await.ok() },
-            async { None::<u8> },
+            async { (false, async { None::<u8> }) },
         ));
 
         assert!(poll!(&mut sides).is_pending());
@@ -2569,8 +2610,10 @@ mod tests {
     #[tokio::test]
     async fn a_failed_primary_side_abandons_the_outgoing_request() {
         let (outgoing_tx, outgoing_rx) = oneshot::channel::<u8>();
-        let sides =
-            decode_preview_sides(async { None::<u8> }, async { outgoing_rx.await.ok() }).await;
+        let sides = decode_preview_sides(async { None::<u8> }, async {
+            (false, async { outgoing_rx.await.ok() })
+        })
+        .await;
 
         assert_eq!(sides, None);
         assert!(outgoing_tx.is_closed());
@@ -2582,7 +2625,7 @@ mod tests {
         let (outgoing_tx, outgoing_rx) = oneshot::channel::<u8>();
         let mut sides = Box::pin(decode_preview_sides(
             async { primary_rx.await.ok() },
-            async { outgoing_rx.await.ok() },
+            async { (false, async { outgoing_rx.await.ok() }) },
         ));
 
         assert!(poll!(&mut sides).is_pending());
@@ -2590,6 +2633,68 @@ mod tests {
 
         assert!(primary_tx.is_closed());
         assert!(outgoing_tx.is_closed());
+    }
+
+    #[tokio::test]
+    async fn a_shared_reader_is_asked_for_the_outgoing_side_after_the_primary_answers() {
+        let (primary_tx, primary_rx) = oneshot::channel::<u8>();
+        let (outgoing_tx, outgoing_rx) = oneshot::channel::<u8>();
+        let outgoing_requested = Cell::new(false);
+        let mut sides = pin!(decode_preview_sides(
+            async { primary_rx.await.ok() },
+            async {
+                (true, async {
+                    outgoing_requested.set(true);
+                    outgoing_rx.await.ok()
+                })
+            },
+        ));
+
+        assert!(poll!(&mut sides).is_pending());
+        assert!(!outgoing_requested.get());
+
+        primary_tx.send(1).unwrap();
+        outgoing_tx.send(2).unwrap();
+        assert_eq!(sides.await, Some((1, Some(2))));
+        assert!(outgoing_requested.get());
+    }
+
+    #[tokio::test]
+    async fn a_failed_primary_never_asks_a_shared_reader_for_the_outgoing_side() {
+        let outgoing_requested = Cell::new(false);
+        let sides = decode_preview_sides(async { None::<u8> }, async {
+            (true, async {
+                outgoing_requested.set(true);
+                None::<u8>
+            })
+        })
+        .await;
+
+        assert_eq!(sides, None);
+        assert!(!outgoing_requested.get());
+    }
+
+    #[test]
+    fn a_still_is_abandoned_by_a_newer_request_or_playback_even_when_overdue() {
+        let (preview_tx, mut preview_rx) = watch::channel::<PreviewRequest>(None);
+        let (playing_tx, playing_rx) = watch::channel(false);
+        preview_rx.borrow_and_update();
+        assert!(!preview_abandoned(true, &preview_rx, &playing_rx, None));
+
+        playing_tx.send(true).unwrap();
+        assert!(preview_abandoned(true, &preview_rx, &playing_rx, None));
+        assert!(!preview_abandoned(false, &preview_rx, &playing_rx, None));
+
+        playing_tx.send(false).unwrap();
+        preview_tx.send(Some((1, 30, XY::new(16, 16)))).unwrap();
+        assert!(preview_abandoned(true, &preview_rx, &playing_rx, None));
+        assert!(!preview_abandoned(false, &preview_rx, &playing_rx, None));
+        assert!(preview_abandoned(
+            false,
+            &preview_rx,
+            &playing_rx,
+            Some(Instant::now())
+        ));
     }
 
     #[test]

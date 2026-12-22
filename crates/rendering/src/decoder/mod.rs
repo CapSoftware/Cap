@@ -1148,7 +1148,7 @@ struct PreviewVerifier {
 #[derive(Clone)]
 pub struct AsyncVideoDecoderHandle {
     preview_verifier: Option<Arc<PreviewVerifier>>,
-    sender: mpsc::Sender<VideoDecoderMessage>,
+    sender: Arc<mpsc::Sender<VideoDecoderMessage>>,
     offset: f64,
     status: DecoderStatus,
     max_fallback_distance: u32,
@@ -1236,6 +1236,10 @@ impl AsyncVideoDecoderHandle {
         } else {
             2000
         }
+    }
+
+    pub(crate) fn shares_worker_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.sender, &other.sender)
     }
 
     pub async fn get_frame(&self, time: f32) -> Option<DecodedFrame> {
@@ -1623,7 +1627,7 @@ impl AsyncVideoDecoderHandle {
     ) -> Self {
         Self {
             preview_verifier: None,
-            sender,
+            sender: Arc::new(sender),
             offset: 0.0,
             status: DecoderStatus {
                 decoder_type: DecoderType::FFmpegSoftware,
@@ -1937,7 +1941,7 @@ impl ManagedVideoDecoder {
         };
         self.decoder = Some(AsyncVideoDecoderHandle {
             preview_verifier: None,
-            sender: self.worker.wake.clone(),
+            sender: Arc::new(self.worker.wake.clone()),
             offset: self.offset,
             status: status.clone(),
             max_fallback_distance: self.max_fallback_distance,
@@ -2185,7 +2189,7 @@ async fn spawn_ffmpeg_decoder(
             };
             Ok(AsyncVideoDecoderHandle {
                 preview_verifier: None,
-                sender: tx,
+                sender: Arc::new(tx),
                 offset,
                 status,
                 max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2260,7 +2264,7 @@ pub async fn spawn_decoder(
                             path: path.clone(),
                             decoder: tokio::sync::OnceCell::new(),
                         })),
-                        sender: tx,
+                        sender: Arc::new(tx),
                         offset,
                         status,
                         max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2315,7 +2319,7 @@ pub async fn spawn_decoder(
                         };
                         Ok(AsyncVideoDecoderHandle {
                             preview_verifier: None,
-                            sender: tx,
+                            sender: Arc::new(tx),
                             offset,
                             status,
                             max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2364,7 +2368,7 @@ pub async fn spawn_decoder(
                     };
                     Ok(AsyncVideoDecoderHandle {
                         preview_verifier: None,
-                        sender: tx,
+                        sender: Arc::new(tx),
                         offset,
                         status,
                         max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2408,7 +2412,7 @@ pub async fn spawn_decoder(
                                 path: path.clone(),
                                 decoder: tokio::sync::OnceCell::new(),
                             })),
-                            sender: tx,
+                            sender: Arc::new(tx),
                             offset,
                             status,
                             max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2467,7 +2471,7 @@ pub async fn spawn_decoder(
                         };
                         Ok(AsyncVideoDecoderHandle {
                             preview_verifier: None,
-                            sender: tx,
+                            sender: Arc::new(tx),
                             offset,
                             status,
                             max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -2515,7 +2519,7 @@ pub async fn spawn_decoder(
                 };
                 Ok(AsyncVideoDecoderHandle {
                     preview_verifier: None,
-                    sender: tx,
+                    sender: Arc::new(tx),
                     offset,
                     status,
                     max_fallback_distance: DEFAULT_MAX_FALLBACK_DISTANCE,
@@ -3400,7 +3404,7 @@ mod managed_worker_tests {
         let (sender, receiver) = mpsc::channel();
         let decoder = AsyncVideoDecoderHandle {
             preview_verifier: None,
-            sender,
+            sender: Arc::new(sender),
             offset: 0.25,
             status: DecoderStatus {
                 decoder_type: DecoderType::AVAssetReader,
@@ -3488,7 +3492,7 @@ mod managed_worker_tests {
         (
             AsyncVideoDecoderHandle {
                 preview_verifier: None,
-                sender,
+                sender: Arc::new(sender),
                 offset,
                 status: DecoderStatus {
                     decoder_type: initialized.decoder_type,

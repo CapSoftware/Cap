@@ -900,6 +900,15 @@ impl RecordingSegmentDecoders {
         decoders.as_ref().unwrap_or(self)
     }
 
+    pub fn shares_reader_with(&self, other: &Self) -> bool {
+        self.screen.shares_worker_with(&other.screen)
+            || self
+                .camera
+                .as_ref()
+                .zip(other.camera.as_ref())
+                .is_some_and(|(camera, other)| camera.shares_worker_with(other))
+    }
+
     pub async fn get_frames(
         &self,
         segment_time: f32,
@@ -14611,6 +14620,31 @@ mod source_video_tests {
 
     fn level(frames: Option<DecodedSegmentFrames>) -> u8 {
         frames.unwrap().screen_frame.unwrap().data()[0]
+    }
+
+    #[test]
+    fn a_reader_is_shared_when_either_stream_reuses_a_worker() {
+        let with_camera = || RecordingSegmentDecoders {
+            camera: Some(constant_decoder(20)),
+            ..segment(false)
+        };
+        let primary = with_camera();
+        let independent = with_camera();
+        let same_screen = RecordingSegmentDecoders {
+            screen: primary.screen.clone(),
+            ..with_camera()
+        };
+        let same_camera = RecordingSegmentDecoders {
+            camera: primary.camera.clone(),
+            ..with_camera()
+        };
+
+        assert!(primary.shares_reader_with(&primary));
+        assert!(primary.shares_reader_with(&primary.clone()));
+        assert!(primary.shares_reader_with(&same_screen));
+        assert!(primary.shares_reader_with(&same_camera));
+        assert!(!primary.shares_reader_with(&independent));
+        assert!(!segment(false).shares_reader_with(&segment(false)));
     }
 
     #[tokio::test]
