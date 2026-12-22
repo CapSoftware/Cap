@@ -140,7 +140,7 @@ impl Drop for PinGuard {
 }
 
 impl CachedVideoSegment {
-    pub(crate) fn stored_bytes(&self) -> u64 {
+    fn stored_bytes(&self) -> u64 {
         let packets: usize = self.packets.iter().map(|p| 29 + p.data.len()).sum();
         (HEADER_LEN + 12 + self.extradata.len() + self.thumbnail_jpeg.len() + packets) as u64
     }
@@ -324,7 +324,7 @@ impl SegmentCache {
         &self,
         key: &CacheKey,
         segment: &CachedVideoSegment,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         if segment.packets.len() != segment.frame_count as usize || segment.frame_count == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -339,18 +339,7 @@ impl SegmentCache {
             write_packet(&mut payload, packet);
         }
         let path = self.video_path(key);
-        let written = self.write_entry(&path, KIND_VIDEO, segment.frame_count, key, &payload)?;
-        let entry_id = self.entry_id(key);
-        self.note_touched(entry_id);
-        let approx = self
-            .inner
-            .approx_bytes
-            .fetch_add(written, Ordering::Relaxed)
-            .saturating_add(written);
-        if approx > self.inner.budget_bytes {
-            let _ = self.evict_if_needed(Some(entry_id));
-        }
-        Ok(())
+        self.store_entry(&path, KIND_VIDEO, segment.frame_count, key, &payload)
     }
 
     pub(crate) fn get_video_segment(
@@ -408,7 +397,7 @@ impl SegmentCache {
         &self,
         key: &CacheKey,
         track: &CachedAudioTrack,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         let mut payload = Vec::with_capacity(
             64 + track
                 .packets
@@ -438,19 +427,7 @@ impl SegmentCache {
             }
         }
         let path = self.audio_path(key);
-        let written =
-            self.write_entry(&path, KIND_AUDIO, track.packets.len() as u32, key, &payload)?;
-        let entry_id = self.entry_id(key);
-        self.note_touched(entry_id);
-        let approx = self
-            .inner
-            .approx_bytes
-            .fetch_add(written, Ordering::Relaxed)
-            .saturating_add(written);
-        if approx > self.inner.budget_bytes {
-            let _ = self.evict_if_needed(Some(entry_id));
-        }
-        Ok(())
+        self.store_entry(&path, KIND_AUDIO, track.packets.len() as u32, key, &payload)
     }
 
     pub(crate) fn get_audio_track(&self, key: &CacheKey) -> Option<CachedAudioTrack> {
@@ -470,6 +447,32 @@ impl SegmentCache {
 
     pub(crate) fn has_valid_audio_track(&self, key: &CacheKey) -> bool {
         self.get_audio_track(key).is_some()
+    }
+
+    fn store_entry(
+        &self,
+        path: &Path,
+        kind: u8,
+        frame_count: u32,
+        key: &CacheKey,
+        payload: &[u8],
+    ) -> io::Result<u64> {
+        if !self.make_room_for((HEADER_LEN + payload.len()) as u64) {
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                "The segment cache has no room for this entry",
+            ));
+        }
+        let replaced = fs::metadata(path).map_or(0, |meta| meta.len());
+        let written = self.write_entry(path, kind, frame_count, key, payload)?;
+        self.note_touched(self.entry_id(key));
+        let _ =
+            self.inner
+                .approx_bytes
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+                    Some(bytes.saturating_sub(replaced).saturating_add(written))
+                });
+        Ok(written)
     }
 
     fn write_entry(
@@ -613,19 +616,17 @@ impl SegmentCache {
         self.inner.budget_bytes
     }
 
-    pub(crate) fn make_room_for(&self, bytes: u64) -> bool {
-        let limit = self.inner.budget_bytes.saturating_sub(bytes);
+    fn make_room_for(&self, bytes: u64) -> bool {
+        let Some(limit) = self.inner.budget_bytes.checked_sub(bytes) else {
+            return false;
+        };
         if self.inner.approx_bytes.load(Ordering::Relaxed) > limit {
-            let _ = self.evict_down_to(limit, None);
+            let _ = self.evict_down_to(limit);
         }
-        bytes <= self.inner.budget_bytes && self.inner.approx_bytes.load(Ordering::Relaxed) <= limit
+        self.inner.approx_bytes.load(Ordering::Relaxed) <= limit
     }
 
-    fn evict_if_needed(&self, protect: Option<EntryId>) -> io::Result<()> {
-        self.evict_down_to(self.inner.budget_bytes, protect)
-    }
-
-    fn evict_down_to(&self, budget: u64, protect: Option<EntryId>) -> io::Result<()> {
+    fn evict_down_to(&self, budget: u64) -> io::Result<()> {
         let now = SystemTime::now();
         let mut entries = Vec::new();
         let mut total_bytes = 0u64;
@@ -699,7 +700,7 @@ impl SegmentCache {
             if total_bytes <= budget {
                 break;
             }
-            if protect == Some(entry_id) || pinned_entries.contains(&entry_id) {
+            if pinned_entries.contains(&entry_id) {
                 continue;
             }
             match fs::remove_file(&path) {
@@ -1287,5 +1288,36 @@ mod tests {
         assert!(cache_a.get_video_segment(&k1, 2).is_some());
         assert!(cache_b.get_video_segment(&k2, 2).is_none());
         assert!(cache_b.get_video_segment(&k3, 2).is_some());
+    }
+
+    #[test]
+    fn entries_that_do_not_fit_are_refused_and_replacements_count_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let probe = SegmentCache::open(dir.path().to_path_buf(), 100 * 1024).unwrap();
+        let entry_size = probe.put_video_segment(&[1; 32], &seg).unwrap();
+        assert_eq!(entry_size, seg.stored_bytes());
+        probe.remove_all().unwrap();
+
+        let budget = entry_size * 2;
+        let cache = SegmentCache::open(dir.path().to_path_buf(), budget).unwrap();
+        let _pin = cache.pin([[1; 32], [2; 32]]);
+        for _ in 0..3 {
+            cache.put_video_segment(&[1; 32], &seg).unwrap();
+        }
+        cache.put_video_segment(&[2; 32], &seg).unwrap();
+        assert_eq!(scan_directory_bytes(dir.path()), budget);
+
+        let refused = cache.put_video_segment(&[3; 32], &seg).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::QuotaExceeded);
+        let refused = cache.put_audio_track(
+            &[4; 32],
+            &CachedAudioTrack {
+                params: None,
+                packets: Vec::new(),
+            },
+        );
+        assert!(refused.is_err());
+        assert_eq!(scan_directory_bytes(dir.path()), budget);
     }
 }

@@ -2763,6 +2763,7 @@ impl ExportFrame for Nv12RenderedFrame {
     fn held_as(&self, frame_number: u32, fps: u32) -> Self {
         let mut held = self.clone_metadata_with_data();
         held.frame_number = frame_number;
+        held.substituted = true;
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
         held
     }
@@ -3749,6 +3750,33 @@ struct UniformsContext<'a> {
     camera_picture_size: Option<XY<u32>>,
     camera_frame_size_override: Option<XY<u32>>,
     audio_levels: Option<Arc<AudioLevels>>,
+}
+
+impl<'a> UniformsContext<'a> {
+    fn from_constants(constants: &'a RenderVideoConstants, inputs: &FrameInputs<'_>) -> Self {
+        Self {
+            options: &constants.options,
+            meta: &constants.meta,
+            project_styles: &constants.project_styles,
+            camera_picture_size: constants
+                .camera_picture(inputs.project)
+                .map(|picture| XY::new(picture.width(), picture.height())),
+            camera_frame_size_override: None,
+            audio_levels: constants.audio_levels(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FrameInputs<'a> {
+    project: &'a Arc<ProjectConfiguration>,
+    frame_number: u32,
+    fps: u32,
+    resolution_base: XY<u32>,
+    cursor_events: &'a CursorEvents,
+    segment_frames: &'a DecodedSegmentFrames,
+    total_duration: f64,
+    zoom_timeline: &'a ZoomTransformTimeline,
 }
 
 #[derive(Clone, Debug)]
@@ -5110,8 +5138,7 @@ impl ProjectUniforms {
             }
         };
 
-        Self::new_inner(
-            constants,
+        let inputs = FrameInputs {
             project,
             frame_number,
             fps,
@@ -5120,6 +5147,10 @@ impl ProjectUniforms {
             segment_frames,
             total_duration,
             zoom_timeline,
+        };
+        Self::new_with_context(
+            &UniformsContext::from_constants(constants, &inputs),
+            inputs,
             &cursor_interp_fn,
             cursor_event_order,
         )
@@ -5138,47 +5169,7 @@ impl ProjectUniforms {
         zoom_timeline: &ZoomTransformTimeline,
         precomputed_cursor: &PrecomputedCursorTimeline,
     ) -> Self {
-        let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
-        let cursor = project.cursor_at(frame_time);
-        let current_click = cursor.click_spring_config();
-        let base_click = project.cursor.click_spring_config();
-        let variant = if !cursor.raw
-            && (cursor.raw != project.cursor.raw
-                || cursor.tension != project.cursor.tension
-                || cursor.mass != project.cursor.mass
-                || cursor.friction != project.cursor.friction
-                || current_click.tension != base_click.tension
-                || current_click.mass != base_click.mass
-                || current_click.friction != base_click.friction
-                || CursorAnchors::from_config(cursor)
-                    != CursorAnchors::from_config(&project.cursor))
-        {
-            Some(precomputed_cursor.cached_variant(
-                cursor_events,
-                SpringMassDamperSimulationConfig {
-                    tension: cursor.tension,
-                    mass: cursor.mass,
-                    friction: cursor.friction,
-                },
-                current_click,
-                CursorAnchors::from_config(cursor),
-            ))
-        } else {
-            None
-        };
-        let cursor_interp_fn = |time: f32| -> Option<InterpolatedCursorPosition> {
-            if cursor.raw {
-                precomputed_cursor.interpolate_raw(cursor_events, time)
-            } else {
-                variant
-                    .as_deref()
-                    .unwrap_or(precomputed_cursor)
-                    .interpolate(time)
-            }
-        };
-
-        Self::new_inner(
-            constants,
+        let inputs = FrameInputs {
             project,
             frame_number,
             fps,
@@ -5187,24 +5178,26 @@ impl ProjectUniforms {
             segment_frames,
             total_duration,
             zoom_timeline,
-            &cursor_interp_fn,
-            precomputed_cursor.event_order(),
+        };
+        Self::new_with_precomputed_cursor_and_context(
+            &UniformsContext::from_constants(constants, &inputs),
+            inputs,
+            precomputed_cursor,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn new_with_precomputed_cursor_cpu(
+    fn new_with_precomputed_cursor_and_context(
         context: &UniformsContext<'_>,
-        project: &Arc<ProjectConfiguration>,
-        frame_number: u32,
-        fps: u32,
-        resolution_base: XY<u32>,
-        cursor_events: &CursorEvents,
-        segment_frames: &DecodedSegmentFrames,
-        total_duration: f64,
-        zoom_timeline: &ZoomTransformTimeline,
+        inputs: FrameInputs<'_>,
         precomputed_cursor: &PrecomputedCursorTimeline,
     ) -> Self {
+        let FrameInputs {
+            project,
+            frame_number,
+            fps,
+            cursor_events,
+            ..
+        } = inputs;
         let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
         let cursor = project.cursor_at(frame_time);
         let current_click = cursor.click_spring_config();
@@ -5244,61 +5237,22 @@ impl ProjectUniforms {
             }
         };
 
-        Self::new_inner_with_context(
+        Self::new_with_context(
             context,
-            project,
-            frame_number,
-            fps,
-            resolution_base,
-            cursor_events,
-            segment_frames,
-            total_duration,
-            zoom_timeline,
+            inputs,
             &cursor_interp_fn,
             precomputed_cursor.event_order(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn new_inner(
-        constants: &RenderVideoConstants,
-        shared_project: &Arc<ProjectConfiguration>,
-        frame_number: u32,
-        fps: u32,
-        resolution_base: XY<u32>,
-        cursor_events: &CursorEvents,
-        segment_frames: &DecodedSegmentFrames,
-        total_duration: f64,
-        zoom_timeline: &ZoomTransformTimeline,
+    fn new_with_context(
+        context: &UniformsContext<'_>,
+        inputs: FrameInputs<'_>,
         cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
         cursor_event_order: CursorEventOrder,
     ) -> Self {
-        let project = shared_project.as_ref();
-        let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
-        let timeline_tail = segment_frames.display_placeholder
-            && segment_frames.screen_frame.is_none()
-            && project
-                .timeline
-                .as_ref()
-                .is_some_and(|timeline| timeline_time >= timeline.video_duration());
-        let camera_picture_size = if timeline_tail {
-            None
-        } else {
-            constants
-                .camera_picture(project)
-                .map(|picture| XY::new(picture.width(), picture.height()))
-        };
-        let context = UniformsContext {
-            options: &constants.options,
-            meta: &constants.meta,
-            project_styles: &constants.project_styles,
-            camera_picture_size,
-            camera_frame_size_override: None,
-            audio_levels: constants.audio_levels(),
-        };
-        Self::new_inner_with_context(
-            &context,
-            shared_project,
+        let FrameInputs {
+            project: shared_project,
             frame_number,
             fps,
             resolution_base,
@@ -5306,25 +5260,7 @@ impl ProjectUniforms {
             segment_frames,
             total_duration,
             zoom_timeline,
-            cursor_interp_fn,
-            cursor_event_order,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_inner_with_context(
-        context: &UniformsContext<'_>,
-        shared_project: &Arc<ProjectConfiguration>,
-        frame_number: u32,
-        fps: u32,
-        resolution_base: XY<u32>,
-        cursor_events: &CursorEvents,
-        segment_frames: &DecodedSegmentFrames,
-        total_duration: f64,
-        zoom_timeline: &ZoomTransformTimeline,
-        cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
-        cursor_event_order: CursorEventOrder,
-    ) -> Self {
+        } = inputs;
         let project = shared_project.as_ref();
         let options = context.options;
         let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
@@ -10076,6 +10012,7 @@ impl<'a> FrameRenderer<'a> {
             frame_number,
             target_time_ns,
             format: frame_pipeline::GpuOutputFormat::Nv12,
+            substituted: false,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

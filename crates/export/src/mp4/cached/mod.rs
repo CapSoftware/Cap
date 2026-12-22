@@ -250,13 +250,15 @@ impl Mp4ExportSettings {
             ))
             .await
             {
-                Ok(_) => {}
-                Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
-                Err(CachedExportError::Fallback(err)) => {
-                    warn!(%err, "Audio preparation skipped during prepare_segments");
+                Ok(_) if cache.has_valid_audio_track(&plan.audio_key) => {}
+                Ok(_) | Err(CachedExportError::Unsupported) => {
+                    return Ok(PrepareOutcome::Unsupported);
                 }
-                Err(CachedExportError::Fatal(err)) => return Err(err),
-                Err(CachedExportError::Unsupported) => return Ok(PrepareOutcome::Unsupported),
+                Err(CachedExportError::Cancelled) => return Ok(PrepareOutcome::Stopped),
+                Err(CachedExportError::Fallback(err) | CachedExportError::Fatal(err)) => {
+                    warn!(%err, "Audio preparation failed");
+                    return Err(err);
+                }
             }
         }
 

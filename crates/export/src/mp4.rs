@@ -925,6 +925,7 @@ struct ExportFrame {
     y_stride: u32,
     frame_number: u32,
     timeline_frame: u32,
+    substituted: bool,
 }
 
 impl ExportFrame {
@@ -968,6 +969,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
             y_stride: frame.y_stride,
             frame_number: frame.frame_number,
             timeline_frame: frame.frame_number,
+            substituted: frame.substituted,
             payload: ExportFramePayload::Surface(surface),
         };
     }
@@ -979,6 +981,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
             y_stride: frame.y_stride,
             frame_number: frame.frame_number,
             timeline_frame: frame.frame_number,
+            substituted: frame.substituted,
             payload: ExportFramePayload::Cpu(frame.data),
         };
     }
@@ -1054,6 +1057,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
                 y_stride: width,
                 frame_number: frame.frame_number,
                 timeline_frame: frame.frame_number,
+                substituted: frame.substituted,
             };
         }
     }
@@ -1075,6 +1079,7 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
         y_stride: width,
         frame_number: frame.frame_number,
         timeline_frame: frame.frame_number,
+        substituted: true,
     }
 }
 
@@ -2745,6 +2750,7 @@ mod tests {
             frame_number: 0,
             target_time_ns: 0,
             format: GpuOutputFormat::Nv12,
+            substituted: false,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

@@ -45,7 +45,6 @@ pub(crate) struct ExportCachePlan {
     pub total_frames: u32,
     pub segments: Vec<SegmentPlanEntry>,
     pub audio_key: CacheKey,
-    pub has_audio: bool,
 }
 
 pub(super) fn missing_runs(hits: &[bool]) -> Vec<Range<usize>> {
@@ -265,10 +264,6 @@ pub(super) fn build_plan_from_base(
         .iter()
         .map(|s| s.audio_timing_repair)
         .collect();
-    let has_recording_audio = !base.segments.is_empty() && !base.project_config.audio.mute;
-    let has_music = !cap_editor::music_track_ranges(&base.project_config).is_empty();
-    let has_input_sounds = cap_project::input_sounds::key_sounds_enabled(&base.project_config)
-        || cap_project::input_sounds::click_sounds_enabled(&base.project_config);
     let inputs = KeyInputs {
         options: base.render_constants.options,
         is_software_adapter: base.render_constants.is_software_adapter,
@@ -280,9 +275,6 @@ pub(super) fn build_plan_from_base(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
-        has_recording_audio,
-        has_music,
-        has_input_sounds,
     };
     build_export_cache_plan(settings, &inputs, turbo)
 }
@@ -348,12 +340,6 @@ pub(super) fn try_plan_fast_without_gpu(
         })
         .collect();
 
-    let has_recording_audio =
-        !prepared.recordings.segments.is_empty() && !prepared.project_config.audio.mute;
-    let has_music = !cap_editor::music_track_ranges(&prepared.project_config).is_empty();
-    let has_input_sounds = cap_project::input_sounds::key_sounds_enabled(&prepared.project_config)
-        || cap_project::input_sounds::click_sounds_enabled(&prepared.project_config);
-
     let inputs = KeyInputs {
         options,
         is_software_adapter,
@@ -365,9 +351,6 @@ pub(super) fn try_plan_fast_without_gpu(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: None,
-        has_recording_audio,
-        has_music,
-        has_input_sounds,
     };
 
     build_export_cache_plan(settings, &inputs, turbo)

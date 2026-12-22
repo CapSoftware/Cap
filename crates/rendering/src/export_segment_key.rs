@@ -1,4 +1,10 @@
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::UNIX_EPOCH,
+};
 
 use cap_project::{
     BackgroundSource, Camera3DBlurMode, ClipTransitionType, CursorEvents, CursorType, FrameStyle,
@@ -6,14 +12,15 @@ use cap_project::{
     SceneMode, ShapeArrowHead, ShapeKind, StudioRecordingMeta, TextAlign, TextBackgroundStyle,
     TimelineFrameMapping, XY,
 };
+use glyphon::fontdb;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AudioLevels, CursorAnchors, DecodedSegmentFrames, DisplayMotionDelta, HoverChanges,
-    InterpolatedScene, MaskRenderMode, PrecomputedCursorTimeline, PreparedMask, PreparedShape,
-    PreparedText, ProjectRecordingsMeta, ProjectUniforms, RenderOptions, RenderQuality,
-    RenderingError, TakeoverDisplayMorph, UniformsContext, ZoomTransformTimeline,
+    AudioLevels, CursorAnchors, DecodedSegmentFrames, DisplayMotionDelta, FrameInputs,
+    HoverChanges, InterpolatedScene, MaskRenderMode, PrecomputedCursorTimeline, PreparedMask,
+    PreparedShape, PreparedText, ProjectRecordingsMeta, ProjectUniforms, RenderOptions,
+    RenderQuality, RenderingError, TakeoverDisplayMorph, UniformsContext, ZoomTransformTimeline,
     camera_picture::CameraPictureCache,
     camera3d::{Camera3DBlurFrame, Camera3DFrame, Camera3DScreenZoom},
     composite_frame::{ColorGradeUniformParams, CompositeVideoFrameUniforms},
@@ -21,13 +28,55 @@ use crate::{
     frame_chrome::FrameChromeUniforms,
     layers::{
         NotchUniforms, active_caption_for_key, active_keyboard_for_key, clean_background_path,
-        cursor_dynamic_state_for_key, visible_images_for_key,
+        cursor_dynamic_state_for_key, font_template, visible_images_for_key,
     },
     screen_enhance::ScreenEnhanceFrame,
     segment_timing,
     spring_mass_damper::SpringMassDamperSimulationConfig,
     text::StaggerEdge,
 };
+
+pub fn hash_text_fonts() -> [u8; 32] {
+    let (locale, fonts) = font_template();
+    let files: BTreeSet<&Path> = fonts
+        .faces()
+        .filter_map(|face| match &face.source {
+            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                Some(path.as_path())
+            }
+            fontdb::Source::Binary(_) => None,
+        })
+        .collect();
+    let mut hasher = Sha256::new();
+    hash_font_files(&mut hasher, locale, &files);
+    hasher.finalize().into()
+}
+
+fn hash_font_files(hasher: &mut Sha256, locale: &str, files: &BTreeSet<&Path>) {
+    hash_str(hasher, locale);
+    hasher.update((files.len() as u64).to_le_bytes());
+    for path in files {
+        hash_str(hasher, &path.to_string_lossy());
+        let Ok(meta) = fs::metadata(path) else {
+            hasher.update([0u8]);
+            continue;
+        };
+        hasher.update([1u8]);
+        hasher.update(meta.len().to_le_bytes());
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |age| age.as_nanos());
+        hasher.update(modified.to_le_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hasher.update(meta.dev().to_le_bytes());
+            hasher.update(meta.ino().to_le_bytes());
+        }
+    }
+}
 
 pub struct SegmentKeyClipInput<'a> {
     pub cursor: &'a CursorEvents,
@@ -312,16 +361,18 @@ fn evaluate_single_segment(
                 .flatten(),
             audio_levels: ctx.audio_levels.clone(),
         };
-        let uniforms = ProjectUniforms::new_with_precomputed_cursor_cpu(
+        let uniforms = ProjectUniforms::new_with_precomputed_cursor_and_context(
             &uniforms_ctx,
-            project,
-            frame_number,
-            ctx.fps,
-            ctx.resolution_base,
-            clip.cursor,
-            &segment_frames,
-            duration,
-            &zoom_timelines[clip_index],
+            FrameInputs {
+                project,
+                frame_number,
+                fps: ctx.fps,
+                resolution_base: ctx.resolution_base,
+                cursor_events: clip.cursor,
+                segment_frames: &segment_frames,
+                total_duration: duration,
+                zoom_timeline: &zoom_timelines[clip_index],
+            },
             &precomputed_cursors[clip_index],
         )
         .with_quality(RenderQuality::Export);
@@ -450,16 +501,18 @@ fn evaluate_single_segment(
             let out_zoom = outgoing_zoom_timelines
                 .map(|timelines| &timelines[out_clip_index])
                 .unwrap_or(&zoom_timelines[out_clip_index]);
-            let out_uniforms = ProjectUniforms::new_with_precomputed_cursor_cpu(
+            let out_uniforms = ProjectUniforms::new_with_precomputed_cursor_and_context(
                 &out_ctx,
-                project,
-                frame_number,
-                ctx.fps,
-                ctx.resolution_base,
-                out_clip.cursor,
-                &out_frames,
-                duration,
-                out_zoom,
+                FrameInputs {
+                    project,
+                    frame_number,
+                    fps: ctx.fps,
+                    resolution_base: ctx.resolution_base,
+                    cursor_events: out_clip.cursor,
+                    segment_frames: &out_frames,
+                    total_duration: duration,
+                    zoom_timeline: out_zoom,
+                },
                 &precomputed_cursors[out_clip_index],
             )
             .with_quality(RenderQuality::Export);
@@ -1346,5 +1399,26 @@ mod tests {
         let mut hasher = Sha256::new();
         let err = hash_json_serialized(&mut hasher, &FailingSerialize).unwrap_err();
         assert!(matches!(err, SegmentKeyError::Serialization(_)));
+    }
+
+    #[test]
+    fn text_fonts_hash_follows_the_font_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, added) = (dir.path().join("kept.ttf"), dir.path().join("added.ttf"));
+        fs::write(&kept, b"font").unwrap();
+        let digest = |locale: &str, files: &[&Path]| {
+            let mut hasher = Sha256::new();
+            hash_font_files(&mut hasher, locale, &files.iter().copied().collect());
+            hasher.finalize()
+        };
+        let before = digest("en-US", &[&kept]);
+        assert_eq!(digest("en-US", &[&kept]), before);
+        assert_ne!(digest("ja-JP", &[&kept]), before);
+        fs::write(&added, b"font").unwrap();
+        assert_ne!(digest("en-US", &[&kept, &added]), before);
+        fs::write(&kept, b"another font").unwrap();
+        assert_ne!(digest("en-US", &[&kept]), before);
+
+        assert_eq!(hash_text_fonts(), hash_text_fonts());
     }
 }

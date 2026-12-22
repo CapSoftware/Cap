@@ -1,17 +1,24 @@
-use std::sync::{Arc, atomic::AtomicBool, mpsc};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool, mpsc},
+};
 
-use cap_editor::{AudioRenderer, InputSounds, get_audio_segments, load_music_tracks_uncached};
+use cap_editor::{
+    AudioRenderer, AudioSegment, InputSounds, MusicTracks, SegmentMedia, get_audio_segments,
+    load_music_tracks_uncached,
+};
 use cap_enc_ffmpeg::{
     PacketQueue, PacketSink,
     aac::{AACEncoder, AacStreamParams},
 };
+use cap_project::ProjectConfiguration;
 
 use super::{CachedExportError, is_cancelled, plan::ExportCachePlan};
 use crate::{
     ExporterBase,
     mp4::{
         ExportAudioSource, ExportAudioTimeline, ExportAudioWorker, Mp4PipelineError,
-        join_audio_thread,
+        encode_audio_for_export, join_audio_thread,
     },
     segment_cache::{CachedAudioTrack, CachedPacket, SegmentCache},
 };
@@ -120,6 +127,33 @@ pub(super) fn write_cached_audio_until(
     Ok(())
 }
 
+pub(super) struct LoadedAudio {
+    pub segments: Vec<AudioSegment>,
+    pub music: MusicTracks,
+    pub has_audio: bool,
+}
+
+pub(super) async fn load_export_audio(
+    segments: &[SegmentMedia],
+    project: &ProjectConfiguration,
+    project_path: &Path,
+    has_input_sounds: bool,
+) -> LoadedAudio {
+    let segments = get_audio_segments(segments).await;
+    let music = load_music_tracks_uncached(project, project_path);
+    let has_audio = encode_audio_for_export(
+        false,
+        !segments.is_empty() && !project.audio.mute,
+        !music.is_empty(),
+        has_input_sounds,
+    );
+    LoadedAudio {
+        segments,
+        music,
+        has_audio,
+    }
+}
+
 fn worker_stopped_error(worker: &mut ExportAudioWorker) -> Mp4PipelineError {
     worker
         .thread
@@ -154,18 +188,20 @@ pub(super) async fn encode_audio_detached_to_cache(
     let unused_audio = streaming_audio
         .as_mut()
         .and_then(|audio| audio.take_unused_sources(&base.project_config));
-    let (audio_segments, music) = if streaming_audio.is_none() && plan.has_audio {
-        (
-            get_audio_segments(&base.segments).await,
-            load_music_tracks_uncached(&base.project_config, &base.project_path),
-        )
-    } else {
-        (Vec::new(), Default::default())
-    };
+    let LoadedAudio {
+        segments: audio_segments,
+        music,
+        has_audio,
+    } = load_export_audio(
+        &base.segments,
+        &base.project_config,
+        &base.project_path,
+        input_sounds.is_some(),
+    )
+    .await;
 
     let project = base.project_config.clone();
     let total_frames = plan.total_frames;
-    let has_audio = plan.has_audio;
     let audio_key = plan.audio_key;
     let cache = cache.clone();
 

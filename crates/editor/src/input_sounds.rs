@@ -207,10 +207,19 @@ impl InputSounds {
         recording: &RecordingMeta,
         studio: &StudioRecordingMeta,
     ) -> Option<Arc<Self>> {
+        Self::from_events(project, &Self::load_events(project, recording, studio))
+    }
+
+    /// The presses and clicks [`Self::load`] turns into sounds.
+    pub fn load_events(
+        project: &ProjectConfiguration,
+        recording: &RecordingMeta,
+        studio: &StudioRecordingMeta,
+    ) -> Vec<InputSoundEvent> {
         let keys = key_sounds_enabled(project);
         let clicks = click_sounds_enabled(project);
         if !keys && !clicks {
-            return None;
+            return Vec::new();
         }
         let inputs: Vec<(KeyboardEvents, f64, Vec<cap_project::CursorClickEvent>)> = match studio {
             StudioRecordingMeta::SingleSegment { segment } => {
@@ -253,7 +262,7 @@ impl InputSounds {
                 clicks,
             })
             .collect::<Vec<_>>();
-        Self::new(project, &takes)
+        input_sound_events(project, &takes)
     }
 
     fn from_events(

@@ -7,15 +7,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cap_editor::AudioRenderer;
+use cap_editor::{AudioRenderer, InputSounds};
 use cap_enc_ffmpeg::{aac::AACEncoder, h264::DEFAULT_KEYFRAME_INTERVAL_SECS};
 use cap_media_info::ensure_even;
-use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
+use cap_project::{
+    ProjectConfiguration, RecordingMeta, StudioRecordingMeta, input_sounds::InputSoundKind,
+};
 use cap_rendering::{
     AudioLevels, ProjectRecordingsMeta, ProjectUniforms, RenderOptions,
     export_segment_key::{
         EvaluatedSegmentInputs, SegmentKeyClipInput, SegmentKeyContext, evaluate_segments,
-        hash_json_value,
+        hash_json_value, hash_text_fonts,
     },
 };
 use sha2::{Digest, Sha256};
@@ -24,10 +26,7 @@ use super::{
     encoder::CacheEncoderMode,
     plan::{ExportCachePlan, SegmentPlanEntry},
 };
-use crate::{
-    mp4::{Mp4ExportSettings, encode_audio_for_export},
-    segment_cache::CacheKey,
-};
+use crate::{mp4::Mp4ExportSettings, segment_cache::CacheKey};
 
 const VIDEO_KEY_FORMAT_VERSION: u32 = 1;
 const AUDIO_KEY_FORMAT_VERSION: u32 = 1;
@@ -241,9 +240,6 @@ pub(crate) struct KeyInputs<'a> {
     pub clips: &'a [SegmentKeyClipInput<'a>],
     pub audio_timing_repairs: &'a [cap_editor::SegmentAudioTimingRepair],
     pub audio_levels: Option<Arc<AudioLevels>>,
-    pub has_recording_audio: bool,
-    pub has_music: bool,
-    pub has_input_sounds: bool,
 }
 
 pub(crate) fn build_export_cache_plan(
@@ -311,10 +307,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         return Ok(None);
     };
 
-    let font_dirs_hash = evaluated
-        .iter()
-        .any(|s| s.uses_fonts)
-        .then(hash_system_font_dirs);
+    let fonts_hash = evaluated.iter().any(|s| s.uses_fonts).then(hash_text_fonts);
 
     let mut segments = Vec::with_capacity(evaluated.len());
     for eval in evaluated {
@@ -324,7 +317,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
             inputs.recording_meta,
             inputs.studio_meta,
             inputs.project,
-            font_dirs_hash,
+            fonts_hash,
             &mut id_cache,
         ) else {
             return Ok(None);
@@ -337,16 +330,9 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         });
     }
 
-    let has_audio = encode_audio_for_export(
-        false,
-        inputs.has_recording_audio,
-        inputs.has_music,
-        inputs.has_input_sounds,
-    );
     let Some(audio_key) = build_audio_key(
         settings,
         total_frames,
-        has_audio,
         build_identity,
         inputs,
         &mut id_cache,
@@ -362,7 +348,6 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
         total_frames,
         segments,
         audio_key,
-        has_audio,
     }))
 }
 
@@ -571,7 +556,7 @@ fn finalize_video_segment_key(
     recording_meta: &RecordingMeta,
     studio_meta: &StudioRecordingMeta,
     project: &ProjectConfiguration,
-    font_dirs_hash: Option<[u8; 32]>,
+    fonts_hash: Option<[u8; 32]>,
     id_cache: &mut FileIdentityCache,
 ) -> Option<CacheKey> {
     let mut hasher = global_prefix.clone();
@@ -645,7 +630,7 @@ fn finalize_video_segment_key(
         }
     }
 
-    if let (true, Some(digest)) = (eval.uses_fonts, font_dirs_hash) {
+    if let (true, Some(digest)) = (eval.uses_fonts, fonts_hash) {
         hasher.update([1u8]);
         hasher.update(digest);
     } else {
@@ -653,63 +638,6 @@ fn finalize_video_segment_key(
     }
 
     Some(hasher.finalize().into())
-}
-
-fn hash_dir_identity(hasher: &mut Sha256, dir: &Path) {
-    hash_str(hasher, &dir.to_string_lossy());
-    let Ok(meta) = fs::metadata(dir) else {
-        hasher.update([0u8]);
-        return;
-    };
-    if !meta.is_dir() {
-        hasher.update([0u8]);
-        return;
-    }
-    hasher.update([1u8]);
-    let (mtime_secs, mtime_nanos) = meta
-        .modified()
-        .ok()
-        .map(system_time_parts)
-        .unwrap_or((0, 0));
-    hasher.update(mtime_secs.to_le_bytes());
-    hasher.update(mtime_nanos.to_le_bytes());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        hasher.update(meta.dev().to_le_bytes());
-        hasher.update(meta.ino().to_le_bytes());
-    }
-}
-
-fn hash_system_font_dirs() -> [u8; 32] {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        dirs.push(PathBuf::from("/System/Library/Fonts"));
-        dirs.push(PathBuf::from("/Library/Fonts"));
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join("Library/Fonts"));
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        dirs.push(PathBuf::from("/usr/share/fonts"));
-        dirs.push(PathBuf::from("/usr/local/share/fonts"));
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/share/fonts"));
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Some(windir) = std::env::var_os("WINDIR") {
-            dirs.push(PathBuf::from(windir).join("Fonts"));
-        }
-    }
-    let mut hasher = Sha256::new();
-    for dir in dirs {
-        hash_dir_identity(&mut hasher, &dir);
-    }
-    hasher.finalize().into()
 }
 
 fn hash_audio_source_entry(
@@ -740,7 +668,6 @@ fn hash_audio_source_entry(
 fn build_audio_key(
     settings: Mp4ExportSettings,
     total_frames: u32,
-    has_audio: bool,
     build_identity: &BuildIdentity,
     inputs: &KeyInputs<'_>,
     id_cache: &mut FileIdentityCache,
@@ -756,7 +683,7 @@ fn build_audio_key(
     hasher.update(AudioRenderer::SAMPLE_RATE.to_le_bytes());
     hasher.update(AudioRenderer::CHANNELS.to_le_bytes());
     hasher.update((AACEncoder::OUTPUT_BITRATE as u64).to_le_bytes());
-    hasher.update([u8::from(cfg!(target_os = "macos")), u8::from(has_audio)]);
+    hasher.update([u8::from(cfg!(target_os = "macos"))]);
     hasher.update(settings.fps.to_le_bytes());
     hasher.update(total_frames.to_le_bytes());
 
@@ -831,31 +758,7 @@ fn build_audio_key(
         hasher.update([0u8]);
     }
 
-    hasher.update([u8::from(inputs.project.cursor.click_sounds)]);
-    let click_type =
-        serde_json::to_value(inputs.project.cursor.click_sound_type).map_err(|e| e.to_string())?;
-    hash_json_value(&mut hasher, &click_type);
-    hasher.update(
-        inputs
-            .project
-            .cursor
-            .click_sound_volume
-            .to_bits()
-            .to_le_bytes(),
-    );
-
-    if let Some(keyboard) = &inputs.project.keyboard {
-        hasher.update([1u8, u8::from(keyboard.settings.key_sounds)]);
-        let key_type =
-            serde_json::to_value(keyboard.settings.key_sound_type).map_err(|e| e.to_string())?;
-        hash_json_value(&mut hasher, &key_type);
-        hasher.update(keyboard.settings.key_sound_volume.to_bits().to_le_bytes());
-    } else {
-        hasher.update([0u8]);
-    }
-
-    let clicks_on = cap_project::input_sounds::click_sounds_enabled(inputs.project);
-    let keys_on = cap_project::input_sounds::key_sounds_enabled(inputs.project);
+    hash_input_sounds(&mut hasher, inputs)?;
 
     match inputs.studio_meta {
         StudioRecordingMeta::SingleSegment { segment } => {
@@ -867,12 +770,6 @@ fn build_audio_key(
                 segment.audio.as_ref(),
                 false,
             )? {
-                return Ok(None);
-            }
-            if clicks_on
-                && let Some(cursor) = &segment.cursor
-                && !id_cache.hash_optional_file(&mut hasher, &inputs.recording_meta.path(cursor))
-            {
                 return Ok(None);
             }
         }
@@ -895,29 +792,46 @@ fn build_audio_key(
                 )? {
                     return Ok(None);
                 }
-                if clicks_on
-                    && let Some(cursor) = &segment.cursor
-                    && !id_cache
-                        .hash_optional_file(&mut hasher, &inputs.recording_meta.path(cursor))
-                {
-                    return Ok(None);
-                }
-                if keys_on {
-                    if let Some(kb) = &segment.keyboard
-                        && !id_cache
-                            .hash_optional_file(&mut hasher, &inputs.recording_meta.path(kb))
-                    {
-                        return Ok(None);
-                    }
-                    if let Some(latest) = segment.latest_start_time() {
-                        hasher.update(latest.to_bits().to_le_bytes());
-                    }
-                }
             }
         }
     }
 
     Ok(Some(hasher.finalize().into()))
+}
+
+fn hash_input_sounds(hasher: &mut Sha256, inputs: &KeyInputs<'_>) -> Result<(), String> {
+    let events =
+        InputSounds::load_events(inputs.project, inputs.recording_meta, inputs.studio_meta);
+    hasher.update((events.len() as u64).to_le_bytes());
+    if events.is_empty() {
+        return Ok(());
+    }
+    for event in &events {
+        hasher.update(event.time.to_bits().to_le_bytes());
+        match event.kind {
+            InputSoundKind::Key { class, down } => {
+                hasher.update([0u8, class as u8, u8::from(down)]);
+            }
+            InputSoundKind::Click { down } => hasher.update([1u8, u8::from(down)]),
+        }
+        hasher.update(event.seed.to_le_bytes());
+        hasher.update(event.pan.to_bits().to_le_bytes());
+        hasher.update(event.gain.to_bits().to_le_bytes());
+    }
+
+    let cursor = &inputs.project.cursor;
+    let click_type = serde_json::to_value(cursor.click_sound_type).map_err(|e| e.to_string())?;
+    hash_json_value(hasher, &click_type);
+    hasher.update(cursor.click_sound_volume.to_bits().to_le_bytes());
+
+    let keyboard = inputs.project.keyboard.as_ref().map(|k| &k.settings);
+    hasher.update([u8::from(keyboard.is_some())]);
+    if let Some(settings) = keyboard {
+        let key_type = serde_json::to_value(settings.key_sound_type).map_err(|e| e.to_string())?;
+        hash_json_value(hasher, &key_type);
+        hasher.update(settings.key_sound_volume.to_bits().to_le_bytes());
+    }
+    Ok(())
 }
 
 fn hash_str(hasher: &mut Sha256, s: &str) {

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{
         Arc,
@@ -7,14 +8,14 @@ use std::{
     },
 };
 
-use cap_editor::{AudioRenderer, InputSounds, get_audio_segments, load_music_tracks_uncached};
+use cap_editor::{AudioRenderer, InputSounds};
 use cap_enc_ffmpeg::{PacketSink, aac::AACEncoder};
 use futures::FutureExt;
 use tokio::sync::Notify;
 
 use super::{
     CachedExportError, MonotonicProgress,
-    audio::{AudioCacheTee, write_cached_audio_until},
+    audio::{AudioCacheTee, load_export_audio, write_cached_audio_until},
     encoder::{export_video_info, require_hw_surface},
     is_cancelled,
     mux::{add_cached_audio_stream, open_mp4_output, write_faststart_header},
@@ -45,6 +46,44 @@ struct DirectTeeSink<'a> {
     cache_tx: mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     room: Arc<CacheRoom>,
     caching_enabled: bool,
+    substituted_segments: HashSet<usize>,
+}
+
+impl DirectTeeSink<'_> {
+    fn before_encoding(&mut self, input: &ExportFrame, gop: u32) {
+        if input.substituted {
+            self.substituted_segments
+                .insert((input.frame_number / gop) as usize);
+        }
+    }
+
+    fn finish_segment(&mut self, seg_plan: &SegmentPlanEntry) {
+        let packets = std::mem::take(&mut self.current_packets);
+        let substituted = self.substituted_segments.contains(&self.current_seg_idx);
+        self.current_seg_idx += 1;
+        if !packets[0].is_key || turbo::parameter_sets(&packets[0].data).is_empty() {
+            self.caching_enabled = false;
+            return;
+        }
+        if substituted {
+            return;
+        }
+        let thumbnail_jpeg = if seg_plan.start_frame == 0 {
+            self.thumbnail_rx
+                .take()
+                .and_then(|rx| rx.recv().ok().flatten())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cached = CachedVideoSegment {
+            frame_count: seg_plan.frame_count(),
+            extradata: self.extradata.clone(),
+            thumbnail_jpeg,
+            packets,
+        };
+        let _ = self.cache_tx.send((seg_plan.key, cached));
+    }
 }
 
 impl PacketSink for DirectTeeSink<'_> {
@@ -53,6 +92,7 @@ impl PacketSink for DirectTeeSink<'_> {
     }
 
     fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+        let plan_segments = self.plan_segments;
         if self.caching_enabled && self.room.is_full() {
             self.caching_enabled = false;
             self.current_packets = Vec::new();
@@ -61,32 +101,12 @@ impl PacketSink for DirectTeeSink<'_> {
             if packet.pts() != packet.dts() {
                 self.caching_enabled = false;
                 self.current_packets.clear();
-            } else if let Some(seg_plan) = self.plan_segments.get(self.current_seg_idx) {
+            } else if let Some(seg_plan) = plan_segments.get(self.current_seg_idx) {
                 let local_idx = self.current_packets.len() as i64;
                 self.current_packets
                     .push(CachedPacket::from_local_video(local_idx, &packet));
                 if self.current_packets.len() == seg_plan.frame_count() as usize {
-                    let packets = std::mem::take(&mut self.current_packets);
-                    if packets[0].is_key && !turbo::parameter_sets(&packets[0].data).is_empty() {
-                        let thumbnail_jpeg = if seg_plan.start_frame == 0 {
-                            self.thumbnail_rx
-                                .take()
-                                .and_then(|rx| rx.recv().ok().flatten())
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        let cached = CachedVideoSegment {
-                            frame_count: seg_plan.frame_count(),
-                            extradata: self.extradata.clone(),
-                            thumbnail_jpeg,
-                            packets,
-                        };
-                        let _ = self.cache_tx.send((seg_plan.key, cached));
-                    } else {
-                        self.caching_enabled = false;
-                    }
-                    self.current_seg_idx += 1;
+                    self.finish_segment(seg_plan);
                 }
             }
         }
@@ -158,22 +178,24 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         (task, abort, failure)
     });
 
-    let (audio_segments, music) =
-        if cached_audio.is_none() && streaming_audio.is_none() && plan.has_audio {
-            (
-                get_audio_segments(&base.segments).await,
-                load_music_tracks_uncached(&base.project_config, &base.project_path),
+    let loaded_audio = match cached_audio {
+        Some(_) => None,
+        None => Some(
+            load_export_audio(
+                &base.segments,
+                &base.project_config,
+                &base.project_path,
+                input_sounds.is_some(),
             )
-        } else {
-            (Vec::new(), Default::default())
-        };
+            .await,
+        ),
+    };
 
     let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
     let video_info = export_video_info(plan.output_size, settings.fps);
     let plan_segments = plan.segments.clone();
     let encoder_mode = plan.encoder_mode;
     let gop = plan.gop;
-    let has_audio = plan.has_audio;
     let audio_key = plan.audio_key;
     let project_for_audio = base.project_config.clone();
     let enc_stop = stop.clone();
@@ -210,26 +232,26 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
                     .map_err(Mp4PipelineError::Failure)?;
                 cached_audio_stream = Some((idx, params.time_base));
             }
-        } else if has_audio {
+        } else if let Some(audio) = loaded_audio.filter(|audio| audio.has_audio) {
             let audio_encoder = AACEncoder::init_for_export(AudioRenderer::info(), &mut output)
                 .map_err(|e| Mp4PipelineError::Failure(e.to_string()))?;
             let mut params = audio_encoder.stream_params();
             let stream_idx = audio_encoder.stream_index();
             params.time_base = output.stream_time_base(stream_idx);
-            live_audio_init = Some((audio_encoder, params, stream_idx));
+            live_audio_init = Some((audio_encoder, params, stream_idx, audio));
         }
 
         write_faststart_header(&mut output).map_err(Mp4PipelineError::Failure)?;
 
         let mut audio_tee = match live_audio_init {
-            Some((audio_encoder, mut params, stream_idx)) => {
+            Some((audio_encoder, mut params, stream_idx, loaded)) => {
                 let out_tb = output.stream_time_base(stream_idx);
                 params.time_base = out_tb;
                 let source = match streaming_audio.take() {
                     Some(audio) => ExportAudioSource::Streaming(audio),
                     None => ExportAudioSource::Renderer(
-                        AudioRenderer::new(audio_segments)
-                            .with_music(music)
+                        AudioRenderer::new(loaded.segments)
+                            .with_music(loaded.music)
                             .with_input_sounds(input_sounds),
                     ),
                 };
@@ -263,7 +285,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             .unwrap_or(&[]);
         let mut cached_audio_cursor = 0usize;
 
-        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, enc_room.clone());
+        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, enc_room.clone(), None);
         let mut writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
@@ -286,6 +308,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             cache_tx,
             room: enc_room,
             caching_enabled: true,
+            substituted_segments: HashSet::new(),
         };
 
         let mut failed_or_cancelled: Option<Mp4PipelineError> = None;
@@ -313,6 +336,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
                     .request(input.frame_number, input.timeline_frame);
             }
 
+            tee_sink.before_encoding(&input, gop);
             let force_key = input.frame_number.is_multiple_of(gop);
             if let Err(err) = queue_input_frame(
                 &mut video_encoder,
@@ -514,4 +538,104 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mp4::{ExportCompression, ExportFramePayload};
+    use cap_project::XY;
+    use cap_rendering::SharedNv12Buffer;
+
+    #[test]
+    fn segments_with_repeated_pictures_are_not_cached() {
+        const GOP: u32 = 4;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Mp4ExportSettings {
+            fps: 4,
+            resolution_base: XY::new(64, 64),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let mode = super::super::encoder::CacheEncoderMode::resolve(settings, (64, 64), true, true)
+            .unwrap();
+        let segments: Vec<SegmentPlanEntry> = (0..3u8)
+            .map(|index| SegmentPlanEntry {
+                start_frame: u32::from(index) * GOP,
+                end_frame: (u32::from(index) + 1) * GOP,
+                key: [index; 32],
+                has_camera_blur: false,
+            })
+            .collect();
+        let plan = ExportCachePlan {
+            encoder_mode: mode,
+            output_size: (64, 64),
+            gop: GOP,
+            total_frames: 3 * GOP,
+            segments,
+            audio_key: [9; 32],
+        };
+        let cache = SegmentCache::open(dir.path().join("cache"), 1_000_000).unwrap();
+        let room = Arc::new(CacheRoom::new(&cache, &plan, &[]));
+
+        let video_info = export_video_info((64, 64), settings.fps);
+        let mut output = open_mp4_output(&dir.path().join("out.mp4"), None).unwrap();
+        let mut encoder = mode
+            .open_attached(video_info, settings, &mut output)
+            .unwrap();
+        write_faststart_header(&mut output).unwrap();
+        let (cache_tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None);
+        let mut sink = DirectTeeSink {
+            output: &mut output,
+            plan_segments: &plan.segments,
+            extradata: encoder.extradata(),
+            thumbnail_rx: None,
+            current_seg_idx: 0,
+            current_packets: Vec::new(),
+            cache_tx,
+            room,
+            caching_enabled: true,
+            substituted_segments: HashSet::new(),
+        };
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 64, 64);
+        for frame_number in 0..plan.total_frames {
+            let input = ExportFrame {
+                payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(vec![
+                    frame_number
+                        as u8
+                        * 16;
+                    64 * 64 * 3 / 2
+                ])),
+                width: 64,
+                height: 64,
+                y_stride: 64,
+                frame_number,
+                timeline_frame: frame_number,
+                substituted: frame_number == GOP + 1,
+            };
+            sink.before_encoding(&input, GOP);
+            queue_input_frame(
+                &mut encoder,
+                &input,
+                i64::from(frame_number),
+                frame_number.is_multiple_of(GOP),
+                &mut frame,
+                &mut None,
+                &mut sink,
+            )
+            .unwrap();
+        }
+        encoder.flush_to(&mut sink).unwrap();
+        drop(sink);
+        writer.join().unwrap();
+
+        let cached: Vec<bool> = plan
+            .segments
+            .iter()
+            .map(|segment| cache.get_video_segment(&segment.key, GOP).is_some())
+            .collect();
+        assert_eq!(cached, [true, false, true]);
+    }
 }

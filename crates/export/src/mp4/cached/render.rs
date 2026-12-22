@@ -69,6 +69,7 @@ pub(super) fn missing_run_window_and_preroll(
 pub(super) fn spawn_cache_writer(
     cache: SegmentCache,
     room: Arc<CacheRoom>,
+    committed_frames: Option<Arc<AtomicU32>>,
 ) -> (
     mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     std::thread::JoinHandle<()>,
@@ -78,14 +79,20 @@ pub(super) fn spawn_cache_writer(
         .name("segment-cache-writer".to_string())
         .spawn(move || {
             for (key, seg) in rx {
-                let bytes = seg.stored_bytes();
-                if room.is_full() || !cache.make_room_for(bytes) {
-                    room.mark_full();
+                if room.is_full() {
                     continue;
                 }
-                room.stored(seg.frame_count, bytes);
-                if let Err(error) = cache.put_video_segment(&key, &seg) {
-                    warn!(%error, "Failed to write video segment to cache");
+                match cache.put_video_segment(&key, &seg) {
+                    Ok(bytes) => {
+                        room.stored(seg.frame_count, bytes);
+                        if let Some(committed) = &committed_frames {
+                            committed.fetch_add(seg.frame_count, Ordering::Relaxed);
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "Stopped caching video segments");
+                        room.mark_full();
+                    }
                 }
             }
         })
@@ -189,7 +196,6 @@ struct RunSegmentSink {
     mismatch_detected: bool,
     b_frame_detected: bool,
     completed_segments: Vec<(usize, VerifiedVideoMeta)>,
-    committed_frames: Option<Arc<AtomicU32>>,
 }
 
 impl RunSegmentSink {
@@ -238,9 +244,6 @@ impl RunSegmentSink {
         if self.cache_tx.send((seg_plan.key, cached)).is_ok() {
             self.completed_segments
                 .push((self.current_seg_offset, meta));
-            if let Some(ref counter) = self.committed_frames {
-                counter.fetch_add(seg_plan.frame_count(), Ordering::Relaxed);
-            }
         }
         self.current_seg_offset += 1;
     }
@@ -326,7 +329,8 @@ pub(super) async fn render_and_encode_missing_run(
             .open_detached(video_info, settings)
             .map_err(CachedExportError::Fallback)?;
         let extradata = encoder.extradata();
-        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, room.clone());
+        let (cache_tx, writer_handle) =
+            spawn_cache_writer(enc_cache, room.clone(), committed_frames);
         let mut _writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
@@ -343,7 +347,6 @@ pub(super) async fn render_and_encode_missing_run(
             mismatch_detected: false,
             b_frame_detected: false,
             completed_segments: Vec::new(),
-            committed_frames,
         };
 
         let mut reusable_frame = ffmpeg::frame::Video::new(
@@ -361,7 +364,7 @@ pub(super) async fn render_and_encode_missing_run(
                 enc_stop.store(true, Ordering::Relaxed);
                 return Err(CachedExportError::Cancelled);
             }
-            if room.is_full() {
+            if room.is_full() || input.substituted {
                 return Err(CachedExportError::Unsupported);
             }
             let Some(run_local_frame) = input.frame_number.checked_sub(preroll) else {
@@ -440,16 +443,11 @@ pub(super) async fn render_and_encode_missing_run(
     ));
 
     let (encode_res, render_res) = tokio::join!(encode_task, render_task);
-    let encode_res = encode_res.map_err(|e| CachedExportError::Fallback(e.to_string()))?;
-
-    if matches!(encode_res, Err(CachedExportError::Unsupported)) {
-        return Err(CachedExportError::Unsupported);
-    }
+    let (completed, mismatch) =
+        encode_res.map_err(|e| CachedExportError::Fallback(e.to_string()))??;
     if is_cancelled(&stop, user_cancellation.as_ref()) {
         return Err(CachedExportError::Cancelled);
     }
-
-    let (completed, mismatch) = encode_res?;
     if let Err(err) = render_res {
         if matches!(&err, cap_rendering::RenderingError::ImageLoadError(msg) if msg == STOPPED) {
             return Err(CachedExportError::Cancelled);

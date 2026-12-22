@@ -327,7 +327,7 @@ async fn prepare(
     config: ProjectConfiguration,
     settings: Mp4ExportSettings,
     options: &CachedExportOptions,
-) {
+) -> PrepareOutcome {
     let base = build_mp4_base(
         project,
         &project.with_extension("unused.mp4"),
@@ -335,15 +335,13 @@ async fn prepare(
         Default::default(),
     )
     .await;
-    assert_eq!(
-        Box::pin(settings.prepare_segments(base, options.clone(), |_| true))
-            .await
-            .unwrap(),
-        PrepareOutcome::Ready
-    );
+    Box::pin(settings.prepare_segments(base, options.clone(), |_| true))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn cached_turbo_export_stitches_prepared_segments_and_keeps_cold_exports_parallel() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -392,7 +390,10 @@ async fn cached_turbo_export_stitches_prepared_segments_and_keeps_cold_exports_p
     assert_eq!(framemd5(&cold_path), framemd5(&fresh_path));
     assert!(cached_segments(&cache_dir).is_empty());
 
-    prepare(&project, config.clone(), settings, &opts).await;
+    assert_eq!(
+        prepare(&project, config.clone(), settings, &opts).await,
+        PrepareOutcome::Ready
+    );
     assert_eq!(cached_segments(&cache_dir).len(), 4);
 
     let full_path = export("full.mp4", config.clone()).await;
@@ -423,6 +424,7 @@ async fn cached_turbo_export_stitches_prepared_segments_and_keeps_cold_exports_p
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -454,6 +456,16 @@ async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
             cache: cache.clone(),
             turbo: false,
         };
+        let probe_options = CachedExportOptions {
+            cache: SegmentCache::open(
+                dir.path().join(format!("probe-{compression:?}")),
+                128 * 1024 * 1024,
+            )
+            .unwrap(),
+            turbo: false,
+        };
+        let supported = prepare(&project, config.clone(), settings, &probe_options).await
+            == PrepareOutcome::Ready;
 
         let cold_out = dir.path().join(format!("cold-{compression:?}.mp4"));
         let base = build_mp4_base(&project, &cold_out, config.clone(), Default::default()).await;
@@ -462,6 +474,11 @@ async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
             .unwrap();
         assert_zero_warning_decode(&cold_path);
         assert_probes_match(&fresh_probe, &probe_media(&cold_path), "cold_std");
+        let cache_dir = dir.path().join(format!("cache-{compression:?}"));
+        if !supported {
+            assert!(cached_segments(&cache_dir).is_empty());
+            continue;
+        }
 
         let full_out = dir.path().join(format!("full-{compression:?}.mp4"));
         let base = build_mp4_base(&project, &full_out, config.clone(), Default::default()).await;
@@ -471,7 +488,7 @@ async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
         assert_zero_warning_decode(&full_path);
         assert_probes_match(&fresh_probe, &probe_media(&full_path), "full_std");
 
-        let vseg_files = cached_segments(&dir.path().join(format!("cache-{compression:?}")));
+        let vseg_files = cached_segments(&cache_dir);
         assert_eq!(vseg_files.len(), 3, "expected 3 cached segments");
         fs::remove_file(&vseg_files[1]).unwrap();
 
@@ -499,6 +516,7 @@ async fn cached_export_standard_stitch_and_size_parity_all_qualities() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn prepare_segments_cancellation_preserves_finished_segments() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -584,6 +602,7 @@ async fn prepare_segments_cancellation_preserves_finished_segments() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_and_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -625,7 +644,10 @@ async fn cached_export_resilience_corrupt_truncated_evicted_replaced_concurrent_
             .unwrap();
     assert_zero_warning_decode(&unsupported_out);
 
-    prepare(&project, config.clone(), settings, &opts).await;
+    assert_eq!(
+        prepare(&project, config.clone(), settings, &opts).await,
+        PrepareOutcome::Ready
+    );
     let segments = cached_segments(&cache_dir);
     assert_eq!(segments.len(), 4);
 

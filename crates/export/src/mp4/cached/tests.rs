@@ -1,20 +1,26 @@
 use std::{
     collections::HashMap,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
 };
 
 use super::{
     CachedExportOptions, PrepareOutcome,
+    audio::load_export_audio,
     encoder::CacheEncoderMode,
     key::{
         BuildIdentity, FileIdentity, FileIdentityOutcome, KeyInputs, build_export_cache_plan,
         build_export_cache_plan_with_build_identity,
     },
-    plan::{CacheRoom, ExportCachePlan, clip_inputs_from_base},
-    render::{missing_run_window_and_preroll, render_segments_from_media},
+    plan::{CacheRoom, ExportCachePlan, SegmentPlanEntry, clip_inputs_from_base},
+    render::{missing_run_window_and_preroll, render_segments_from_media, spawn_cache_writer},
 };
 use crate::{
     ExporterBase,
@@ -22,10 +28,13 @@ use crate::{
         ExportCompression, ExportFrame, ExportFramePayload, Mp4ExportSettings,
         export_render_to_channel,
     },
-    segment_cache::{CacheKey, SegmentCache},
+    segment_cache::{CacheKey, CachedPacket, CachedVideoSegment, SegmentCache},
 };
-use cap_project::{CursorEvents, ProjectConfiguration, StudioRecordingMeta, XY};
-use cap_rendering::Nv12RenderedFrame;
+use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, XY};
+use cap_rendering::{
+    HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, SegmentRecordings, Video,
+    export_segment_key::{SegmentKeyClipInput, render_options_for_recordings},
+};
 
 use cap_project::{
     AspectRatio, AudioTrackSegment, BackgroundSource, BorderConfiguration, Camera3DBlur,
@@ -305,10 +314,6 @@ fn plan_for_config(
         .iter()
         .map(|s| s.audio_timing_repair)
         .collect();
-    let has_recording_audio = !base.segments.is_empty() && !config.audio.mute;
-    let has_music = !cap_editor::music_track_ranges(config).is_empty();
-    let has_input_sounds = cap_project::input_sounds::key_sounds_enabled(config)
-        || cap_project::input_sounds::click_sounds_enabled(config);
     let inputs = KeyInputs {
         options: base.render_constants.options,
         is_software_adapter: base.render_constants.is_software_adapter,
@@ -320,9 +325,6 @@ fn plan_for_config(
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
-        has_recording_audio,
-        has_music,
-        has_input_sounds,
     };
     build_export_cache_plan(settings, &inputs, true)
         .unwrap()
@@ -403,19 +405,19 @@ async fn render_all_nv12_hashes(
     consumer.await.unwrap()
 }
 
-#[allow(dead_code)]
-fn cached_exports_can_be_spawned(
-    settings: Mp4ExportSettings,
-    base: crate::Mp4ExporterBase,
-    prepared: crate::PreparedMp4Metadata,
-    options: CachedExportOptions,
-) {
+const _: fn(
+    Mp4ExportSettings,
+    crate::Mp4ExporterBase,
+    crate::PreparedMp4Metadata,
+    CachedExportOptions,
+) = |settings, base, prepared, options| {
     fn assert_send(_: impl Send) {}
     assert_send(settings.prepare_segments(base, options.clone(), |_| true));
     assert_send(settings.export_prepared_metadata_cached(prepared, options, |_| true));
-}
+};
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn precision_edits_invalidate_only_expected_segments() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -1273,6 +1275,7 @@ fn apply_random_edit(
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn soundness_fuzz_equal_key_implies_bit_identical_nv12() {
     let edits: usize = std::env::var("CAP_CACHE_FUZZ_EDITS")
         .ok()
@@ -1337,6 +1340,7 @@ fn measure_ssim_psnr(
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn videotoolbox_stitched_ssim_and_psnr_match_fresh_against_lossless() {
     use std::io::Write;
 
@@ -1523,6 +1527,7 @@ async fn videotoolbox_stitched_ssim_and_psnr_match_fresh_against_lossless() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn build_identity_changes_all_video_and_audio_keys() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -1572,9 +1577,6 @@ async fn build_identity_changes_all_video_and_audio_keys() {
         clips: &clips,
         audio_timing_repairs: &repairs,
         audio_levels: base.render_constants.audio_levels(),
-        has_recording_audio: true,
-        has_music: false,
-        has_input_sounds: false,
     };
 
     let plan_a = build_export_cache_plan_with_build_identity(settings, &inputs, true, Some(&id_a))
@@ -1606,6 +1608,7 @@ async fn build_identity_changes_all_video_and_audio_keys() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn force_ffmpeg_decoder_changes_all_video_keys() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -1668,6 +1671,7 @@ async fn force_ffmpeg_decoder_changes_all_video_keys() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn non_regular_and_unreadable_media_files_return_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -1709,9 +1713,6 @@ async fn non_regular_and_unreadable_media_files_return_unsupported() {
             clips: &clips,
             audio_timing_repairs: &repairs,
             audio_levels: base.render_constants.audio_levels(),
-            has_recording_audio: true,
-            has_music: false,
-            has_input_sounds: false,
         };
         build_export_cache_plan(settings, &inputs, true).unwrap()
     };
@@ -2013,6 +2014,7 @@ async fn run_soundness_fuzz(resolution_base: XY<u32>, edits: usize, seed: u64, l
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn soundness_fuzz_720p_equal_key_implies_bit_identical_nv12() {
     let edits: usize = std::env::var("CAP_CACHE_FUZZ_720P_EDITS")
         .ok()
@@ -2022,6 +2024,7 @@ async fn soundness_fuzz_720p_equal_key_implies_bit_identical_nv12() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn middle_start_missing_run_matches_full_render_bit_for_bit() {
     let count: usize = std::env::var("CAP_CACHE_MIDDLE_START_CONFIGS")
         .ok()
@@ -2301,23 +2304,35 @@ async fn middle_start_missing_run_matches_full_render_bit_for_bit() {
     );
 }
 
-#[test]
-fn cache_room_projects_the_size_after_a_minute_of_video() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
-    let plan = ExportCachePlan {
+fn small_plan(segments: Vec<Range<u32>>) -> ExportCachePlan {
+    ExportCachePlan {
         encoder_mode: CacheEncoderMode::Libx264Standard {
             threads: 1,
             bitrate: 80_000,
             max_bitrate: 120_000,
         },
         output_size: (320, 180),
-        gop: 60,
-        total_frames: 60 * 100,
-        segments: Vec::new(),
+        gop: segments.first().map_or(60, |segment| segment.end),
+        total_frames: segments.last().map_or(60 * 100, |segment| segment.end),
+        segments: segments
+            .into_iter()
+            .enumerate()
+            .map(|(index, frames)| SegmentPlanEntry {
+                start_frame: frames.start,
+                end_frame: frames.end,
+                key: [index as u8; 32],
+                has_camera_blur: false,
+            })
+            .collect(),
         audio_key: [0; 32],
-        has_audio: false,
-    };
+    }
+}
+
+#[test]
+fn cache_room_projects_the_size_after_a_minute_of_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
+    let plan = small_plan(Vec::new());
     let room = || CacheRoom::new(&cache, &plan, &[]);
 
     let small = room();
@@ -2345,6 +2360,7 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
 }
 
 #[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
 async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project.cap");
@@ -2394,6 +2410,20 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .await
         .unwrap();
     assert_eq!(prepared, PrepareOutcome::Ready);
+
+    let exporter = base(&config, "unused.mp4").await;
+    let plan = plan_for_config(&exporter.0, &config, settings);
+    let audio = options
+        .cache
+        .for_recording(&project)
+        .audio_path(&plan.audio_key);
+    fs::remove_file(&audio).unwrap();
+    let no_room_for_audio = settings
+        .prepare_segments(base(&config, "unused.mp4").await, open(used()), |_| true)
+        .await
+        .unwrap();
+    assert_eq!(no_room_for_audio, PrepareOutcome::Unsupported);
+    assert!(!audio.exists());
 
     let mut edited = config.clone();
     edited
@@ -2460,4 +2490,250 @@ async fn exports_that_outgrow_the_cache_finish_and_stay_within_the_budget() {
         .unwrap();
     assert_eq!(frame_count(&direct), 120);
     assert!(used() <= replaced * 3 / 2);
+}
+
+#[test]
+fn failed_cache_writes_stop_caching_and_never_count_as_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    let cache = SegmentCache::open(cache_dir.clone(), 1_000_000).unwrap();
+    let plan = small_plan(vec![0..2, 2..4]);
+    let room = Arc::new(CacheRoom::new(&cache, &plan, &[]));
+    let committed = Arc::new(AtomicU32::new(0));
+    let segment = || CachedVideoSegment {
+        frame_count: 2,
+        extradata: Vec::new(),
+        thumbnail_jpeg: Vec::new(),
+        packets: (0..2)
+            .map(|pts| CachedPacket {
+                pts,
+                dts: pts,
+                duration: 1,
+                is_key: pts == 0,
+                data: vec![1; 16],
+            })
+            .collect(),
+    };
+    let write = |key: CacheKey| {
+        let (tx, writer) = spawn_cache_writer(
+            cache.clone(),
+            Arc::clone(&room),
+            Some(Arc::clone(&committed)),
+        );
+        tx.send((key, segment())).unwrap();
+        drop(tx);
+        writer.join().unwrap();
+        (committed.load(Ordering::Relaxed), room.is_full())
+    };
+
+    assert_eq!(write([1; 32]), (2, false));
+    fs::remove_dir_all(&cache_dir).unwrap();
+    fs::write(&cache_dir, b"not a directory").unwrap();
+    assert_eq!(write([2; 32]), (2, true));
+}
+
+#[tokio::test]
+async fn audio_that_cannot_be_loaded_adds_no_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut project = ProjectConfiguration {
+        timeline: Some(empty_timeline(Vec::new())),
+        ..Default::default()
+    };
+    project.timeline.as_mut().unwrap().audio_segments = vec![
+        serde_json::from_value(serde_json::json!({
+            "start": 0.0,
+            "end": 2.0,
+            "path": "missing-music.mp3"
+        }))
+        .unwrap(),
+    ];
+    assert!(!cap_editor::music_track_ranges(&project).is_empty());
+
+    let has_audio = async |sounds| {
+        load_export_audio(&[], &project, dir.path(), sounds)
+            .await
+            .has_audio
+    };
+    assert!(!has_audio(false).await);
+    assert!(has_audio(true).await);
+}
+
+#[test]
+fn audio_key_follows_the_sounds_that_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("display.mp4"), b"display").unwrap();
+    let cursor = |clicks_at: &[f64]| {
+        let clicks = clicks_at
+            .iter()
+            .map(|&time_ms| CursorClickEvent {
+                active_modifiers: vec![],
+                cursor_num: 0,
+                cursor_id: "0".to_string(),
+                time_ms,
+                down: true,
+            })
+            .collect();
+        let events = CursorEvents {
+            clicks,
+            moves: Vec::new(),
+        };
+        fs::write(
+            project.join("cursor.json"),
+            serde_json::to_vec(&events).unwrap(),
+        )
+        .unwrap();
+    };
+    cursor(&[500.0, 3000.0]);
+    fs::write(
+        project.join("keyboard.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "presses": [
+                { "key": "A", "keyCode": "A", "timeMs": 700.0, "down": true },
+                { "key": "A", "keyCode": "A", "timeMs": 780.0, "down": false }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        project.join("recording-meta.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "pretty_name": "Input sounds",
+            "segments": [{
+                "display": { "path": "display.mp4", "fps": 10 },
+                "cursor": "cursor.json",
+                "keyboard": "keyboard.json"
+            }],
+            "cursors": {},
+            "status": { "status": "Complete" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let recording_meta = RecordingMeta::load_for_project(&project).unwrap();
+    let studio_meta = recording_meta.studio_meta().unwrap();
+    let recordings = ProjectRecordingsMeta {
+        segments: vec![SegmentRecordings {
+            display: Video {
+                duration: 4.0,
+                width: 160,
+                height: 120,
+                fps: 10,
+                start_time: 0.0,
+            },
+            camera: None,
+            mic: None,
+            system_audio: None,
+        }],
+    };
+    let settings = Mp4ExportSettings {
+        fps: 10,
+        resolution_base: XY::new(160, 120),
+        compression: ExportCompression::Web,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let audio_key = |config: &ProjectConfiguration| {
+        let (cursor, hover_changes) = (CursorEvents::default(), HoverChanges::new(Vec::new()));
+        let clips = [SegmentKeyClipInput {
+            cursor: &cursor,
+            hover_changes: &hover_changes,
+            screen_size: XY::new(160, 120),
+            camera_size: None,
+        }];
+        let inputs = KeyInputs {
+            options: render_options_for_recordings(&recordings, studio_meta),
+            is_software_adapter: false,
+            force_ffmpeg_decoder: true,
+            recording_meta: &recording_meta,
+            studio_meta,
+            recordings: &recordings,
+            project: config,
+            clips: &clips,
+            audio_timing_repairs: &[],
+            audio_levels: None,
+        };
+        build_export_cache_plan(settings, &inputs, true)
+            .unwrap()
+            .unwrap()
+            .audio_key
+    };
+
+    let mut silent = ProjectConfiguration {
+        timeline: Some(empty_timeline(vec![TimelineSegment {
+            recording_clip: 0,
+            timescale: 1.0,
+            start: 0.0,
+            end: 4.0,
+            ..Default::default()
+        }])),
+        keyboard: Some(KeyboardData {
+            settings: KeyboardSettings {
+                enabled: true,
+                key_sounds: false,
+                show_typing: true,
+                ..KeyboardSettings::default()
+            },
+        }),
+        ..Default::default()
+    };
+    silent.cursor.click_sounds = false;
+    let key_segment = |start: f64, end: f64| -> KeyboardTrackSegment {
+        serde_json::from_value(serde_json::json!({
+            "id": "kb-0",
+            "start": start,
+            "end": end,
+            "displayText": "A",
+            "keys": []
+        }))
+        .unwrap()
+    };
+    silent.timeline.as_mut().unwrap().keyboard_segments = vec![key_segment(0.0, 2.0)];
+    let hide_cursor = |config: &mut ProjectConfiguration, start: f64, end: f64| {
+        let mut cursor = config.cursor.clone();
+        cursor.hide = true;
+        config.timeline.as_mut().unwrap().style_segments = vec![StyleSegment {
+            start,
+            end,
+            overrides: StyleOverrides {
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+    };
+
+    let silent_key = audio_key(&silent);
+    let mut hidden_and_silent = silent.clone();
+    hide_cursor(&mut hidden_and_silent, 0.0, 1.0);
+    assert_eq!(audio_key(&hidden_and_silent), silent_key);
+
+    let mut clicking = silent.clone();
+    clicking.cursor.click_sounds = true;
+    let clicking_key = audio_key(&clicking);
+    assert_ne!(clicking_key, silent_key);
+    let mut first_click_hidden = clicking.clone();
+    hide_cursor(&mut first_click_hidden, 0.0, 1.0);
+    assert_ne!(audio_key(&first_click_hidden), clicking_key);
+    let mut no_click_hidden = clicking.clone();
+    hide_cursor(&mut no_click_hidden, 1.0, 2.0);
+    assert_eq!(audio_key(&no_click_hidden), clicking_key);
+
+    let mut typing = silent.clone();
+    typing.keyboard.as_mut().unwrap().settings.key_sounds = true;
+    let typing_key = audio_key(&typing);
+    assert_ne!(typing_key, silent_key);
+    let mut overlay_off = typing.clone();
+    overlay_off.keyboard.as_mut().unwrap().settings.enabled = false;
+    assert_ne!(audio_key(&overlay_off), typing_key);
+    let mut key_trimmed = typing.clone();
+    key_trimmed.timeline.as_mut().unwrap().keyboard_segments = vec![key_segment(1.0, 2.0)];
+    assert_ne!(audio_key(&key_trimmed), typing_key);
+
+    cursor(&[900.0]);
+    assert_eq!(audio_key(&silent), silent_key);
+    assert_ne!(audio_key(&clicking), clicking_key);
 }

@@ -106,17 +106,6 @@ impl CacheEncoderMode {
         }
     }
 
-    pub(crate) fn is_videotoolbox_hw(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            matches!(self, Self::VideoToolboxHw { .. })
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
-    }
-
     fn software_builder(
         video_info: VideoInfo,
         bpp: f32,
@@ -249,7 +238,7 @@ pub(super) fn require_hw_surface(
     first_frame: Option<&ExportFrame>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if encoder_mode.is_videotoolbox_hw()
+    if matches!(encoder_mode, CacheEncoderMode::VideoToolboxHw { .. })
         && !matches!(
             first_frame.map(|f| &f.payload),
             Some(ExportFramePayload::Surface(_))
