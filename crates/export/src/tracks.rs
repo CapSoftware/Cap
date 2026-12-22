@@ -172,7 +172,7 @@ pub fn progress_total(tracks: &[TrackKind], total_frames: u32) -> u64 {
 /// Writes the selected tracks into `output_dir` and returns their paths in
 /// [`TrackKind::ALL`] order. Files are written under temporary names and
 /// renamed only once every track has finished, so a cancelled or failed
-/// export leaves nothing half written and earlier exports untouched.
+/// export never publishes half-written tracks or modifies earlier exports.
 pub async fn export_tracks(
     project_path: PathBuf,
     config: Option<ProjectConfiguration>,
@@ -247,7 +247,7 @@ pub async fn export_tracks(
         let worker_cleanup = cleanup.clone();
         let worker_staged = staged.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            let _cleanup = worker_cleanup;
+            let cleanup = worker_cleanup;
             let cancelled = TrackCancellation {
                 user: &cancel_user,
                 peer: &peer,
@@ -267,6 +267,7 @@ pub async fn export_tracks(
                         fps,
                         total_frames,
                         &cancelled,
+                        &cleanup,
                         &mut video_progress,
                     ))
                 },
@@ -307,6 +308,7 @@ pub async fn export_tracks(
                 fps,
                 total_frames,
                 &cancelled,
+                &cleanup,
                 &mut advance,
             )
             .await?;
@@ -681,48 +683,38 @@ enum VideoJob {
 }
 
 struct VideoTrackWriter {
-    jobs: Option<mpsc::SyncSender<VideoJob>>,
-    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+    jobs: mpsc::SyncSender<VideoJob>,
+    thread: std::thread::JoinHandle<Result<(), String>>,
 }
 
 impl VideoTrackWriter {
-    fn spawn(path: PathBuf, width: u32, height: u32, fps: u32) -> Result<Self, String> {
+    fn spawn(
+        cleanup: Arc<StagedFiles>,
+        encode: impl FnOnce(mpsc::Receiver<VideoJob>) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
         let (jobs, rx) = mpsc::sync_channel::<VideoJob>(4);
         let thread = std::thread::Builder::new()
             .name("track-export-video".into())
-            .spawn(move || write_video_track(rx, path, width, height, fps))
+            .spawn(move || {
+                let result = encode(rx);
+                drop(cleanup);
+                result
+            })
             .map_err(|error| format!("Could not start the track encoder: {error}"))?;
-        Ok(Self {
-            jobs: Some(jobs),
-            thread: Some(thread),
-        })
+        Ok(Self { jobs, thread })
     }
 
     fn send(&self, job: VideoJob) -> Result<(), String> {
         self.jobs
-            .as_ref()
-            .ok_or("The track encoder stopped early")?
             .send(job)
             .map_err(|_| "The track encoder stopped early".to_string())
     }
 
-    fn finish(mut self) -> Result<(), String> {
-        self.join()
-    }
-
-    fn join(&mut self) -> Result<(), String> {
-        drop(self.jobs.take());
-        self.thread.take().map_or(Ok(()), |thread| {
-            thread
-                .join()
-                .map_err(|_| "The track encoder crashed".to_string())?
-        })
-    }
-}
-
-impl Drop for VideoTrackWriter {
-    fn drop(&mut self) {
-        let _ = self.join();
+    fn finish(self) -> Result<(), String> {
+        drop(self.jobs);
+        self.thread
+            .join()
+            .map_err(|_| "The track encoder crashed".to_string())?
     }
 }
 
@@ -985,6 +977,7 @@ async fn export_video_tracks<F: FnMut()>(
     fps: u32,
     total_frames: u32,
     cancel: &TrackCancellation<'_>,
+    cleanup: &Arc<StagedFiles>,
     advance: &mut F,
 ) -> Result<(), TrackExportError> {
     let path_for = |kind| {
@@ -1030,7 +1023,10 @@ async fn export_video_tracks<F: FnMut()>(
         let spawned = used_clips(kind)
             .ok_or(TrackExportError::Unavailable(kind))
             .and_then(|(width, height)| {
-                VideoTrackWriter::spawn(path, width, height, fps).map_err(TrackExportError::from)
+                VideoTrackWriter::spawn(Arc::clone(cleanup), move |jobs| {
+                    write_video_track(jobs, path, width, height, fps)
+                })
+                .map_err(TrackExportError::from)
             });
         match spawned {
             Ok(writer) => *slot = Some(writer),
@@ -1056,8 +1052,6 @@ async fn export_video_tracks<F: FnMut()>(
         }
         Err(error) => Err(error),
     };
-    // Every started encoder is joined before returning, so none still holds
-    // its partial file open when the caller removes it.
     let mut finished = Ok(());
     for writer in [screen, camera].into_iter().flatten() {
         if result.is_ok() {
@@ -1699,6 +1693,58 @@ mod tests {
         assert!(!staged.exists());
         assert_ne!(staged, staging_path(dir.path(), TrackKind::Camera, "b"));
         assert_ne!(export_token(), "");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_video_writer_does_not_block_runtime_or_remove_open_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "cancel");
+        let worker_path = path.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let (closed, done) = tokio::sync::oneshot::channel();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+            let mut file = File::create(&worker_path).unwrap();
+            started.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(jobs.recv().is_err());
+            assert!(worker_path.exists());
+            file.write_all(b"closed before cleanup").unwrap();
+            drop(file);
+            closed.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        ready.await.unwrap();
+
+        drop(cleanup);
+        drop(writer);
+        assert!(path.exists());
+        tokio::spawn(async move { release.send(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        done.await.unwrap();
+    }
+
+    #[test]
+    fn finishing_video_writer_keeps_staging_until_the_export_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "finish");
+        let worker_path = path.clone();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+            assert!(jobs.recv().is_err());
+            std::fs::write(&worker_path, b"finished").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        writer.finish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"finished");
+        drop(cleanup);
+        assert!(!path.exists());
     }
 
     #[test]
