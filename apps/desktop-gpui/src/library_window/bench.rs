@@ -208,7 +208,6 @@ async fn library(cx: &mut AsyncApp) {
     }
     report(PREFIX, "section-switch", &mut samples);
 
-    // Search as typed: each key updates the query and redraws its results.
     with_view(cx, |view, cx| view.show(Section::Home, cx));
     let mut samples = Vec::new();
     for round in 0..4 {
