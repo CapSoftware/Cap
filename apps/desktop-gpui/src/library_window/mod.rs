@@ -1656,6 +1656,12 @@ impl LibraryWindow {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let visible = filter_visible(&self.scan.items, self.section_indexes(), &self.query);
+        if let Some(queue) = &mut self.thumb_queue {
+            let paths = visible
+                .iter()
+                .filter_map(|&index| self.scan.items.get(index as usize)?.thumbnail.as_deref());
+            queue.retain_collection(&mut self.thumbs, paths);
+        }
         self.visible = Rc::new(visible);
         cx.notify();
     }

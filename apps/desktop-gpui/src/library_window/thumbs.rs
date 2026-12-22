@@ -69,6 +69,29 @@ impl ViewportQueue {
         self.foreground_streak = 0;
     }
 
+    pub(crate) fn retain_collection<'a>(
+        &mut self,
+        thumbs: &mut Thumbs,
+        paths: impl Iterator<Item = &'a Path>,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        let wanted = thumbs.wanted.get_mut();
+        if self.pending.is_empty() && wanted.is_empty() {
+            return;
+        }
+
+        let paths: HashSet<_> = paths.collect();
+        self.pending.retain(|path| {
+            if paths.contains(path.as_path()) {
+                true
+            } else {
+                self.pending_keys.remove(path);
+                false
+            }
+        });
+        wanted.retain(|path| paths.contains(path.as_path()));
+    }
+
     pub(crate) fn can_dispatch(&self, limit: usize) -> bool {
         self.busy < limit && !self.pending.is_empty()
     }
@@ -394,6 +417,55 @@ mod viewport_queue_tests {
         assert!(queue.next_batch(&[], 1).is_empty());
         queue.complete(1);
         assert_eq!(queue.next_batch(&[], 2), ["new", "old"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn partial_collection_change_prunes_unstarted_work_without_releasing_active_slots() {
+        let [running, removed, fifo, foreground, wanted, stale_wanted] = [
+            "running",
+            "removed",
+            "fifo",
+            "foreground",
+            "wanted",
+            "stale-wanted",
+        ]
+        .map(PathBuf::from);
+        let mut queue = ViewportQueue::default();
+        let mut thumbs = Thumbs::default();
+        queue.enqueue(vec![
+            running.clone(),
+            removed.clone(),
+            fifo.clone(),
+            foreground.clone(),
+        ]);
+        assert_eq!(queue.next_batch(&[], 1), [running.clone()]);
+        assert!(thumbs.reserve_viewport(&running));
+        assert!(matches!(thumbs.picture(&wanted), Picture::Loading));
+        assert!(matches!(thumbs.picture(&stale_wanted), Picture::Loading));
+
+        let generation = queue.generation;
+        queue.retain_collection(
+            &mut thumbs,
+            [&fifo, &foreground, &wanted]
+                .into_iter()
+                .map(PathBuf::as_path),
+        );
+
+        assert_ne!(queue.generation, generation);
+        assert!(!queue.can_dispatch(1));
+        assert!(!thumbs.reserve_viewport(&running));
+        assert_eq!(thumbs.take_viewport_wanted(), [wanted]);
+        queue.complete(1);
+        assert_eq!(
+            queue.next_batch(std::slice::from_ref(&foreground), 1),
+            [foreground]
+        );
+        queue.complete(1);
+        assert_eq!(queue.next_batch(&[], 1), [fifo]);
+        queue.complete(1);
+        assert!(!queue.can_dispatch(1));
+        queue.enqueue(vec![removed.clone()]);
+        assert_eq!(queue.next_batch(&[], 1), [removed]);
     }
 
     #[test]
