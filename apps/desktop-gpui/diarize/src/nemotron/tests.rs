@@ -251,6 +251,19 @@ fn without_a_folder_that_takes_files_the_speech_goes_to_the_temp_folder() {
     }
 }
 
+#[test]
+fn the_temp_folder_leaves_the_same_room_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let full = SpoolDir {
+        path: dir.path().to_path_buf(),
+        has_room: |_| false,
+    };
+    let mut spool = Spool::create(Some(full)).unwrap();
+    assert_eq!(spool.path.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(spool.write(Track::Mic, 0, &tone(300.0, 1.0)).is_err());
+    assert!(!spool.path.exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_that_can_be_made_but_not_written_is_noticed() {

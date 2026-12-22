@@ -670,6 +670,7 @@ fn check_writable(file: &mut std::fs::File) -> std::io::Result<()> {
 
 impl Spool {
     /// In `dir`, or in the temp folder without one or when it takes no speech.
+    /// The temp folder may share that disk, so it leaves the same room.
     fn create(dir: Option<SpoolDir>) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -678,7 +679,7 @@ impl Spool {
         }
         let temp = SpoolDir {
             path: std::env::temp_dir(),
-            has_room: |_| true,
+            has_room: dir.as_ref().map_or(|_| true, |dir| dir.has_room),
         };
         let open =
             |dir: SpoolDir| open_spool(&dir.path, n).map(|(path, file)| (path, file, dir.has_room));

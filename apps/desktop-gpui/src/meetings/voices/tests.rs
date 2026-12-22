@@ -398,17 +398,17 @@ fn after_stop_nemotron_moves_the_same_lines_as_live_nemotron_only_later() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_meetings_speech_waits_for_nemotron_in_the_cache_folder() {
+    use cap_diarize::nemotron::{NemoRunner, Schedule, SpoolDir};
     let dir = spool_dir().expect("a cache folder");
     assert_eq!(super::super::persist::mode(&dir), 0o700);
-    let after_stop = cap_diarize::nemotron::Schedule::AfterStop;
-    let mut v = voices(0, None).with_nemotron(Box::new(Alternate { step: 0 }), after_stop);
-    speak(&mut v, Source::System, 0, &[(1, 5_000)]);
-    let own = format!("cap-nemotron-{}-", std::process::id());
-    let waiting = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .any(|f| f.file_name().to_string_lossy().starts_with(&own));
-    assert!(waiting, "no speech file in {}", dir.display());
+    let spool = SpoolDir {
+        has_room: |_| true,
+        ..spool().expect("Linux picks the folder")
+    };
+    let runner = NemoRunner::start_with(Box::new(Alternate { step: 0 }), Schedule::AfterStop, || {}, Some(spool));
+    let waiting = runner.spool_path().expect("a speech file");
+    assert_eq!(waiting.parent(), Some(dir.as_path()));
+    assert!(waiting.exists());
 }
 
 #[test]

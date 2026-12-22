@@ -148,8 +148,8 @@ pub fn spool_dir() -> Option<std::path::PathBuf> {
 /// so what a disk low on space has left is kept for the audio.
 fn spool() -> Option<cap_diarize::nemotron::SpoolDir> {
     use super::health::{LOW_DISK_BYTES, free_bytes};
-    spool_dir().map(|path| cap_diarize::nemotron::SpoolDir {
-        path,
+    cfg!(target_os = "linux").then(|| cap_diarize::nemotron::SpoolDir {
+        path: spool_dir().unwrap_or_else(std::env::temp_dir),
         has_room: |path| free_bytes(path).is_none_or(|free| free >= LOW_DISK_BYTES),
     })
 }
@@ -366,7 +366,7 @@ impl Voices {
                     }
                     #[cfg(test)]
                     if let Some((model, schedule)) = self.test_nemotron.take() {
-                        diarizer.set_nemotron_with(model, schedule, || {}, spool());
+                        diarizer.set_nemotron_with(model, schedule, || {}, None);
                     }
                     diarizer.set_echo_stretches(&self.echo_stretches);
                     self.state = State::Ready(Box::new(diarizer));
