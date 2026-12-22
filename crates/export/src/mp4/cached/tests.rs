@@ -2408,6 +2408,14 @@ fn cached_segments_count_together_before_the_size_is_projected() {
 }
 
 #[test]
+fn the_output_size_covers_audio_and_the_container() {
+    let plan = small_plan(vec![0..60, 60..3_600]);
+    let video = 80_000 / 8 * 60;
+    let audio = 320_000 / 8 * 60;
+    assert_eq!(plan.output_bytes(60), (video + audio) * 11 / 10);
+}
+
+#[test]
 fn nothing_is_written_without_space_beside_the_output() {
     let dir = tempfile::tempdir().unwrap();
     let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();

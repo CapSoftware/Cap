@@ -6,6 +6,7 @@ use std::{
 };
 
 use cap_editor::{MusicTracks, music_track_ranges};
+use cap_enc_ffmpeg::aac::AACEncoder;
 use cap_project::{CursorEvents, ProjectConfiguration, StudioRecordingMeta, XY};
 use cap_rendering::{HoverChanges, RenderOptions, export_segment_key::SegmentKeyClipInput};
 use cap_utils::{disk_space::free_bytes_for_path, export_resources::DISK_RESERVE};
@@ -53,6 +54,14 @@ pub(crate) struct ExportCachePlan {
 impl ExportCachePlan {
     fn encoded_bytes(&self, frames: u32, fps: u32) -> u64 {
         self.encoder_mode.bitrate() as u64 / 8 * u64::from(frames) / u64::from(fps.max(1))
+    }
+
+    /// Includes a tenth more for the container and for encoders that exceed their average bitrate.
+    pub(super) fn output_bytes(&self, fps: u32) -> u64 {
+        let frames = u64::from(self.total_frames);
+        let audio = AACEncoder::OUTPUT_BITRATE as u64 / 8 * frames / u64::from(fps.max(1));
+        let media = self.encoded_bytes(self.total_frames, fps) + audio;
+        media + media / 10
     }
 
     /// The audio key records which music files were missing when it was made.
@@ -160,7 +169,7 @@ impl CacheRoom {
     ) -> Self {
         let spare_bytes = free_bytes_for_path(cache.directory())
             .unwrap_or(0)
-            .saturating_sub(plan.encoded_bytes(plan.total_frames, fps))
+            .saturating_sub(plan.output_bytes(fps))
             .saturating_sub(DISK_RESERVE);
         let settled_frames = u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE;
         Self::new(cache, plan, hits, spare_bytes, settled_frames)
