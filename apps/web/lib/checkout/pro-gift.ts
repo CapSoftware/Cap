@@ -1,4 +1,4 @@
-import type { CheckoutPlan } from "@/lib/checkout/plans";
+import { type CheckoutPlan, parsePromotionCode } from "@/lib/checkout/plans";
 
 export const PRO_GIFT_TYPE = "pro_gift";
 
@@ -34,8 +34,21 @@ export const PRO_GIFT_LENGTH: Record<CheckoutPlan, string> = {
 	yearly: "1 year",
 };
 
+// The only code a gift checkout takes. Gift links live on the payment, so a
+// gift can be discounted but never free.
+export const PRO_GIFT_OFFER = {
+	code: "CHRISTMAS20",
+	percentOff: 20,
+	// 11:59:59 pm Pacific on New Year's Eve.
+	endsAt: Date.parse("2027-01-01T07:59:59Z"),
+} as const;
+
+export const isProGiftOffer = (code: unknown, now = Date.now()): boolean =>
+	parsePromotionCode(code) === PRO_GIFT_OFFER.code &&
+	now < PRO_GIFT_OFFER.endsAt;
+
 export type ProGiftCheckoutResult =
-	| { ok: true; url: string }
+	| { ok: true; url: string; discounted: boolean }
 	| { ok: false; reason: "rate_limited" | "unavailable" };
 
 export type ProGiftView =

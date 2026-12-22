@@ -21,6 +21,7 @@ const mockStripe = vi.hoisted(() => ({
 	customers: { retrieve: vi.fn(), update: vi.fn() },
 	invoiceItems: { list: vi.fn() },
 	prices: { retrieve: vi.fn() },
+	promotionCodes: { list: vi.fn() },
 	checkout: { sessions: { retrieve: vi.fn() } },
 }));
 const checkoutSessions = vi.hoisted(() => ({ create: vi.fn() }));
@@ -65,6 +66,8 @@ vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 
 import {
 	isProGift,
+	isProGiftOffer,
+	PRO_GIFT_OFFER,
 	parseProGiftQuantity,
 	withoutGiftSecrets,
 } from "@/lib/checkout/pro-gift";
@@ -412,6 +415,63 @@ describe("selling a gift", () => {
 		);
 		expect(params.metadata.giftKey).toBeUndefined();
 		expect(params.customer).toBeUndefined();
+		expect(params.discounts).toBeUndefined();
+		expect(params.allow_promotion_codes).toBeUndefined();
+	});
+
+	describe("with a code", () => {
+		const order = {
+			plan: "yearly",
+			quantity: 1,
+			currency: "usd",
+			buyer: null,
+		} as const;
+
+		beforeEach(() => {
+			vi.useFakeTimers({ now: PRO_GIFT_OFFER.endsAt - 1000 });
+			checkoutSessions.create.mockResolvedValue({ url: "https://pay.test" });
+			mockStripe.promotionCodes.list.mockResolvedValue({
+				data: [{ id: "promo_gift" }],
+			});
+			return () => vi.useRealTimers();
+		});
+
+		it("takes the gift offer off the listed price", async () => {
+			await createProGiftSession({ ...order, promo: "christmas20" });
+			expect(mockStripe.promotionCodes.list).toHaveBeenCalledWith(
+				expect.objectContaining({ code: PRO_GIFT_OFFER.code, active: true }),
+			);
+			expect(checkoutSessions.create.mock.calls[0]?.[0]).toMatchObject({
+				discounts: [{ promotion_code: "promo_gift" }],
+				line_items: [{ price_data: { unit_amount: 9800 } }],
+			});
+		});
+
+		it("ignores every other code, and the offer once it ends", async () => {
+			await createProGiftSession({ ...order, promo: "SOMETHING_ELSE" });
+			vi.setSystemTime(PRO_GIFT_OFFER.endsAt);
+			await createProGiftSession({ ...order, promo: PRO_GIFT_OFFER.code });
+			expect(isProGiftOffer(PRO_GIFT_OFFER.code)).toBe(false);
+			expect(mockStripe.promotionCodes.list).not.toHaveBeenCalled();
+			for (const [params] of checkoutSessions.create.mock.calls) {
+				expect(params).not.toHaveProperty("discounts");
+				expect(params).not.toHaveProperty("allow_promotion_codes");
+			}
+		});
+
+		it("still sells the gift when Stripe turns the code down", async () => {
+			checkoutSessions.create.mockRejectedValueOnce(
+				Object.assign(new Error("not applicable"), {
+					type: "StripeInvalidRequestError",
+					param: "discounts[0][promotion_code]",
+				}),
+			);
+			await createProGiftSession({ ...order, promo: PRO_GIFT_OFFER.code });
+			expect(checkoutSessions.create).toHaveBeenCalledTimes(2);
+			const retry = checkoutSessions.create.mock.calls[1]?.[0];
+			expect(retry).not.toHaveProperty("discounts");
+			expect(retry).not.toHaveProperty("allow_promotion_codes");
+		});
 	});
 
 	const session = {
