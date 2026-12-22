@@ -558,11 +558,15 @@ pub fn prepare_exports_in_background() -> bool {
 pub fn prepare_exports_setting() -> Option<bool> {
     match cached_store(&tauri_store_path())?.get(GENERAL_SETTINGS) {
         None => Some(true),
-        Some(Value::Object(settings)) => settings
-            .get(PREPARE_EXPORTS_IN_BACKGROUND_KEY)
-            .map_or(Some(true), Value::as_bool),
+        Some(Value::Object(settings)) => prepare_exports_in(settings),
         Some(_) => None,
     }
+}
+
+fn prepare_exports_in(general: &Map<String, Value>) -> Option<bool> {
+    general
+        .get(PREPARE_EXPORTS_IN_BACKGROUND_KEY)
+        .map_or(Some(true), Value::as_bool)
 }
 
 /// Write one key of one section, preserving every other byte of meaning in
@@ -2017,11 +2021,7 @@ impl GeneralSettings {
                 .and_then(cap_editor::PreviewSpeed::from_f64)
                 .unwrap_or_default(),
             editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
-            prepare_exports_in_background: bool_at(
-                general,
-                PREPARE_EXPORTS_IN_BACKGROUND_KEY,
-                true,
-            ),
+            prepare_exports_in_background: prepare_exports_in(general) == Some(true),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
             confirm_without_microphone: bool_at(
@@ -4513,6 +4513,9 @@ mod tests {
             let _store = TempStore::new("prepare-exports-unreadable", contents);
             assert_eq!(prepare_exports_setting(), setting, "{contents:?}");
             assert_eq!(prepare_exports_in_background(), setting == Some(true));
+            if store_section(GENERAL_SETTINGS).contains_key(PREPARE_EXPORTS_IN_BACKGROUND_KEY) {
+                assert!(!GeneralSettings::load().prepare_exports_in_background);
+            }
         }
     }
 

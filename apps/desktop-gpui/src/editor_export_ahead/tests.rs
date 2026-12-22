@@ -305,7 +305,7 @@ fn restarts_when_settings_or_project_change_and_never_busy_loops() {
     }
 
     let t_edit = t1 + Duration::from_secs(20);
-    policy.note_interaction(InteractionKind::Edit, t_edit);
+    assert_eq!(policy.note_interaction(InteractionKind::Edit, t_edit), None);
     assert_eq!(
         policy.evaluate(good_inputs(20), t_edit + Duration::from_secs(1)),
         PolicyAction::WaitUntil(t_edit + IDLE_DELAY)
@@ -477,13 +477,10 @@ impl gpui::Render for EditorHost {
     }
 }
 
-#[gpui::test]
-fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        crate::session::RecordingSession::init(cx);
-        cx.on_action(|_: &SelectEverything, _| {});
-        cx.bind_keys([gpui::KeyBinding::new("ctrl-a", SelectEverything, None)]);
-    });
+fn open_editor(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<EditorWindow>, &mut gpui::VisualTestContext) {
+    cx.update(crate::session::RecordingSession::init);
     let project = tempfile::tempdir().unwrap();
     let (host, cx) = cx.add_window_view(move |window, cx| EditorHost {
         editor: gpui::AppContext::new(cx, |cx| {
@@ -491,7 +488,29 @@ fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppC
         }),
         _project: project,
     });
-    let editor = host.read_with(cx, |host, _| host.editor.clone());
+    (host.read_with(cx, |host, _| host.editor.clone()), cx)
+}
+
+#[gpui::test]
+fn closing_an_editor_that_plays_restarts_the_countdown(cx: &mut gpui::TestAppContext) {
+    let mut ahead = EditorExportAhead::new();
+    let (editor, cx) = open_editor(cx);
+    let before = Instant::now();
+    editor.update(cx, |editor, _| {
+        editor.playing = true;
+        editor.stop_export_ahead(YieldReason::EditorClosed);
+    });
+    ahead.sync_playback();
+    assert!(ahead.policy.idle_deadline() >= before + IDLE_DELAY);
+}
+
+#[gpui::test]
+fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.on_action(|_: &SelectEverything, _| {});
+        cx.bind_keys([gpui::KeyBinding::new("ctrl-a", SelectEverything, None)]);
+    });
+    let (editor, cx) = open_editor(cx);
     let before = editor.update_in(cx, |editor, window, cx| {
         editor.arm_export_ahead(window, cx);
         editor.export_ahead.policy.idle_deadline()
@@ -534,6 +553,9 @@ fn cache_budget_is_capped_and_does_not_shrink_as_the_cache_fills() {
     assert_eq!(cache_budget_bytes(19 * GIB, GIB), GIB);
     assert_eq!(cache_budget_bytes(40 * GIB, 0), MAX_CACHE_BUDGET_BYTES);
     assert_eq!(cache_budget_bytes(500 * GIB, 0), MAX_CACHE_BUDGET_BYTES);
+    assert_eq!(cache_budget_bytes(MIN_FREE_DISK_BYTES - 1, 0), 0);
+    assert_eq!(cache_budget_bytes(9 * GIB, 1000), 1000);
+    assert_eq!(cache_budget_bytes(9 * GIB, GIB), GIB / 2);
 }
 
 #[test]

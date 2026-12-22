@@ -154,7 +154,12 @@ fn export_cache_dir_for(app_data_override: Option<PathBuf>, is_test: bool) -> Pa
 }
 
 fn cache_budget_bytes(free_bytes: u64, used_bytes: u64) -> u64 {
-    (free_bytes.saturating_add(used_bytes) / 20).min(MAX_CACHE_BUDGET_BYTES)
+    let budget = (free_bytes.saturating_add(used_bytes) / 20).min(MAX_CACHE_BUDGET_BYTES);
+    if free_bytes < policy::MIN_FREE_DISK_BYTES {
+        budget.min(used_bytes)
+    } else {
+        budget
+    }
 }
 
 pub(crate) fn open_cache_for_export(project_path: &Path) -> Option<SegmentCache> {
@@ -612,6 +617,8 @@ fn prepare_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
+            // On Linux the shared pool would keep the low priority of the thread that starts it.
+            rayon::spawn(|| {});
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .max_blocking_threads(4)
@@ -1028,6 +1035,9 @@ impl EditorWindow {
     }
 
     pub(crate) fn stop_export_ahead(&mut self, reason: YieldReason) {
+        if self.playing {
+            note_playback();
+        }
         self.export_ahead.stop(reason);
     }
 
@@ -1188,7 +1198,13 @@ async fn run_editor_scheduler(
                 view.export_ahead.policy.advance_interaction(now);
             }
             if let Some(reason) = editor_blocking_reason(&editor) {
-                let timeout = (reason != YieldReason::Disabled).then_some(EXTERNAL_ACTIVITY_POLL);
+                let timeout = if reason != YieldReason::Disabled {
+                    Some(EXTERNAL_ACTIVITY_POLL)
+                } else if store::prepare_exports_setting().is_none() {
+                    Some(SYSTEM_BACKOFF_WHEN_BLOCKED)
+                } else {
+                    None
+                };
                 return SchedulerStep::Wait(timeout);
             }
             let Some(fingerprint) = editor.eligible_spec else {

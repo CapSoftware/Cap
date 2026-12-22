@@ -5013,9 +5013,13 @@ impl SettingsWindow {
                                         enabled,
                                         cx,
                                     );
-                                    cx.defer(move |cx| {
-                                        crate::editor_export_ahead::on_setting_changed(enabled, cx);
-                                    });
+                                    if this.settings.prepare_exports_in_background == enabled {
+                                        cx.defer(move |cx| {
+                                            crate::editor_export_ahead::on_setting_changed(
+                                                enabled, cx,
+                                            );
+                                        });
+                                    }
                                 },
                             )
                             .into_any_element(),
