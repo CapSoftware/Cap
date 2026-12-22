@@ -19,7 +19,7 @@ use crate::video::isolated_self_test;
 #[cfg(windows)]
 use crate::video::retired_encoder;
 #[cfg(target_os = "macos")]
-use crate::video::videotoolbox_hw::VideoToolboxHwFrames;
+use crate::video::videotoolbox_hw::{VideoToolboxHwFrames, supports_quality_floor};
 use std::sync::Arc;
 
 fn is_420(format: ffmpeg::format::Pixel) -> bool {
@@ -589,7 +589,13 @@ impl H264EncoderBuilder {
             .map(|v| v.get())
             .unwrap_or(1);
 
-        let encoder = {
+        let frame_rate = input_config.frame_rate.0 as f32 / input_config.frame_rate.1 as f32;
+        let bitrate = get_bitrate(output_width, output_height, frame_rate, self.bpp);
+        let quality_floor = videotoolbox_quality_floor(self.bpp, frame_rate).filter(|&min_qp| {
+            self.is_export && supports_quality_floor(output_width, output_height, min_qp)
+        });
+
+        let encoder = open_with_quality_floor(quality_floor, |quality_floor| {
             let mut encoder_ctx = context::Context::new_with_codec(codec);
             encoder_ctx.set_threading(Config::count(thread_count));
             let mut encoder = encoder_ctx.encoder().video()?;
@@ -608,21 +614,19 @@ impl H264EncoderBuilder {
                     ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
             }
 
-            let bitrate = get_bitrate(
-                output_width,
-                output_height,
-                input_config.frame_rate.0 as f32 / input_config.frame_rate.1 as f32,
-                self.bpp,
-            );
+            let mut encoder_options = clone_options(&encoder_options);
             encoder.set_bit_rate(bitrate);
-            if session == VideoToolboxHwInputSession::Realtime {
+            if let Some(min_qp) = quality_floor {
+                encoder.set_qmin(min_qp.into());
+                encoder_options.set("frames_before", "1");
+            } else if session == VideoToolboxHwInputSession::Realtime {
                 encoder.set_max_bit_rate(bitrate * 3 / 2);
             }
 
             unsafe { hw_frames.attach_to_encoder(encoder.as_mut_ptr()) };
 
-            encoder.open_as_with(codec, encoder_options)?
-        };
+            encoder.open_as_with(codec, encoder_options)
+        })?;
 
         let mut output_stream = output.add_stream(codec)?;
         let stream_index = output_stream.index();
@@ -636,6 +640,7 @@ impl H264EncoderBuilder {
             fps = input_config.frame_rate.0 as f32 / input_config.frame_rate.1.max(1) as f32,
             video_encoder = ?self.video_encoder,
             ?session,
+            ?quality_floor,
             "Selected hardware H264 encoder with zero-copy VideoToolbox input"
         );
 
@@ -853,6 +858,48 @@ impl H264EncoderBuilder {
             input_config.frame_rate,
         ))
     }
+}
+
+/// A peak bitrate halves VideoToolbox's throughput, but without one it pads
+/// simple screen content up to the average bitrate. A minimum QP stops the
+/// padding instead. Values are measured to match the peak-limited size and
+/// quality between the Web and Maximum presets; the rest keep the peak.
+#[cfg(target_os = "macos")]
+fn videotoolbox_quality_floor(bpp: f32, frame_rate: f32) -> Option<u8> {
+    const BPP_AND_QP_AT_30_AND_60_FPS: [(f32, f32, f32); 3] =
+        [(0.08, 20.0, 19.0), (0.15, 18.0, 17.0), (0.3, 14.0, 12.0)];
+
+    if !(1.0..=60.0).contains(&frame_rate) {
+        return None;
+    }
+    let rate = ((frame_rate - 30.0) / 30.0).max(0.0);
+    BPP_AND_QP_AT_30_AND_60_FPS.windows(2).find_map(|pair| {
+        let ((low, low_30, low_60), (high, high_30, high_60)) = (pair[0], pair[1]);
+        (low..=high).contains(&bpp).then(|| {
+            let position = (bpp / low).ln() / (high / low).ln();
+            let at_low = low_30 + (low_60 - low_30) * rate;
+            let at_high = high_30 + (high_60 - high_30) * rate;
+            (at_low + (at_high - at_low) * position).round() as u8
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn open_with_quality_floor<T>(
+    quality_floor: Option<u8>,
+    open: impl Fn(Option<u8>) -> Result<T, ffmpeg::Error>,
+) -> Result<T, ffmpeg::Error> {
+    if quality_floor.is_some() {
+        match open(quality_floor) {
+            Ok(encoder) => return Ok(encoder),
+            Err(error) => warn!(
+                %error,
+                ?quality_floor,
+                "VideoToolbox rejected the export quality floor; using a peak bitrate"
+            ),
+        }
+    }
+    open(None)
 }
 
 pub(crate) struct OpenedVideoEncoder {
@@ -3126,6 +3173,87 @@ mod video_encoder_choice_tests {
         }
         past.flush_to(&mut sink).unwrap();
         assert_eq!(sink.take().len() as u64, frames);
+    }
+
+    fn quality_floor_settings(encoder: &H264Encoder) -> (i64, i32) {
+        unsafe {
+            let context = encoder.encoder.as_ptr();
+            ((*context).rc_max_rate, (*context).qmin)
+        }
+    }
+
+    #[test]
+    fn only_exports_trade_the_peak_bitrate_for_a_quality_floor() {
+        if force_software_encoder() {
+            return;
+        }
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let open = |name: &str, bpp: f32, is_export: bool| {
+            let mut output = format::output_as(&directory.path().join(name), "mp4").unwrap();
+            builder(
+                1920,
+                1080,
+                60,
+                H264Preset::Ultrafast,
+                is_export,
+                VideoEncoderChoice::Automatic,
+            )
+            .with_bpp(bpp)
+            .build_videotoolbox_hw_input(&mut output)
+        };
+        let Ok(recording) = open("recording.mp4", 0.15, false) else {
+            eprintln!("skipped: zero-copy VideoToolbox input unavailable");
+            return;
+        };
+        let peak = |bpp| get_bitrate(1920, 1080, 60.0, bpp) as i64 * 3 / 2;
+        let (recording_peak, no_floor) = quality_floor_settings(&recording);
+        assert_eq!(recording_peak, peak(0.15));
+        assert!(no_floor < 0);
+
+        for bpp in [0.04, 0.08, 0.15, 0.3, 0.5] {
+            let export = open(&format!("export-{bpp}.mp4"), bpp, true).unwrap();
+            let expected = match videotoolbox_quality_floor(bpp, 60.0) {
+                Some(floor) if supports_quality_floor(1920, 1080, floor) => (0, floor.into()),
+                _ => (peak(bpp), no_floor),
+            };
+            assert_eq!(quality_floor_settings(&export), expected, "{bpp}");
+        }
+    }
+
+    #[test]
+    fn quality_floor_covers_the_measured_bitrates_and_frame_rates() {
+        let floors = |frame_rate| {
+            [0.08, 0.15, 0.3].map(|bpp| videotoolbox_quality_floor(bpp, frame_rate).unwrap())
+        };
+        assert_eq!(floors(60.0), [19, 17, 12]);
+        assert_eq!(floors(30.0), [20, 18, 14]);
+        assert_eq!(floors(15.0), floors(30.0));
+        assert_eq!(videotoolbox_quality_floor(0.2, 60.0), Some(15));
+        for (bpp, frame_rate) in [
+            (0.04, 60.0),
+            (0.31, 60.0),
+            (f32::NAN, 60.0),
+            (0.15, 120.0),
+            (0.15, 0.0),
+            (0.15, f32::NAN),
+        ] {
+            assert_eq!(videotoolbox_quality_floor(bpp, frame_rate), None);
+        }
+    }
+
+    #[test]
+    fn a_rejected_quality_floor_falls_back_to_the_peak_bitrate() {
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let opened = open_with_quality_floor(Some(17), |floor| {
+            attempts.borrow_mut().push(floor);
+            floor.map_or(Ok("peak"), |_| Err(ffmpeg::Error::InvalidData))
+        });
+        assert_eq!(opened, Ok("peak"));
+        assert_eq!(attempts.into_inner(), [Some(17), None]);
+        assert_eq!(open_with_quality_floor(None, Ok), Ok(None));
+        assert_eq!(open_with_quality_floor(Some(17), Ok), Ok(Some(17)));
+        assert!(!supports_quality_floor(1920, 1080, u8::MAX));
     }
 
     #[test]
