@@ -4,9 +4,11 @@ import { classNames } from "@cap/utils/helpers";
 import NumberFlow from "@number-flow/react";
 import { useMutation } from "@tanstack/react-query";
 import { useCurrency } from "hooks/useCurrency";
+import { Gift } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { startProGiftCheckout } from "@/actions/billing/pro-gift";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
 import { trackEvent } from "@/app/utils/analytics";
@@ -26,6 +28,7 @@ import { homepageCopy } from "@/data/homepage-copy";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
 import { isYearlyOnlyPromotion } from "@/lib/checkout/plans";
+import { MAX_PRO_GIFTS } from "@/lib/checkout/pro-gift";
 import { Segmented, Stepper } from "./controls";
 import { PlanCard, type PlanToggle } from "./PlanCard";
 
@@ -66,12 +69,13 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const { symbol } = useCurrency();
 	const [users, setUsers] = useState(1);
 	const [annual, setAnnual] = useState(false);
+	const [gift, setGift] = useState(false);
 	const [promo, setPromo] = useState<string | null>(null);
 	const offerEnded = useEnded();
 	const inAppCheckout = useInAppCheckout();
 
 	const capFriday = isYearlyOnlyPromotion(promo) && !offerEnded;
-	const discounted = capFriday && annual;
+	const discounted = capFriday && annual && !gift;
 	const theme = capFriday ? CAP_FRIDAY_THEME : MODE_THEME.instant;
 
 	const card = useRef({ collapsed, onToggle });
@@ -102,7 +106,9 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const perUser = discounted
 		? PRICE.perMonth
 		: annual
-			? copy.pricing.annual
+			? gift
+				? PRICING.pro.yearlyTotal
+				: copy.pricing.annual
 			: copy.pricing.monthly;
 	const total = discounted
 		? PRICE.now * users
@@ -183,7 +189,47 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 		},
 	});
 
+	const giftCheckout = useMutation({
+		mutationFn: async () => {
+			trackEvent("pricing_cta_clicked", {
+				source_page: "pricing_cards",
+				plan_name: "pro",
+				authenticated: Boolean(user?.email),
+				is_pro: Boolean(user?.isPro),
+				cta_action: "gift_checkout",
+				target_billing_period: annual ? "annual" : "monthly",
+				quantity: users,
+				gift: true,
+			});
+			const result = await startProGiftCheckout({
+				plan: annual ? "yearly" : "monthly",
+				quantity: users,
+			});
+			if (result.ok) {
+				window.location.href = result.url;
+				return;
+			}
+			toast.error(
+				result.reason === "rate_limited"
+					? CHECKOUT_RATE_LIMITED_MESSAGE
+					: "Failed to start the gift checkout. Please try again.",
+			);
+		},
+		onError: () => {
+			toast.error("Failed to start the gift checkout. Please try again.");
+		},
+	});
+
+	const toggleGift = () => {
+		if (!gift) {
+			setAnnual(true);
+			setUsers((prev) => Math.min(prev, MAX_PRO_GIFTS));
+		}
+		setGift((on) => !on);
+	};
+
 	const loading =
+		giftCheckout.isPending ||
 		planCheckout.isPending ||
 		guestCheckout.isPending ||
 		Boolean(inAppCheckout?.pending);
@@ -212,7 +258,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				}
 				cadence={
 					<span className="relative">
-						per user, per month
+						{gift ? "per gift, one time" : "per user, per month"}
 						{discounted ? (
 							<>
 								<span className="sr-only">, was </span>
@@ -225,18 +271,22 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 					</span>
 				}
 				note={
-					discounted
-						? `Billed annually. ${CODE} applied.`
-						: capFriday
-							? "Cap Friday is 50% off annual billing."
-							: annual
-								? "Billed annually. Save 32% against monthly."
-								: `Or ${symbol}${copy.pricing.annual} a month, billed annually.`
+					gift
+						? annual
+							? "A year of Cap Pro. It never renews."
+							: "A month of Cap Pro. It never renews."
+						: discounted
+							? `Billed annually. ${CODE} applied.`
+							: capFriday
+								? "Cap Friday is 50% off annual billing."
+								: annual
+									? "Billed annually. Save 32% against monthly."
+									: `Or ${symbol}${copy.pricing.annual} a month, billed annually.`
 				}
 				controls={
 					<>
 						<Segmented
-							ariaLabel="Billing cycle for Cap Pro"
+							ariaLabel={gift ? "Gift length" : "Billing cycle for Cap Pro"}
 							value={annual ? "annual" : "monthly"}
 							onChange={(value) => {
 								if ((value === "annual") === annual) return;
@@ -248,22 +298,27 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 								});
 							}}
 							options={[
-								{ value: "monthly", label: "Monthly" },
+								{ value: "monthly", label: gift ? "1 month" : "Monthly" },
 								{
 									value: "annual",
-									label: "Annual",
-									badge: capFriday ? "50% off" : "Save 32%",
+									label: gift ? "1 year" : "Annual",
+									badge: capFriday && !gift ? "50% off" : "Save 32%",
 								},
 							]}
 							theme={theme}
 						/>
 						<Stepper
-							label="Users"
+							label={gift ? "Gifts" : "Users"}
 							value={users}
 							onIncrement={() => setUsers((prev) => prev + 1)}
 							onDecrement={() => setUsers((prev) => Math.max(1, prev - 1))}
-							decrementLabel="Decrease user count"
-							incrementLabel="Increase user count"
+							decrementLabel={
+								gift ? "Decrease gift count" : "Decrease user count"
+							}
+							incrementLabel={
+								gift ? "Increase gift count" : "Increase user count"
+							}
+							max={gift ? MAX_PRO_GIFTS : undefined}
 						/>
 						<p className="flex items-baseline justify-between text-[14px] text-[rgba(17,17,17,0.6)]">
 							<span>Total</span>
@@ -281,36 +336,67 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 									{symbol}
 									<NumberFlow value={total} />
 								</span>{" "}
-								{annual ? "per year" : "per month"}
+								{gift ? "one time" : annual ? "per year" : "per month"}
 							</span>
 						</p>
 					</>
 				}
 				cta={
-					<button
-						type="button"
-						onClick={() => planCheckout.mutate()}
-						onPointerEnter={inAppCheckout?.warm}
-						onTouchStart={inAppCheckout?.warm}
-						onFocus={inAppCheckout?.warm}
-						disabled={loading}
-						className={
-							discounted
-								? CAP_FRIDAY_CTA
-								: classNames(
-										BTN_PRIMARY,
-										"w-full disabled:cursor-not-allowed disabled:opacity-60",
-									)
-						}
-					>
-						{loading
-							? "Opening checkout..."
-							: discounted
-								? "Claim 50% off"
-								: "Get Cap Pro"}
-					</button>
+					<div className="flex gap-2">
+						<button
+							type="button"
+							onClick={() =>
+								gift ? giftCheckout.mutate() : planCheckout.mutate()
+							}
+							onPointerEnter={inAppCheckout?.warm}
+							onTouchStart={inAppCheckout?.warm}
+							onFocus={inAppCheckout?.warm}
+							disabled={loading}
+							className={classNames(
+								discounted
+									? CAP_FRIDAY_CTA
+									: classNames(
+											BTN_PRIMARY,
+											"w-full disabled:cursor-not-allowed disabled:opacity-60",
+										),
+								"min-w-0 flex-1",
+							)}
+						>
+							{loading
+								? "Opening checkout..."
+								: gift
+									? "Gift Cap Pro"
+									: discounted
+										? "Claim 50% off"
+										: "Get Cap Pro"}
+						</button>
+						<button
+							type="button"
+							onClick={toggleGift}
+							disabled={loading}
+							aria-pressed={gift}
+							aria-label="Give Cap Pro as a gift"
+							title="Give Cap Pro as a gift"
+							className="grid size-[48px] shrink-0 place-items-center rounded-[12px] border border-[#D3DCE6] bg-white text-[#111111] transition-colors duration-200 hover:bg-[#EDF1F6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60"
+							style={
+								gift
+									? {
+											background: theme.chip,
+											borderColor: theme.accent,
+											color: theme.glyph,
+										}
+									: undefined
+							}
+						>
+							<Gift className="size-[18px]" strokeWidth={1.75} />
+						</button>
+					</div>
 				}
-				ctaNote="Cancel anytime. Your recordings stay yours."
+				ctaNote={
+					gift
+						? "They claim it with a link you send."
+						: "Cancel anytime. Your recordings stay yours."
+				}
 				featuresTitle="Everything in Desktop License, plus:"
 				features={copy.features.slice(1)}
 			/>
