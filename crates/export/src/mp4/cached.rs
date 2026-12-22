@@ -1885,7 +1885,7 @@ fn spawn_cache_writer(
     mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     std::thread::JoinHandle<()>,
 ) {
-    let (tx, rx) = mpsc::sync_channel::<(CacheKey, CachedVideoSegment)>(4);
+    let (tx, rx) = mpsc::sync_channel::<(CacheKey, CachedVideoSegment)>(16);
     let handle = std::thread::Builder::new()
         .name("segment-cache-writer".to_string())
         .spawn(move || {
@@ -2558,14 +2558,15 @@ async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         (task, abort, failure)
     });
 
-    let (audio_segments, music) = if cached_audio.is_none() && plan.has_audio {
-        (
-            get_audio_segments(&base.segments).await,
-            load_music_tracks_uncached(&base.project_config, &base.project_path),
-        )
-    } else {
-        (Vec::new(), Default::default())
-    };
+    let (audio_segments, music) =
+        if cached_audio.is_none() && streaming_audio.is_none() && plan.has_audio {
+            (
+                get_audio_segments(&base.segments).await,
+                load_music_tracks_uncached(&base.project_config, &base.project_path),
+            )
+        } else {
+            (Vec::new(), Default::default())
+        };
 
     let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
 
@@ -3209,6 +3210,7 @@ impl Mp4ExportSettings {
         let has_input_sounds = cap_project::input_sounds::key_sounds_enabled(&base.project_config)
             || cap_project::input_sounds::click_sounds_enabled(&base.project_config);
 
+        let plan_start = std::time::Instant::now();
         let Some(plan) = build_plan_from_base(
             self,
             base,
@@ -3221,6 +3223,7 @@ impl Mp4ExportSettings {
         else {
             return Err(CachedExportError::Unsupported);
         };
+        let plan_ms = plan_start.elapsed().as_millis() as u64;
 
         let pin_keys = plan
             .segments
@@ -3249,6 +3252,7 @@ impl Mp4ExportSettings {
             total_segments,
             audio_hit = cached_audio.is_some(),
             turbo = options.turbo,
+            plan_ms,
             "Exporting MP4 with segment cache"
         );
 
@@ -3428,9 +3432,11 @@ impl Mp4ExportSettings {
                     .as_ref()
                     .is_some_and(|v| v.enabled));
 
+        let fast_plan_start = std::time::Instant::now();
         if can_fast_path
             && let Ok(Some(fast_plan)) = try_plan_fast_without_gpu(self, &prepared, options.turbo)
         {
+            let plan_ms = fast_plan_start.elapsed().as_millis() as u64;
             let pin_keys = fast_plan
                 .segments
                 .iter()
@@ -3448,6 +3454,10 @@ impl Mp4ExportSettings {
             };
 
             if params_ok && let Some(audio_track) = cached_audio {
+                info!(
+                    total_segments = fast_plan.segments.len(),
+                    plan_ms, "Fast-path stitching fully cached MP4 export"
+                );
                 if prepared.reserved_encoder_path.is_none() && prepared.staged_output.is_none() {
                     prepared.output_path.set_extension("mp4");
                     prepared.staged_output =

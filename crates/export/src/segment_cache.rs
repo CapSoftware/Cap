@@ -39,7 +39,7 @@ struct SegmentCacheInner {
     budget_bytes: u64,
     pinned: Mutex<HashMap<CacheKey, usize>>,
     lru_clock: AtomicU64,
-    lru_order: Mutex<HashMap<CacheKey, u64>>,
+    lru_order: Mutex<HashMap<CacheKey, (u128, u64)>>,
     approx_bytes: AtomicU64,
 }
 
@@ -470,11 +470,15 @@ impl SegmentCache {
 
     fn note_touched(&self, key: &CacheKey) {
         let tick = self.inner.lru_clock.fetch_add(1, Ordering::Relaxed);
+        let now_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         self.inner
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(*key, tick);
+            .insert(*key, (now_nanos, tick));
     }
 
     fn evict_if_needed(&self, protect: Option<CacheKey>) -> io::Result<()> {
@@ -536,7 +540,7 @@ impl SegmentCache {
             .keys()
             .copied()
             .collect();
-        let lru_snapshot: HashMap<CacheKey, u64> = self
+        let lru_snapshot: HashMap<CacheKey, (u128, u64)> = self
             .inner
             .lru_order
             .lock()
@@ -544,8 +548,8 @@ impl SegmentCache {
             .clone();
 
         entries.sort_by_key(|(key, path, _, mtime_nanos)| {
-            let mem_tick = lru_snapshot.get(key).copied().unwrap_or(0);
-            (*mtime_nanos, mem_tick, path.clone())
+            let (mem_nanos, mem_tick) = lru_snapshot.get(key).copied().unwrap_or((0, 0));
+            ((*mtime_nanos).max(mem_nanos), mem_tick, path.clone())
         });
 
         for (key, path, len, _) in entries {
@@ -941,6 +945,16 @@ mod tests {
         let cache = SegmentCache::open(dir.path().to_path_buf(), budget).unwrap();
         cache.remove_all().unwrap();
 
+        cache.put_video_segment(&k1, &seg).unwrap();
+        cache.put_video_segment(&k2, &seg).unwrap();
+        assert!(cache.get_video_segment(&k1, 2).is_some());
+        cache.put_video_segment(&k3, &seg).unwrap();
+
+        assert!(cache.get_video_segment(&k1, 2).is_some());
+        assert!(cache.get_video_segment(&k2, 2).is_none());
+        assert!(cache.get_video_segment(&k3, 2).is_some());
+
+        cache.remove_all().unwrap();
         cache.put_video_segment(&k1, &seg).unwrap();
         cache.put_video_segment(&k2, &seg).unwrap();
         let _pin = cache.pin([k1]);

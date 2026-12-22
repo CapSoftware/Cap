@@ -750,7 +750,6 @@ impl Export {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn export_project(
         project_path: &Path,
         output: Option<PathBuf>,
