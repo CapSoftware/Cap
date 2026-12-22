@@ -40,7 +40,7 @@ pub(super) fn probe_system_conditions(cache_dir: &Path) -> SystemConditions {
         SystemConditions {
             low_power_mode,
             power_source,
-            thermal_state: ThermalState::Nominal,
+            thermal_state: ThermalState::Unknown,
             cache_free_bytes,
         }
     }
@@ -50,7 +50,7 @@ pub(super) fn probe_system_conditions(cache_dir: &Path) -> SystemConditions {
         SystemConditions {
             low_power_mode,
             power_source,
-            thermal_state: ThermalState::Nominal,
+            thermal_state: thermal_zone_state(Path::new("/sys/class/thermal")),
             cache_free_bytes,
         }
     }
@@ -209,24 +209,23 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
     let mut saw_battery = false;
     let mut percent: Option<u8> = None;
     for entry in entries.flatten() {
-        let read = |name: &str| {
-            std::fs::read_to_string(entry.path().join(name))
-                .map(|value| value.trim().to_string())
-                .unwrap_or_default()
-        };
+        let read = |name: &str| read_sysfs(&entry.path(), name);
+        if read("scope") == "Device" {
+            continue;
+        }
         match read("type").as_str() {
-            "Mains" if read("online") == "1" => return PowerSource::Ac,
-            "Battery" if read("scope") != "Device" => {
-                if matches!(
-                    read("status").as_str(),
-                    "Charging" | "Full" | "Not charging"
-                ) {
+            "" | "UPS" => {}
+            "Battery" => {
+                if read("status") == "Charging" {
                     return PowerSource::Ac;
                 }
                 saw_battery = true;
                 if let Ok(capacity) = read("capacity").parse::<u8>() {
                     percent = percent.max(Some(capacity.min(100)));
                 }
+            }
+            _ if read("online").parse::<u8>().is_ok_and(|online| online > 0) => {
+                return PowerSource::Ac;
             }
             _ => {}
         }
@@ -236,4 +235,41 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
     } else {
         PowerSource::Ac
     }
+}
+
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+pub(super) fn thermal_zone_state(root: &Path) -> ThermalState {
+    const MARGIN_MILLIDEGREES: i64 = 5_000;
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return ThermalState::Unknown;
+    };
+    let mut state = ThermalState::Unknown;
+    for entry in entries.flatten() {
+        let read = |name: &str| read_sysfs(&entry.path(), name);
+        let Ok(temperature) = read("temp").parse::<i64>() else {
+            continue;
+        };
+        let limit = (0..)
+            .map(|index| (index, read(&format!("trip_point_{index}_type"))))
+            .take_while(|(_, kind)| !kind.is_empty())
+            .filter(|(_, kind)| matches!(kind.as_str(), "hot" | "critical"))
+            .filter_map(|(index, _)| read(&format!("trip_point_{index}_temp")).parse().ok())
+            .filter(|limit: &i64| *limit > MARGIN_MILLIDEGREES)
+            .min();
+        match limit {
+            Some(limit) if temperature >= limit - MARGIN_MILLIDEGREES => {
+                return ThermalState::Serious;
+            }
+            Some(_) => state = ThermalState::Nominal,
+            None => {}
+        }
+    }
+    state
+}
+
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+fn read_sysfs(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name))
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
 }

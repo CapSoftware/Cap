@@ -6,6 +6,8 @@ use std::{
 pub(crate) const IDLE_DELAY: Duration = Duration::from_secs(3);
 pub(crate) const MIN_FREE_DISK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub(crate) const MIN_BATTERY_PERCENT: u8 = 50;
+pub(crate) const FIRST_RETRY_DELAY: Duration = Duration::from_secs(60);
+const MAX_RETRY_DOUBLINGS: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ThermalState {
@@ -18,7 +20,7 @@ pub(crate) enum ThermalState {
 
 impl ThermalState {
     pub(crate) fn allows_background_work(self) -> bool {
-        matches!(self, Self::Nominal | Self::Fair)
+        matches!(self, Self::Nominal | Self::Fair | Self::Unknown)
     }
 }
 
@@ -171,7 +173,7 @@ pub(crate) enum RunCompletion {
 enum SettledState {
     Ready,
     Unsupported,
-    Failed,
+    Failed { attempts: u32, retry_at: Instant },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,9 +242,27 @@ impl PolicyMachine {
         self.settled == Some((fingerprint, SettledState::Ready))
     }
 
-    pub(crate) fn is_settled_for(&self, fingerprint: u64) -> bool {
-        self.settled
-            .is_some_and(|(settled_fp, _)| settled_fp == fingerprint)
+    pub(crate) fn forget_ready(&mut self) {
+        if matches!(self.settled, Some((_, SettledState::Ready))) {
+            self.settled = None;
+        }
+    }
+
+    pub(crate) fn is_settled_for(&self, fingerprint: u64, now: Instant) -> bool {
+        match self.settled {
+            Some((settled, state)) if settled == fingerprint => match state {
+                SettledState::Ready | SettledState::Unsupported => true,
+                SettledState::Failed { retry_at, .. } => now < retry_at,
+            },
+            _ => false,
+        }
+    }
+
+    pub(crate) fn retry_at(&self) -> Option<Instant> {
+        match self.settled {
+            Some((_, SettledState::Failed { retry_at, .. })) => Some(retry_at),
+            _ => None,
+        }
     }
 
     pub(crate) fn idle_deadline(&self) -> Instant {
@@ -256,7 +276,12 @@ impl PolicyMachine {
         }
     }
 
-    pub(crate) fn on_run_finished(&mut self, fingerprint: u64, outcome: RunCompletion) {
+    pub(crate) fn on_run_finished(
+        &mut self,
+        fingerprint: u64,
+        outcome: RunCompletion,
+        now: Instant,
+    ) {
         self.active = None;
         self.stopping = false;
         match outcome {
@@ -269,7 +294,16 @@ impl PolicyMachine {
                 self.had_previous_yield = false;
             }
             RunCompletion::Failed => {
-                self.settled = Some((fingerprint, SettledState::Failed));
+                let attempts = match self.settled {
+                    Some((settled, SettledState::Failed { attempts, .. }))
+                        if settled == fingerprint =>
+                    {
+                        attempts + 1
+                    }
+                    _ => 0,
+                };
+                let retry_at = now + FIRST_RETRY_DELAY * (1 << attempts.min(MAX_RETRY_DOUBLINGS));
+                self.settled = Some((fingerprint, SettledState::Failed { attempts, retry_at }));
             }
             RunCompletion::Stopped => {
                 self.had_previous_yield = true;
@@ -308,7 +342,7 @@ impl PolicyMachine {
             return PolicyAction::None;
         };
 
-        if self.is_settled_for(fingerprint) {
+        if self.is_settled_for(fingerprint, now) {
             return PolicyAction::None;
         }
 

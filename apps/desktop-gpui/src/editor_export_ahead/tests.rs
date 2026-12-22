@@ -1,6 +1,7 @@
 use super::policy::{
-    EditorConditions, IDLE_DELAY, MIN_FREE_DISK_BYTES, PolicyAction, PolicyInputs, PolicyMachine,
-    PowerSource, RunCompletion, StartReason, SystemConditions, ThermalState,
+    EditorConditions, FIRST_RETRY_DELAY, IDLE_DELAY, MIN_FREE_DISK_BYTES, PolicyAction,
+    PolicyInputs, PolicyMachine, PowerSource, RunCompletion, StartReason, SystemConditions,
+    ThermalState,
 };
 use super::*;
 
@@ -116,10 +117,6 @@ fn every_start_condition_is_required() {
         (
             "thermal critical",
             with_system(|s| s.thermal_state = ThermalState::Critical),
-        ),
-        (
-            "thermal unknown",
-            with_system(|s| s.thermal_state = ThermalState::Unknown),
         ),
         (
             "free space below 10 GiB",
@@ -265,7 +262,7 @@ fn every_interaction_yields_immediately_and_resumes_after_three_idle_seconds() {
             policy.note_interaction(kind, t_interact + Duration::from_millis(5)),
             None
         );
-        policy.on_run_finished(1, RunCompletion::Stopped);
+        policy.on_run_finished(1, RunCompletion::Stopped, t_interact);
 
         assert_eq!(
             policy.evaluate(good_inputs(1), t_interact + Duration::from_secs(2)),
@@ -297,7 +294,7 @@ fn restarts_when_settings_or_project_change_and_never_busy_loops() {
             reason: StartReason::Idle,
         }
     );
-    policy.on_run_finished(10, RunCompletion::Ready);
+    policy.on_run_finished(10, RunCompletion::Ready, t1);
     assert!(policy.is_ready_for(10));
 
     for step in 0..10 {
@@ -321,7 +318,7 @@ fn restarts_when_settings_or_project_change_and_never_busy_loops() {
         }
     );
 
-    policy.on_run_finished(20, RunCompletion::Unsupported);
+    policy.on_run_finished(20, RunCompletion::Unsupported, t_edit + IDLE_DELAY);
     assert_eq!(
         policy.evaluate(good_inputs(20), t_edit + Duration::from_secs(10)),
         PolicyAction::None
@@ -335,7 +332,7 @@ fn restarts_when_settings_or_project_change_and_never_busy_loops() {
             reason: StartReason::SettingsOrProjectChanged,
         }
     );
-    policy.on_run_finished(30, RunCompletion::Failed);
+    policy.on_run_finished(30, RunCompletion::Failed, t_fail);
     for step in 1..=5 {
         assert_eq!(
             policy.evaluate(good_inputs(30), t_fail + Duration::from_secs(step)),
@@ -350,6 +347,78 @@ fn restarts_when_settings_or_project_change_and_never_busy_loops() {
             fingerprint: 30,
             reason: StartReason::Idle,
         }
+    );
+}
+
+#[test]
+fn failed_runs_are_retried_with_growing_delays() {
+    let start = PolicyAction::Start {
+        fingerprint: 7,
+        reason: StartReason::Idle,
+    };
+    let t0 = Instant::now();
+    let mut now = t0 + IDLE_DELAY;
+    let mut policy = PolicyMachine::new(t0);
+    assert_eq!(policy.evaluate(good_inputs(7), now), start);
+
+    for doublings in [0, 1, 2, 3, 4, 4] {
+        policy.on_run_finished(7, RunCompletion::Failed, now);
+        let retry_at = now + FIRST_RETRY_DELAY * (1 << doublings);
+        assert_eq!(policy.retry_at(), Some(retry_at));
+        assert_eq!(
+            policy.evaluate(good_inputs(7), retry_at - Duration::from_secs(1)),
+            PolicyAction::None
+        );
+        now = retry_at;
+        assert_eq!(policy.evaluate(good_inputs(7), now), start);
+    }
+
+    policy.on_run_finished(7, RunCompletion::Unsupported, now);
+    assert_eq!(policy.retry_at(), None);
+    assert_eq!(
+        policy.evaluate(good_inputs(7), now + Duration::from_secs(24 * 60 * 60)),
+        PolicyAction::None
+    );
+}
+
+#[test]
+fn evicted_exports_are_prepared_again_but_unsupported_ones_are_not() {
+    let t0 = Instant::now();
+    let now = t0 + IDLE_DELAY;
+    for (outcome, starts_again) in [
+        (RunCompletion::Ready, true),
+        (RunCompletion::Unsupported, false),
+    ] {
+        let mut policy = PolicyMachine::new(t0);
+        policy.evaluate(good_inputs(7), now);
+        policy.on_run_finished(7, outcome, now);
+        policy.forget_ready();
+        assert!(!policy.is_ready_for(7));
+        assert_eq!(
+            matches!(
+                policy.evaluate(good_inputs(7), now),
+                PolicyAction::Start { .. }
+            ),
+            starts_again
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_export_does_not_wait_for_the_preparation_to_stop() {
+    let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
+    let mut export = ForegroundExport::after(Some(finished_rx.clone()));
+    assert!(export_in_progress());
+    assert_eq!(
+        export.wait_for_preparation(&AtomicBool::new(true)).await,
+        Err("Export cancelled".to_string())
+    );
+
+    let mut export = ForegroundExport::after(Some(finished_rx));
+    finished_tx.send(true).unwrap();
+    assert_eq!(
+        export.wait_for_preparation(&AtomicBool::new(false)).await,
+        Ok(())
     );
 }
 
@@ -712,19 +781,22 @@ fn cache_dir_respects_app_data_override() {
     );
 }
 
-#[test]
-fn power_supplies_ignore_accessories_and_count_plugged_in_batteries_as_ac() {
-    let source = |supplies: &[&[(&str, &str)]]| {
-        let root = tempfile::tempdir().unwrap();
-        for (index, supply) in supplies.iter().enumerate() {
-            let dir = root.path().join(format!("supply{index}"));
-            std::fs::create_dir(&dir).unwrap();
-            for (name, value) in *supply {
-                std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
-            }
+fn sysfs(devices: &[&[(&str, &str)]]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (index, device) in devices.iter().enumerate() {
+        let dir = root.path().join(format!("device{index}"));
+        std::fs::create_dir(&dir).unwrap();
+        for (name, value) in *device {
+            std::fs::write(dir.join(name), format!("{value}\n")).unwrap();
         }
-        platform::power_supply_source(root.path())
-    };
+    }
+    root
+}
+
+#[test]
+fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
+    let source =
+        |supplies: &[&[(&str, &str)]]| platform::power_supply_source(sysfs(supplies).path());
     let battery = |status, capacity| {
         [
             ("type", "Battery"),
@@ -738,32 +810,59 @@ fn power_supplies_ignore_accessories_and_count_plugged_in_batteries_as_ac() {
         ("status", "Discharging"),
         ("capacity", "20"),
     ];
+    let unplugged = [("type", "Mains"), ("online", "0")];
+    let on_battery = |percent| PowerSource::Battery {
+        percent: Some(percent),
+    };
 
     assert_eq!(source(&[]), PowerSource::Ac);
     assert_eq!(source(&[&mouse]), PowerSource::Ac);
     assert_eq!(
         source(&[&mouse, &battery("Discharging", "80")]),
-        PowerSource::Battery { percent: Some(80) }
+        on_battery(80)
     );
-    assert_eq!(source(&[&battery("Not charging", "80")]), PowerSource::Ac);
+    assert_eq!(source(&[&battery("Charging", "20")]), PowerSource::Ac);
     assert_eq!(
-        source(&[
-            &battery("Discharging", "30"),
-            &[("type", "Mains"), ("online", "1")]
-        ]),
-        PowerSource::Ac
+        source(&[&unplugged, &battery("Not charging", "20")]),
+        on_battery(20)
     );
-    assert_eq!(
-        source(&[
-            &battery("Discharging", "30"),
-            &[("type", "Mains"), ("online", "0")]
-        ]),
-        PowerSource::Battery { percent: Some(30) }
-    );
+    for supply in ["Mains", "USB"] {
+        assert_eq!(
+            source(&[
+                &battery("Not charging", "30"),
+                &[("type", supply), ("online", "1")]
+            ]),
+            PowerSource::Ac
+        );
+    }
     assert_eq!(
         source(&[&[("type", "Battery"), ("status", "Discharging")]]),
         PowerSource::Battery { percent: None }
     );
+}
+
+#[test]
+fn thermal_zones_near_their_limit_stop_background_work() {
+    let zone = |temperature| {
+        [
+            ("temp", temperature),
+            ("trip_point_0_type", "passive"),
+            ("trip_point_0_temp", "40000"),
+            ("trip_point_1_type", "critical"),
+            ("trip_point_1_temp", "100000"),
+        ]
+    };
+    let state = |zones: &[&[(&str, &str)]]| platform::thermal_zone_state(sysfs(zones).path());
+
+    assert_eq!(state(&[&zone("60000")]), ThermalState::Nominal);
+    assert_eq!(
+        state(&[&zone("60000"), &zone("95000")]),
+        ThermalState::Serious
+    );
+    let without_limit = [("temp", "99000")];
+    assert_eq!(state(&[&without_limit]), ThermalState::Unknown);
+    assert!(state(&[]).allows_background_work());
+    assert!(!ThermalState::Serious.allows_background_work());
 }
 
 #[cfg(target_os = "macos")]

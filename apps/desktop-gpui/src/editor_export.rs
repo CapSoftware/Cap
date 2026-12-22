@@ -1428,7 +1428,7 @@ impl EditorWindow {
             return;
         }
 
-        let stop_ahead = self.stop_export_ahead_for_export();
+        let mut foreground = self.begin_foreground_export();
         let Some(ui) = self.export.as_mut() else {
             return;
         };
@@ -1556,9 +1556,7 @@ impl EditorWindow {
             let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
             let export_cancel = cancel.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
-                if let Some(mut finished) = stop_ahead {
-                    let _ = finished.wait_for(|done| *done).await;
-                }
+                foreground.wait_for_preparation(&export_cancel).await?;
                 let stopped = export_cancel.clone();
                 resources.supervise(run_export(
                     project_path,
@@ -1666,7 +1664,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let stop_ahead = self.stop_export_ahead_for_export();
+        let mut foreground = self.begin_foreground_export();
         let duration = self.total_duration();
         let project_path = self.project_path.clone();
         let project = self.project.clone();
@@ -1764,9 +1762,7 @@ impl EditorWindow {
             let export_folder = folder.clone();
             let started_at = std::time::Instant::now();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
-                if let Some(mut finished) = stop_ahead {
-                    let _ = finished.wait_for(|done| *done).await;
-                }
+                foreground.wait_for_preparation(&export_cancel).await?;
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(
@@ -1861,7 +1857,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let stop_ahead = self.stop_export_ahead_for_export();
+        let mut foreground = self.begin_foreground_export();
         let duration = self.total_duration();
         let project_path = self.project_path.clone();
         let project = self.project.clone();
@@ -1955,9 +1951,7 @@ impl EditorWindow {
             let export_path = path.clone();
             let started_at = std::time::Instant::now();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
-                if let Some(mut finished) = stop_ahead {
-                    let _ = finished.wait_for(|done| *done).await;
-                }
+                foreground.wait_for_preparation(&export_cancel).await?;
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(
@@ -2225,7 +2219,7 @@ impl EditorWindow {
             return;
         }
 
-        let stop_ahead = self.stop_export_ahead_for_export();
+        let mut foreground = self.begin_foreground_export();
         let Some(ui) = self.export.as_mut() else {
             return;
         };
@@ -2298,9 +2292,7 @@ impl EditorWindow {
             let export_cancel = cancel.clone();
             let export_path = project_path.clone();
             let export = gpui_tokio::Tokio::spawn(cx, async move {
-                if let Some(mut finished) = stop_ahead {
-                    let _ = finished.wait_for(|done| *done).await;
-                }
+                foreground.wait_for_preparation(&export_cancel).await?;
                 let stopped = export_cancel.clone();
                 resources
                     .supervise(

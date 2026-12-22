@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -38,11 +38,14 @@ const SYSTEM_RECHECK_WHILE_RUNNING: Duration = Duration::from_secs(2);
 const SYSTEM_BACKOFF_WHEN_BLOCKED: Duration = Duration::from_secs(15);
 const EXTERNAL_ACTIVITY_POLL: Duration = Duration::from_secs(1);
 const STARTUP_PURGE_DELAY: Duration = Duration::from_secs(15);
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+const EXPORT_DRAIN_POLL: Duration = Duration::from_millis(250);
 
 static NEXT_EDITOR_ID: AtomicU64 = AtomicU64::new(1);
 static EXPORT_PREFS_REVISION: AtomicU64 = AtomicU64::new(0);
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static APP_QUITTING: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_EXPORTS: AtomicUsize = AtomicUsize::new(0);
 
 type GlobalWakerList = Mutex<Vec<(u64, flume::Sender<()>)>>;
 
@@ -275,6 +278,7 @@ pub(crate) fn clear_cache() {
 }
 
 fn clear_cache_at(dir: &Path) {
+    CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     if !dir.exists() {
         return;
     }
@@ -469,8 +473,47 @@ fn cancel_active(reason: YieldReason) -> Option<tokio::sync::watch::Receiver<boo
     Some(run.finished_rx.clone())
 }
 
-pub(crate) fn stop_active_for_export() -> Option<tokio::sync::watch::Receiver<bool>> {
-    cancel_active(YieldReason::ExportRunning)
+pub(crate) struct ForegroundExport {
+    preparation: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl ForegroundExport {
+    fn begin() -> Self {
+        Self::after(cancel_active(YieldReason::ExportRunning))
+    }
+
+    fn after(preparation: Option<tokio::sync::watch::Receiver<bool>>) -> Self {
+        FOREGROUND_EXPORTS.fetch_add(1, Ordering::AcqRel);
+        Self { preparation }
+    }
+
+    pub(crate) async fn wait_for_preparation(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        let Some(mut finished) = self.preparation.take() else {
+            return Ok(());
+        };
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Export cancelled".into());
+            }
+            if tokio::time::timeout(CANCEL_POLL, finished.wait_for(|done| *done))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Drop for ForegroundExport {
+    fn drop(&mut self) {
+        FOREGROUND_EXPORTS.fetch_sub(1, Ordering::AcqRel);
+        wake_all_editors();
+    }
+}
+
+fn export_in_progress() -> bool {
+    FOREGROUND_EXPORTS.load(Ordering::Acquire) != 0 || cap_rendering::ExportActivity::any_running()
 }
 
 pub(crate) fn on_setting_changed(enabled: bool, cx: &mut App) {
@@ -481,6 +524,9 @@ pub(crate) fn on_setting_changed(enabled: bool, cx: &mut App) {
         gpui_tokio::Tokio::spawn(cx, async move {
             if let Some(mut rx) = stop_rx {
                 let _ = rx.wait_for(|done| *done).await;
+            }
+            while export_in_progress() {
+                tokio::time::sleep(EXPORT_DRAIN_POLL).await;
             }
             if !store::prepare_exports_in_background() {
                 let _ = tokio::task::spawn_blocking(clear_cache).await;
@@ -530,6 +576,10 @@ pub(crate) fn init(cx: &mut App) {
             .name("cap-export-cache-purge".into())
             .spawn(|| {
                 platform::lower_background_thread_priority();
+                if !store::prepare_exports_in_background() {
+                    clear_cache();
+                    return;
+                }
                 let dir = export_cache_dir();
                 let removed = purge_stale_entries_in(&dir, CACHE_STALE_AGE, SystemTime::now());
                 if removed > 0 {
@@ -582,6 +632,7 @@ pub(crate) struct EditorExportAhead {
     spec_revision: AtomicU64,
     last_publish_ms: AtomicU64,
     seen_cache_epoch: u64,
+    seen_evictions: u64,
     cached_spec: Option<CachedSpecKey>,
     wake_tx: flume::Sender<()>,
     wake_rx: Option<flume::Receiver<()>>,
@@ -600,6 +651,7 @@ impl EditorExportAhead {
             spec_revision: AtomicU64::new(0),
             last_publish_ms: AtomicU64::new(0),
             seen_cache_epoch: CACHE_EPOCH.load(Ordering::Acquire),
+            seen_evictions: SegmentCache::evicted_entries(),
             cached_spec: None,
             wake_tx,
             wake_rx: Some(wake_rx),
@@ -634,6 +686,7 @@ impl EditorExportAhead {
 
     pub(crate) fn note_interaction(&mut self, kind: InteractionKind) {
         let now = Instant::now();
+        self.sync_evictions();
         let spec_changed = matches!(
             kind,
             InteractionKind::Edit | InteractionKind::SettingsChanged
@@ -649,6 +702,21 @@ impl EditorExportAhead {
         if should_wake {
             let _ = self.wake_tx.try_send(());
         }
+    }
+
+    fn sync_evictions(&mut self) {
+        let evictions = SegmentCache::evicted_entries();
+        if self.seen_evictions != evictions {
+            self.seen_evictions = evictions;
+            self.policy.forget_ready();
+        }
+    }
+
+    fn finish_run(&mut self, fingerprint: u64, outcome: RunCompletion) {
+        self.active = None;
+        self.sync_evictions();
+        self.policy
+            .on_run_finished(fingerprint, outcome, Instant::now());
     }
 
     pub(crate) fn stop(&mut self, reason: YieldReason) {
@@ -860,6 +928,7 @@ async fn execute_prepare_run(
             (RunCompletion::Ready, "ready")
         }
         Ok(PrepareOutcome::Stopped) => (RunCompletion::Stopped, "stopped"),
+        Ok(PrepareOutcome::Incomplete) => (RunCompletion::Failed, "incomplete"),
         Ok(PrepareOutcome::Unsupported) => (RunCompletion::Unsupported, "unsupported"),
         Err(_) if cancel.load(Ordering::Acquire) => (RunCompletion::Stopped, "stopped"),
         Err(error) => {
@@ -924,15 +993,14 @@ impl EditorWindow {
         self.export_ahead.stop(reason);
     }
 
-    pub(crate) fn stop_export_ahead_for_export(
-        &mut self,
-    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+    pub(crate) fn begin_foreground_export(&mut self) -> ForegroundExport {
         self.export_ahead.stop(YieldReason::ExportRunning);
-        stop_active_for_export()
+        ForegroundExport::begin()
     }
 
     pub(crate) fn export_ahead_ready(&mut self) -> bool {
         self.export_ahead.sync_cache_epoch();
+        self.export_ahead.sync_evictions();
         self.cached_mp4_export_ahead_fingerprint()
             .is_some_and(|fp| self.export_ahead.policy.is_ready_for(fp))
     }
@@ -971,7 +1039,7 @@ impl EditorWindow {
             .export
             .as_ref()
             .is_some_and(|ui| ui.phase.is_busy() || ui.estimate_loading)
-            || cap_rendering::ExportActivity::any_running();
+            || export_in_progress();
         let recording_active = crate::session::RecordingSession::recording_in_flight(cx)
             || crate::meetings::Meetings::holds_microphone(cx)
             || self.is_export_ahead_voiceover_recording();
@@ -1075,8 +1143,9 @@ async fn run_editor_scheduler(
             let Some(fingerprint) = editor.eligible_spec else {
                 return SchedulerStep::Wait(None);
             };
-            if view.export_ahead.policy.is_settled_for(fingerprint) {
-                return SchedulerStep::Wait(None);
+            if view.export_ahead.policy.is_settled_for(fingerprint, now) {
+                let retry_at = view.export_ahead.policy.retry_at();
+                return SchedulerStep::Wait(retry_at.map(|at| at.saturating_duration_since(now)));
             }
             let deadline = view.export_ahead.policy.idle_deadline();
             if now < deadline {
@@ -1121,14 +1190,12 @@ async fn run_editor_scheduler(
                 } => {
                     let Some(spec) = view.current_mp4_export_ahead_spec() else {
                         view.export_ahead
-                            .policy
-                            .on_run_finished(fingerprint, RunCompletion::Stopped);
+                            .finish_run(fingerprint, RunCompletion::Stopped);
                         return SchedulerStep::Wait(None);
                     };
                     if spec.fingerprint != fingerprint {
                         view.export_ahead
-                            .policy
-                            .on_run_finished(fingerprint, RunCompletion::Stopped);
+                            .finish_run(fingerprint, RunCompletion::Stopped);
                         return SchedulerStep::Wait(Some(Duration::from_millis(50)));
                     }
                     let cancel = Arc::new(AtomicBool::new(false));
@@ -1140,8 +1207,7 @@ async fn run_editor_scheduler(
                         yield_reason.clone(),
                     ) else {
                         view.export_ahead
-                            .policy
-                            .on_run_finished(fingerprint, RunCompletion::Stopped);
+                            .finish_run(fingerprint, RunCompletion::Stopped);
                         return SchedulerStep::Wait(Some(EXTERNAL_ACTIVITY_POLL));
                     };
                     view.export_ahead.active = Some(ActiveEditorRun {
@@ -1233,10 +1299,8 @@ async fn run_and_monitor_prepare(
             drop(guard);
             return this
                 .update(cx, |view, _| {
-                    view.export_ahead.active = None;
                     view.export_ahead
-                        .policy
-                        .on_run_finished(fingerprint, RunCompletion::Failed);
+                        .finish_run(fingerprint, RunCompletion::Failed);
                 })
                 .is_ok();
         }
@@ -1312,10 +1376,7 @@ async fn run_and_monitor_prepare(
     );
 
     this.update(cx, |view, _| {
-        view.export_ahead.active = None;
-        view.export_ahead
-            .policy
-            .on_run_finished(fingerprint, result.outcome);
+        view.export_ahead.finish_run(fingerprint, result.outcome);
     })
     .is_ok()
 }

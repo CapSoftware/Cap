@@ -9458,81 +9458,9 @@ async fn drive_auto_export(handle: WindowHandle<EditorWindow>, cx: &mut gpui::As
         return;
     };
 
-    if let Ok(mode) = std::env::var("CAP_GPUI_AUTO_EXPORT_AFTER_AHEAD")
-        && !mode.is_empty()
-    {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
-        if mode == "during" {
-            loop {
-                let running = handle
-                    .update(cx, |view, _, _| view.export_ahead_running())
-                    .unwrap_or(false);
-                if running || std::time::Instant::now() >= deadline {
-                    tracing::info!(running, mode, "auto export observed export-ahead active");
-                    break;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(50))
-                    .await;
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(2500))
-                .await;
-        } else {
-            loop {
-                let ready = handle
-                    .update(cx, |view, _, _| view.export_ahead_ready())
-                    .unwrap_or(false);
-                if ready || std::time::Instant::now() >= deadline {
-                    tracing::info!(ready, mode, "auto export waited for export-ahead");
-                    break;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(50))
-                    .await;
-            }
-            if mode == "edit-mid" {
-                let _ = handle.update(cx, |view, window, cx| {
-                    let total = view.total_duration();
-                    let mid = (total * 0.5).max(1.0);
-                    let end = (mid + 1.5).min(total);
-                    view.edit_timeline_project(
-                        |project| {
-                            let Some(timeline) = project.timeline.as_mut() else {
-                                return false;
-                            };
-                            let mut segment = crate::editor_edits::default_text_segment(mid, end, 0);
-                            segment.content = "Edited segment".to_string();
-                            crate::editor_edits::insert_text_segment(timeline, segment);
-                            true
-                        },
-                        window,
-                        cx,
-                    );
-                    tracing::info!(start = mid, end, "auto export applied middle timeline edit");
-                });
-            } else if mode == "disable" {
-                let _ = handle.update(cx, |_, _, cx| {
-                    crate::store::set_store_setting(
-                        "general_settings",
-                        crate::store::PREPARE_EXPORTS_IN_BACKGROUND_KEY,
-                        serde_json::Value::Bool(false),
-                    );
-                    crate::editor_export_ahead::on_setting_changed(false, cx);
-                    tracing::info!("auto export disabled export-ahead setting");
-                });
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(500))
-                    .await;
-            }
-        }
-    }
-
-    if std::env::var("CAP_GPUI_AUTO_EXPORT_AFTER_AHEAD").as_deref() != Ok("during") {
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(300))
-            .await;
-    }
+    cx.background_executor()
+        .timer(std::time::Duration::from_millis(300))
+        .await;
     if let Ok(style) = std::env::var("CAP_GPUI_AUTO_AUDIO_VISUALS") {
         let _ = handle.update(cx, |view, window, cx| {
             view.enable_audio_visuals_for_automation(&style, window, cx)
@@ -9574,9 +9502,111 @@ async fn drive_auto_export(handle: WindowHandle<EditorWindow>, cx: &mut gpui::As
             }
         }
         view.normalize_loaded_export_options();
+        view.note_export_ahead_settings_changed();
+    });
+    if let Ok(mode) = std::env::var("CAP_GPUI_AUTO_EXPORT_AFTER_AHEAD")
+        && !mode.is_empty()
+        && !drive_export_ahead(handle, &mode, cx).await
+    {
+        return;
+    }
+    let _ = handle.update(cx, |view, window, cx| {
         tracing::info!(path = %path.display(), "auto editor export requested");
         view.start_export(window, cx);
     });
+}
+
+async fn drive_export_ahead(
+    handle: WindowHandle<EditorWindow>,
+    mode: &str,
+    cx: &mut gpui::AsyncApp,
+) -> bool {
+    let is_mp4 = handle
+        .update(cx, |view, _, _| {
+            view.current_mp4_export_ahead_spec().is_some()
+        })
+        .unwrap_or(false);
+    if !is_mp4 {
+        return true;
+    }
+    let timeout = std::time::Duration::from_secs(900);
+    let during = mode == "during";
+    let reached = wait_for_export_ahead(handle, timeout, cx, |view| {
+        if during {
+            view.export_ahead_running()
+        } else {
+            view.export_ahead_ready()
+        }
+    })
+    .await;
+    let Some(reached) = reached else {
+        return false;
+    };
+    tracing::info!(reached, mode, "auto export waited for export-ahead");
+    match mode {
+        "during" => {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2500))
+                .await;
+        }
+        "edit-mid" => {
+            let _ = handle.update(cx, |view, window, cx| {
+                let total = view.total_duration();
+                let mid = (total * 0.5).max(1.0);
+                let end = (mid + 1.5).min(total);
+                view.edit_timeline_project(
+                    |project| {
+                        let Some(timeline) = project.timeline.as_mut() else {
+                            return false;
+                        };
+                        let mut segment = crate::editor_edits::default_text_segment(mid, end, 0);
+                        segment.content = "Edited segment".to_string();
+                        crate::editor_edits::insert_text_segment(timeline, segment);
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                tracing::info!(start = mid, end, "auto export applied middle timeline edit");
+            });
+        }
+        "disable" => {
+            let _ = handle.update(cx, |_, _, cx| {
+                crate::store::set_store_setting(
+                    "general_settings",
+                    crate::store::PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+                    serde_json::Value::Bool(false),
+                );
+                crate::editor_export_ahead::on_setting_changed(false, cx);
+                tracing::info!("auto export disabled export-ahead setting");
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+        }
+        _ => {}
+    }
+    true
+}
+
+async fn wait_for_export_ahead(
+    handle: WindowHandle<EditorWindow>,
+    timeout: std::time::Duration,
+    cx: &mut gpui::AsyncApp,
+    reached: impl Fn(&mut EditorWindow) -> bool,
+) -> Option<bool> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if handle.update(cx, |view, _, _| reached(view)).ok()? {
+            return Some(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Some(false);
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+    }
 }
 
 /// One line per timeline load naming every row and its segment count. The
@@ -9893,17 +9923,13 @@ async fn drive_auto_playback(
     // Let the first frame land and the decoders warm before the stopwatch
     // starts, the way a human would.
     if std::env::var("CAP_GPUI_AUTO_PLAYBACK_AFTER_AHEAD_START").is_ok_and(|value| value == "1") {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let running = handle
-                .update(cx, |view, _, _| view.export_ahead_running())
-                .unwrap_or(false);
-            if running || std::time::Instant::now() >= deadline {
-                tracing::info!(running, "auto playback observed export-ahead active");
-                break;
-            }
-            sleep(cx, 50).await;
-        }
+        let timeout = std::time::Duration::from_secs(30);
+        let Some(running) =
+            wait_for_export_ahead(handle, timeout, cx, |view| view.export_ahead_running()).await
+        else {
+            return;
+        };
+        tracing::info!(running, "auto playback observed export-ahead active");
         sleep(cx, 300).await;
     } else {
         sleep(cx, 1500).await;
