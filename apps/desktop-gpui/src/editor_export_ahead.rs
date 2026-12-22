@@ -614,24 +614,23 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 fn prepare_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            // On Linux the shared pool would keep the low priority of the thread that starts it.
-            rayon::spawn(|| {});
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .max_blocking_threads(4)
-                .thread_name("cap-export-ahead")
-                .thread_stack_size(crate::MEDIA_THREAD_STACK_SIZE)
-                .thread_keep_alive(Duration::from_secs(5))
-                .on_thread_start(platform::lower_background_thread_priority)
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    if let Some(runtime) = RUNTIME.get() {
+        return Ok(runtime);
+    }
+    // On Linux the shared pool would keep the low priority of the thread that starts it.
+    rayon::spawn(|| {});
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_name("cap-export-ahead")
+        .thread_stack_size(crate::MEDIA_THREAD_STACK_SIZE)
+        .thread_keep_alive(Duration::from_secs(5))
+        .on_thread_start(platform::lower_background_thread_priority)
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(RUNTIME.get_or_init(|| runtime))
 }
 
 struct CachedSpecKey {

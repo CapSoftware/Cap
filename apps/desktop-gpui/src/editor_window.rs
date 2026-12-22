@@ -4255,6 +4255,11 @@ impl EditorWindow {
         if self.preparing_sequence > 0 {
             presentation.progress.preview_available = true;
         }
+        if previous_playback.playing != self.playing {
+            self.note_export_ahead_interaction(
+                crate::editor_export_ahead::InteractionKind::Playback,
+            );
+        }
         #[cfg(debug_assertions)]
         self.drive_auto_preparing_playback(window, cx);
         self.retry_preparing_candidate(window, cx);

@@ -935,7 +935,7 @@ fn an_account_upgrade_wakes_open_editors() {
     let (wake_tx, wake_rx) = flume::bounded(1);
     register_waker(editor_id, wake_tx);
     assert!(store::update_store_section("auth", |auth| {
-        auth.insert("plan".into(), serde_json::json!({ "upgraded": true }));
+        let _previous = auth.insert("plan".into(), serde_json::json!({ "upgraded": true }));
         true
     }));
     let woken = wake_rx.try_recv();
@@ -1020,6 +1020,13 @@ fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
 
     let ups = |status| [("type", "UPS"), ("status", status), ("capacity", "20")];
     assert_eq!(source(&[&unplugged, &ups("Discharging")]), on_battery(20));
+    let plugged_in = [("type", "Mains"), ("online", "1")];
+    for supplies in [
+        [&plugged_in[..], &ups("Discharging")],
+        [&ups("Discharging"), &plugged_in],
+    ] {
+        assert_eq!(source(&supplies), on_battery(20));
+    }
     assert_eq!(source(&[&ups("Full")]), PowerSource::Ac);
     assert_eq!(source(&[&ups("Unknown")]), PowerSource::Unknown);
     assert_eq!(source(&[&[("type", "UPS")]]), PowerSource::Unknown);
