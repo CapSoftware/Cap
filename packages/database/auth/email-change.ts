@@ -422,16 +422,22 @@ export async function confirmEmailChange(
 		return { status: "invalid" };
 	}
 
+	let result: EmailChangeConfirmResult;
 	try {
-		return await applyEmailChange(userId, request);
+		result = await applyEmailChange(userId, request);
 	} catch (error) {
 		await releaseAttempt(request.id);
 		throw error;
 	}
+	// "failed" asks the user to retry, which only works with the attempt back.
+	if (result.status === "failed" && !(await releaseAttempt(request.id))) {
+		throw new Error("Could not release the email change attempt");
+	}
+	return result;
 }
 
 /** The code was right, so a failure that is not a refusal leaves it usable. */
-async function releaseAttempt(requestId: string) {
+async function releaseAttempt(requestId: string): Promise<boolean> {
 	try {
 		await db()
 			.update(emailChangeRequests)
@@ -442,11 +448,13 @@ async function releaseAttempt(requestId: string) {
 					gt(emailChangeRequests.attempts, 0),
 				),
 			);
+		return true;
 	} catch (error) {
 		console.error("[email-change] Failed to release the attempt", {
 			requestId,
 			error: error instanceof Error ? error.message : String(error),
 		});
+		return false;
 	}
 }
 
@@ -491,7 +499,6 @@ async function applyEmailChange(
 			userId,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		await releaseAttempt(request.id);
 		return { status: "failed" };
 	}
 
