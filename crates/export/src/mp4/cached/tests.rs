@@ -322,8 +322,6 @@ fn try_plan_for_config(
     config: &ProjectConfiguration,
     settings: Mp4ExportSettings,
 ) -> Option<ExportCachePlan> {
-    let mut cloned = base.project_config.clone();
-    let _ = std::mem::replace(&mut cloned, config.clone());
     let clips = clip_inputs_from_base(base);
     let repairs: Vec<cap_editor::SegmentAudioTimingRepair> = base
         .segments
@@ -1942,7 +1940,7 @@ async fn run_soundness_fuzz(resolution_base: XY<u32>, edits: usize, seed: u64, l
                     ));
                 }
             } else {
-                seen.insert(
+                let _previous = seen.insert(
                     seg.key,
                     (edit_idx, edit_name.to_string(), config.clone(), seg_hashes),
                 );

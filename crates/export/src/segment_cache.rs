@@ -136,6 +136,7 @@ pub(crate) struct PinGuard {
 
 impl Drop for PinGuard {
     fn drop(&mut self) {
+        let mut used_bytes = self.cache.inner.lock_used_bytes();
         let mut pinned = self.cache.lock_pinned();
         for entry in &self.entries {
             if let Some(count) = pinned.get_mut(entry) {
@@ -143,7 +144,19 @@ impl Drop for PinGuard {
             }
         }
         pinned.retain(|_, count| *count > 0);
+        if self.cache.recording_deleted.load(Ordering::Acquire) {
+            for entry in &self.entries {
+                if !pinned.contains_key(entry) {
+                    let (_, key) = entry;
+                    for path in [self.cache.video_path(key), self.cache.audio_path(key)] {
+                        self.cache.discard(&path, &mut used_bytes);
+                    }
+                    self.cache.forget_touched(entry);
+                }
+            }
+        }
         drop(pinned);
+        drop(used_bytes);
         self.cache.trim();
     }
 }
@@ -286,6 +299,7 @@ impl SegmentCache {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
+        let pinned = self.lock_pinned();
         let mut removed_bytes = 0u64;
         let mut removed_ids = Vec::new();
         for entry in entries {
@@ -298,7 +312,7 @@ impl SegmentCache {
             let Some((Some(owner), key)) = parse_cache_filename(&path) else {
                 continue;
             };
-            if owner != target_owner {
+            if owner != target_owner || pinned.contains_key(&(Some(owner), key)) {
                 continue;
             }
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1379,6 +1393,46 @@ mod tests {
             shared.remove_recording(&rec_c_via_link).unwrap();
             assert!(cache_c.get_video_segment(&k_shared, 2).is_none());
         }
+    }
+
+    #[test]
+    fn a_deleted_recording_stays_readable_until_its_export_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let recording = root.path().join("recording.cap");
+        let shared = SegmentCache::open(root.path().join("cache"), 1024 * 1024).unwrap();
+        let cache = shared.for_recording(&recording);
+        let [video, audio, unused] = [[1; 32], [2; 32], [3; 32]];
+        let segment = sample_video(2, 0xAA, 256);
+        let track = CachedAudioTrack {
+            params: None,
+            packets: Vec::new(),
+        };
+        let store = |cache: &SegmentCache| {
+            cache.put_video_segment(&video, &segment).unwrap();
+            cache.put_audio_track(&audio, &track).unwrap();
+        };
+        store(&cache);
+        cache.put_video_segment(&unused, &segment).unwrap();
+
+        let export = cache.pin([video, audio]);
+        let other_export = cache.pin([video]);
+        shared.remove_recording(&recording).unwrap();
+        assert!(cache.get_video_segment(&unused, 2).is_none());
+        assert!(cache.get_audio_track(&audio).is_some());
+        assert!(cache.put_video_segment(&unused, &segment).is_err());
+
+        drop(export);
+        assert!(cache.get_audio_track(&audio).is_none());
+        assert!(cache.get_video_segment(&video, 2).is_some());
+        drop(other_export);
+        assert!(!cache.has_any_video_entries());
+        assert_eq!(shared.used_bytes(), 0);
+
+        let recorded_again = shared.for_recording(&recording);
+        store(&recorded_again);
+        drop(recorded_again.pin([video, audio]));
+        assert!(recorded_again.get_video_segment(&video, 2).is_some());
+        assert!(recorded_again.get_audio_track(&audio).is_some());
     }
 
     #[test]
