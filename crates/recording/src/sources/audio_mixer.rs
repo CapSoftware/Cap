@@ -166,7 +166,8 @@ impl AudioMixerBuilder {
             required_stop: self.required_stop,
             stop: None,
             first_unsent: self.first_unsent,
-            drain_deadline: None,
+            input_drain_deadline: None,
+            output_drain_deadline: None,
             finishing: false,
             input_waker: std::task::Waker::noop().clone(),
         })
@@ -266,7 +267,8 @@ pub struct AudioMixer {
     required_stop: Option<CancellationToken>,
     stop: Option<CancellationToken>,
     first_unsent: Option<Arc<OnceLock<Timestamp>>>,
-    drain_deadline: Option<Instant>,
+    input_drain_deadline: Option<Instant>,
+    output_drain_deadline: Option<Instant>,
     finishing: bool,
     input_waker: std::task::Waker,
 }
@@ -557,7 +559,7 @@ impl AudioMixer {
         start_timestamp + Duration::from_nanos(clamped)
     }
 
-    fn buffer_sources(&mut self, now: Timestamp) -> anyhow::Result<()> {
+    fn buffer_sources(&mut self, now: Timestamp) -> anyhow::Result<bool> {
         let mut format_change: Option<(usize, AudioInfo, AudioInfo)> = None;
         let clock_anchor = self.master_clock.timestamps().instant();
         let waker = self.input_waker.clone();
@@ -567,7 +569,7 @@ impl AudioMixer {
 
             loop {
                 if self
-                    .drain_deadline
+                    .input_drain_deadline
                     .is_some_and(|deadline| Instant::now() >= deadline)
                 {
                     source.rx.close();
@@ -663,6 +665,19 @@ impl AudioMixer {
         }
 
         if let Some((index, old_info, new_info)) = format_change {
+            if self.output_drain_deadline.is_some() {
+                // Rebuilding rebases the new graph on delivered samples.
+                if let ControlFlow::Break(keep_running) = self.deliver_pending_output() {
+                    return Ok(keep_running);
+                }
+                if let Some(start_timestamp) = self.start_timestamp
+                    && !self.drain_ready_output(start_timestamp, |sink, frame| {
+                        sink.sink().frame(frame)
+                    })?
+                {
+                    return Ok(false);
+                }
+            }
             self.handle_source_format_change(index, old_info, new_info)?;
         }
 
@@ -689,7 +704,7 @@ impl AudioMixer {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 
     fn tick(&mut self, _start: Timestamps, now: Timestamp) -> anyhow::Result<bool> {
@@ -710,16 +725,19 @@ impl AudioMixer {
         if let Some(stop) = &self.required_stop {
             stop.cancel();
         }
-        self.drain_deadline = Some(Instant::now() + STARTUP_GRACE);
+        let now = Instant::now();
+        self.input_drain_deadline = Some(now + STARTUP_GRACE);
+        self.output_drain_deadline = Some(now + MIXER_STOP_TIMEOUT);
         loop {
-            self.buffer_sources(mixer_now())?;
+            if !self.buffer_sources(mixer_now())? {
+                return Ok(());
+            }
             if self.sources.iter().all(|source| source.ended) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         self.finishing = true;
-        self.drain_deadline = Some(Instant::now() + STARTUP_GRACE);
         if !self.tick(self.timestamps, mixer_now())? {
             return Ok(());
         }
@@ -733,17 +751,17 @@ impl AudioMixer {
     fn tick_with_output(
         &mut self,
         now: Timestamp,
-        mut read: impl FnMut(
+        read: impl FnMut(
             &mut ffmpeg::filter::Context,
             &mut ffmpeg::frame::Audio,
         ) -> Result<(), ffmpeg::Error>,
     ) -> anyhow::Result<bool> {
-        if let Some(frame) = self.pending_output.take()
-            && let ControlFlow::Break(keep_running) = self.deliver_output(frame)
-        {
+        if let ControlFlow::Break(keep_running) = self.deliver_pending_output() {
             return Ok(keep_running);
         }
-        self.buffer_sources(now)?;
+        if !self.buffer_sources(now)? {
+            return Ok(false);
+        }
 
         let Some(start_timestamp) = self.start_timestamp else {
             return Ok(true);
@@ -859,6 +877,21 @@ impl AudioMixer {
             }
         }
 
+        if !self.drain_ready_output(start_timestamp, read)? {
+            return Ok(false);
+        }
+        self.last_tick = Some(now);
+        Ok(true)
+    }
+
+    fn drain_ready_output(
+        &mut self,
+        start_timestamp: Timestamp,
+        mut read: impl FnMut(
+            &mut ffmpeg::filter::Context,
+            &mut ffmpeg::frame::Audio,
+        ) -> Result<(), ffmpeg::Error>,
+    ) -> anyhow::Result<bool> {
         let mut filtered = ffmpeg::frame::Audio::empty();
         loop {
             match read(&mut self.abuffersink, &mut filtered) {
@@ -891,9 +924,14 @@ impl AudioMixer {
             filtered = ffmpeg::frame::Audio::empty();
         }
 
-        self.last_tick = Some(now);
-
         Ok(true)
+    }
+
+    fn deliver_pending_output(&mut self) -> ControlFlow<bool> {
+        match self.pending_output.take() {
+            Some(frame) => self.deliver_output(frame),
+            None => ControlFlow::Continue(()),
+        }
     }
 
     fn deliver_output(&mut self, frame: AudioFrame) -> ControlFlow<bool> {
@@ -902,7 +940,7 @@ impl AudioMixer {
         match send_mixer_output(
             &mut self.output,
             frame,
-            self.drain_deadline,
+            self.output_drain_deadline,
             self.stop.as_ref(),
             self.required_stop.as_ref(),
             park_mixer_output,
@@ -1874,7 +1912,7 @@ mod test {
             for source in &mut sources {
                 source.try_send(mixer_frame(now)).unwrap();
             }
-            mixer.drain_deadline = Some(Instant::now());
+            mixer.output_drain_deadline = Some(Instant::now());
             assert_eq!(mixer.tick(mixer.timestamps, now).unwrap(), !full);
             assert_eq!(dropped.get().is_some(), full);
         }
@@ -2381,6 +2419,52 @@ mod test {
         }
 
         #[test]
+        fn finish_delivers_old_graph_before_rebuilding_for_new_input_format() {
+            let (output, mut receiver) = mpsc::channel(32);
+            let mut builder = AudioMixerBuilder::new();
+            let (mut input, frames) = mpsc::channel(4);
+            builder.add_source(SOURCE_INFO, frames);
+            let mut mixer = builder.build(output).unwrap();
+            let start = Timestamp::Instant(mixer.timestamps.instant());
+            mixer.start_timestamp = Some(start);
+
+            let old_samples = 64;
+            for _ in 0..2 {
+                mixer.abuffers[0]
+                    .source()
+                    .add(&SOURCE_INFO.wrap_frame(&[255; 64]))
+                    .unwrap();
+            }
+            let mut held = ffmpeg::frame::Audio::empty();
+            mixer.abuffersink.sink().frame(&mut held).unwrap();
+            assert_eq!(held.samples(), old_samples);
+            mixer.pending_output = Some(AudioFrame::new(held, start));
+
+            let mut switched = SOURCE_INFO;
+            switched.sample_rate = 24_000;
+            input
+                .try_send(AudioFrame::new(
+                    switched.wrap_frame(&[128; 128]),
+                    start + samples_duration(2 * old_samples, SAMPLE_RATE),
+                ))
+                .unwrap();
+            drop(input);
+
+            mixer.finish().unwrap();
+
+            for index in 0..2 {
+                let frame = receiver.try_next().unwrap().unwrap();
+                assert_eq!(frame.samples(), old_samples);
+                assert_eq!(
+                    frame.timestamp.duration_since(mixer.timestamps),
+                    samples_duration(index * old_samples, SAMPLE_RATE),
+                );
+                assert!(f32::from_ne_bytes(frame.data(0)[..4].try_into().unwrap()) > 0.1);
+            }
+            assert_eq!(mixer.sources[0].info.sample_rate, switched.sample_rate);
+        }
+
+        #[test]
         fn expired_mixer_output_records_first_undelivered_timestamp() {
             let (mut mixer, mut sources, _output) = mixer_fixture(MixerMode::Instant);
             let now = Timestamp::Instant(mixer.timestamps.instant());
@@ -2388,7 +2472,7 @@ mod test {
             for source in &mut sources {
                 source.try_send(mixer_frame(now)).unwrap();
             }
-            mixer.drain_deadline = Some(Instant::now());
+            mixer.output_drain_deadline = Some(Instant::now());
             assert!(!mixer.tick(mixer.timestamps, now).unwrap());
             assert_eq!(
                 mixer
