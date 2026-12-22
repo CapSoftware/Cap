@@ -39,6 +39,7 @@ const _: fn() = || {
 pub struct SegmentCache {
     inner: Arc<SegmentCacheInner>,
     owner: Option<OwnerTag>,
+    keeps_other_recordings: bool,
 }
 
 struct SegmentCacheInner {
@@ -209,7 +210,11 @@ impl SegmentCache {
         let mut used_bytes = inner.lock_used_bytes();
         *used_bytes = scan_directory_bytes(&inner.directory);
         drop(used_bytes);
-        Ok(Self { inner, owner: None })
+        Ok(Self {
+            inner,
+            owner: None,
+            keeps_other_recordings: false,
+        })
     }
 
     pub fn is_open(directory: &Path) -> bool {
@@ -247,6 +252,14 @@ impl SegmentCache {
         Self {
             inner: Arc::clone(&self.inner),
             owner: Some(owner_tag_for_project(project_path.as_ref())),
+            keeps_other_recordings: false,
+        }
+    }
+
+    pub(crate) fn keeping_other_recordings(&self) -> Self {
+        Self {
+            keeps_other_recordings: true,
+            ..self.clone()
         }
     }
 
@@ -713,19 +726,22 @@ impl SegmentCache {
         });
 
         let pinned = self.lock_pinned();
-        let pinned_bytes: u64 = entries
+        let is_kept = |id: &EntryId| {
+            pinned.contains_key(id) || (self.keeps_other_recordings && id.0 != self.owner)
+        };
+        let kept_bytes: u64 = entries
             .iter()
-            .filter(|entry| pinned.contains_key(&entry.id))
+            .filter(|entry| is_kept(&entry.id))
             .map(|entry| entry.len)
             .sum();
-        if only_if_reachable && pinned_bytes > budget {
+        if only_if_reachable && kept_bytes > budget {
             return Ok(total_bytes);
         }
         for entry in entries {
             if total_bytes <= budget {
                 break;
             }
-            if pinned.contains_key(&entry.id) {
+            if is_kept(&entry.id) {
                 continue;
             }
             match fs::remove_file(&entry.path) {
@@ -1534,6 +1550,27 @@ mod tests {
         assert!(cache.video_path(&[2; 32]).exists());
         cache.put_video_segment(&[3; 32], &seg).unwrap();
         assert!(!cache.video_path(&[2; 32]).exists());
+    }
+
+    #[test]
+    fn a_cache_that_keeps_other_recordings_replaces_only_its_own_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let seg = sample_video(2, 0x42, 4096);
+        let budget = seg.stored_bytes() * 2 + 100;
+        let shared = SegmentCache::open(dir.path().join("cache"), budget).unwrap();
+        let other = shared.for_recording(dir.path().join("other.cap"));
+        let own = shared.for_recording(dir.path().join("own.cap"));
+        other.put_video_segment(&[1; 32], &seg).unwrap();
+        own.put_video_segment(&[2; 32], &seg).unwrap();
+
+        let careful = own.keeping_other_recordings();
+        careful.put_video_segment(&[3; 32], &seg).unwrap();
+        assert!(!own.video_path(&[2; 32]).exists());
+        let _pin = own.pin([[3; 32]]);
+        assert!(careful.put_video_segment(&[4; 32], &seg).is_err());
+        assert!(other.video_path(&[1; 32]).exists());
+        own.put_video_segment(&[4; 32], &seg).unwrap();
+        assert!(!other.video_path(&[1; 32]).exists());
     }
 
     #[test]

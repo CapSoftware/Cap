@@ -44,6 +44,7 @@ impl SegmentPlanEntry {
 pub(crate) struct ExportCachePlan {
     pub encoder_mode: CacheEncoderMode,
     pub output_size: (u32, u32),
+    pub fps: u32,
     pub gop: u32,
     pub total_frames: u32,
     pub segments: Vec<SegmentPlanEntry>,
@@ -52,15 +53,10 @@ pub(crate) struct ExportCachePlan {
 }
 
 impl ExportCachePlan {
-    fn encoded_bytes(&self, frames: u32, fps: u32) -> u64 {
-        self.encoder_mode.bitrate() as u64 / 8 * u64::from(frames) / u64::from(fps.max(1))
-    }
-
     /// Includes a tenth more for the container and for encoders that exceed their average bitrate.
-    pub(super) fn output_bytes(&self, fps: u32) -> u64 {
-        let frames = u64::from(self.total_frames);
-        let audio = AACEncoder::OUTPUT_BITRATE as u64 / 8 * frames / u64::from(fps.max(1));
-        let media = self.encoded_bytes(self.total_frames, fps) + audio;
+    pub(super) fn output_bytes(&self) -> u64 {
+        let bitrate = (self.encoder_mode.bitrate() + AACEncoder::OUTPUT_BITRATE) as u64;
+        let media = bitrate / 8 * u64::from(self.total_frames) / u64::from(self.fps.max(1));
         media + media / 10
     }
 
@@ -145,8 +141,10 @@ const SEGMENTS_BEFORE_PROJECTING_SIZE: u64 = 30;
 pub(super) struct CacheRoom {
     hit_keys: HashSet<CacheKey>,
     budget: u64,
+    output_bytes: u64,
     total_frames: u64,
     settled_frames: u64,
+    preparing: bool,
     frames: AtomicU64,
     bytes: AtomicU64,
     full: AtomicBool,
@@ -158,21 +156,15 @@ impl CacheRoom {
         plan: &ExportCachePlan,
         hits: &[bool],
     ) -> Self {
-        Self::new(cache, plan, hits, u64::MAX, u64::MAX)
+        Self::new(cache, plan, hits, u64::MAX, true)
     }
 
-    pub(super) fn for_export(
-        cache: &SegmentCache,
-        plan: &ExportCachePlan,
-        hits: &[bool],
-        fps: u32,
-    ) -> Self {
+    pub(super) fn for_export(cache: &SegmentCache, plan: &ExportCachePlan, hits: &[bool]) -> Self {
         let spare_bytes = free_bytes_for_path(cache.directory())
             .unwrap_or(0)
-            .saturating_sub(plan.output_bytes(fps))
+            .saturating_sub(plan.output_bytes())
             .saturating_sub(DISK_RESERVE);
-        let settled_frames = u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE;
-        Self::new(cache, plan, hits, spare_bytes, settled_frames)
+        Self::new(cache, plan, hits, spare_bytes, false)
     }
 
     pub(super) fn new(
@@ -180,7 +172,7 @@ impl CacheRoom {
         plan: &ExportCachePlan,
         hits: &[bool],
         spare_bytes: u64,
-        settled_frames: u64,
+        preparing: bool,
     ) -> Self {
         let mut frames = 0u64;
         let mut bytes = 0u64;
@@ -193,8 +185,10 @@ impl CacheRoom {
         let room = Self {
             hit_keys,
             budget: cache.budget_bytes().min(bytes.saturating_add(spare_bytes)),
+            output_bytes: plan.output_bytes(),
             total_frames: u64::from(plan.total_frames),
-            settled_frames,
+            settled_frames: u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE,
+            preparing,
             frames: AtomicU64::new(frames),
             bytes: AtomicU64::new(bytes),
             full: AtomicBool::new(false),
@@ -215,13 +209,15 @@ impl CacheRoom {
     }
 
     fn project(&self, frames: u64, bytes: u64) {
-        let outgrows = || {
-            u128::from(bytes) * u128::from(self.total_frames)
-                > u128::from(self.budget) * u128::from(frames)
-        };
-        if bytes > self.budget || (frames >= self.settled_frames && outgrows()) {
+        if bytes > self.budget || (!self.preparing && self.outgrows(frames, bytes)) {
             self.mark_full();
         }
+    }
+
+    fn outgrows(&self, frames: u64, bytes: u64) -> bool {
+        frames >= self.settled_frames
+            && u128::from(bytes) * u128::from(self.total_frames)
+                > u128::from(self.budget) * u128::from(frames)
     }
 
     pub(super) fn store_audio(
@@ -231,8 +227,25 @@ impl CacheRoom {
         track: &CachedAudioTrack,
     ) {
         if self.has_space_for(track.stored_bytes()) {
-            let _ = cache.put_audio_track(key, track);
+            let _ = self.writable(cache).put_audio_track(key, track);
         }
+    }
+
+    /// A preparation that looks too long to fit keeps the parts of other recordings.
+    pub(super) fn writable(&self, cache: &SegmentCache) -> SegmentCache {
+        let (frames, bytes) = self.progress();
+        if self.preparing && self.outgrows(frames, bytes) && !self.rest_fits() {
+            cache.keeping_other_recordings()
+        } else {
+            cache.clone()
+        }
+    }
+
+    fn progress(&self) -> (u64, u64) {
+        (
+            self.frames.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+        )
     }
 
     pub(super) fn already_holds(&self, key: &CacheKey) -> bool {
@@ -251,15 +264,19 @@ impl CacheRoom {
         self.full.load(Ordering::Relaxed)
     }
 
-    pub(super) fn fits(&self, plan: &ExportCachePlan, missing_frames: u32, fps: u32) -> bool {
-        if self.is_full() {
-            return false;
-        }
-        if missing_frames == 0 || self.frames.load(Ordering::Relaxed) >= self.settled_frames {
+    pub(super) fn fits(&self) -> bool {
+        !self.is_full() && (self.progress().0 >= self.settled_frames || self.rest_fits())
+    }
+
+    fn rest_fits(&self) -> bool {
+        let (frames, bytes) = self.progress();
+        let missing = self.total_frames.saturating_sub(frames);
+        if missing == 0 {
             return true;
         }
-        let missing = plan.encoded_bytes(missing_frames, fps);
-        self.bytes.load(Ordering::Relaxed).saturating_add(missing) <= self.budget
+        let rest =
+            u128::from(self.output_bytes) * u128::from(missing) / u128::from(self.total_frames);
+        u128::from(bytes) + rest <= u128::from(self.budget)
     }
 }
 

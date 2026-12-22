@@ -300,7 +300,11 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             .unwrap_or(&[]);
         let mut cached_audio_cursor = 0usize;
 
-        let (cache_tx, writer_handle) = spawn_cache_writer(enc_cache, enc_room.clone(), None);
+        let (writer_stop, writer_user) = (enc_stop.clone(), enc_user.clone());
+        let (cache_tx, writer_handle) =
+            spawn_cache_writer(enc_cache, enc_room.clone(), None, move || {
+                is_cancelled(&writer_stop, writer_user.as_ref())
+            });
         let mut writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);
@@ -590,6 +594,7 @@ mod tests {
         let plan = ExportCachePlan {
             encoder_mode: mode,
             output_size: (64, 64),
+            fps: settings.fps,
             gop: GOP,
             total_frames: 3 * GOP,
             segments,
@@ -605,7 +610,8 @@ mod tests {
             .open_attached(video_info, settings, &mut output)
             .unwrap();
         write_faststart_header(&mut output).unwrap();
-        let (cache_tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None);
+        let (cache_tx, writer) =
+            spawn_cache_writer(cache.clone(), Arc::clone(&room), None, || false);
         let mut sink = DirectTeeSink {
             output: &mut output,
             plan_segments: &plan.segments,

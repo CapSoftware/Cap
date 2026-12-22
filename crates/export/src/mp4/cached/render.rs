@@ -85,6 +85,7 @@ pub(super) fn spawn_cache_writer(
     cache: SegmentCache,
     room: Arc<CacheRoom>,
     committed_frames: Option<Arc<AtomicU32>>,
+    cancelled: impl Fn() -> bool + Send + 'static,
 ) -> (
     mpsc::SyncSender<(CacheKey, CachedVideoSegment)>,
     std::thread::JoinHandle<()>,
@@ -94,14 +95,14 @@ pub(super) fn spawn_cache_writer(
         .name("segment-cache-writer".to_string())
         .spawn(move || {
             for (key, seg) in rx {
-                if room.already_holds(&key) {
+                if cancelled() || room.already_holds(&key) {
                     continue;
                 }
                 if !room.has_space_for(seg.stored_bytes()) {
                     room.mark_full();
                     continue;
                 }
-                match cache.put_video_segment(&key, &seg) {
+                match room.writable(&cache).put_video_segment(&key, &seg) {
                     Ok(bytes) => {
                         room.stored(seg.frame_count, bytes);
                         if let Some(committed) = &committed_frames {
@@ -348,8 +349,11 @@ pub(super) async fn render_and_encode_missing_run(
             .open_detached(video_info, settings)
             .map_err(CachedExportError::Fallback)?;
         let extradata = encoder.extradata();
+        let (writer_stop, writer_user) = (enc_stop.clone(), enc_user.clone());
         let (cache_tx, writer_handle) =
-            spawn_cache_writer(enc_cache, room.clone(), committed_frames);
+            spawn_cache_writer(enc_cache, room.clone(), committed_frames, move || {
+                is_cancelled(&writer_stop, writer_user.as_ref())
+            });
         let mut _writer_guard = ThreadJoinGuard::new(Some(writer_handle));
         let mut thumb_guard = ThreadJoinGuard::new(None);
         let (thumb_tx, thumb_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1);

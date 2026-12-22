@@ -364,6 +364,7 @@ pub(crate) fn build_export_cache_plan_with_build_identity(
     Ok(Some(ExportCachePlan {
         encoder_mode,
         output_size,
+        fps,
         gop,
         total_frames,
         segments,
