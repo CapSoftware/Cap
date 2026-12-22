@@ -214,13 +214,19 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
         return PowerSource::Unknown;
     };
     let mut batteries = Vec::new();
+    let mut unclear_ups = false;
     for entry in entries.flatten() {
         let read = |name: &str| read_sysfs(&entry.path(), name);
         if read("scope") == "Device" || read("present") == "0" {
             continue;
         }
         match read("type").as_str() {
-            "" | "UPS" => {}
+            "" => {}
+            "UPS" => match read("status").as_str() {
+                "Discharging" => batteries.push(entry.path()),
+                "" | "Unknown" => unclear_ups = true,
+                _ => {}
+            },
             "Battery" => {
                 if read("status") == "Charging" {
                     return PowerSource::Ac;
@@ -233,12 +239,14 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
             _ => {}
         }
     }
-    if batteries.is_empty() {
-        PowerSource::Ac
-    } else {
+    if !batteries.is_empty() {
         PowerSource::Battery {
             percent: combined_battery_percent(&batteries),
         }
+    } else if unclear_ups {
+        PowerSource::Unknown
+    } else {
+        PowerSource::Ac
     }
 }
 

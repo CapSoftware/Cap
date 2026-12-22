@@ -408,8 +408,21 @@ fn evicted_exports_are_prepared_again_but_unsupported_ones_are_not() {
     }
 }
 
+#[test]
+fn an_export_evicted_as_its_preparation_ends_is_not_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ahead = EditorExportAhead::new();
+    let cache = SegmentCache::open(dir.path().to_path_buf(), u64::MAX).unwrap();
+    std::fs::write(cache.video_path(&[1; 32]), b"segment").unwrap();
+    SegmentCache::open(dir.path().to_path_buf(), 0).unwrap();
+    assert!(!cache.video_path(&[1; 32]).exists());
+
+    ahead.finish_run(7, RunCompletion::Ready);
+    assert!(!ahead.policy.is_ready_for(7));
+}
+
 #[tokio::test]
-async fn cancelling_an_export_does_not_wait_for_the_preparation_to_stop() {
+async fn exports_wait_only_briefly_for_the_preparation_to_stop() {
     let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
     let mut export = ForegroundExport::after(Some(finished_rx.clone()));
     assert!(export_in_progress());
@@ -423,6 +436,14 @@ async fn cancelling_an_export_does_not_wait_for_the_preparation_to_stop() {
     assert_eq!(
         export.wait_for_preparation(&AtomicBool::new(true)).await,
         Err("Export cancelled".to_string())
+    );
+
+    let mut export = ForegroundExport::after(Some(finished_rx.clone()));
+    assert_eq!(
+        export
+            .wait_for_preparation_within(&AtomicBool::new(false), Duration::ZERO)
+            .await,
+        Ok(())
     );
 
     let mut export = ForegroundExport::after(Some(finished_rx));
@@ -895,6 +916,16 @@ fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
     assert_eq!(
         source(&[&[("type", "Battery"), ("status", "Discharging")]]),
         PowerSource::Battery { percent: None }
+    );
+
+    let ups = |status| [("type", "UPS"), ("status", status), ("capacity", "20")];
+    assert_eq!(source(&[&unplugged, &ups("Discharging")]), on_battery(20));
+    assert_eq!(source(&[&ups("Full")]), PowerSource::Ac);
+    assert_eq!(source(&[&ups("Unknown")]), PowerSource::Unknown);
+    assert_eq!(source(&[&[("type", "UPS")]]), PowerSource::Unknown);
+    assert_eq!(
+        source(&[&ups(""), &[("type", "Mains"), ("online", "1")]]),
+        PowerSource::Ac
     );
 }
 

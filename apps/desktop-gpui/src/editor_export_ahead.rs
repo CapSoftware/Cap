@@ -34,6 +34,7 @@ pub(crate) const CACHE_STALE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 6
 
 const OWNERS_INDEX_FILE: &str = "owners.json";
 const STOP_FOR_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_FOR_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 const SYSTEM_RECHECK_WHILE_RUNNING: Duration = Duration::from_secs(2);
 const SYSTEM_BACKOFF_WHEN_BLOCKED: Duration = Duration::from_secs(15);
 const EXTERNAL_ACTIVITY_POLL: Duration = Duration::from_secs(1);
@@ -334,7 +335,6 @@ pub(crate) fn remove_recording_cache(project_path: &Path) {
 }
 
 fn remove_recording_cache_at(dir: &Path, project_path: &Path) {
-    CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     if !dir.exists() {
         return;
     }
@@ -460,9 +460,19 @@ impl ForegroundExport {
     }
 
     pub(crate) async fn wait_for_preparation(&mut self, cancel: &AtomicBool) -> Result<(), String> {
+        self.wait_for_preparation_within(cancel, STOP_FOR_EXPORT_TIMEOUT)
+            .await
+    }
+
+    async fn wait_for_preparation_within(
+        &mut self,
+        cancel: &AtomicBool,
+        limit: Duration,
+    ) -> Result<(), String> {
         let Some(mut finished) = self.preparation.take() else {
             return Ok(());
         };
+        let started = Instant::now();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return Err("Export cancelled".into());
@@ -471,6 +481,10 @@ impl ForegroundExport {
                 .await
                 .is_ok()
             {
+                return Ok(());
+            }
+            if started.elapsed() >= limit {
+                tracing::warn!("export-ahead: preparation did not stop in time; exporting anyway");
                 return Ok(());
             }
         }
@@ -685,9 +699,9 @@ impl EditorExportAhead {
 
     fn finish_run(&mut self, fingerprint: u64, outcome: RunCompletion) {
         self.active = None;
-        self.sync_evictions();
         self.policy
             .on_run_finished(fingerprint, outcome, Instant::now());
+        self.sync_evictions();
     }
 
     pub(crate) fn stop(&mut self, reason: YieldReason) {
@@ -773,6 +787,7 @@ struct PrepareRunResult {
     ready_frames: u32,
     total_frames: u32,
     elapsed_ms: u64,
+    evictions_while_pinned: u64,
 }
 
 impl PrepareRunResult {
@@ -791,6 +806,7 @@ impl PrepareRunResult {
             ready_frames,
             total_frames,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            evictions_while_pinned: 0,
         }
     }
 }
@@ -873,6 +889,8 @@ async fn execute_prepare_run(
     let progress_cancel = cancel.clone();
     let progress_ready = ready_counter.clone();
     let progress_total = total_counter.clone();
+    let evictions_while_pinned = Arc::new(AtomicU64::new(0));
+    let progress_evictions = evictions_while_pinned.clone();
     let result = spec
         .mp4_settings
         .prepare_segments(
@@ -883,6 +901,7 @@ async fn execute_prepare_run(
             },
             move |progress: PrepareProgress| {
                 progress_ready.store(progress.ready_frames, Ordering::Release);
+                progress_evictions.store(SegmentCache::evicted_entries(), Ordering::Release);
                 if progress.total_frames > 0 {
                     progress_total.store(progress.total_frames, Ordering::Release);
                 }
@@ -907,14 +926,17 @@ async fn execute_prepare_run(
             (RunCompletion::Failed, "error")
         }
     };
-    PrepareRunResult::finished(
-        outcome,
-        outcome_label,
-        &yield_reason,
-        ready_frames,
-        total_frames,
-        started,
-    )
+    PrepareRunResult {
+        evictions_while_pinned: evictions_while_pinned.load(Ordering::Acquire),
+        ..PrepareRunResult::finished(
+            outcome,
+            outcome_label,
+            &yield_reason,
+            ready_frames,
+            total_frames,
+            started,
+        )
+    }
 }
 
 pub(crate) fn install_window_input_listeners(
@@ -1304,6 +1326,7 @@ async fn run_and_monitor_prepare(
                     ready_frames: 0,
                     total_frames: 0,
                     elapsed_ms: 0,
+                    evictions_while_pinned: 0,
                 }),
                 futures_util::future::Either::Right((_, _)) => None,
             }
@@ -1349,6 +1372,9 @@ async fn run_and_monitor_prepare(
     );
 
     this.update(cx, |view, _| {
+        if result.outcome == RunCompletion::Ready {
+            view.export_ahead.seen_evictions = result.evictions_while_pinned;
+        }
         view.export_ahead.finish_run(fingerprint, result.outcome);
     })
     .is_ok()

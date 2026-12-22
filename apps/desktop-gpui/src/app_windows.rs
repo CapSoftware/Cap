@@ -9588,15 +9588,22 @@ async fn drive_export_ahead(
             });
         }
         "disable" => {
-            let _ = handle.update(cx, |_, _, cx| {
-                crate::store::set_store_setting(
+            let disabled = handle.update(cx, |_, _, cx| {
+                let saved = crate::store::set_store_setting(
                     "general_settings",
                     crate::store::PREPARE_EXPORTS_IN_BACKGROUND_KEY,
                     serde_json::Value::Bool(false),
                 );
-                crate::editor_export_ahead::on_setting_changed(false, cx);
-                tracing::info!("auto export disabled export-ahead setting");
+                if saved {
+                    crate::editor_export_ahead::on_setting_changed(false, cx);
+                }
+                saved
             });
+            if !disabled.unwrap_or(false) {
+                tracing::warn!("auto export skipped: export-ahead could not be turned off");
+                return false;
+            }
+            tracing::info!("auto export disabled export-ahead setting");
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
                 .await;
