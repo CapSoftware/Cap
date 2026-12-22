@@ -2040,6 +2040,9 @@ pub async fn render_video_to_channel_nv12(
     startup_breakdown_ms: Option<Arc<Mutex<Option<Nv12RenderStartupBreakdownMs>>>>,
 ) -> Result<(), RenderingError> {
     let project = &Arc::new(project.clone());
+    if stop_after_frames_sent == Some(0) {
+        return Ok(());
+    }
     let ffmpeg_init_start = Instant::now();
     ffmpeg::init().unwrap();
     let ffmpeg_init_ms = ffmpeg_init_start.elapsed().as_millis() as u64;
@@ -2606,7 +2609,7 @@ pub async fn render_video_to_channel_nv12(
                     }
                     // A substitute must not overtake frames still in the GPU.
                     while let Some(frame) =
-                        in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                        in_flight.drain_after(&e, frame_renderer.flush_pipeline_nv12().await)?
                     {
                         if frame.width > 0 && frame.height > 0 {
                             let frame_number = frame.frame_number;
@@ -2849,6 +2852,21 @@ impl InFlightFrame {
         };
         Self::check(expected, frame.as_ref().map(ExportFrame::frame_number))?;
         Ok(frame)
+    }
+
+    /// Drains behind a failed render. A surface error drops the frame that
+    /// render had already taken from the queue, so it is what gets reported.
+    fn drain_after<F: ExportFrame>(
+        &mut self,
+        failure: &RenderingError,
+        flushed: Option<Result<F, RenderingError>>,
+    ) -> Result<Option<F>, RenderingError> {
+        self.drain(flushed).map_err(|error| match (error, failure) {
+            (RenderingError::ExportFrameLost { .. }, RenderingError::Surface(message)) => {
+                RenderingError::Surface(message.clone())
+            }
+            (error, _) => error,
+        })
     }
 
     fn check(expected: Option<u32>, returned: Option<u32>) -> Result<(), RenderingError> {
@@ -8981,6 +8999,52 @@ mod export_order_tests {
     }
 
     #[test]
+    fn a_gap_behind_a_surface_error_reports_the_surface_error() {
+        let rendered = |frame_number| RenderedFrame {
+            data: Arc::new(vec![0; 4]),
+            width: 1,
+            height: 1,
+            padded_bytes_per_row: 4,
+            frame_number,
+            target_time_ns: 0,
+        };
+        let queued = || {
+            let mut in_flight = InFlightFrame::new(2);
+            in_flight.rendered(0, None).unwrap();
+            in_flight.rendered(1, None).unwrap();
+            in_flight
+        };
+        let surface = RenderingError::Surface("out of surfaces".to_string());
+
+        assert!(matches!(
+            queued().drain_after(&surface, Some(Ok(rendered(1)))),
+            Err(RenderingError::Surface(message)) if message == "out of surfaces"
+        ));
+        assert!(matches!(
+            queued().drain_after(
+                &RenderingError::BufferMapWaitingFailed,
+                Some(Ok(rendered(1)))
+            ),
+            Err(RenderingError::ExportFrameLost { frame_number: 0 })
+        ));
+
+        let mut intact = queued();
+        for frame_number in 0..2 {
+            let frame = intact
+                .drain_after(&surface, Some(Ok(rendered(frame_number))))
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame.frame_number, frame_number);
+        }
+        assert!(
+            intact
+                .drain_after::<RenderedFrame>(&surface, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn in_flight_frame_must_come_out_next() {
         let mut in_flight = InFlightFrame::default();
         in_flight.rendered(0, None).unwrap();
@@ -9118,6 +9182,25 @@ mod export_order_tests {
                         let (result, seen) = tokio::join!(render, collect);
                         result.unwrap();
                         assert_eq!(seen, vec![(0, 0), (1, 1)]);
+
+                        let (sender, mut receiver) = mpsc::channel(8);
+                        render_video_to_channel_nv12(
+                            &constants,
+                            &project,
+                            sender,
+                            &constants.recording_meta,
+                            &constants.meta,
+                            make_segments(),
+                            FPS,
+                            XY::new(SIZE, SIZE),
+                            &recordings,
+                            None,
+                            Some(0),
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                        assert!(receiver.recv().await.is_none());
 
                         let (sender, mut receiver) = mpsc::channel(8);
                         let render = render_video_to_channel(
