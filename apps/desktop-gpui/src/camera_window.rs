@@ -1088,6 +1088,24 @@ struct RetainedCameraPreview {
     frame_dims: (usize, usize),
 }
 
+fn parked_preview_remaining(arrived_at: Instant, now: Instant) -> Option<Duration> {
+    let remaining =
+        Duration::from_secs(60).saturating_sub(now.saturating_duration_since(arrived_at));
+    (!remaining.is_zero()).then_some(remaining)
+}
+
+#[test]
+fn parking_preserves_the_remaining_preview_lifetime() {
+    let arrived_at = Instant::now();
+    let now = arrived_at + Duration::from_secs(59);
+    assert_eq!(
+        parked_preview_remaining(arrived_at, now),
+        Some(Duration::from_secs(1))
+    );
+    let now = arrived_at + Duration::from_secs(60);
+    assert_eq!(parked_preview_remaining(arrived_at, now), None);
+}
+
 pub(crate) fn retained_preview_aspect(cx: &gpui::App) -> Option<f32> {
     let retained = cx.try_global::<ParkedCameraPreview>()?.0.as_ref()?;
     let feeds = Feeds::global(cx);
@@ -1227,6 +1245,8 @@ struct CameraPreviewView {
     latest_frame: Option<core_video::pixel_buffer::CVPixelBuffer>,
     #[cfg(not(target_os = "macos"))]
     latest_frame: Option<Arc<gpui::RenderImage>>,
+    #[cfg(target_os = "windows")]
+    latest_frame_arrived_at: Option<Instant>,
     frame_dims: Option<(usize, usize)>,
     retained: Option<Arc<gpui::RenderImage>>,
     retained_dims: Option<(usize, usize)>,
@@ -1365,6 +1385,8 @@ impl CameraPreviewView {
             latest_frame: None,
             #[cfg(not(target_os = "macos"))]
             latest_frame: None,
+            #[cfg(target_os = "windows")]
+            latest_frame_arrived_at: None,
             frame_dims: None,
             retained,
             retained_dims,
@@ -1415,6 +1437,10 @@ impl CameraPreviewView {
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui::RenderImage>> {
         let previous = self.latest_frame.replace(frame);
+        #[cfg(target_os = "windows")]
+        {
+            self.latest_frame_arrived_at = Some(Instant::now());
+        }
         self.frame_dims = Some(dims);
         self.frame_revision = Some(self.selection_revision);
         if self.retained.is_some() && self.reveal_started.is_none() {
@@ -1458,6 +1484,10 @@ impl Render for CameraPreviewView {
             #[cfg(not(target_os = "macos"))]
             if let Some(image) = self.latest_frame.take() {
                 let _ = window.drop_image(image);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                self.latest_frame_arrived_at = None;
             }
             self.frame_dims = None;
             self.frame_revision = None;
@@ -2127,16 +2157,18 @@ impl CameraWindow {
         let image = (preview.frame_revision == Some(preview.selection_revision))
             .then(|| preview.latest_frame.clone())
             .flatten();
-        let Some((image, captured_at)) = image
-            .map(|image| (image, Instant::now()))
-            .or_else(|| preview.retained.clone().zip(preview.retained_captured_at))
+        #[cfg(target_os = "windows")]
+        let image = image.zip(preview.latest_frame_arrived_at);
+        #[cfg(not(target_os = "windows"))]
+        let image = image.map(|image| (image, Instant::now()));
+        let Some((image, captured_at)) =
+            image.or_else(|| preview.retained.clone().zip(preview.retained_captured_at))
         else {
             return;
         };
-        let remaining = Duration::from_secs(60).saturating_sub(captured_at.elapsed());
-        if remaining.is_zero() {
+        let Some(remaining) = parked_preview_remaining(captured_at, Instant::now()) else {
             return;
-        }
+        };
         let Some(frame_dims) = preview.frame_dims.or(preview.retained_dims) else {
             return;
         };

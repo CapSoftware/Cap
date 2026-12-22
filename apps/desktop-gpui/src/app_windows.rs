@@ -7668,24 +7668,35 @@ fn camera_preview_is_inline(cx: &App) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn camera_preview_frame_requested(window_open: bool, hidden: bool, inline_camera: bool) -> bool {
-    window_open && (!hidden || inline_camera)
+fn camera_preview_frame_requested(
+    window_open: bool,
+    hidden: bool,
+    mode: Option<TargetType>,
+) -> bool {
+    window_open
+        && match mode {
+            Some(TargetType::AudioOnly) => false,
+            Some(TargetType::CameraOnly) => true,
+            _ => !hidden,
+        }
 }
 
 #[cfg(target_os = "windows")]
 fn sync_camera_preview_frame_request(cx: &App) {
     let windows = cx.global::<AppWindows>();
     let window_open = windows.camera.is_some();
-    let inline_camera = window_open
-        && windows.camera_preview_hidden
-        && TargetSelect::global(cx).read(cx).mode == Some(TargetType::CameraOnly);
+    let mode = if window_open {
+        TargetSelect::global(cx).read(cx).mode
+    } else {
+        None
+    };
     if let Some(feeds) = crate::feeds::Feeds::try_global(cx) {
         feeds
             .read(cx)
             .set_camera_preview_requested(camera_preview_frame_requested(
                 window_open,
                 windows.camera_preview_hidden,
-                inline_camera,
+                mode,
             ));
     }
 }
@@ -12921,14 +12932,26 @@ mod tests {
     #[test]
     fn camera_preview_frame_demand_follows_the_floating_or_inline_consumer() {
         for hidden in [false, true] {
-            for inline in [false, true] {
-                assert!(!camera_preview_frame_requested(false, hidden, inline));
+            for mode in [
+                None,
+                Some(TargetType::CameraOnly),
+                Some(TargetType::AudioOnly),
+            ] {
+                assert!(!camera_preview_frame_requested(false, hidden, mode));
             }
+            assert!(camera_preview_frame_requested(
+                true,
+                hidden,
+                Some(TargetType::CameraOnly)
+            ));
+            assert!(!camera_preview_frame_requested(
+                true,
+                hidden,
+                Some(TargetType::AudioOnly)
+            ));
         }
-        assert!(camera_preview_frame_requested(true, false, false));
-        assert!(!camera_preview_frame_requested(true, true, false));
-        assert!(camera_preview_frame_requested(true, true, true));
-        assert!(camera_preview_frame_requested(true, false, true));
+        assert!(camera_preview_frame_requested(true, false, None));
+        assert!(!camera_preview_frame_requested(true, true, None));
     }
 
     /// Linux hides the bar's camera preview by closing its window. The choice
