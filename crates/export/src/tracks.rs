@@ -684,6 +684,7 @@ enum VideoJob {
 
 struct VideoTrackWriter {
     jobs: mpsc::SyncSender<VideoJob>,
+    exited: tokio::sync::oneshot::Receiver<()>,
     thread: std::thread::JoinHandle<Result<(), String>>,
 }
 
@@ -693,15 +694,22 @@ impl VideoTrackWriter {
         encode: impl FnOnce(mpsc::Receiver<VideoJob>) -> Result<(), String> + Send + 'static,
     ) -> Result<Self, String> {
         let (jobs, rx) = mpsc::sync_channel::<VideoJob>(4);
+        let (exit, exited) = tokio::sync::oneshot::channel();
         let thread = std::thread::Builder::new()
             .name("track-export-video".into())
             .spawn(move || {
+                let _exit = exit;
+                let cleanup = cleanup;
                 let result = encode(rx);
                 drop(cleanup);
                 result
             })
             .map_err(|error| format!("Could not start the track encoder: {error}"))?;
-        Ok(Self { jobs, thread })
+        Ok(Self {
+            jobs,
+            exited,
+            thread,
+        })
     }
 
     fn send(&self, job: VideoJob) -> Result<(), String> {
@@ -710,8 +718,9 @@ impl VideoTrackWriter {
             .map_err(|_| "The track encoder stopped early".to_string())
     }
 
-    fn finish(self) -> Result<(), String> {
+    async fn finish(self) -> Result<(), String> {
         drop(self.jobs);
+        self.exited.await.ok();
         self.thread
             .join()
             .map_err(|_| "The track encoder crashed".to_string())?
@@ -1052,14 +1061,21 @@ async fn export_video_tracks<F: FnMut()>(
         }
         Err(error) => Err(error),
     };
+    finish_video_writers(result, [screen, camera]).await
+}
+
+async fn finish_video_writers(
+    result: Result<(), TrackExportError>,
+    writers: [Option<VideoTrackWriter>; 2],
+) -> Result<(), TrackExportError> {
+    // Every started encoder is joined before returning, so none still holds
+    // its partial file open when the caller removes it.
     let mut finished = Ok(());
-    for writer in [screen, camera].into_iter().flatten() {
-        if result.is_ok() {
-            if let Err(error) = writer.finish()
-                && finished.is_ok()
-            {
-                finished = Err(TrackExportError::from(error));
-            }
+    for writer in writers.into_iter().flatten() {
+        if let Err(error) = writer.finish().await
+            && finished.is_ok()
+        {
+            finished = Err(TrackExportError::from(error));
         }
     }
     result.and(finished)
@@ -1728,8 +1744,8 @@ mod tests {
         done.await.unwrap();
     }
 
-    #[test]
-    fn finishing_video_writer_keeps_staging_until_the_export_releases_it() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn finishing_video_writer_keeps_staging_until_the_export_releases_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = staging_path(dir.path(), TrackKind::Screen, "finish");
         let worker_path = path.clone();
@@ -1741,8 +1757,60 @@ mod tests {
         })
         .unwrap();
 
-        writer.finish().unwrap();
+        writer.finish().await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"finished");
+        drop(cleanup);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_video_pass_waits_for_every_encoder_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [TrackKind::Screen, TrackKind::Camera]
+            .map(|kind| staging_path(dir.path(), kind, "failed"));
+        let cleanup = Arc::new(StagedFiles(paths.to_vec()));
+        let mut releases = Vec::new();
+        let writers = paths.clone().map(|path| {
+            let (release, released) = mpsc::channel::<()>();
+            releases.push(release);
+            Some(
+                VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+                    assert!(jobs.recv().is_err());
+                    released.recv_timeout(Duration::from_secs(5)).unwrap();
+                    std::fs::write(&path, b"flushed").unwrap();
+                    Ok(())
+                })
+                .unwrap(),
+            )
+        });
+
+        let finishing = finish_video_writers(Err(TrackExportError::Cancelled), writers);
+        tokio::pin!(finishing);
+        for release in releases {
+            assert!(futures::poll!(&mut finishing).is_pending());
+            release.send(()).unwrap();
+        }
+        assert_eq!(finishing.await, Err(TrackExportError::Cancelled));
+        drop(cleanup);
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_encoder_does_not_hang_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "panic");
+        let worker_path = path.clone();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |_jobs| {
+            std::fs::write(&worker_path, b"partial").unwrap();
+            panic!("encoder panic");
+        })
+        .unwrap();
+
+        assert_eq!(
+            finish_video_writers(Ok(()), [Some(writer), None]).await,
+            Err(TrackExportError::Failed("The track encoder crashed".into()))
+        );
         drop(cleanup);
         assert!(!path.exists());
     }
