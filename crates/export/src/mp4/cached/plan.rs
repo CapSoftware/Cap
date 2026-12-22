@@ -54,9 +54,15 @@ pub(crate) struct ExportCachePlan {
 
 impl ExportCachePlan {
     /// Includes a tenth more for the container and for encoders that exceed their average bitrate.
-    pub(super) fn output_bytes(&self) -> u64 {
-        let bitrate = (self.encoder_mode.bitrate() + AACEncoder::OUTPUT_BITRATE) as u64;
-        let media = bitrate / 8 * u64::from(self.total_frames) / u64::from(self.fps.max(1));
+    pub(super) fn output_bytes(&self, cached_audio: Option<&CachedAudioTrack>) -> u64 {
+        let bytes_at = |bitrate: usize| {
+            bitrate as u64 / 8 * u64::from(self.total_frames) / u64::from(self.fps.max(1))
+        };
+        let audio = cached_audio.map_or_else(
+            || bytes_at(AACEncoder::OUTPUT_BITRATE),
+            CachedAudioTrack::stored_bytes,
+        );
+        let media = bytes_at(self.encoder_mode.bitrate()) + audio;
         media + media / 10
     }
 
@@ -156,21 +162,27 @@ impl CacheRoom {
         plan: &ExportCachePlan,
         hits: &[bool],
     ) -> Self {
-        Self::new(cache, plan, hits, u64::MAX, true)
+        Self::new(cache, plan, hits, None, u64::MAX, true)
     }
 
-    pub(super) fn for_export(cache: &SegmentCache, plan: &ExportCachePlan, hits: &[bool]) -> Self {
+    pub(super) fn for_export(
+        cache: &SegmentCache,
+        plan: &ExportCachePlan,
+        hits: &[bool],
+        cached_audio: Option<&CachedAudioTrack>,
+    ) -> Self {
         let spare_bytes = free_bytes_for_path(cache.directory())
             .unwrap_or(0)
-            .saturating_sub(plan.output_bytes())
+            .saturating_sub(plan.output_bytes(cached_audio))
             .saturating_sub(DISK_RESERVE);
-        Self::new(cache, plan, hits, spare_bytes, false)
+        Self::new(cache, plan, hits, cached_audio, spare_bytes, false)
     }
 
     pub(super) fn new(
         cache: &SegmentCache,
         plan: &ExportCachePlan,
         hits: &[bool],
+        cached_audio: Option<&CachedAudioTrack>,
         spare_bytes: u64,
         preparing: bool,
     ) -> Self {
@@ -185,7 +197,7 @@ impl CacheRoom {
         let room = Self {
             hit_keys,
             budget: cache.budget_bytes().min(bytes.saturating_add(spare_bytes)),
-            output_bytes: plan.output_bytes(),
+            output_bytes: plan.output_bytes(cached_audio),
             total_frames: u64::from(plan.total_frames),
             settled_frames: u64::from(plan.gop) * SEGMENTS_BEFORE_PROJECTING_SIZE,
             preparing,

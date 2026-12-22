@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -39,6 +39,7 @@ const _: fn() = || {
 pub struct SegmentCache {
     inner: Arc<SegmentCacheInner>,
     owner: Option<OwnerTag>,
+    recording_deleted: Arc<AtomicBool>,
     keeps_other_recordings: bool,
 }
 
@@ -49,6 +50,7 @@ struct SegmentCacheInner {
     lru_clock: AtomicU64,
     lru_order: Mutex<HashMap<EntryId, (u128, u64)>>,
     used_bytes: Mutex<u64>,
+    recordings: Mutex<HashMap<OwnerTag, Arc<AtomicBool>>>,
 }
 
 struct CacheFile {
@@ -137,13 +139,10 @@ impl Drop for PinGuard {
         let mut pinned = self.cache.lock_pinned();
         for entry in &self.entries {
             if let Some(count) = pinned.get_mut(entry) {
-                if *count <= 1 {
-                    pinned.remove(entry);
-                } else {
-                    *count -= 1;
-                }
+                *count = count.saturating_sub(1);
             }
         }
+        pinned.retain(|_, count| *count > 0);
         drop(pinned);
         self.cache.trim();
     }
@@ -202,6 +201,7 @@ impl SegmentCache {
                         lru_clock: AtomicU64::new(1),
                         lru_order: Mutex::new(HashMap::new()),
                         used_bytes: Mutex::new(0),
+                        recordings: Mutex::new(HashMap::new()),
                     });
                     open_caches.insert(key, Arc::downgrade(&inner));
                     inner
@@ -213,6 +213,7 @@ impl SegmentCache {
         Ok(Self {
             inner,
             owner: None,
+            recording_deleted: Arc::default(),
             keeps_other_recordings: false,
         })
     }
@@ -249,9 +250,12 @@ impl SegmentCache {
     }
 
     pub fn for_recording(&self, project_path: impl AsRef<Path>) -> Self {
+        let owner = owner_tag_for_project(project_path.as_ref());
+        let recording_deleted = Arc::clone(self.lock_recordings().entry(owner).or_default());
         Self {
             inner: Arc::clone(&self.inner),
-            owner: Some(owner_tag_for_project(project_path.as_ref())),
+            owner: Some(owner),
+            recording_deleted,
             keeps_other_recordings: false,
         }
     }
@@ -266,6 +270,9 @@ impl SegmentCache {
     pub fn remove_recording(&self, project_path: impl AsRef<Path>) -> io::Result<()> {
         let target_owner = owner_tag_for_project(project_path.as_ref());
         let mut used_bytes = self.inner.lock_used_bytes();
+        if let Some(deleted) = self.lock_recordings().remove(&target_owner) {
+            deleted.store(true, Ordering::Release);
+        }
         let entries = match fs::read_dir(&self.inner.directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -306,7 +313,7 @@ impl SegmentCache {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             for id in removed_ids {
-                lru.remove(&id);
+                let _forgotten = lru.remove(&id);
             }
         }
         *used_bytes = used_bytes.saturating_sub(removed_bytes);
@@ -541,6 +548,12 @@ impl SegmentCache {
     ) -> io::Result<u64> {
         let _pin = self.pin([*key]);
         let mut used_bytes = self.inner.lock_used_bytes();
+        if self.recording_deleted.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "The recording was deleted",
+            ));
+        }
         if let Ok((_, stored)) = read_entry(path, kind, key, Some(frame_count)) {
             self.note_touched(self.entry_id(key));
             return Ok((HEADER_LEN + stored.len()) as u64);
@@ -650,6 +663,13 @@ impl SegmentCache {
         *used_bytes <= limit
     }
 
+    fn lock_recordings(&self) -> MutexGuard<'_, HashMap<OwnerTag, Arc<AtomicBool>>> {
+        self.inner
+            .recordings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn lock_pinned(&self) -> MutexGuard<'_, HashMap<EntryId, usize>> {
         self.inner
             .pinned
@@ -658,7 +678,8 @@ impl SegmentCache {
     }
 
     fn forget_touched(&self, entry_id: &EntryId) {
-        self.inner
+        let _forgotten = self
+            .inner
             .lru_order
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1319,6 +1340,12 @@ mod tests {
         assert!(cache_a.get_video_segment(&k_shared, 2).is_none());
         assert!(cache_a.get_audio_track(&k_audio).is_none());
         assert!(!cache_a.has_any_video_entries());
+        assert!(cache_a.put_video_segment(&k_shared, &seg_a).is_err());
+        assert!(!cache_a.has_any_video_entries());
+        shared
+            .for_recording(&rec_a)
+            .put_video_segment(&k_shared, &seg_a)
+            .unwrap();
 
         let loaded_b = cache_b.get_video_segment(&k_shared, 2).unwrap();
         assert_eq!(loaded_b.packets[0].data[0], 0xBB);

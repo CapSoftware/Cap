@@ -410,7 +410,12 @@ impl Mp4ExportSettings {
             .filter(|&(_, hit)| !hit)
             .map(|(segment, _)| segment.frame_count())
             .sum();
-        let room = Arc::new(CacheRoom::for_export(&cache, &plan, &hits));
+        let room = Arc::new(CacheRoom::for_export(
+            &cache,
+            &plan,
+            &hits,
+            cached_audio.as_ref(),
+        ));
         let fits = room.fits();
         if options.turbo
             && base.reserved_encoder_path.is_none()
@@ -497,7 +502,12 @@ impl Mp4ExportSettings {
                 for seg in &plan.segments {
                     cache.delete_video_segment(&seg.key);
                 }
-                let room = Arc::new(CacheRoom::for_export(&cache, &plan, &[]));
+                let room = Arc::new(CacheRoom::for_export(
+                    &cache,
+                    &plan,
+                    &[],
+                    cached_audio.as_ref(),
+                ));
                 Box::pin(direct_mux_and_tee(
                     base,
                     DirectMuxParams {

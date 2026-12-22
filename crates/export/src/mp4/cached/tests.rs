@@ -2346,7 +2346,7 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     let dir = tempfile::tempdir().unwrap();
     let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
     let plan = small_plan(Vec::new());
-    let room = || CacheRoom::new(&cache, &plan, &[], u64::MAX, false);
+    let room = || CacheRoom::new(&cache, &plan, &[], None, u64::MAX, false);
 
     let small = room();
     let large = room();
@@ -2371,7 +2371,7 @@ fn cache_room_projects_the_size_after_a_minute_of_video() {
     assert!(!long.fits());
 
     let short_plan = small_plan(vec![0..60, 60..540]);
-    assert_eq!(short_plan.output_bytes(), 990_000);
+    assert_eq!(short_plan.output_bytes(None), 990_000);
     let short = CacheRoom::for_preparation(&cache, &short_plan, &[]);
     short.stored(0, 10_000);
     assert!(short.fits());
@@ -2392,7 +2392,7 @@ fn cached_segments_count_together_before_the_size_is_projected() {
     }
 
     let fits = |cache: &SegmentCache, hits: &[bool], spare_bytes| {
-        CacheRoom::new(cache, &plan, hits, spare_bytes, false).fits()
+        CacheRoom::new(cache, &plan, hits, None, spare_bytes, false).fits()
     };
     let mut hits = vec![true; 60];
     assert!(fits(&cache, &hits, u64::MAX));
@@ -2430,7 +2430,7 @@ fn an_oversized_preparation_keeps_the_parts_of_other_recordings() {
             .collect(),
     };
     let plan = small_plan(vec![0..1, 1..600]);
-    assert!(plan.output_bytes() > budget);
+    assert!(plan.output_bytes(None) > budget);
     let prepare = |first_minute_bytes| {
         shared.remove_all().unwrap();
         other
@@ -2454,7 +2454,13 @@ fn the_output_size_covers_audio_and_the_container() {
     let plan = small_plan(vec![0..60, 60..1_800]);
     let video = 80_000 / 8 * 60;
     let audio = 320_000 / 8 * 60;
-    assert_eq!(plan.output_bytes(), (video + audio) * 11 / 10);
+    assert_eq!(plan.output_bytes(None), (video + audio) * 11 / 10);
+    let silent = CachedAudioTrack {
+        params: None,
+        packets: Vec::new(),
+    };
+    let entry = silent.stored_bytes();
+    assert_eq!(plan.output_bytes(Some(&silent)), (video + entry) * 11 / 10);
 }
 
 #[test]
@@ -2482,7 +2488,7 @@ fn nothing_is_written_without_space_beside_the_output() {
         }],
     };
     let store_audio = |spare_bytes| {
-        let room = CacheRoom::new(&cache, &plan, &[], spare_bytes, false);
+        let room = CacheRoom::new(&cache, &plan, &[], None, spare_bytes, false);
         room.store_audio(&cache, &plan.audio_key, &track);
         (room.is_full(), cache.audio_path(&plan.audio_key).exists())
     };
@@ -2499,7 +2505,7 @@ fn nothing_is_written_without_space_beside_the_output() {
         packets: track.packets.clone(),
     };
     let store_video = |index: usize, hits: &[bool], spare_bytes| {
-        let room = CacheRoom::new(&cache, &plan, hits, spare_bytes, false);
+        let room = CacheRoom::new(&cache, &plan, hits, None, spare_bytes, false);
         let room = Arc::new(room);
         let (tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None, || false);
         for entry in &plan.segments[..=index] {

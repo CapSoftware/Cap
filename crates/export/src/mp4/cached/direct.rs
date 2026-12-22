@@ -162,7 +162,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
             .take()
             .map(|audio| audio.with_input_sounds(input_sounds.clone()))
     } else {
-        base.streaming_audio.take();
+        base.streaming_audio = None;
         None
     };
     let unused_audio = streaming_audio
