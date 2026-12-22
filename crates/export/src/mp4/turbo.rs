@@ -58,13 +58,10 @@ struct TurboPlan {
     threads: usize,
 }
 
-/// Whether one encoder can finish `missing_frames` sooner than a turbo export,
-/// which splits all of `total_frames` between up to [`MAX_CHUNKS`] of them.
 pub(super) fn one_encoder_is_faster(missing_frames: u32, total_frames: u32) -> bool {
     u64::from(missing_frames) * MAX_CHUNKS as u64 <= u64::from(total_frames)
 }
 
-/// libx264 threads for each chunk of an export long enough for every chunk.
 /// More threads behind one encoder make its files larger.
 pub(super) fn chunk_threads(cores: usize) -> usize {
     (cores / (cores / CORES_PER_CHUNK).clamp(1, MAX_CHUNKS)).max(1)

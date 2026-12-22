@@ -136,8 +136,6 @@ impl ExporterBuilder {
         self
     }
 
-    /// For preparing an export without writing it: nothing is created in the
-    /// project or at the output path.
     pub fn without_output(mut self) -> Self {
         self.writes_output = false;
         self

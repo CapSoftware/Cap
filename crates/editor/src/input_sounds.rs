@@ -210,7 +210,6 @@ impl InputSounds {
         Self::from_events(project, &Self::load_events(project, recording, studio))
     }
 
-    /// The presses and clicks [`Self::load`] turns into sounds.
     pub fn load_events(
         project: &ProjectConfiguration,
         recording: &RecordingMeta,
