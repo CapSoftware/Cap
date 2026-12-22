@@ -9531,31 +9531,45 @@ async fn drive_export_ahead(
     }
     let timeout = std::time::Duration::from_secs(900);
     let during = mode == "during";
-    let reached = wait_for_export_ahead(handle, timeout, cx, |view| {
-        if during {
+    let supported = wait_for_export_ahead(handle, timeout, cx, |view| {
+        if view.export_ahead_unsupported() {
+            return Some(false);
+        }
+        let reached = if during {
             view.export_ahead_running()
         } else {
             view.export_ahead_ready()
-        }
+        };
+        reached.then_some(true)
     })
     .await;
-    let Some(reached) = reached else {
+    let Some(supported) = supported else {
+        tracing::warn!(mode, "auto export skipped: export-ahead was not reached");
         return false;
     };
-    tracing::info!(reached, mode, "auto export waited for export-ahead");
-    if !reached {
-        return false;
+    tracing::info!(supported, mode, "auto export waited for export-ahead");
+    if !supported {
+        return true;
     }
     match mode {
         "during" => {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(2500))
                 .await;
+            let active = handle
+                .update(cx, |view, _, _| {
+                    view.export_ahead_running() || view.export_ahead_unsupported()
+                })
+                .unwrap_or(false);
+            if !active {
+                tracing::warn!("auto export skipped: export-ahead already finished");
+                return false;
+            }
         }
         "edit-mid" => {
             let _ = handle.update(cx, |view, window, cx| {
                 let total = view.total_duration();
-                let mid = (total * 0.5).max(1.0);
+                let mid = total * 0.5;
                 let end = (mid + 1.5).min(total);
                 view.edit_timeline_project(
                     |project| {
@@ -9592,19 +9606,19 @@ async fn drive_export_ahead(
     true
 }
 
-async fn wait_for_export_ahead(
+async fn wait_for_export_ahead<T>(
     handle: WindowHandle<EditorWindow>,
     timeout: std::time::Duration,
     cx: &mut gpui::AsyncApp,
-    reached: impl Fn(&mut EditorWindow) -> bool,
-) -> Option<bool> {
+    reached: impl Fn(&mut EditorWindow) -> Option<T>,
+) -> Option<T> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if handle.update(cx, |view, _, _| reached(view)).ok()? {
-            return Some(true);
+        if let Some(value) = handle.update(cx, |view, _, _| reached(view)).ok()? {
+            return Some(value);
         }
         if std::time::Instant::now() >= deadline {
-            return Some(false);
+            return None;
         }
         cx.background_executor()
             .timer(std::time::Duration::from_millis(50))
@@ -9927,12 +9941,15 @@ async fn drive_auto_playback(
     // starts, the way a human would.
     if std::env::var("CAP_GPUI_AUTO_PLAYBACK_AFTER_AHEAD_START").is_ok_and(|value| value == "1") {
         let timeout = std::time::Duration::from_secs(30);
-        let Some(running) =
-            wait_for_export_ahead(handle, timeout, cx, |view| view.export_ahead_running()).await
-        else {
+        let running = wait_for_export_ahead(handle, timeout, cx, |view| {
+            view.export_ahead_running().then_some(())
+        })
+        .await;
+        if running.is_none() {
+            tracing::warn!("auto playback skipped: export-ahead did not start");
             return;
-        };
-        tracing::info!(running, "auto playback observed export-ahead active");
+        }
+        tracing::info!("auto playback observed export-ahead active");
         sleep(cx, 300).await;
     } else {
         sleep(cx, 1500).await;

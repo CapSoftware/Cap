@@ -713,14 +713,19 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     let Some(mut store) = read_store(&path) else {
         return false;
     };
+    let account = store.get("auth").cloned();
     if !mutate(&mut store) {
         return false;
     }
+    let account_changed = store.get("auth") != account.as_ref();
     if let Some(session) = auth_sessions().get(&path) {
         session.observe(Some(&store));
     }
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);
+    if written && account_changed {
+        crate::editor_export_ahead::note_export_prefs_changed();
+    }
     written
 }
 

@@ -374,7 +374,10 @@ fn failed_runs_are_retried_with_growing_delays() {
         assert_eq!(policy.evaluate(good_inputs(7), now), start);
     }
 
+    assert!(!policy.is_unsupported_for(7));
     policy.on_run_finished(7, RunCompletion::Unsupported, now);
+    assert!(policy.is_unsupported_for(7));
+    assert!(!policy.is_unsupported_for(8));
     assert_eq!(policy.retry_at(), None);
     assert_eq!(
         policy.evaluate(good_inputs(7), now + Duration::from_secs(24 * 60 * 60)),
@@ -795,6 +798,30 @@ fn spec_fingerprint_changes_for_every_project_and_export_setting() {
 }
 
 #[test]
+fn an_account_upgrade_wakes_open_editors() {
+    let dir = tempfile::tempdir().unwrap();
+    store::set_test_tauri_store_path(Some(dir.path().join("store")));
+    assert!(store::set_auth(Some(serde_json::json!({
+        "user_id": "user",
+        "secret": { "api_key": "stub" },
+        "plan": { "upgraded": false }
+    }))));
+    let editor_id = u64::MAX;
+    let (wake_tx, wake_rx) = flume::bounded(1);
+    register_waker(editor_id, wake_tx);
+    assert!(store::update_store_section("auth", |auth| {
+        auth.insert("plan".into(), serde_json::json!({ "upgraded": true }));
+        true
+    }));
+    let woken = wake_rx.try_recv();
+    unregister_waker(editor_id);
+    let upgraded = store::auth_snapshot().is_upgraded();
+    store::set_test_tauri_store_path(None);
+    assert_eq!(woken, Ok(()));
+    assert!(upgraded);
+}
+
+#[test]
 fn cache_dir_respects_app_data_override() {
     let override_dir = PathBuf::from("/tmp/cap-isolated-profile");
     assert_eq!(
@@ -865,6 +892,36 @@ fn power_supplies_ignore_accessories_and_need_an_online_supply_for_ac() {
         source(&[&[("type", "Battery"), ("status", "Discharging")]]),
         PowerSource::Battery { percent: None }
     );
+}
+
+#[test]
+fn two_batteries_report_their_combined_charge() {
+    let source = |size_name, sizes: [&str; 2]| {
+        let battery = |percent, size| {
+            [
+                ("type", "Battery"),
+                ("status", "Discharging"),
+                ("capacity", percent),
+                (size_name, size),
+            ]
+        };
+        let supplies = [battery("80", sizes[0]), battery("20", sizes[1])];
+        platform::power_supply_source(sysfs(&[&supplies[0], &supplies[1]]).path())
+    };
+    let on_battery = |percent| PowerSource::Battery {
+        percent: Some(percent),
+    };
+
+    assert_eq!(
+        source("energy_full", ["10000000", "50000000"]),
+        on_battery(30)
+    );
+    assert_eq!(
+        source("charge_full", ["3000000", "1000000"]),
+        on_battery(65)
+    );
+    assert_eq!(source("energy_full", ["10000000", "0"]), on_battery(20));
+    assert_eq!(source("energy_full", ["10000000", ""]), on_battery(20));
 }
 
 #[test]

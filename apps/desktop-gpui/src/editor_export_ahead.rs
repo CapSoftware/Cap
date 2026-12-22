@@ -876,6 +876,7 @@ async fn execute_prepare_run(
         .with_force_ffmpeg_decoder(spec.mp4_settings.force_ffmpeg_decoder)
         .with_config(spec.project)
         .keep_playback_audio()
+        .without_output()
         .build_for_mp4(cancel.clone())
         .await
     {
@@ -1018,6 +1019,11 @@ impl EditorWindow {
         self.export_ahead.sync_evictions();
         self.cached_mp4_export_ahead_fingerprint()
             .is_some_and(|fp| self.export_ahead.policy.is_ready_for(fp))
+    }
+
+    pub(crate) fn export_ahead_unsupported(&mut self) -> bool {
+        self.cached_mp4_export_ahead_fingerprint()
+            .is_some_and(|fp| self.export_ahead.policy.is_unsupported_for(fp))
     }
 
     pub(crate) fn export_ahead_running(&self) -> bool {

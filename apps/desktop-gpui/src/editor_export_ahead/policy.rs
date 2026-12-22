@@ -242,6 +242,10 @@ impl PolicyMachine {
         self.settled == Some((fingerprint, SettledState::Ready))
     }
 
+    pub(crate) fn is_unsupported_for(&self, fingerprint: u64) -> bool {
+        self.settled == Some((fingerprint, SettledState::Unsupported))
+    }
+
     pub(crate) fn forget_ready(&mut self) {
         if matches!(self.settled, Some((_, SettledState::Ready))) {
             self.settled = None;

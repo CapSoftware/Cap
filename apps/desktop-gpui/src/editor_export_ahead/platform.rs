@@ -1,4 +1,6 @@
 use std::path::Path;
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+use std::path::PathBuf;
 
 use super::policy::{PowerSource, SystemConditions, ThermalState};
 
@@ -122,7 +124,7 @@ fn macos_power_source() -> PowerSource {
         let current_key = CFString::new("Current Capacity");
         let max_key = CFString::new("Max Capacity");
 
-        let mut best_battery_pct: Option<u8> = None;
+        let mut battery_pct: Option<u8> = None;
         for item in list.iter() {
             let desc_ref = IOPSGetPowerSourceDescription(blob_ref, item.as_CFTypeRef());
             if desc_ref.is_null() {
@@ -157,11 +159,11 @@ fn macos_power_source() -> PowerSource {
                 && current >= 0
             {
                 let pct = (current.saturating_mul(100) / max).clamp(0, 100) as u8;
-                best_battery_pct = Some(best_battery_pct.map_or(pct, |prev| prev.max(pct)));
+                battery_pct = Some(battery_pct.map_or(pct, |prev| prev.min(pct)));
             }
         }
 
-        match best_battery_pct {
+        match battery_pct {
             Some(percent) => PowerSource::Battery {
                 percent: Some(percent),
             },
@@ -211,8 +213,7 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
     let Ok(entries) = std::fs::read_dir(root) else {
         return PowerSource::Unknown;
     };
-    let mut saw_battery = false;
-    let mut percent: Option<u8> = None;
+    let mut batteries = Vec::new();
     for entry in entries.flatten() {
         let read = |name: &str| read_sysfs(&entry.path(), name);
         if read("scope") == "Device" {
@@ -224,10 +225,7 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
                 if read("status") == "Charging" {
                     return PowerSource::Ac;
                 }
-                saw_battery = true;
-                if let Ok(capacity) = read("capacity").parse::<u8>() {
-                    percent = percent.max(Some(capacity.min(100)));
-                }
+                batteries.push(entry.path());
             }
             _ if read("online").parse::<u8>().is_ok_and(|online| online > 0) => {
                 return PowerSource::Ac;
@@ -235,11 +233,42 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
             _ => {}
         }
     }
-    if saw_battery {
-        PowerSource::Battery { percent }
-    } else {
+    if batteries.is_empty() {
         PowerSource::Ac
+    } else {
+        PowerSource::Battery {
+            percent: combined_battery_percent(&batteries),
+        }
     }
+}
+
+#[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
+fn combined_battery_percent(batteries: &[PathBuf]) -> Option<u8> {
+    let read = |battery: &Path, name| read_sysfs(battery, name).parse::<u32>().ok();
+    let charged: Vec<(&PathBuf, u64)> = batteries
+        .iter()
+        .filter_map(|battery| Some((battery, read(battery, "capacity")?.min(100).into())))
+        .collect();
+    let weighted = |size_name| {
+        let sizes = charged
+            .iter()
+            .map(|(battery, _)| {
+                read(battery, size_name)
+                    .filter(|size| *size > 0)
+                    .map(u64::from)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let stored: u64 = charged
+            .iter()
+            .zip(&sizes)
+            .map(|((_, p), size)| p * size)
+            .sum();
+        stored.checked_div(sizes.iter().sum())
+    };
+    weighted("energy_full")
+        .or_else(|| weighted("charge_full"))
+        .or_else(|| charged.iter().map(|(_, percent)| *percent).min())
+        .map(|percent| percent as u8)
 }
 
 #[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
