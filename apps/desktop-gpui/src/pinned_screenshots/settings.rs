@@ -37,21 +37,19 @@ pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Optio
         return None;
     }
     let current = super::settings(cx);
-    let row = |id: &'static str,
-               label: &'static str,
-               field: Field,
-               cx: &mut Context<SettingsWindow>| {
-        view.setting_row(
-            label,
-            None,
-            view.toggle(id, label, field.get(&current), cx, move |_, cx| {
-                let next = field.toggled(super::settings(cx));
-                super::set_settings(next, cx);
-                cx.notify();
-            })
-            .into_any_element(),
-        )
-    };
+    let row =
+        |id: &'static str, label: &'static str, field: Field, cx: &mut Context<SettingsWindow>| {
+            view.setting_row(
+                label,
+                None,
+                view.toggle(id, label, field.get(&current), cx, move |_, cx| {
+                    let next = field.toggled(super::settings(cx));
+                    super::set_settings(next, cx);
+                    cx.notify();
+                })
+                .into_any_element(),
+            )
+        };
     let mut rows = vec![row(
         "pin-rounded-corners",
         tr::pinned_screenshots::settings::rounded_corners(),

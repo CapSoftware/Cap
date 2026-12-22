@@ -4,8 +4,8 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_CHECKED, MF_GRAYED,
-        MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenu,
+        MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu,
     },
 };
 

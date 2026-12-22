@@ -460,6 +460,16 @@ pub fn thumbnails_written(cx: &mut App) {
     }
 }
 
+fn release_thumbnails(removed: impl IntoIterator<Item = Entry>, cx: &mut App) {
+    let drawn: Vec<PathBuf> = removed
+        .into_iter()
+        .filter_map(|entry| entry.thumbnail)
+        .collect();
+    if !drawn.is_empty() {
+        crate::pinned_screenshots::release_images(drawn, cx);
+    }
+}
+
 fn recording_thumbnail(project_dir: &Path) -> Option<PathBuf> {
     Some(crate::library::bundle_thumbnail_path(project_dir)).filter(|path| path.exists())
 }
@@ -741,7 +751,7 @@ impl Overlay {
             self.emptied_for_screenshot = false;
         }
         if !self.hidden() {
-            self.prune_missing();
+            self.prune_missing(cx);
         }
         cx.notify();
     }
@@ -773,7 +783,7 @@ impl Overlay {
         }
     }
 
-    fn enforce_limit(&mut self, _cx: &mut Context<Self>) {
+    fn enforce_limit(&mut self, cx: &mut Context<Self>) {
         let Some(limit) = self.card_limit else {
             return;
         };
@@ -784,14 +794,19 @@ impl Overlay {
             .collect();
         let mut dropped = overflow(&busy, limit);
         dropped.sort_unstable_by(|a, b| b.cmp(a));
-        for index in dropped {
-            self.entries.remove(index);
-        }
+        let removed: Vec<Entry> = dropped
+            .into_iter()
+            .map(|index| self.entries.remove(index))
+            .collect();
+        release_thumbnails(removed, cx);
     }
 
-    fn prune_missing(&mut self) {
-        self.entries
-            .retain(|entry| entry.state.is_busy() || entry.path.exists());
+    fn prune_missing(&mut self, cx: &mut Context<Self>) {
+        let (kept, removed): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|entry| entry.state.is_busy() || entry.path.exists());
+        self.entries = kept;
+        release_thumbnails(removed, cx);
     }
 
     fn add(&mut self, path: PathBuf, kind: MediaKind, cx: &mut Context<Self>) {
@@ -867,6 +882,7 @@ impl Overlay {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
             let entry = self.entries.remove(index);
             entry.cancel.store(true, Ordering::Release);
+            release_thumbnails([entry], cx);
             cx.notify();
         }
     }

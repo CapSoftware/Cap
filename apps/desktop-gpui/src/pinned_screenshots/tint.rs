@@ -79,8 +79,12 @@ impl Backdrop {
     pub fn mean(&self, centre: (f32, f32), pin: (f32, f32)) -> [f32; 3] {
         let span = |middle: f32, pin: f32, pixels: usize| {
             let scale = pixels as f32 / pin.max(1.);
-            let low = ((middle - AREA_HALF) * scale).floor().clamp(0., pixels as f32);
-            let high = ((middle + AREA_HALF) * scale).ceil().clamp(0., pixels as f32);
+            let low = ((middle - AREA_HALF) * scale)
+                .floor()
+                .clamp(0., pixels as f32);
+            let high = ((middle + AREA_HALF) * scale)
+                .ceil()
+                .clamp(0., pixels as f32);
             (low as usize, high as usize)
         };
         let (x0, x1) = span(centre.0, pin.0, self.width);

@@ -222,6 +222,82 @@ fn paths(overlay: &Entity<Overlay>, cx: &mut TestAppContext) -> Vec<PathBuf> {
     })
 }
 
+fn bundle_with_thumbnail(dir: &tempfile::TempDir, name: &str) -> (PathBuf, PathBuf) {
+    let path = bundle(dir, name);
+    let thumbnail = crate::library::bundle_thumbnail_path(&path);
+    std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+    image::RgbImage::new(8, 8).save(&thumbnail).unwrap();
+    (path, thumbnail)
+}
+
+fn decoded(path: &Path, cx: &mut TestAppContext) -> bool {
+    let source = gpui::Resource::Path(path.into());
+    cx.update(|cx| cx.peek_asset::<gpui::ImgResourceLoader>(&source).is_some())
+}
+
+fn decode(path: &Path, cx: &mut TestAppContext) {
+    let source = gpui::Resource::Path(path.into());
+    cx.update(|cx| {
+        cx.fetch_asset::<gpui::ImgResourceLoader>(&source);
+    });
+    cx.run_until_parked();
+    assert!(decoded(path, cx));
+}
+
+#[gpui::test]
+fn a_closed_or_pushed_out_card_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, pushed_out) = bundle_with_thumbnail(&dir, "pushed-out");
+    let (second, closed) = bundle_with_thumbnail(&dir, "closed");
+    let (third, kept) = bundle_with_thumbnail(&dir, "kept");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        for bundle in [first, second, third] {
+            overlay.add(bundle, MediaKind::Recording, cx);
+        }
+    });
+    for path in [&closed, &pushed_out, &kept] {
+        decode(path, cx);
+    }
+
+    overlay.update(cx, |overlay, cx| {
+        let id = overlay.entries[1].id;
+        overlay.remove(id, cx);
+    });
+    cx.run_until_parked();
+    assert!(!decoded(&closed, cx));
+    assert!(decoded(&pushed_out, cx));
+
+    overlay.update(cx, |overlay, cx| overlay.set_card_limit(1, cx));
+    cx.run_until_parked();
+    assert!(!decoded(&pushed_out, cx));
+    assert!(decoded(&kept, cx), "its card is still up");
+}
+
+#[gpui::test]
+fn a_card_for_a_deleted_recording_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (deleted, gone) = bundle_with_thumbnail(&dir, "deleted");
+    let (kept, shown) = bundle_with_thumbnail(&dir, "kept");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        overlay.add(deleted.clone(), MediaKind::Recording, cx);
+        overlay.add(kept.clone(), MediaKind::Recording, cx);
+        overlay.set_hidden(Capture::Screenshot, true, cx);
+    });
+    decode(&gone, cx);
+    decode(&shown, cx);
+    std::fs::remove_dir_all(&deleted).unwrap();
+
+    overlay.update(cx, |overlay, cx| {
+        overlay.set_hidden(Capture::Screenshot, false, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(paths(&overlay, cx), vec![kept]);
+    assert!(!decoded(&gone, cx));
+    assert!(decoded(&shown, cx));
+}
+
 #[gpui::test]
 fn recordings_stack_newest_first_and_never_twice(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

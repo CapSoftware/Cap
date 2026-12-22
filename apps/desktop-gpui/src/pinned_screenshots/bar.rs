@@ -36,7 +36,8 @@ pub struct BarState {
 pub fn bar_origin(pin: (f32, f32, f32, f32), width: f32, area: (f32, f32, f32, f32)) -> (f32, f32) {
     let (pin_x, pin_y, pin_width, pin_height) = pin;
     let (area_x, area_y, area_width, area_height) = area;
-    let x = (pin_x + (pin_width - width) / 2.).clamp(area_x, (area_x + area_width - width).max(area_x));
+    let x =
+        (pin_x + (pin_width - width) / 2.).clamp(area_x, (area_x + area_width - width).max(area_x));
     let above = pin_y - BAR_GAP - BAR_HEIGHT;
     let below = pin_y + pin_height + BAR_GAP;
     let y = if above >= area_y {
@@ -46,7 +47,10 @@ pub fn bar_origin(pin: (f32, f32, f32, f32), width: f32, area: (f32, f32, f32, f
     } else {
         pin_y.max(area_y) + BAR_GAP
     };
-    (x, y.clamp(area_y, (area_y + area_height - BAR_HEIGHT).max(area_y)))
+    (
+        x,
+        y.clamp(area_y, (area_y + area_height - BAR_HEIGHT).max(area_y)),
+    )
 }
 
 /// The usable area of the display a pin at `pin` is on now, from each
@@ -99,7 +103,11 @@ pub struct PinBar {
 }
 
 impl PinBar {
-    pub fn new(pin: WindowHandle<PinView>, entity: &Entity<PinView>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        pin: WindowHandle<PinView>,
+        entity: &Entity<PinView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             pin,
             track: ui::SliderTrack::default(),
@@ -110,8 +118,14 @@ impl PinBar {
         }
     }
 
-    fn act(&self, cx: &mut App, action: impl FnOnce(&mut PinView, &mut Window, &mut Context<PinView>)) {
-        self.pin.update(cx, |view, window, cx| action(view, window, cx)).ok();
+    fn act(
+        &self,
+        cx: &mut App,
+        action: impl FnOnce(&mut PinView, &mut Window, &mut Context<PinView>),
+    ) {
+        self.pin
+            .update(cx, |view, window, cx| action(view, window, cx))
+            .ok();
     }
 
     fn set_from_x(&self, x: Pixels, cx: &mut App) {
@@ -135,8 +149,10 @@ impl Render for PinBar {
             self.reported = measured;
             let pin = self.pin;
             cx.spawn(async move |_, cx| {
-                pin.update(cx, |view, window, cx| view.bar_measured(measured, window, cx))
-                    .ok();
+                pin.update(cx, |view, window, cx| {
+                    view.bar_measured(measured, window, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -187,17 +203,23 @@ impl Render for PinBar {
             )
             .child(
                 div().ml(px(8.)).mr(px(6.)).child(
-                    ui::Slider::new("pin-bar-opacity", opacity_fraction(state.opacity), self.track.clone())
-                        .row_width(px(SLIDER_WIDTH))
-                        .row_height(px(BAR_HEIGHT))
-                        .track(px(4.), white(0.22))
-                        .fill(white(0.85))
-                        .thumb(px(12.), white(1.), None)
-                        .on_drag_start(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    ui::Slider::new(
+                        "pin-bar-opacity",
+                        opacity_fraction(state.opacity),
+                        self.track.clone(),
+                    )
+                    .row_width(px(SLIDER_WIDTH))
+                    .row_height(px(BAR_HEIGHT))
+                    .track(px(4.), white(0.22))
+                    .fill(white(0.85))
+                    .thumb(px(12.), white(1.), None)
+                    .on_drag_start(cx.listener(
+                        |this, event: &MouseDownEvent, _, cx| {
                             this.dragging = true;
                             this.set_from_x(event.position.x, cx);
                             cx.notify();
-                        })),
+                        },
+                    )),
                 ),
             )
             .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(white(0.2)))
@@ -214,14 +236,16 @@ impl Render for PinBar {
             .child(
                 button("pin-bar-copy", false)
                     .child(tr::pinned_screenshots::menu::copy())
-                    .on_click(cx.listener(|this, _, _, cx| this.act(cx, |view, _, cx| view.copy(cx)))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.act(cx, |view, _, cx| view.copy(cx))),
+                    ),
             )
             .child(
                 button("pin-bar-edit", false)
                     .child(tr::pinned_screenshots::menu::open_annotation_tool())
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.act(cx, |view, _, cx| view.open_in_editor(cx))),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |view, _, cx| view.open_in_editor(cx))
+                    })),
             )
             .child(
                 button("pin-bar-close", false)
@@ -233,9 +257,9 @@ impl Render for PinBar {
                             .size(px(8.))
                             .text_color(white(0.92)),
                     )
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.act(cx, |view, window, cx| view.close(window, cx))),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |view, window, cx| view.close(window, cx))
+                    })),
             );
         div()
             .id("pin-bar")

@@ -10,7 +10,8 @@ use std::{
 
 use gpui::Window;
 use objc2::{
-    ClassType as _, class, msg_send, rc::Retained,
+    ClassType as _, class, msg_send,
+    rc::Retained,
     runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, NSObject, Sel},
     sel,
 };
@@ -101,7 +102,11 @@ pub fn show_menu(rows: &[MenuRow]) -> Option<u32> {
                     let _: () = msg_send![item, setTarget: target];
                     let _: () = msg_send![item, setTag: *id as isize];
                     let _: () = msg_send![item, setEnabled: true];
-                    let state: isize = if *checked { CONTROL_STATE_ON } else { CONTROL_STATE_OFF };
+                    let state: isize = if *checked {
+                        CONTROL_STATE_ON
+                    } else {
+                        CONTROL_STATE_OFF
+                    };
                     let _: () = msg_send![item, setState: state];
                     let _: () = msg_send![menu, addItem: item];
                     let _: () = msg_send![item, release];
@@ -164,7 +169,9 @@ impl ShadowWindow {
         unsafe { shadow.setMask(Some(&mask)) };
         let rim = CAShapeLayer::new();
         rim.setFillColor(None);
-        rim.setStrokeColor(Some(&NSColor::colorWithWhite_alpha(0., RIM_ALPHA).CGColor()));
+        rim.setStrokeColor(Some(
+            &NSColor::colorWithWhite_alpha(0., RIM_ALPHA).CGColor(),
+        ));
         rim.setLineWidth(1.);
         unsafe {
             let child: *mut AnyObject = msg_send![class!(NSWindow), alloc];
@@ -220,7 +227,15 @@ impl ShadowWindow {
         // server call and must not run on every frame.
         let frame = self.parent.frame();
         let wanted = outset(frame);
-        let key = (frame.size.width, frame.size.height, scale, radius, opacity, shadow, border);
+        let key = (
+            frame.size.width,
+            frame.size.height,
+            scale,
+            radius,
+            opacity,
+            shadow,
+            border,
+        );
         if self.last == Some(key) {
             return;
         }
@@ -291,8 +306,14 @@ impl Drop for ShadowWindow {
 
 fn outset(frame: NSRect) -> NSRect {
     NSRect::new(
-        NSPoint::new(frame.origin.x - SHADOW_MARGIN, frame.origin.y - SHADOW_MARGIN),
-        NSSize::new(frame.size.width + 2. * SHADOW_MARGIN, frame.size.height + 2. * SHADOW_MARGIN),
+        NSPoint::new(
+            frame.origin.x - SHADOW_MARGIN,
+            frame.origin.y - SHADOW_MARGIN,
+        ),
+        NSSize::new(
+            frame.size.width + 2. * SHADOW_MARGIN,
+            frame.size.height + 2. * SHADOW_MARGIN,
+        ),
     )
 }
 
@@ -559,9 +580,7 @@ pub fn window_number(window: &PinWindow) -> isize {
 
 pub fn pointer() -> Option<(f32, f32)> {
     let location: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
-    let primary_height = scap_targets::Display::primary()
-        .logical_size()?
-        .height();
+    let primary_height = scap_targets::Display::primary().logical_size()?.height();
     Some((location.x as f32, (primary_height - location.y) as f32))
 }
 
@@ -695,7 +714,11 @@ fn drag_source() -> Option<*mut AnyObject> {
         // Copy only: offered link too, Finder drops an alias of the bundle's
         // PNG instead of the image.
         const COPY: usize = 1;
-        if context == OUTSIDE_APPLICATION { COPY } else { 0 }
+        if context == OUTSIDE_APPLICATION {
+            COPY
+        } else {
+            0
+        }
     }
 
     unsafe extern "C" fn ended(
@@ -726,7 +749,12 @@ fn drag_source() -> Option<*mut AnyObject> {
                     builder.add_method(
                         sel!(draggingSession:sourceOperationMaskForDraggingContext:),
                         operation_mask
-                            as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, isize) -> usize,
+                            as unsafe extern "C" fn(
+                                *mut AnyObject,
+                                Sel,
+                                *mut AnyObject,
+                                isize,
+                            ) -> usize,
                     );
                     builder.add_method(
                         sel!(draggingSession:endedAtPoint:operation:),

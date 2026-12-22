@@ -38,8 +38,8 @@ const FLOOR: f32 = 0.002;
 pub fn margin() -> f32 {
     static MARGIN_HERE: OnceLock<f32> = OnceLock::new();
     *MARGIN_HERE.get_or_init(|| {
-        let see_through = cap_recording::screenshot::uses_wayland_portal()
-            || crate::x11_query::compositing();
+        let see_through =
+            cap_recording::screenshot::uses_wayland_portal() || crate::x11_query::compositing();
         if !see_through {
             tracing::info!("pins draw no shadow: no compositing manager runs on this X screen");
         }
@@ -223,10 +223,31 @@ pub fn pieces(image: Bounds<Pixels>, radius: f32) -> Vec<Piece> {
     for (reach, &alpha) in rings.reach.iter().zip(rings.alpha.iter()) {
         let out_by = |side: Side| reach[side.index()];
         let strips = [
-            (out_by(Side::Top), w - 2. * r, rect(x + r, y - out_by(Side::Top), w - 2. * r, out_by(Side::Top))),
-            (out_by(Side::Bottom), w - 2. * r, rect(x + r, y + h, w - 2. * r, out_by(Side::Bottom))),
-            (out_by(Side::Left), h - 2. * r, rect(x - out_by(Side::Left), y + r, out_by(Side::Left), h - 2. * r)),
-            (out_by(Side::Right), h - 2. * r, rect(x + w, y + r, out_by(Side::Right), h - 2. * r)),
+            (
+                out_by(Side::Top),
+                w - 2. * r,
+                rect(x + r, y - out_by(Side::Top), w - 2. * r, out_by(Side::Top)),
+            ),
+            (
+                out_by(Side::Bottom),
+                w - 2. * r,
+                rect(x + r, y + h, w - 2. * r, out_by(Side::Bottom)),
+            ),
+            (
+                out_by(Side::Left),
+                h - 2. * r,
+                rect(
+                    x - out_by(Side::Left),
+                    y + r,
+                    out_by(Side::Left),
+                    h - 2. * r,
+                ),
+            ),
+            (
+                out_by(Side::Right),
+                h - 2. * r,
+                rect(x + w, y + r, out_by(Side::Right), h - 2. * r),
+            ),
         ];
         for (width, length, bounds) in strips {
             if width > 0. && length > 0. {
@@ -278,23 +299,63 @@ pub fn paint(pieces: &[Piece], window: &mut Window) {
                 let zero = px(0.);
                 let (radii, widths, quarter_origin) = match side {
                     Side::TopLeft => (
-                        Corners { top_left: round, top_right: zero, bottom_right: zero, bottom_left: zero },
-                        Edges { top: width, right: zero, bottom: zero, left: width },
+                        Corners {
+                            top_left: round,
+                            top_right: zero,
+                            bottom_right: zero,
+                            bottom_left: zero,
+                        },
+                        Edges {
+                            top: width,
+                            right: zero,
+                            bottom: zero,
+                            left: width,
+                        },
                         point(center.x - round, center.y - round),
                     ),
                     Side::TopRight => (
-                        Corners { top_left: zero, top_right: round, bottom_right: zero, bottom_left: zero },
-                        Edges { top: width, right: width, bottom: zero, left: zero },
+                        Corners {
+                            top_left: zero,
+                            top_right: round,
+                            bottom_right: zero,
+                            bottom_left: zero,
+                        },
+                        Edges {
+                            top: width,
+                            right: width,
+                            bottom: zero,
+                            left: zero,
+                        },
                         point(center.x, center.y - round),
                     ),
                     Side::BottomLeft => (
-                        Corners { top_left: zero, top_right: zero, bottom_right: zero, bottom_left: round },
-                        Edges { top: zero, right: zero, bottom: width, left: width },
+                        Corners {
+                            top_left: zero,
+                            top_right: zero,
+                            bottom_right: zero,
+                            bottom_left: round,
+                        },
+                        Edges {
+                            top: zero,
+                            right: zero,
+                            bottom: width,
+                            left: width,
+                        },
                         point(center.x - round, center.y),
                     ),
                     _ => (
-                        Corners { top_left: zero, top_right: zero, bottom_right: round, bottom_left: zero },
-                        Edges { top: zero, right: width, bottom: width, left: zero },
+                        Corners {
+                            top_left: zero,
+                            top_right: zero,
+                            bottom_right: round,
+                            bottom_left: zero,
+                        },
+                        Edges {
+                            top: zero,
+                            right: width,
+                            bottom: width,
+                            left: zero,
+                        },
                         point(center.x, center.y),
                     ),
                 };
@@ -531,13 +592,21 @@ mod tests {
     fn the_corners_carry_the_shadow_round() {
         let image = rect(16., 16., 300., 200.);
         let pieces = pieces(image, 18.);
-        let corners = [(34., 34., -1., -1.), (298., 34., 1., -1.), (34., 198., -1., 1.), (298., 198., 1., 1.)];
+        let corners = [
+            (34., 34., -1., -1.),
+            (298., 34., 1., -1.),
+            (34., 198., -1., 1.),
+            (298., 198., 1., 1.),
+        ];
         for (cx, cy, sx, sy) in corners {
             let mut last = 1.;
             for t in [0.5, 2., 4., 8., 12.] {
                 let along = (18. + t) * FRAC_1_SQRT_2;
                 let here = darkness(&pieces, cx + sx * along, cy + sy * along);
-                assert!(here > 0. && here < last, "corner ({cx},{cy}) at {t}: {here}");
+                assert!(
+                    here > 0. && here < last,
+                    "corner ({cx},{cy}) at {t}: {here}"
+                );
                 last = here;
             }
             // Just past where the corner meets its edges, on both sides.
@@ -557,7 +626,12 @@ mod tests {
                     assert!(f32::from(bounds.origin.y + bounds.size.height) <= 232.);
                     assert!(alpha > 0. && alpha < 0.05, "{alpha}");
                 }
-                Piece::Corner { inner, outer, alpha, .. } => {
+                Piece::Corner {
+                    inner,
+                    outer,
+                    alpha,
+                    ..
+                } => {
                     assert_eq!(inner, 18.);
                     assert!(outer <= 18. + MARGIN && outer > inner);
                     assert!(alpha > 0. && alpha < 0.05, "{alpha}");
@@ -586,7 +660,10 @@ mod tests {
 
     #[test]
     fn a_window_smaller_than_its_margin_holds_an_empty_image() {
-        assert_eq!(image_size(size(px(20.), px(40.)), MARGIN), size(px(0.), px(8.)));
+        assert_eq!(
+            image_size(size(px(20.), px(40.)), MARGIN),
+            size(px(0.), px(8.))
+        );
         assert!(pieces(rect(16., 16., 0., 8.), 18.).is_empty());
     }
 
@@ -594,13 +671,23 @@ mod tests {
     /// the shadow is under 1 % black.
     #[test]
     fn the_margin_holds_the_visible_shadow() {
-        assert!(profile(Side::Bottom, MARGIN) < 0.01, "{}", profile(Side::Bottom, MARGIN));
+        assert!(
+            profile(Side::Bottom, MARGIN) < 0.01,
+            "{}",
+            profile(Side::Bottom, MARGIN)
+        );
     }
 
     #[test]
     fn input_shapes_are_in_device_pixels() {
-        assert_eq!(device_rect(rect(16., 16., 640., 400.), 1.), (16, 16, 640, 400));
-        assert_eq!(device_rect(rect(16., 16., 640., 400.), 2.), (32, 32, 1280, 800));
+        assert_eq!(
+            device_rect(rect(16., 16., 640., 400.), 1.),
+            (16, 16, 640, 400)
+        );
+        assert_eq!(
+            device_rect(rect(16., 16., 640., 400.), 2.),
+            (32, 32, 1280, 800)
+        );
         assert_eq!(device_rect(rect(16., 16., 0., 0.), 1.5), (24, 24, 1, 1));
     }
 }

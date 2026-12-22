@@ -118,8 +118,14 @@ fn zoom_stops_at_the_minimum_size_and_the_usable_height() {
     let (w, h) = scaled(base, floor);
     assert!((w - 64.).abs() <= 1. && (h - 20.).abs() <= 1.5, "{w}x{h}");
     // The shorter side stops at 20 pt, whichever side it is.
-    assert_eq!(scaled((600., 300.), clamp_zoom(0.01, (600., 300.), 10.)), (40., 20.));
-    assert_eq!(scaled((200., 800.), clamp_zoom(0.01, (200., 800.), 10.)), (20., 80.));
+    assert_eq!(
+        scaled((600., 300.), clamp_zoom(0.01, (600., 300.), 10.)),
+        (40., 20.)
+    );
+    assert_eq!(
+        scaled((200., 800.), clamp_zoom(0.01, (200., 800.), 10.)),
+        (20., 80.)
+    );
     let max = max_zoom_for((600., 300.), 1410.);
     assert!(close(max, 4.7));
     assert!(close(clamp_zoom(9., (600., 300.), max), 4.7));
@@ -331,10 +337,18 @@ fn the_menu_matches_the_reference_layout() {
             assert!(MenuAction::from_id(*id).is_some(), "{id}");
         }
     }
-    assert_eq!(rows.iter().filter(|row| matches!(row, MenuRow::Header(_))).count(), 2);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row, MenuRow::Header(_)))
+            .count(),
+        2
+    );
     assert_eq!(MenuAction::from_id(0), None);
     assert_eq!(MenuAction::from_id(1000 + 75), None);
-    assert_eq!(MenuAction::from_id(2000 + 20), Some(MenuAction::Opacity(20)));
+    assert_eq!(
+        MenuAction::from_id(2000 + 20),
+        Some(MenuAction::Opacity(20))
+    );
 }
 
 /// Ctrl+W leaves pins open on Linux, so the menu does not offer it there;
@@ -361,11 +375,9 @@ fn on_linux_the_menu_does_not_offer_ctrl_w() {
     assert_eq!(keys_of(MenuAction::Close), None);
     assert_eq!(keys_of(MenuAction::Copy), Some("Ctrl+C".into()));
     assert_eq!(keys_of(MenuAction::Save), Some("Ctrl+S".into()));
-    assert!(
-        !entries
-            .iter()
-            .any(|entry| matches!(entry, Entry::Item { keys: Some(keys), .. } if keys.as_ref() == "Ctrl+W"))
-    );
+    assert!(!entries.iter().any(
+        |entry| matches!(entry, Entry::Item { keys: Some(keys), .. } if keys.as_ref() == "Ctrl+W")
+    ));
 }
 
 #[test]
@@ -379,7 +391,12 @@ fn the_menu_shows_the_keys() {
             })
     };
     let command = |key| Some(MenuKey { key, command: true });
-    let bare = |key| Some(MenuKey { key, command: false });
+    let bare = |key| {
+        Some(MenuKey {
+            key,
+            command: false,
+        })
+    };
     assert_eq!(key(MenuAction::Close), command("w"));
     assert_eq!(key(MenuAction::OpenInEditor), command("e"));
     assert_eq!(key(MenuAction::Copy), command("c"));
@@ -408,11 +425,9 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
         menu_rows(state(locked, plain))
             .into_iter()
             .find_map(|row| match row {
-                MenuRow::Item { id, title, checked, .. }
-                    if MenuAction::from_id(id) == Some(MenuAction::Lock) =>
-                {
-                    Some((title, checked))
-                }
+                MenuRow::Item {
+                    id, title, checked, ..
+                } if MenuAction::from_id(id) == Some(MenuAction::Lock) => Some((title, checked)),
                 _ => None,
             })
             .unwrap()
@@ -425,9 +440,16 @@ fn the_menu_ticks_lock_and_the_look_toggles() {
         lock_title(true),
         (tr::pinned_screenshots::menu::lock().to_string(), true)
     );
-    for action in [MenuAction::Shadow, MenuAction::RoundedCorners, MenuAction::Border] {
+    for action in [
+        MenuAction::Shadow,
+        MenuAction::RoundedCorners,
+        MenuAction::Border,
+    ] {
         assert!(!checked(menu_rows(state(false, plain)), action));
-        assert!(checked(menu_rows(state(false, PinSettings::default())), action));
+        assert!(checked(
+            menu_rows(state(false, PinSettings::default())),
+            action
+        ));
     }
 }
 
@@ -572,7 +594,8 @@ fn decode(png: &Path, cx: &mut gpui::TestAppContext) {
 }
 
 fn close_pin(pin: WindowHandle<PinView>, cx: &mut gpui::TestAppContext) {
-    pin.update(cx, |_, window, _| window.remove_window()).unwrap();
+    pin.update(cx, |_, window, _| window.remove_window())
+        .unwrap();
     cx.run_until_parked();
 }
 
@@ -602,8 +625,10 @@ fn a_closed_pin_lets_go_of_the_image_an_edit_replaced(cx: &mut gpui::TestAppCont
     image::RgbaImage::new(640, 360).save(&edited).unwrap();
     let pin = test_pin(&original, cx);
     decode(&original, cx);
-    pin.update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
-        .unwrap();
+    pin.update(cx, |pin, window, cx| {
+        pin.show_image(edited.clone(), window, cx)
+    })
+    .unwrap();
     decode(&edited, cx);
     cx.run_until_parked();
     assert!(decoded(&original, cx), "kept while the pin is open");
@@ -635,9 +660,7 @@ fn a_closed_pin_lets_go_of_its_file_while_another_file_of_the_capture_is_pinned(
 }
 
 #[gpui::test]
-fn a_pin_opened_after_an_edit_leaves_the_replaced_original_free(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_pin_opened_after_an_edit_leaves_the_replaced_original_free(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::Builder::new().suffix(".cap").tempdir().unwrap();
     let original = dir.path().join("original.png");
     let edited = dir.path().join("edited.png");
@@ -646,7 +669,9 @@ fn a_pin_opened_after_an_edit_leaves_the_replaced_original_free(
     let first = test_pin(&original, cx);
     decode(&original, cx);
     first
-        .update(cx, |pin, window, cx| pin.show_image(edited.clone(), window, cx))
+        .update(cx, |pin, window, cx| {
+            pin.show_image(edited.clone(), window, cx)
+        })
         .unwrap();
     decode(&edited, cx);
     let second = test_pin(&edited, cx);
@@ -789,7 +814,10 @@ fn a_bundle_pins_its_png_and_a_png_pins_itself() {
         image_path(&bundle.join("original.png")),
         bundle.join("original.png")
     );
-    assert_eq!(owning_bundle(&bundle.join("original.png")), Some(bundle.clone()));
+    assert_eq!(
+        owning_bundle(&bundle.join("original.png")),
+        Some(bundle.clone())
+    );
     let loose = dir.join("photo.jpg");
     std::fs::write(&loose, b"jpg").unwrap();
     assert_eq!(image_path(&loose), loose);
@@ -827,18 +855,16 @@ fn the_last_screenshot_is_the_newest_bundle() {
 fn hotkey_names_are_stable() {
     assert_eq!(
         HOTKEYS,
-        [
-            "pinLastScreenshot",
-            "togglePinsVisibility",
-            "closeAllPins",
-        ]
+        ["pinLastScreenshot", "togglePinsVisibility", "closeAllPins",]
     );
 }
 
 #[test]
 fn harness_steps_parse() {
     assert_eq!(
-        parse_steps("wait:500; zoom:1.5;opacity:0.4;nudge:right;nudge:down:fast;lock;unlock;toggle;close_all;log;bogus"),
+        parse_steps(
+            "wait:500; zoom:1.5;opacity:0.4;nudge:right;nudge:down:fast;lock;unlock;toggle;close_all;log;bogus"
+        ),
         vec![
             HarnessStep::Wait(500),
             HarnessStep::Zoom(1.5),
@@ -1004,14 +1030,26 @@ fn the_bar_follows_its_pin_onto_another_display() {
     let above = ((120., -1080., 1920., 1080.), (120., -1080., 1920., 1080.));
     let displays = [main, right, above];
     // Centre on the right display: its area.
-    assert_eq!(bar::display_area((2400., 300., 600., 300.), &displays), Some(right.1));
+    assert_eq!(
+        bar::display_area((2400., 300., 600., 300.), &displays),
+        Some(right.1)
+    );
     // Centre on the display above (negative origin).
-    assert_eq!(bar::display_area((400., -900., 600., 300.), &displays), Some(above.1));
+    assert_eq!(
+        bar::display_area((400., -900., 600., 300.), &displays),
+        Some(above.1)
+    );
     // Still on main.
-    assert_eq!(bar::display_area((660., 405., 600., 300.), &displays), Some(main.1));
+    assert_eq!(
+        bar::display_area((660., 405., 600., 300.), &displays),
+        Some(main.1)
+    );
     // Centre off every display: the one it overlaps most (380 x 80 on the
     // right one against 220 x 80 on main).
-    assert_eq!(bar::display_area((1700., 1000., 600., 300.), &displays), Some(right.1));
+    assert_eq!(
+        bar::display_area((1700., 1000., 600., 300.), &displays),
+        Some(right.1)
+    );
     // Nowhere near a display.
     assert_eq!(bar::display_area((9000., 9000., 10., 10.), &displays), None);
     // The bar then sits on that display.
@@ -1026,7 +1064,10 @@ fn the_bar_slider_spans_the_pin_opacity_range() {
     assert!(close(bar::opacity_fraction(MIN_OPACITY), 0.));
     assert!(close(bar::opacity_fraction(0.05), 0.));
     for fraction in [0., 0.25, 0.5, 1.] {
-        assert!(close(bar::opacity_fraction(bar::opacity_at(fraction)), fraction));
+        assert!(close(
+            bar::opacity_fraction(bar::opacity_at(fraction)),
+            fraction
+        ));
     }
     assert!(close(bar::opacity_at(2.), 1.));
 }
