@@ -43,6 +43,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::i18n::tr;
 use crate::{editor_timeline::TrackKind, editor_window::EditorWindow};
 use cap_project::{CameraXPosition, CameraYPosition, OverlayTrackKind, SceneMode, XY};
 use cap_rendering::FrameLayout;
@@ -103,6 +104,7 @@ pub enum SnapLineKind {
     Margin,
     ElementEdge,
     ElementCenter,
+    Third,
 }
 
 impl SnapLineKind {
@@ -203,7 +205,11 @@ pub fn build_snap_targets(others: &[NormRect], margin: Option<(f64, f64)>) -> Sn
 
 /// `snapAxis` (`snapping.ts:83-106`). Centre lines carry a `threshold * 0.15`
 /// cost bias so they win ties against edges.
-fn snap_axis(anchors: &[f64], lines: &[SnapLine], threshold: f64) -> Option<(f64, SnapLine)> {
+pub(crate) fn snap_axis(
+    anchors: &[f64],
+    lines: &[SnapLine],
+    threshold: f64,
+) -> Option<(f64, SnapLine)> {
     let mut best: Option<(f64, SnapLine)> = None;
     let mut best_cost = f64::INFINITY;
     for line in lines {
@@ -228,7 +234,7 @@ fn snap_axis(anchors: &[f64], lines: &[SnapLine], threshold: f64) -> Option<(f64
 }
 
 /// `guideFor` (`snapping.ts:108-125`).
-fn guide_for(axis: GuideAxis, line: SnapLine, moving: NormRect) -> SnapGuide {
+pub(crate) fn guide_for(axis: GuideAxis, line: SnapLine, moving: NormRect) -> SnapGuide {
     let Some((ref_start, ref_end)) = line.reference else {
         return SnapGuide {
             axis,
@@ -423,6 +429,156 @@ pub fn display_nudge_center(
     XY::new(x + rect.w / 2., y + rect.h / 2.)
 }
 
+/// The caption safe area: the renderer's own 5% caption margin, applied to
+/// both axes.
+pub const CAPTION_SAFE_MARGIN: f64 = 0.05;
+
+pub fn caption_snap_targets(others: &[NormRect]) -> SnapTargets {
+    let mut targets = build_snap_targets(others, Some((CAPTION_SAFE_MARGIN, CAPTION_SAFE_MARGIN)));
+    for pos in [1. / 3., 2. / 3.] {
+        let line = SnapLine {
+            pos,
+            kind: SnapLineKind::Third,
+            reference: None,
+        };
+        targets.v.push(line);
+        targets.h.push(line);
+    }
+    targets
+}
+
+/// The caption box the renderer draws for a manual `center` and a box of
+/// `size`, both normalised: centred on the point, then pushed back inside the
+/// frame (`caption_box_origin` in `cap-rendering`).
+pub fn caption_rest_rect(center: (f64, f64), size: (f64, f64)) -> NormRect {
+    let (w, h) = size;
+    NormRect {
+        x: (center.0 - w / 2.).clamp(0., (1. - w).max(0.)),
+        y: (center.1 - h / 2.).clamp(0., (1. - h).max(0.)),
+        w,
+        h,
+    }
+}
+
+/// A caption drag keeps the whole box in the frame, the clamp the renderer
+/// applies, so the stored centre is always the one drawn.
+pub fn caption_drag_center(
+    rect: NormRect,
+    canvas: (f64, f64),
+    delta: (f64, f64),
+    targets: &SnapTargets,
+    shift: bool,
+) -> (XY<f64>, Vec<SnapGuide>) {
+    camera_drag_center(rect, canvas, delta, targets, shift)
+}
+
+pub fn caption_nudge_center(
+    rect: NormRect,
+    canvas: (f64, f64),
+    direction: (f64, f64),
+    shift: bool,
+) -> XY<f64> {
+    camera_nudge_center(rect, canvas, direction, shift)
+}
+
+/// The caption font size a corner drag asks for: the box grows about its
+/// centre, so the pointer's travel counts twice, and the size scales with the
+/// average of the two sides' growth. A box pinned to the left or right margin
+/// (`edge_pinned`) grows sideways from that edge only, so there the travel
+/// counts once across. `start_px` is the box in canvas pixels.
+pub fn caption_resize_size(
+    start_size: u32,
+    start_px: (f64, f64),
+    delta: (f64, f64),
+    dir: (i8, i8),
+    edge_pinned: bool,
+) -> u32 {
+    let (w, h) = (start_px.0.max(1.), start_px.1.max(1.));
+    let across = if edge_pinned { 1. } else { 2. };
+    let grow_w = (w + across * f64::from(dir.0) * delta.0) / w;
+    let grow_h = (h + 2. * f64::from(dir.1) * delta.1) / h;
+    let factor = ((grow_w + grow_h) / 2.).max(0.05);
+    (f64::from(start_size) * factor)
+        .round()
+        .clamp(CAPTION_SIZE_RANGE.0, CAPTION_SIZE_RANGE.1) as u32
+}
+
+/// Switches the caption on screen at `time` to Manual placement, centred on
+/// `drawn`: the setting, and the caption's own override when it has a
+/// preset one, since the renderer reads the override first. Returns whether
+/// anything changed.
+pub fn switch_captions_to_manual(
+    project: &mut cap_project::ProjectConfiguration,
+    time: f64,
+    drawn: NormRect,
+) -> bool {
+    let mut changed = false;
+    // A caption that has ended is still on screen while it fades out.
+    let on_screen = project
+        .captions
+        .as_ref()
+        .zip(project.timeline.as_ref())
+        .and_then(|(captions, timeline)| {
+            cap_rendering::drawn_caption_id(captions, &timeline.caption_segments, time)
+        });
+    if let Some(timeline) = project.timeline.as_mut() {
+        for segment in timeline.caption_segments.iter_mut().filter(|segment| {
+            (segment.start <= time && time < segment.end)
+                || on_screen.as_deref() == Some(segment.id.as_str())
+        }) {
+            if segment
+                .position_override
+                .as_deref()
+                .is_some_and(|position| position != "manual")
+            {
+                segment.position_override = Some("manual".into());
+                changed = true;
+            }
+        }
+    }
+    if let Some(captions) = project.captions.as_mut()
+        && (captions.settings.position != "manual" || changed)
+    {
+        captions.settings.position = "manual".into();
+        captions.settings.manual_position = Some(XY::new(
+            (drawn.x + drawn.w / 2.) as f32,
+            (drawn.y + drawn.h / 2.) as f32,
+        ));
+        changed = true;
+    }
+    changed
+}
+
+/// The caption size slider's range, which a canvas resize keeps to.
+pub const CAPTION_SIZE_RANGE: (f64, f64) = (12., 100.);
+
+/// Where Manual placement centres the captions when no position is stored:
+/// the bottom-centre spot the renderer falls back to.
+pub const CAPTION_DEFAULT_CENTER: (f64, f64) = (0.5, 0.85);
+
+/// The caption box to hit-test on the canvas, in every placement, so the
+/// caption can be hovered, moved and resized like a text. The size is the
+/// renderer's. A manual caption's position comes from the stored centre so a
+/// drag never waits on a frame; a preset caption sits where it is drawn until
+/// a drag moves it to Manual.
+pub fn caption_canvas_rect(
+    layout: &FrameLayout,
+    manual_position: Option<XY<f32>>,
+) -> Option<NormRect> {
+    let caption = layout.caption?;
+    let drawn = norm_rect(caption.bounds, layout);
+    if drawn.w <= 0. || drawn.h <= 0. {
+        return None;
+    }
+    if !caption.is_manual() {
+        return Some(drawn);
+    }
+    let center = manual_position.map_or(CAPTION_DEFAULT_CENTER, |position| {
+        (f64::from(position.x), f64::from(position.y))
+    });
+    Some(caption_rest_rect(center, (drawn.w, drawn.h)))
+}
+
 // ---------------------------------------------------------------------------
 // The live drag
 // ---------------------------------------------------------------------------
@@ -446,16 +602,20 @@ pub enum CanvasSelection {
     Mask(usize),
     Text(usize),
     Image(usize),
+    Captions,
+    Shape(usize),
 }
 
 impl CanvasSelection {
     fn label(self) -> SharedString {
         match self {
-            Self::Display => "Screen".into(),
-            Self::Camera => "Camera".into(),
-            Self::Mask(_) => "Mask".into(),
-            Self::Text(_) => "Text".into(),
-            Self::Image(_) => "Image".into(),
+            Self::Display => tr::editor::canvas::screen().into(),
+            Self::Camera => tr::editor::canvas::camera().into(),
+            Self::Mask(_) => tr::editor::canvas::mask().into(),
+            Self::Text(_) => tr::editor::canvas::text_item().into(),
+            Self::Image(_) => tr::editor::canvas::image().into(),
+            Self::Captions => tr::editor::canvas::captions().into(),
+            Self::Shape(_) => tr::editor::canvas::shape().into(),
         }
     }
 
@@ -466,6 +626,8 @@ impl CanvasSelection {
             Self::Mask(index) => format!("canvas-mask-{index}").into(),
             Self::Text(index) => format!("canvas-text-{index}").into(),
             Self::Image(index) => format!("canvas-image-{index}").into(),
+            Self::Captions => "canvas-captions".into(),
+            Self::Shape(index) => format!("canvas-shape-{index}").into(),
         }
     }
 
@@ -474,6 +636,7 @@ impl CanvasSelection {
             Self::Mask(index) => Some((TrackKind::Mask, index)),
             Self::Text(index) => Some((TrackKind::Text, index)),
             Self::Image(index) => Some((TrackKind::Image, index)),
+            Self::Shape(index) => Some((TrackKind::Shape, index)),
             _ => None,
         }
     }
@@ -489,6 +652,11 @@ pub struct CanvasResize {
     pub camera_y: CameraYPosition,
     pub max_width: f64,
     pub padding_scale: f64,
+    /// Set when the display pads evenly, which the proportional
+    /// `max_width` / `padding_scale` model cannot express.
+    pub even: Option<EvenResize>,
+    /// The caption font size when a caption resize began.
+    pub caption_size: u32,
 }
 
 pub struct CanvasDrag {
@@ -530,17 +698,48 @@ impl EditorWindow {
         )
     }
 
-    fn show_display(&self) -> bool {
+    pub(crate) fn show_display(&self) -> bool {
         self.canvas_overlay_visible()
             && !self.pane_scene()
             && !matches!(
                 self.scene_mode_at(self.preview_or_playhead()),
                 SceneMode::CameraOnly
             )
+            && !self.blank_canvas_at(self.preview_or_playhead())
+    }
+
+    fn blank_canvas_at(&self, time: f64) -> bool {
+        let Some(instance) = &self.instance else {
+            return false;
+        };
+        let meta = &instance.render_constants.meta;
+        let clips = &self.timeline.clips;
+        clips
+            .get(clips.partition_point(|clip| clip.end <= time))
+            .or_else(|| clips.last())
+            .is_some_and(|clip| {
+                matches!(
+                    clip.detail,
+                    crate::editor_timeline::SegmentDetail::Clip {
+                        recording_clip,
+                        ..
+                    } if meta.segment_hides_display(recording_clip as usize)
+                )
+            })
     }
 
     fn show_camera(&self) -> bool {
         self.canvas_overlay_visible() && !self.pane_scene() && self.camera_rect().is_some()
+    }
+
+    fn caption_rect(&self) -> Option<NormRect> {
+        let layout = self.frame_layout.as_ref()?;
+        let captions = self.project.captions.as_ref()?;
+        caption_canvas_rect(layout, captions.settings.manual_position)
+    }
+
+    fn show_captions(&self) -> bool {
+        self.canvas_overlay_visible() && self.caption_rect().is_some()
     }
 
     /// `displayDraggable()` (`:249`): the rendered display rect is
@@ -585,6 +784,14 @@ impl EditorWindow {
     /// `useCanvasSnapTargets()` (`:70-129`): every other visible element's
     /// edges and centres, the frame's own, and the classic camera margin.
     pub(crate) fn canvas_snap_targets(&self, exclude: CanvasSelection) -> SnapTargets {
+        self.canvas_snap_targets_moving(exclude, &[])
+    }
+
+    pub(crate) fn canvas_snap_targets_moving(
+        &self,
+        exclude: CanvasSelection,
+        moving_shapes: &[usize],
+    ) -> SnapTargets {
         let mut rects: Vec<NormRect> = Vec::new();
         let Some(layout) = self.frame_layout.as_ref() else {
             return build_snap_targets(&rects, None);
@@ -633,6 +840,14 @@ impl EditorWindow {
                     h: size.y,
                 });
             }
+            for index in self.visible_shape_order(t) {
+                if exclude == CanvasSelection::Shape(index) || moving_shapes.contains(&index) {
+                    continue;
+                }
+                if let Some(segment) = timeline.shape_segments.get(index) {
+                    rects.push(crate::editor_shapes::shape_bounds(segment));
+                }
+            }
             for (index, segment) in timeline.mask_segments.iter().enumerate() {
                 if exclude == CanvasSelection::Mask(index) {
                     continue;
@@ -647,6 +862,9 @@ impl EditorWindow {
                     h: segment.size.y,
                 });
             }
+        }
+        if exclude == CanvasSelection::Captions {
+            return caption_snap_targets(&rects);
         }
         let wants_margin = matches!(exclude, CanvasSelection::Display | CanvasSelection::Camera);
         build_snap_targets(&rects, wants_margin.then(|| classic_margin(layout)))
@@ -681,7 +899,9 @@ impl EditorWindow {
             CanvasSelection::Camera
             | CanvasSelection::Mask(_)
             | CanvasSelection::Text(_)
-            | CanvasSelection::Image(_) => true,
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Captions => true,
+            CanvasSelection::Shape(_) => true,
         };
         if !draggable {
             cx.notify();
@@ -690,6 +910,7 @@ impl EditorWindow {
         let Some(rect) = self.element_rect(element) else {
             return;
         };
+        self.shape_drag_up(window, cx);
         self.history.pause();
         self.canvas_drag = Some(CanvasDrag {
             element,
@@ -715,7 +936,11 @@ impl EditorWindow {
         let resizable = match element {
             CanvasSelection::Display => self.display_draggable(),
             CanvasSelection::Camera => self.camera_resizable(),
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => true,
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_)
+            | CanvasSelection::Captions => true,
         };
         if !resizable {
             return;
@@ -744,6 +969,26 @@ impl EditorWindow {
             .into_owned();
         let (max_width, padding_scale) =
             display_resize_scales(rect, &layout, effective.aspect_ratio.is_some());
+        // A style segment's padding is laid out inside the base project's
+        // canvas, which keeps its size while the segment's padding changes.
+        let fixed_canvas = self
+            .canvas_style_target(crate::editor_sidebar::StyleGroup::Background)
+            .is_some();
+        let even =
+            (effective.background.padding_mode == cap_project::PaddingMode::Even).then(|| {
+                EvenResize::new(
+                    rect,
+                    &layout,
+                    effective.aspect_ratio.is_some(),
+                    fixed_canvas,
+                    cap_rendering::frame_chrome::chrome_insets(
+                        cap_project::FrameConfiguration::active_style(
+                            effective.background.frame.as_ref(),
+                        ),
+                    ),
+                )
+            });
+        self.shape_drag_up(window, cx);
         self.history.pause();
         self.canvas_drag = Some(CanvasDrag {
             element,
@@ -761,6 +1006,12 @@ impl EditorWindow {
                 camera_y: effective.camera.position.y.clone(),
                 max_width,
                 padding_scale,
+                even,
+                caption_size: self
+                    .project
+                    .captions
+                    .as_ref()
+                    .map_or(0, |captions| captions.settings.size),
             }),
         });
         cx.notify();
@@ -817,6 +1068,8 @@ impl EditorWindow {
                 resize.camera_y.clone(),
                 resize.max_width,
                 resize.padding_scale,
+                resize.even,
+                resize.caption_size,
             )
         });
         let size = (
@@ -833,6 +1086,8 @@ impl EditorWindow {
             camera_y,
             max_width,
             padding_scale,
+            even,
+            caption_size,
         )) = resize
         {
             match element {
@@ -847,6 +1102,7 @@ impl EditorWindow {
                         DisplayResize {
                             max_width,
                             padding_scale,
+                            even,
                         },
                     );
                     self.snap_guides = guides;
@@ -891,7 +1147,10 @@ impl EditorWindow {
                         cx,
                     );
                 }
-                CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
+                CanvasSelection::Mask(_)
+                | CanvasSelection::Text(_)
+                | CanvasSelection::Image(_)
+                | CanvasSelection::Shape(_) => {
                     let (rect, guides) = if let CanvasSelection::Image(index) = element {
                         let Some(segment) = self
                             .project
@@ -919,6 +1178,23 @@ impl EditorWindow {
                     self.canvas_overlay_rect = Some(rect);
                     self.write_overlay_rect(element, rect, cx);
                 }
+                CanvasSelection::Captions => {
+                    // Where the renderer drew this caption, its own
+                    // position override included.
+                    let edge_pinned = self
+                        .frame_layout
+                        .as_ref()
+                        .and_then(|layout| layout.caption)
+                        .is_some_and(|caption| caption.is_side_pinned());
+                    let next = caption_resize_size(
+                        caption_size,
+                        (start.w * size.0, start.h * size.1),
+                        delta,
+                        (dir_x, dir_y),
+                        edge_pinned,
+                    );
+                    self.write_caption_size(next, cx);
+                }
             }
             let _ = (window, output_w, output_h);
             return;
@@ -926,7 +1202,10 @@ impl EditorWindow {
         let (center, guides) = match element {
             CanvasSelection::Display => display_drag_center(start, size, delta, &targets, shift),
             CanvasSelection::Camera => camera_drag_center(start, size, delta, &targets, shift),
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_) => {
                 let bounds = if let CanvasSelection::Image(index) = element {
                     let rotation = self
                         .project
@@ -939,6 +1218,10 @@ impl EditorWindow {
                     start
                 };
                 overlay_drag_center(bounds, size, delta, &targets, shift)
+            }
+            CanvasSelection::Captions => {
+                self.make_captions_manual(start, cx);
+                caption_drag_center(start, size, delta, &targets, shift)
             }
         };
         self.snap_guides = guides;
@@ -956,15 +1239,20 @@ impl EditorWindow {
                 self.canvas_drag_camera_rect = Some(optimistic);
                 self.write_camera_position(center, cx);
             }
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_) => {
                 self.canvas_overlay_rect = Some(optimistic);
                 self.write_overlay_rect(element, optimistic, cx);
             }
+            CanvasSelection::Captions => self.write_caption_center(center, cx),
         }
         let _ = window;
     }
 
     pub(crate) fn canvas_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shape_drag_up(window, cx);
         let Some(drag) = self.canvas_drag.take() else {
             return;
         };
@@ -1008,6 +1296,18 @@ impl EditorWindow {
                 CanvasSelection::Image(index) => {
                     tracing::info!(index, "canvas image drag");
                 }
+                CanvasSelection::Captions => tracing::info!(
+                    position = ?self
+                        .project
+                        .captions
+                        .as_ref()
+                        .and_then(|captions| captions.settings.manual_position)
+                        .map(|p| format!("{:.6},{:.6}", p.x, p.y)),
+                    "canvas captions drag"
+                ),
+                CanvasSelection::Shape(index) => {
+                    tracing::info!(index, "canvas shape drag");
+                }
             }
         }
         cx.notify();
@@ -1024,7 +1324,7 @@ impl EditorWindow {
         let Some(selected) = self.canvas_selection else {
             return false;
         };
-        if !self.canvas_overlay_visible() {
+        if !self.canvas_overlay_visible() || matches!(selected, CanvasSelection::Shape(_)) {
             return false;
         }
         if let CanvasSelection::Image(index) = selected
@@ -1057,8 +1357,13 @@ impl EditorWindow {
         let center = match selected {
             CanvasSelection::Display => display_nudge_center(rect, size, direction, shift),
             CanvasSelection::Camera => camera_nudge_center(rect, size, direction, shift),
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
-                overlay_nudge_center(rect, direction, shift)
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_) => overlay_nudge_center(rect, direction, shift),
+            CanvasSelection::Captions => {
+                self.make_captions_manual(rect, cx);
+                caption_nudge_center(rect, size, direction, shift)
             }
         };
         let optimistic = NormRect {
@@ -1075,10 +1380,14 @@ impl EditorWindow {
                 self.canvas_drag_camera_rect = Some(optimistic);
                 self.write_camera_position(center, cx);
             }
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_) => {
                 self.canvas_overlay_rect = Some(optimistic);
                 self.write_overlay_rect(selected, optimistic, cx);
             }
+            CanvasSelection::Captions => self.write_caption_center(center, cx),
         }
         self.schedule_save(window, cx);
         true
@@ -1112,12 +1421,43 @@ impl EditorWindow {
         );
     }
 
-    fn write_canvas_style(
-        &mut self,
-        group: crate::editor_sidebar::StyleGroup,
-        change: impl FnOnce(&mut cap_project::ProjectConfiguration) -> bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Moving a caption that sits at a preset spot switches it to Manual,
+    /// centred where it is drawn, so the drag carries on from there. The
+    /// setting changes, and so does the caption's own placement override
+    /// when it has one, since the renderer reads the override first.
+    fn make_captions_manual(&mut self, drawn: NormRect, cx: &mut Context<Self>) {
+        let time = self.preview_or_playhead();
+        if switch_captions_to_manual(&mut self.project, time, drawn) {
+            self.project_changed_live(cx);
+        }
+    }
+
+    fn write_caption_size(&mut self, size: u32, cx: &mut Context<Self>) {
+        let Some(captions) = self.project.captions.as_mut() else {
+            return;
+        };
+        if captions.settings.size == size {
+            return;
+        }
+        captions.settings.size = size;
+        self.project_changed_live(cx);
+    }
+
+    /// The manual caption centre.
+    fn write_caption_center(&mut self, center: XY<f64>, cx: &mut Context<Self>) {
+        let Some(captions) = self.project.captions.as_mut() else {
+            return;
+        };
+        let next = XY::new(center.x as f32, center.y as f32);
+        if captions.settings.manual_position == Some(next) {
+            return;
+        }
+        captions.settings.manual_position = Some(next);
+        self.project_changed_live(cx);
+    }
+
+    /// The style segment a canvas edit of `group` writes into, if any.
+    fn canvas_style_target(&self, group: crate::editor_sidebar::StyleGroup) -> Option<usize> {
         use crate::editor_sidebar::StyleGroup;
         let time = self.preview_or_playhead();
         let target = self.project.timeline.as_ref().and_then(|timeline| {
@@ -1141,7 +1481,16 @@ impl EditorWindow {
                 })
                 .map(|(index, _)| index)
         });
-        let changed = match self.selected_style_index().or(target) {
+        self.selected_style_index().or(target)
+    }
+
+    fn write_canvas_style(
+        &mut self,
+        group: crate::editor_sidebar::StyleGroup,
+        change: impl FnOnce(&mut cap_project::ProjectConfiguration) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match self.canvas_style_target(group) {
             Some(index) => crate::editor_sidebar::apply_style_control_change(
                 &mut self.project,
                 index,
@@ -1155,7 +1504,7 @@ impl EditorWindow {
         }
     }
 
-    fn element_rect(&self, element: CanvasSelection) -> Option<NormRect> {
+    pub(crate) fn element_rect(&self, element: CanvasSelection) -> Option<NormRect> {
         match element {
             CanvasSelection::Display => self.display_rect(),
             CanvasSelection::Camera => self.camera_rect(),
@@ -1189,6 +1538,9 @@ impl EditorWindow {
                     self.project.timeline.as_ref()?.mask_segments.get(index)?,
                 )
             }
+            CanvasSelection::Shape(index) => Some(crate::editor_shapes::shape_bounds(
+                self.project.timeline.as_ref()?.shape_segments.get(index)?,
+            )),
             CanvasSelection::Text(index) => {
                 if self
                     .canvas_drag
@@ -1206,6 +1558,7 @@ impl EditorWindow {
                     h: segment.size.y,
                 })
             }
+            CanvasSelection::Captions => self.caption_rect(),
         }
     }
 
@@ -1249,6 +1602,13 @@ impl EditorWindow {
                 };
                 segment.center = center;
                 segment.size = size;
+            }
+            CanvasSelection::Shape(index) => {
+                let Some(segment) = timeline.shape_segments.get_mut(index) else {
+                    return;
+                };
+                segment.from = XY::new(rect.x, rect.y);
+                segment.to = XY::new(rect.x + rect.w, rect.y + rect.h);
             }
             _ => return,
         }
@@ -1303,7 +1663,10 @@ impl EditorWindow {
     /// inside `size()` (`Player.tsx:636`), not the player pane.
     pub(crate) fn render_canvas_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.canvas_overlay_visible()
-            || (!self.player_panel_hovered && self.canvas_drag.is_none())
+            || (!self.player_panel_hovered
+                && self.canvas_drag.is_none()
+                && self.shape_drag.is_none()
+                && self.shape_tool.is_none())
         {
             return None;
         }
@@ -1397,6 +1760,7 @@ impl EditorWindow {
                             }
                         }
                     }
+                    OverlayTrackKind::Shape => {}
                     OverlayTrackKind::Text => {
                         for (index, segment) in timeline
                             .text_segments
@@ -1420,6 +1784,15 @@ impl EditorWindow {
                     }
                 }
             }
+        }
+        if self.show_captions()
+            && let Some(rect) = self.caption_rect()
+        {
+            layer =
+                layer.child(self.render_element_box(CanvasSelection::Captions, rect, (cw, ch), cx));
+        }
+        if let Some(shapes) = self.render_shapes_layer(cx) {
+            layer = layer.child(shapes);
         }
         for guide in &self.snap_guides {
             let color = gpui::rgb(0xFF3B6B);
@@ -1453,7 +1826,10 @@ impl EditorWindow {
     ) -> AnyElement {
         let theme = self.theme;
         let selected = self.canvas_selection == Some(element);
-        let hovered = self.hovered_canvas == Some(element);
+        let hovered = self.hovered_canvas == Some(element)
+            && !self.hovering_visible_shape()
+            && self.shape_tool.is_none()
+            && self.shape_drag.is_none();
         let dragging = self
             .canvas_drag
             .as_ref()
@@ -1463,17 +1839,20 @@ impl EditorWindow {
             CanvasSelection::Display => (
                 self.display_draggable(),
                 self.display_draggable(),
-                (!self.display_draggable()).then_some("Screen is locked while a zoom is active"),
+                (!self.display_draggable()).then(tr::editor::canvas::screen_locked),
             ),
             CanvasSelection::Camera => (
                 true,
                 self.camera_resizable(),
-                (!self.camera_resizable()).then_some("Camera size follows the zoom — drag to move"),
+                (!self.camera_resizable()).then(tr::editor::canvas::camera_follows_zoom),
             ),
-            CanvasSelection::Mask(_) | CanvasSelection::Text(_) | CanvasSelection::Image(_) => {
-                (true, true, None)
-            }
+            CanvasSelection::Mask(_)
+            | CanvasSelection::Text(_)
+            | CanvasSelection::Image(_)
+            | CanvasSelection::Shape(_) => (true, true, None),
+            CanvasSelection::Captions => (true, true, None),
         };
+        let has_handles = resizable;
 
         let left = rect.x as f32 * canvas.0;
         let top = rect.y as f32 * canvas.1;
@@ -1524,6 +1903,13 @@ impl EditorWindow {
                 }),
             );
 
+        // The caption is drawn over every other element, so its box takes the
+        // pointer from the boxes under it; otherwise the screen box under it
+        // can win the hover and light up while the caption is the target.
+        if element == CanvasSelection::Captions {
+            box_el = box_el.occlude();
+        }
+
         if show {
             let label_left = (6. - left).max(6.);
             let label_top = if top >= 28. { -24. } else { (6. - top).max(6.) };
@@ -1535,7 +1921,7 @@ impl EditorWindow {
                     .px(px(6.))
                     .py(px(2.))
                     .rounded(px(4.))
-                    .bg(Hsla::from(theme.blue_9))
+                    .bg(Hsla::from(theme.editor.accent_fill))
                     .text_size(px(11.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(gpui::white())
@@ -1569,7 +1955,7 @@ impl EditorWindow {
                                 .rounded(px(6.))
                                 .bg(gpui::hsla(0., 0., 1., 0.15))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Edit zoom")
+                                .child(tr::editor::canvas::edit_zoom())
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, event, _, cx| {
@@ -1597,7 +1983,10 @@ impl EditorWindow {
                 (1, -1, CursorStyle::ResizeUpRightDownLeft),
                 (-1, 1, CursorStyle::ResizeUpRightDownLeft),
                 (1, 1, CursorStyle::ResizeUpLeftDownRight),
-            ] {
+            ]
+            .into_iter()
+            .filter(|_| has_handles)
+            {
                 let hx = if dir_x < 0 {
                     if flush.0 { 0. } else { -6. }
                 } else if flush.2 {
@@ -1836,9 +2225,124 @@ fn display_resize_scales(rect: NormRect, layout: &FrameLayout, has_aspect: bool)
     (max_width, (2. * k * 0.4) / 100.)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EvenResize {
+    output: (f64, f64),
+    /// Recording aspect in output pixels; padding is laid out around it.
+    content_aspect: f64,
+    fixed_aspect: bool,
+    fixed_canvas: bool,
+    /// The dragged card (frame included) as a share of the padding box it is
+    /// fitted into: (1, 1) without a frame.
+    card_in_box: (f64, f64),
+}
+
+impl EvenResize {
+    fn new(
+        rect: NormRect,
+        layout: &FrameLayout,
+        fixed_aspect: bool,
+        fixed_canvas: bool,
+        insets: cap_rendering::frame_chrome::ChromeInsets,
+    ) -> Self {
+        let output = (
+            f64::from(layout.output_size[0]).max(1.),
+            f64::from(layout.output_size[1]).max(1.),
+        );
+        let card = ((rect.w * output.0).max(1e-6), (rect.h * output.1).max(1e-6));
+        Self::from_card(output, card, fixed_aspect, fixed_canvas, insets)
+    }
+
+    /// The renderer pads the recording, then fits the framed card inside that
+    /// box, so recover the recording's aspect and the box from the card and
+    /// the frame's insets (fractions of the recording height).
+    fn from_card(
+        output: (f64, f64),
+        card: (f64, f64),
+        fixed_aspect: bool,
+        fixed_canvas: bool,
+        insets: cap_rendering::frame_chrome::ChromeInsets,
+    ) -> Self {
+        let content_height = card.1 / (1. + insets.top + insets.bottom);
+        let content_aspect = (card.0 / content_height - insets.left - insets.right).max(1e-6);
+        let box_size = if card.0 / card.1 >= content_aspect {
+            (card.0, card.0 / content_aspect)
+        } else {
+            (card.1 * content_aspect, card.1)
+        };
+        Self {
+            output,
+            content_aspect,
+            fixed_aspect,
+            fixed_canvas,
+            card_in_box: (card.0 / box_size.0, card.1 / box_size.1),
+        }
+    }
+
+    /// Padding (0..100) that makes the display `width` of the frame wide.
+    fn padding_for_width(self, width: f64) -> f64 {
+        let (output_w, output_h) = self.output;
+        let aspect = self.content_aspect;
+        let ratio = if self.fixed_aspect {
+            // The canvas stays put: the display fits a box inset by a share
+            // of the canvas's shorter side, so solve for that inset.
+            let from_width = (output_w - width * output_w) / 2.;
+            let from_height = (output_h - width * output_w / aspect) / 2.;
+            let inset = (from_width.min(from_height) / output_w.min(output_h)).clamp(0., 0.4999);
+            inset / (1. - 2. * inset)
+        } else if self.fixed_canvas {
+            // The padded screen (content height 1) is fitted into the
+            // unchanged canvas; solve each axis's fit for the content height
+            // in pixels and keep the one that binds.
+            let shorter = aspect.min(1.);
+            let height = (width * output_w / aspect).max(1e-6);
+            let from_width = (output_w / height - aspect) / (2. * shorter);
+            let from_height = (output_h / height - 1.) / (2. * shorter);
+            from_width.min(from_height)
+        } else {
+            // The canvas grows around the display by `ratio` times its
+            // shorter side on every edge.
+            let shorter_over_width = aspect.recip().min(1.);
+            (1. / width.max(1e-6) - 1.) / (2. * shorter_over_width)
+        };
+        clamp(ratio * 100., 0., 100.)
+    }
+
+    /// Display size as fractions of the frame at `padding`.
+    fn size_at(self, padding: f64) -> (f64, f64) {
+        let ratio = padding / 100.;
+        let aspect = self.content_aspect;
+        if self.fixed_aspect {
+            let (output_w, output_h) = self.output;
+            let inset = output_w.min(output_h) * ratio / (1. + 2. * ratio);
+            let available = (
+                (output_w - 2. * inset).max(1.),
+                (output_h - 2. * inset).max(1.),
+            );
+            let (width, height) = if aspect <= available.0 / available.1 {
+                (available.1 * aspect, available.1)
+            } else {
+                (available.0, available.0 / aspect)
+            };
+            (width / output_w, height / output_h)
+        } else if self.fixed_canvas {
+            let (output_w, output_h) = self.output;
+            let margin = 2. * ratio * aspect.min(1.);
+            let height = (output_w / (aspect + margin)).min(output_h / (1. + margin));
+            (aspect * height / output_w, height / output_h)
+        } else {
+            (
+                1. / (1. + 2. * ratio * aspect.recip().min(1.)),
+                1. / (1. + 2. * ratio * aspect.min(1.)),
+            )
+        }
+    }
+}
+
 struct DisplayResize {
     max_width: f64,
     padding_scale: f64,
+    even: Option<EvenResize>,
 }
 
 fn display_resize_rect(
@@ -1853,10 +2357,26 @@ fn display_resize_rect(
     let DisplayResize {
         max_width,
         padding_scale,
+        even,
     } = resize;
     let anchor = (start.x + start.w / 2., start.y + start.h / 2.);
     let (scale, guides) = resolve_scale(start, canvas, delta, direction, anchor, targets, shift);
     let target_width = (start.w * scale).max(1e-6);
+    if let Some(even) = even {
+        let padding = even.padding_for_width(target_width / even.card_in_box.0);
+        let (w, h) = even.size_at(padding);
+        let (w, h) = (w * even.card_in_box.0, h * even.card_in_box.1);
+        return (
+            NormRect {
+                x: clamp(anchor.0 - w / 2., 0., (1. - w).max(0.)),
+                y: clamp(anchor.1 - h / 2., 0., (1. - h).max(0.)),
+                w,
+                h,
+            },
+            padding,
+            guides,
+        );
+    }
     let padding = clamp(
         (max_width / target_width - 1.) / padding_scale.max(1e-9),
         0.,
@@ -1952,9 +2472,78 @@ mod tests {
     fn layout(width: u32, height: u32, display: [f32; 4]) -> FrameLayout {
         FrameLayout {
             display,
+            display_content: display,
             camera: None,
             output_size: [width, height],
+            caption: None,
         }
+    }
+
+    fn even_resize(
+        output: (f64, f64),
+        aspect: f64,
+        fixed_aspect: bool,
+        fixed_canvas: bool,
+    ) -> EvenResize {
+        EvenResize {
+            output,
+            content_aspect: aspect,
+            fixed_aspect,
+            fixed_canvas,
+            card_in_box: (1., 1.),
+        }
+    }
+
+    #[test]
+    fn even_resize_reads_a_framed_card_as_its_recording() {
+        // A 1920 x 1080 recording at Even padding 10 (2136 x 1296 canvas)
+        // with a browser frame: the card is the recording plus the bar, fitted
+        // into the 1920 x 1080 box padding leaves.
+        let insets = cap_rendering::frame_chrome::chrome_insets(cap_project::FrameStyle::Browser);
+        let content_h = (1920. / (16. / 9. + insets.left + insets.right))
+            .min(1080. / (1. + insets.top + insets.bottom));
+        let card = (
+            content_h * (16. / 9. + insets.left + insets.right),
+            content_h * (1. + insets.top + insets.bottom),
+        );
+        let resize = EvenResize::from_card((2136., 1296.), card, false, false, insets);
+        assert!((resize.content_aspect - 16. / 9.).abs() < 1e-9);
+        let box_width = card.0 / 2136. / resize.card_in_box.0;
+        assert!((resize.padding_for_width(box_width) - 10.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn even_resize_inverts_its_own_layout() {
+        for (output, aspect) in [
+            ((2136., 1296.), 16. / 9.),
+            ((1296., 2136.), 9. / 16.),
+            ((1920., 1080.), 1.6),
+        ] {
+            for (fixed_aspect, fixed_canvas) in [(false, false), (true, false), (false, true)] {
+                let resize = even_resize(output, aspect, fixed_aspect, fixed_canvas);
+                for padding in [0., 2.5, 10., 25., 40.] {
+                    let (width, _) = resize.size_at(padding);
+                    let back = resize.padding_for_width(width);
+                    assert!(
+                        (back - padding).abs() < 1e-6,
+                        "{output:?} {aspect} fixed aspect {fixed_aspect} fixed canvas {fixed_canvas}: {padding} -> {back}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn even_resize_in_a_style_segment_keeps_the_base_canvas() {
+        // Base project unpadded (1920 x 1080 canvas); the segment pads 10
+        // evenly, so its 2136 x 1296 layout is fitted into the base canvas.
+        let resize = even_resize((1920., 1080.), 16. / 9., false, true);
+        let (width, height) = resize.size_at(10.);
+        assert!((width - 1600. / 1920.).abs() < 1e-9 && (height - 900. / 1080.).abs() < 1e-9);
+        assert!((resize.padding_for_width(1600. / 1920.) - 10.).abs() < 1e-9);
+        // The growing canvas would read the same width as more padding.
+        let growing = even_resize((1920., 1080.), 16. / 9., false, false);
+        assert!(growing.padding_for_width(1600. / 1920.) > 15.);
     }
 
     #[test]
@@ -2210,6 +2799,309 @@ mod tests {
         // From the other rect's top (0.0) to the moving rect's bottom (0.7).
         assert!((guide.start - 0.0).abs() < 1e-9);
         assert!((guide.end - 0.7).abs() < 1e-9);
+    }
+
+    fn caption_layout(width: u32, height: u32, bounds: [f32; 4], position: &str) -> FrameLayout {
+        FrameLayout {
+            caption: Some(cap_rendering::CaptionFrameBox::new(bounds, position)),
+            ..layout(width, height, [0., 0., width as f32, height as f32])
+        }
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    /// A caption at a preset spot takes clicks where it is drawn, whatever
+    /// manual centre is stored, so it can be picked up and moved.
+    #[test]
+    fn a_preset_caption_takes_clicks_where_it_is_drawn() {
+        let bounds = [700., 870., 1220., 930.];
+        for preset in [
+            "top-left",
+            "top-center",
+            "top-right",
+            "bottom-left",
+            "bottom-center",
+            "bottom-right",
+        ] {
+            let layout = caption_layout(1920, 1080, bounds, preset);
+            let rect = caption_canvas_rect(&layout, Some(XY::new(0.5, 0.5))).unwrap();
+            assert!(near(rect.x, 700. / 1920.));
+            assert!(near(rect.y, 870. / 1080.));
+        }
+        assert_eq!(caption_canvas_rect(&layout(1920, 1080, bounds), None), None);
+        let manual = caption_layout(1920, 1080, bounds, "manual");
+        assert!(caption_canvas_rect(&manual, None).is_some());
+        let empty = caption_layout(1920, 1080, [900., 900., 900., 900.], "manual");
+        assert_eq!(caption_canvas_rect(&empty, None), None);
+    }
+
+    /// The hit box is the renderer's box size at the stored centre, so it
+    /// covers the caption on screen and a click inside it lands.
+    #[test]
+    fn the_caption_hit_box_covers_the_drawn_caption() {
+        let canvas = Bounds {
+            origin: gpui::point(px(40.), px(20.)),
+            size: gpui::size(px(960.), px(540.)),
+        };
+        let layout = caption_layout(1920, 1080, [576., 186., 1056., 246.], "manual");
+        let rect = caption_canvas_rect(&layout, Some(XY::new(0.425, 0.2))).unwrap();
+        assert!(near(rect.x, 576. / 1920.));
+        assert!(near(rect.y, 186. / 1080.));
+        assert!(near(rect.w, 480. / 1920.));
+        assert!(near(rect.h, 60. / 1080.));
+        assert!(rect_contains(
+            canvas,
+            rect,
+            gpui::point(px(40. + 0.425 * 960.), px(20. + 0.2 * 540.))
+        ));
+        assert!(!rect_contains(
+            canvas,
+            rect,
+            gpui::point(px(40. + 0.425 * 960.), px(20. + 0.5 * 540.))
+        ));
+    }
+
+    /// Picking up a preset caption makes it Manual where it is drawn, and a
+    /// caption with its own preset override gets that override switched too,
+    /// so the one on screen is the one that moves.
+    #[test]
+    fn picking_up_a_caption_switches_it_and_its_override_to_manual() {
+        let drawn = NormRect {
+            x: 0.4,
+            y: 0.8,
+            w: 0.2,
+            h: 0.1,
+        };
+        let mut project = cap_project::ProjectConfiguration {
+            captions: Some(cap_project::CaptionsData::default()),
+            ..Default::default()
+        };
+        project.captions.as_mut().unwrap().settings.position = "bottom-center".into();
+        assert!(switch_captions_to_manual(&mut project, 1., drawn));
+        let settings = &project.captions.as_ref().unwrap().settings;
+        assert_eq!(settings.position, "manual");
+        let centre = settings.manual_position.unwrap();
+        assert!((centre.x - 0.5).abs() < 1e-6 && (centre.y - 0.85).abs() < 1e-6);
+        // Already manual with nothing overridden: nothing to do.
+        assert!(!switch_captions_to_manual(&mut project, 1., drawn));
+
+        let mut timeline = cap_project::TimelineConfiguration {
+            segments: Vec::new(),
+            transitions: Vec::new(),
+            zoom_segments: Vec::new(),
+            scene_segments: Vec::new(),
+            mask_segments: Vec::new(),
+            text_segments: Vec::new(),
+            caption_segments: Vec::new(),
+            keyboard_segments: Vec::new(),
+            audio_segments: Vec::new(),
+            camera3d_segments: Vec::new(),
+            style_segments: Vec::new(),
+            image_segments: Vec::new(),
+            shape_segments: Vec::new(),
+        };
+        timeline
+            .caption_segments
+            .push(cap_project::CaptionTrackSegment {
+                id: "a".into(),
+                start: 0.,
+                end: 2.,
+                text: "Hi".into(),
+                words: Vec::new(),
+                fade_duration_override: None,
+                linger_duration_override: None,
+                position_override: Some("top".into()),
+                color_override: None,
+                background_color_override: None,
+                font_size_override: None,
+            });
+        project.timeline = Some(timeline);
+        assert!(switch_captions_to_manual(&mut project, 1., drawn));
+        let segment = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(segment.position_override.as_deref(), Some("manual"));
+        // A caption outside the playhead keeps its override.
+        project.timeline.as_mut().unwrap().caption_segments[0].position_override =
+            Some("top".into());
+        assert!(!switch_captions_to_manual(&mut project, 5., drawn));
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0]
+                .position_override
+                .as_deref(),
+            Some("top")
+        );
+    }
+
+    /// A caption that has ended is still drawn while it fades out, so one
+    /// picked up there is the one that moves. Past the fade nothing is
+    /// drawn, and nothing changes.
+    #[test]
+    fn picking_up_a_fading_caption_switches_its_override_to_manual() {
+        let drawn = NormRect {
+            x: 0.4,
+            y: 0.1,
+            w: 0.2,
+            h: 0.1,
+        };
+        let mut project: cap_project::ProjectConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "timeline": { "segments": [], "zoomSegments": [] }
+            }))
+            .unwrap();
+        let mut captions = cap_project::CaptionsData::default();
+        captions.settings.position = "manual".into();
+        captions.settings.fade_duration = 0.5;
+        project.captions = Some(captions);
+        project.timeline.as_mut().unwrap().caption_segments.push(
+            cap_project::CaptionTrackSegment {
+                id: "a".into(),
+                start: 0.,
+                end: 2.,
+                text: "Hi".into(),
+                words: Vec::new(),
+                fade_duration_override: None,
+                linger_duration_override: None,
+                position_override: Some("top".into()),
+                color_override: None,
+                background_color_override: None,
+                font_size_override: None,
+            },
+        );
+        let placement = |project: &cap_project::ProjectConfiguration| {
+            project.timeline.as_ref().unwrap().caption_segments[0]
+                .position_override
+                .clone()
+        };
+        assert!(!switch_captions_to_manual(&mut project, 2.6, drawn));
+        assert_eq!(placement(&project).as_deref(), Some("top"));
+        assert!(switch_captions_to_manual(&mut project, 2.2, drawn));
+        assert_eq!(placement(&project).as_deref(), Some("manual"));
+    }
+
+    /// A corner drag grows the caption about its centre and keeps to the
+    /// size slider's range.
+    #[test]
+    fn a_caption_corner_drag_scales_its_font_size() {
+        // Dragging the bottom-right corner out by a quarter of each side
+        // grows the box by half, as it grows about its centre: 40 becomes 60.
+        assert_eq!(
+            caption_resize_size(40, (400., 40.), (100., 10.), (1, 1), false),
+            60
+        );
+        // The top-left corner pulled inward shrinks it.
+        assert_eq!(
+            caption_resize_size(40, (400., 40.), (100., 10.), (-1, -1), false),
+            20
+        );
+        assert_eq!(
+            caption_resize_size(40, (400., 40.), (-400., -40.), (1, 1), false),
+            12
+        );
+        assert_eq!(
+            caption_resize_size(90, (400., 40.), (400., 40.), (1, 1), false),
+            100
+        );
+        // Pinned to the left margin, the box widens from that edge only:
+        // its width grows by a quarter, its height (about its centre) by
+        // half, so 40 becomes 55, where an unpinned box would reach 60.
+        assert_eq!(
+            caption_resize_size(40, (400., 40.), (100., 10.), (1, 1), true),
+            55
+        );
+    }
+
+    /// No stored centre is the renderer's bottom-centre fallback, and a
+    /// centre near an edge is drawn pushed back inside the frame, in every
+    /// aspect.
+    #[test]
+    fn the_caption_rect_follows_the_renderer_clamp() {
+        let layout = caption_layout(1920, 1080, [700., 888., 1220., 948.], "manual");
+        let rect = caption_canvas_rect(&layout, None).unwrap();
+        assert!(near(rect.x + rect.w / 2., 0.5));
+        assert!(near(rect.y + rect.h / 2., 0.85));
+
+        for (width, height) in [(1920, 1080), (1080, 1920), (1080, 1080), (1440, 1080)] {
+            let bounds = [0., 0., width as f32 * 0.4, height as f32 * 0.06];
+            let layout = caption_layout(width, height, bounds, "manual");
+            for spot in [XY::new(0., 0.), XY::new(1., 1.), XY::new(0.98, 0.01)] {
+                let rect = caption_canvas_rect(&layout, Some(spot)).unwrap();
+                assert!(rect.x >= 0. && rect.x + rect.w <= 1. + 1e-9);
+                assert!(rect.y >= 0. && rect.y + rect.h <= 1. + 1e-9);
+            }
+        }
+    }
+
+    /// A caption drag snaps to the frame centre, the thirds and the safe
+    /// margins, and shows the guide it snapped to.
+    #[test]
+    fn a_caption_drag_snaps_to_centre_thirds_and_safe_margins() {
+        let targets = caption_snap_targets(&[]);
+        let rect = NormRect {
+            x: 0.1,
+            y: 0.6,
+            w: 0.3,
+            h: 0.06,
+        };
+        let canvas = (960., 540.);
+
+        let to_centre = (0.5 - 0.25 - 3. / 960.) * 960.;
+        let (center, guides) = caption_drag_center(rect, canvas, (to_centre, 0.), &targets, false);
+        assert!(near(center.x, 0.5));
+        assert!(
+            guides
+                .iter()
+                .any(|guide| guide.axis == GuideAxis::V && guide.kind == SnapLineKind::FrameCenter)
+        );
+
+        let to_third = (2. / 3. - 0.63 + 4. / 540.) * 540.;
+        let (center, guides) = caption_drag_center(rect, canvas, (0., to_third), &targets, false);
+        assert!(near(center.y, 2. / 3.));
+        assert!(
+            guides
+                .iter()
+                .any(|guide| guide.axis == GuideAxis::H && guide.kind == SnapLineKind::Third)
+        );
+
+        let to_margin = (0.05 - 0.1 + 2. / 960.) * 960.;
+        let (center, guides) = caption_drag_center(rect, canvas, (to_margin, 0.), &targets, false);
+        assert!(near(center.x - rect.w / 2., CAPTION_SAFE_MARGIN));
+        assert!(
+            guides
+                .iter()
+                .any(|guide| guide.axis == GuideAxis::V && guide.kind == SnapLineKind::Margin)
+        );
+
+        let (center, guides) = caption_drag_center(rect, canvas, (to_centre, 0.), &targets, true);
+        assert!(near(center.x, 0.25 + to_centre / 960.));
+        assert!(guides.is_empty());
+    }
+
+    /// The stored centre after a drag or a nudge is always the one drawn:
+    /// the box cannot be pushed past an edge.
+    #[test]
+    fn a_caption_drag_and_nudge_keep_the_box_in_frame() {
+        let rect = NormRect {
+            x: 0.6,
+            y: 0.9,
+            w: 0.3,
+            h: 0.06,
+        };
+        let targets = SnapTargets::default();
+        let (center, _) = caption_drag_center(rect, (960., 540.), (900., 900.), &targets, true);
+        assert!(near(center.x, 1. - 0.15));
+        assert!(near(center.y, 1. - 0.03));
+        let (center, _) = caption_drag_center(rect, (960., 540.), (-2000., -900.), &targets, true);
+        assert!(near(center.x, 0.15));
+        assert!(near(center.y, 0.03));
+
+        let center = caption_nudge_center(rect, (960., 540.), (-1., 0.), false);
+        assert!(near(center.x, 0.75 - 1. / 960.));
+        let center = caption_nudge_center(rect, (960., 540.), (0., -1.), true);
+        assert!(near(center.y, 0.93 - 10. / 540.));
+        let flush = NormRect { x: 0.7, ..rect };
+        let center = caption_nudge_center(flush, (960., 540.), (1., 0.), true);
+        assert!(near(center.x, 0.85));
     }
 }
 

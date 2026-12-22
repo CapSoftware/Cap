@@ -645,6 +645,10 @@ fn rescale_project_config(project_path: &Path, scales: &HashMap<u32, f64>) {
             s.start *= scale;
             s.end *= scale;
         }
+        for s in &mut timeline.shape_segments {
+            s.start *= scale;
+            s.end *= scale;
+        }
         for s in &mut timeline.text_segments {
             s.start *= scale;
             s.end *= scale;
@@ -786,9 +790,14 @@ mod tests {
                         cursor: None,
                         keyboard: None,
                         display_notch: None,
+                        audio_only: false,
+                        cursor_shape_version: None,
                     }],
                     cursors: Cursors::default(),
                     status: None,
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                    blank: false,
                 },
             })),
         }
@@ -1215,6 +1224,7 @@ mod tests {
                 name: None,
                 speed_audio_mode: None,
                 hide_cursor: None,
+                voice_eq: None,
                 volume: None,
             }],
             transitions: Vec::new(),
@@ -1226,11 +1236,17 @@ mod tests {
                 glide_direction: Default::default(),
                 glide_speed: 0.5,
                 instant_animation: false,
+                in_speed: 1.0,
+                out_speed: 1.0,
+                instant_in: false,
+                instant_out: false,
+                separate_transition_speeds: false,
                 edge_snap_ratio: 0.25,
             }],
             scene_segments: vec![],
             style_segments: Vec::new(),
             image_segments: Vec::new(),
+            shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
             caption_segments: vec![],
@@ -1273,6 +1289,7 @@ mod tests {
                 name: None,
                 speed_audio_mode: None,
                 hide_cursor: None,
+                voice_eq: None,
                 volume: None,
             }],
             transitions: Vec::new(),
@@ -1280,6 +1297,7 @@ mod tests {
             scene_segments: vec![],
             style_segments: Vec::new(),
             image_segments: Vec::new(),
+            shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
             caption_segments: vec![],
@@ -1351,6 +1369,7 @@ mod tests {
                     name: None,
                     speed_audio_mode: None,
                     hide_cursor: None,
+                    voice_eq: None,
                     volume: None,
                 },
                 TimelineSegment {
@@ -1361,6 +1380,7 @@ mod tests {
                     name: None,
                     speed_audio_mode: None,
                     hide_cursor: None,
+                    voice_eq: None,
                     volume: None,
                 },
             ],
@@ -1373,11 +1393,17 @@ mod tests {
                 glide_direction: Default::default(),
                 glide_speed: 0.5,
                 instant_animation: false,
+                in_speed: 1.0,
+                out_speed: 1.0,
+                instant_in: false,
+                instant_out: false,
+                separate_transition_speeds: false,
                 edge_snap_ratio: 0.25,
             }],
             scene_segments: vec![],
             style_segments: Vec::new(),
             image_segments: Vec::new(),
+            shape_segments: Vec::new(),
             mask_segments: vec![],
             text_segments: vec![],
             caption_segments: vec![],

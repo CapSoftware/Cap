@@ -5,6 +5,7 @@ export type Day = {
 	operational: number;
 	degraded: number;
 	outage: number;
+	confirmedOutage?: boolean;
 };
 
 export type Incident = {
@@ -41,6 +42,7 @@ export type ServiceDefinition = {
 	defaultUrl?: string;
 	method: "GET" | "HEAD";
 	validation?: "auth" | "media" | "render";
+	signedUrl?: true;
 };
 
 export type PublicService = Pick<

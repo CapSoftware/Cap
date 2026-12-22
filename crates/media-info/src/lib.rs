@@ -299,6 +299,52 @@ pub enum RawVideoFormat {
     P010,
 }
 
+pub fn try_copy_packet(bytes: &[u8]) -> Result<ffmpeg::Packet, ffmpeg::Error> {
+    use ffmpeg::packet::Mut;
+
+    if bytes.is_empty() {
+        return Err(ffmpeg::Error::InvalidData);
+    }
+    let size = i32::try_from(bytes.len()).map_err(|_| ffmpeg::Error::InvalidData)?;
+    let mut packet = ffmpeg::Packet::empty();
+    let result = unsafe { ffmpeg::ffi::av_new_packet(packet.as_mut_ptr(), size) };
+    if result < 0 {
+        return Err(result.into());
+    }
+    packet
+        .data_mut()
+        .ok_or(ffmpeg::Error::InvalidData)?
+        .copy_from_slice(bytes);
+    Ok(packet)
+}
+
+pub fn try_empty_video_frame() -> Result<frame::Video, ffmpeg::Error> {
+    let frame = frame::Video::empty();
+    if unsafe { frame.as_ptr().is_null() } {
+        return Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::ENOMEM,
+        });
+    }
+    Ok(frame)
+}
+
+pub fn try_video_frame(
+    format: Pixel,
+    width: u32,
+    height: u32,
+) -> Result<frame::Video, ffmpeg::Error> {
+    let mut frame = try_empty_video_frame()?;
+    frame.set_format(format);
+    frame.set_width(width);
+    frame.set_height(height);
+    // Video::new discards this error and leaves a frame that panics on stride(0).
+    let result = unsafe { ffmpeg::ffi::av_frame_get_buffer(frame.as_mut_ptr(), 32) };
+    if result < 0 {
+        return Err(result.into());
+    }
+    Ok(frame)
+}
+
 #[derive(Debug, Copy, Clone)]
 pub struct VideoInfo {
     pub pixel_format: Pixel,
@@ -411,6 +457,29 @@ pub fn ensure_even(value: u32) -> u32 {
     if adjusted == 0 { 2 } else { adjusted }
 }
 
+/// Intel's Media Foundation H264 encoder (`mfx_mft_h264ve_64.dll`) is
+/// documented to take widths in multiples of 16 and faults with an access
+/// violation instead of failing when a recording's odd capture width reaches
+/// it (#4016, #3928). Its frames are also bounded by H.264 level 5.2 (36864
+/// macroblocks) and Intel's 4096 pixel encode limit. Heights such as 1080 are
+/// padded inside the encoder and stay allowed.
+pub fn intel_h264_mft_accepts_frame_size(width: u32, height: u32) -> bool {
+    const MAX_DIMENSION: u32 = 4096;
+    const MAX_MACROBLOCKS: u32 = 36_864;
+    width > 0
+        && height > 0
+        && width.is_multiple_of(16)
+        && width <= MAX_DIMENSION
+        && height <= MAX_DIMENSION
+        && (width / 16) * height.div_ceil(16) <= MAX_MACROBLOCKS
+}
+
+/// Whether a Media Foundation encoder transform's friendly name is Intel's,
+/// e.g. "Intel® Quick Sync Video H.264 Encoder MFT".
+pub fn is_intel_h264_mft(friendly_name: &str) -> bool {
+    friendly_name.to_ascii_lowercase().contains("intel")
+}
+
 pub fn ffmpeg_sample_format_for(sample_format: SampleFormat) -> Option<Sample> {
     match sample_format {
         SampleFormat::U8 => Some(Sample::U8(Type::Packed)),
@@ -426,6 +495,60 @@ pub fn ffmpeg_sample_format_for(sample_format: SampleFormat) -> Option<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intel_h264_mft_frame_sizes() {
+        for (width, height) in [
+            (1280, 720),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (1440, 900),
+            (1920, 1200),
+            (1072, 1920),
+            (16, 16),
+            (4096, 2304),
+            (2304, 4096),
+            (1920, 812),
+            (1920, 2),
+        ] {
+            assert!(
+                intel_h264_mft_accepts_frame_size(width, height),
+                "{width}x{height}"
+            );
+        }
+        for (width, height) in [
+            (1438, 812),
+            (1436, 810),
+            (1366, 768),
+            (1080, 1920),
+            (1914, 1080),
+            (1922, 1080),
+            (2, 2),
+            (0, 1080),
+            (1920, 0),
+            (5120, 2880),
+            (4112, 2160),
+            (1920, 4112),
+            (4096, 4096),
+        ] {
+            assert!(
+                !intel_h264_mft_accepts_frame_size(width, height),
+                "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn intel_h264_mft_names() {
+        assert!(is_intel_h264_mft(
+            "Intel® Quick Sync Video H.264 Encoder MFT"
+        ));
+        assert!(is_intel_h264_mft("INTEL HEVC Encoder"));
+        assert!(!is_intel_h264_mft("NVIDIA H.264 Encoder MFT"));
+        assert!(!is_intel_h264_mft("AMDh264Encoder"));
+        assert!(!is_intel_h264_mft("H264 Encoder MFT"));
+    }
 
     mod audio_info {
         use super::*;

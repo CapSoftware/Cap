@@ -20,6 +20,7 @@ cap-media-info = { path = "../media-info" }
 
 tokio.workspace = true
 tempfile = "3.12.0"
+same-file = "1.0.6"
 image = { version = "0.25.2", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 base64 = "0.22.1"
 mp4 = "0.14.0"
@@ -35,6 +36,15 @@ imgref = "1.10"
 rgb = "0.8"
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1.5.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 clap = { version = "4.5.41", features = ["derive"] }
 chrono = "0.4"
@@ -43,6 +53,7 @@ inquire = "0.7.5"
 tokio.workspace = true
 serde_json.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+anyhow.workspace = true
 
 [lints]
 workspace = true

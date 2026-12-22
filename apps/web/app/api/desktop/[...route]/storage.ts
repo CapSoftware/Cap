@@ -7,7 +7,7 @@ import {
 	storageObjects,
 	videos,
 } from "@cap/database/schema";
-import { serverEnv } from "@cap/env";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 import { userIsPro } from "@cap/utils";
 import {
 	ensureGoogleDriveFolder,
@@ -17,13 +17,13 @@ import {
 	getGoogleDriveUserEmail,
 } from "@cap/web-backend";
 import { Organisation, Storage, User } from "@cap/web-domain";
-import { zValidator } from "@hono/zod-validator";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getCachedGoogleDriveStorageQuota } from "@/lib/google-drive-storage-quota";
 import { runPromise } from "@/lib/server";
+import { zValidator } from "@/utils/zod-validator";
 import { withAuth } from "../../utils";
 import {
 	getAccessibleOrganization,
@@ -65,10 +65,10 @@ const ConnectGoogleDriveStorageBody = z.object({
 		),
 });
 
-const signStatePayload = (payload: string) =>
-	createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
-		.update(payload)
-		.digest("base64url");
+const signStatePayload = (
+	payload: string,
+	key: ServerSecret = serverSecrets("google-drive-state").sign,
+) => createHmac("sha256", key).update(payload).digest("base64url");
 
 const createGoogleDriveState = (
 	userId: string,
@@ -88,15 +88,15 @@ const createGoogleDriveState = (
 const verifyGoogleDriveState = (state: string) => {
 	const [payload, signature] = state.split(".");
 	if (!payload || !signature) throw new Error("Invalid OAuth state");
-	const expected = signStatePayload(payload);
 	const signatureBuffer = Buffer.from(signature);
-	const expectedBuffer = Buffer.from(expected);
-	if (
-		signatureBuffer.length !== expectedBuffer.length ||
-		!timingSafeEqual(signatureBuffer, expectedBuffer)
-	) {
-		throw new Error("Invalid OAuth state");
-	}
+	const signed = serverSecrets("google-drive-state").verify.some((key) => {
+		const expectedBuffer = Buffer.from(signStatePayload(payload, key));
+		return (
+			signatureBuffer.length === expectedBuffer.length &&
+			timingSafeEqual(signatureBuffer, expectedBuffer)
+		);
+	});
+	if (!signed) throw new Error("Invalid OAuth state");
 
 	const parsed = GoogleDriveOAuthState.parse(
 		JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),

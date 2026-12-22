@@ -63,8 +63,8 @@ impl MicrophoneOption {
         let sample_rate = self.sample_rate?;
         let khz = sample_rate as f32 / 1000.;
         let layout = match self.channels {
-            Some(1) => "Mono".to_string(),
-            Some(2) => "Stereo".to_string(),
+            Some(1) => crate::i18n::tr::main::device::format::mono().to_string(),
+            Some(2) => crate::i18n::tr::main::device::format::stereo().to_string(),
             Some(n) => format!("{n}ch"),
             None => return Some(format!("{khz}kHz")),
         };
@@ -104,7 +104,35 @@ pub struct WindowOption {
     pub refresh_rate: Option<f64>,
 }
 
+/// scap-targets lists one stand-in window on Wayland, where Cap cannot list
+/// other apps' windows; the desktop's own window picker opens at capture. Its
+/// English names stay in the list (they are matched and logged); the card
+/// shows them in the app's language.
+#[cfg(any(target_os = "linux", test))]
+const WAYLAND_PICKER_WINDOW: (&str, &str) = ("Select window when recording", "Wayland Portal");
+
 impl WindowOption {
+    #[cfg(any(target_os = "linux", test))]
+    fn is_wayland_picker(&self) -> bool {
+        (self.label.as_str(), self.app.as_str()) == WAYLAND_PICKER_WINDOW
+    }
+
+    pub fn shown_label(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if self.is_wayland_picker() {
+            return crate::i18n::tr::dialog::linux::picker_window().to_string();
+        }
+        self.label.clone()
+    }
+
+    pub fn shown_app(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if self.is_wayland_picker() {
+            return crate::i18n::tr::dialog::linux::picker_window_source().to_string();
+        }
+        self.app.clone()
+    }
+
     /// The card's third line. The Tauri card joins resolution and refresh rate
     /// with `@` when it has both and falls back to whichever it has:
     /// `1920×1080 @ 60 Hz`. Note the multiplication sign, not a letter x.
@@ -329,6 +357,31 @@ mod target_list_tests {
     }
 
     #[test]
+    fn only_the_wayland_picker_stand_in_is_renamed() {
+        let mut stand_in = window("0", WAYLAND_PICKER_WINDOW.0);
+        stand_in.app = WAYLAND_PICKER_WINDOW.1.into();
+        assert!(stand_in.is_wayland_picker());
+        let mut titled = stand_in.clone();
+        titled.app = "Firefox".into();
+        assert!(!titled.is_wayland_picker());
+        assert_eq!(titled.shown_label(), titled.label);
+        assert_eq!(titled.shown_app(), "Firefox");
+        assert!(!window("1", "Main").is_wayland_picker());
+
+        let scap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/scap-targets/src/platform/linux.rs"),
+        )
+        .unwrap();
+        for name in [WAYLAND_PICKER_WINDOW.0, WAYLAND_PICKER_WINDOW.1] {
+            assert!(
+                scap.contains(&format!("Some(\"{name}\".to_string())")),
+                "scap-targets no longer names the Wayland window {name:?}"
+            );
+        }
+    }
+
+    #[test]
     fn unchanged_window_list_does_not_repaint() {
         let list = vec![window("1", "Main"), window("2", "Editor")];
         let mut snapshot = DeviceSnapshot::default();
@@ -498,6 +551,20 @@ mod input_enumeration_tests {
     }
 
     #[test]
+    fn windows_discovery_defers_driver_activation_until_formats_are_requested() {
+        let probe = || panic!("opening an unused camera can block screen-only recording");
+        let listed = camera_fixture("virtual").with_discovered_formats(&[], true, probe);
+        assert!(listed.formats.is_empty());
+        let mut snapshot = DeviceSnapshot {
+            cameras: vec![listed.clone()],
+            ..Default::default()
+        };
+        assert!(snapshot.update_camera_formats(&listed, formats_fixture()));
+        let refreshed = listed.with_discovered_formats(&snapshot.cameras, true, probe);
+        assert_eq!(refreshed.formats, formats_fixture());
+    }
+
+    #[test]
     fn repeated_camera_refresh_does_not_reopen_unchanged_devices() {
         let mut previous = vec![camera_fixture("camera-a").with_formats(&[], formats_fixture)];
         for _ in 0..1000 {
@@ -621,7 +688,7 @@ fn list_cameras_with_previous(previous: &[CameraOption]) -> Vec<CameraOption> {
                 best_format: None,
                 formats: Vec::new(),
             }
-            .with_formats(previous, || {
+            .with_discovered_formats(previous, cfg!(windows), || {
                 camera
                     .formats()
                     .unwrap_or_default()
@@ -642,6 +709,21 @@ impl CameraOption {
         self.device_id == other.device_id
             && self.model_id == other.model_id
             && self.label == other.label
+    }
+
+    fn with_discovered_formats(
+        self,
+        previous: &[Self],
+        defer_probe: bool,
+        load_formats: impl FnOnce() -> Vec<CameraFormat>,
+    ) -> Self {
+        self.with_formats(previous, || {
+            if defer_probe {
+                Vec::new()
+            } else {
+                load_formats()
+            }
+        })
     }
 
     fn with_formats(
@@ -710,7 +792,7 @@ pub fn camera_formats(device_id: &str) -> Result<Vec<CameraFormat>, String> {
 }
 
 fn list_microphone_names() -> Vec<MicrophoneOption> {
-    cap_recording::feeds::microphone::MicrophoneFeed::list_names()
+    crate::meetings::pickable_inputs(cap_recording::feeds::microphone::MicrophoneFeed::list_names())
         .into_iter()
         .map(|name| MicrophoneOption {
             name,
@@ -734,7 +816,7 @@ fn list_microphones() -> Vec<MicrophoneOption> {
 
     let mut push = |device: cpal::Device| {
         let Ok(name) = device.name() else { return };
-        if mics.iter().any(|mic| mic.name == name) {
+        if mics.iter().any(|mic| mic.name == name) || !crate::meetings::pickable_input(&name) {
             return;
         }
 

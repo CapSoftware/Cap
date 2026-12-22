@@ -30,16 +30,32 @@ pub enum RecordingMode {
     Instant,
 }
 
+impl RecordingMode {
+    pub(crate) fn instant_account(self) -> Option<crate::auth::UploadRequestContext> {
+        match self {
+            Self::Instant => crate::auth::UploadRequestContext::for_recording(),
+            Self::Studio => None,
+        }
+    }
+}
+
 /// Everything `start` needs, captured from UI state up front so the future is
 /// `'static` and owns its inputs. `Clone` because the session keeps the last
 /// config around for the bar's restart button.
 #[derive(Clone)]
 pub struct StartConfig {
     pub mode: RecordingMode,
+    pub(crate) instant_account: Option<crate::auth::UploadRequestContext>,
+    pub(crate) instant_resolution_choice: Option<crate::upload::bandwidth::ResolutionChoice>,
     pub target: ScreenCaptureTarget,
     /// Microphone by name -- the identity `MicrophoneFeed` keys on.
     pub microphone: Option<String>,
     pub camera: Option<DeviceOrModelID>,
+    /// A still picture standing in for the camera (never set with `camera`).
+    /// Studio copies it into the project for the editor to draw; Instant
+    /// records the bubble showing it, as it does a camera, and on Linux draws
+    /// it where the bubble was.
+    pub camera_picture: Option<PathBuf>,
     pub device_settings: crate::store::RecordingDeviceSettings,
     pub input_readiness: crate::feeds::InputReadiness,
     pub system_audio: bool,
@@ -56,9 +72,109 @@ pub struct StartConfig {
     pub mic_meter: Option<flume::Sender<microphone::MicrophoneSamples>>,
     #[cfg(target_os = "linux")]
     pub linux_instant_camera: Option<LinuxInstantCameraRequest>,
+    #[cfg(target_os = "linux")]
+    pub linux_instant_picture: Option<LinuxInstantPictureRequest>,
     /// When set, the pipeline is primed behind this gate and records nothing
     /// until the session arms it at the end of the start cue.
     pub start_gate: Option<cap_recording::RecordingStartGate>,
+}
+
+pub(crate) struct InstantResolutionCheck {
+    pub(crate) maximum: u32,
+    pub(crate) prompt: crate::upload::bandwidth::Suggestion,
+    target: ScreenCaptureTarget,
+    #[cfg(windows)]
+    use_display_crop: bool,
+}
+
+impl InstantResolutionCheck {
+    pub(crate) fn reduces_output(&self) -> bool {
+        #[cfg(windows)]
+        let size = if self.use_display_crop {
+            cap_recording::target_to_display_and_crop(&self.target)
+                .ok()
+                .and_then(|(_, crop)| crop)
+                .map(|crop| crop.size())
+        } else {
+            self.target.physical_size()
+        };
+        #[cfg(not(windows))]
+        let size = self.target.physical_size();
+        size.is_some_and(|size| {
+            let input = (size.width() as u32, size.height() as u32);
+            instant_recording::reduces_screen_output(input, self.maximum, self.prompt.resolution)
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unresolved_portal_window(target: &ScreenCaptureTarget, uses_portal: bool) -> bool {
+    uses_portal && matches!(target, ScreenCaptureTarget::Window { .. })
+}
+
+impl StartConfig {
+    fn window_only(&self, settings: &crate::store::GeneralSettings) -> bool {
+        matches!(self.target, ScreenCaptureTarget::Window { .. })
+            && !(self.mode == RecordingMode::Instant && self.camera_picture.is_some())
+            && settings.window_capture_style == crate::store::WindowCaptureStyle::FocusedWindow
+    }
+
+    pub(crate) fn instant_resolution_check(&self) -> Option<InstantResolutionCheck> {
+        if self.mode != RecordingMode::Instant
+            || matches!(
+                self.target,
+                ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
+            )
+        {
+            return None;
+        }
+        let account = self.instant_account.as_ref()?;
+        let prompt = crate::upload::bandwidth::recent_suggestion(account)?;
+        let settings = crate::store::GeneralSettings::load();
+        if settings.instant_mode_auto_resolution {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        if unresolved_portal_window(
+            &self.target,
+            cap_recording::screenshot::uses_wayland_portal(),
+        ) {
+            return None;
+        }
+        let maximum =
+            settings.instant_resolution_limit(account.recording_auth().ok()?.is_upgraded());
+        if prompt.resolution >= maximum {
+            return None;
+        }
+        Some(InstantResolutionCheck {
+            maximum,
+            prompt,
+            target: self.target.clone(),
+            #[cfg(windows)]
+            use_display_crop: matches!(self.target, ScreenCaptureTarget::Window { .. })
+                && (!self.window_only(&settings) || self.camera.is_some()),
+        })
+    }
+
+    fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> anyhow::Result<u32> {
+        let account = self
+            .instant_account
+            .as_ref()
+            .context("Please sign in to use instant recording")?;
+        let auth = account.recording_auth()?;
+        let maximum = settings.instant_resolution_limit(auth.is_upgraded());
+        if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
+            return Ok(maximum);
+        }
+        let chosen = match &self.instant_resolution_choice {
+            Some(choice) => choice.resolution(&auth)?,
+            None if settings.instant_mode_auto_resolution => {
+                crate::upload::bandwidth::recent_suggestion(account).map(|prompt| prompt.resolution)
+            }
+            None => None,
+        };
+        Ok(chosen.unwrap_or(maximum).min(maximum))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -68,6 +184,23 @@ pub struct LinuxInstantCameraRequest {
     pub reference_size: (u32, u32),
     pub effects: instant_recording::LinuxCameraProcessing,
     pub processing: crate::feeds::CameraProcessingFactory,
+}
+
+/// Changes the camera Linux Instant draws into the video. A new camera gets
+/// the mirror and blur the recording started with.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub(crate) struct LinuxInstantCameraSwitch {
+    pub switch: instant_recording::LinuxCameraSwitch,
+    pub effects: instant_recording::LinuxCameraProcessing,
+}
+
+/// Where Linux Instant draws the picture: the bubble's place in the capture.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+pub struct LinuxInstantPictureRequest {
+    pub presentation: instant_recording::LinuxCameraPresentation,
+    pub reference_size: (u32, u32),
 }
 
 #[cfg_attr(target_os = "linux", derive(Clone))]
@@ -92,7 +225,11 @@ impl<A: Actor> Drop for RecordingOwnedFeed<A> {
 #[cfg_attr(target_os = "linux", derive(Clone))]
 pub struct ActiveRecording {
     handle: Handle,
+    #[cfg(windows)]
+    hidden_icons: Option<crate::desktop_icons::RecordingIcons>,
     pub project_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    countdown_project: Option<Arc<std::fs::File>>,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
     instant_share_link: Option<String>,
@@ -109,6 +246,40 @@ pub struct ActiveRecording {
     // The mic error channel must outlive the stream or error sends panic the
     // sender side into logs; we keep it and drain nothing.
     _mic_errors: Option<flume::Receiver<cpal::StreamError>>,
+    /// Keeps the library from deleting this folder until the recording, and
+    /// any clone a stop future holds, is gone.
+    _in_progress: Arc<crate::library::RecordingInProgress>,
+    started_with_camera: bool,
+    camera_only: bool,
+    microphone_switch: Option<cap_recording::sources::MicrophoneSwitch>,
+    #[cfg(target_os = "linux")]
+    camera_switch: Option<LinuxInstantCameraSwitch>,
+    /// The feed a mid-recording microphone switch opened. Replacing it drops
+    /// (and stops) the one before.
+    switched_microphone: Arc<Mutex<Option<SwitchedMicrophone>>>,
+    recording_limit: Option<std::time::Duration>,
+}
+
+pub(crate) struct SwitchedMicrophone {
+    _feed: Arc<RecordingOwnedFeed<MicrophoneFeed>>,
+    _errors: flume::Receiver<cpal::StreamError>,
+}
+
+pub(crate) struct OpenedMicrophone {
+    pub lock: Arc<cap_recording::feeds::microphone::MicrophoneFeedLock>,
+    feed: Arc<RecordingOwnedFeed<MicrophoneFeed>>,
+    errors: flume::Receiver<cpal::StreamError>,
+}
+
+/// Opens `label` on a feed of its own, outside any recording, so a switch
+/// only touches the recording once the device is known to work.
+pub(crate) async fn open_microphone(
+    label: &str,
+    settings: Option<microphone::MicrophoneDeviceSettings>,
+    meter: Option<flume::Sender<microphone::MicrophoneSamples>>,
+) -> anyhow::Result<OpenedMicrophone> {
+    let (feed, lock, errors) = setup_microphone(label, settings, meter).await?;
+    Ok(OpenedMicrophone { lock, feed, errors })
 }
 
 #[cfg(target_os = "linux")]
@@ -120,9 +291,16 @@ struct InstantAttemptInner {
     lifecycle: Mutex<Option<instant_recording::InstantLifecycle>>,
     /// The server video and folder of a start still being built. A cancelled
     /// start drops the build before it can clean up, so the attempt does it.
-    video: Mutex<Option<(String, PathBuf)>>,
+    video: Mutex<Option<ReservedInstantVideo>>,
     cancelled: tokio::sync::watch::Sender<bool>,
     startup: tokio::sync::watch::Sender<StartupState>,
+}
+
+#[cfg(target_os = "linux")]
+struct ReservedInstantVideo {
+    video_id: String,
+    project_dir: PathBuf,
+    account: crate::auth::UploadRequestContext,
 }
 
 #[cfg(target_os = "linux")]
@@ -425,6 +603,21 @@ async fn run_instant_operation<T>(
     (true, result)
 }
 
+/// Where the picture of the Studio recording stopped last stops changing,
+/// when its screen capture lost its device. Stop takes it once, for its
+/// notice.
+static SCREEN_STOPPED_UPDATING: Mutex<Option<(PathBuf, std::time::Duration)>> = Mutex::new(None);
+
+pub(crate) fn take_screen_stopped_updating(
+    project: &std::path::Path,
+) -> Option<std::time::Duration> {
+    SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .and_then(|(recording, at)| (recording == project).then_some(at))
+}
+
 async fn finalize_studio(
     completed: studio_recording::CompletedRecording,
     capture_target: ScreenCaptureTarget,
@@ -433,6 +626,11 @@ async fn finalize_studio(
 ) -> anyhow::Result<PathBuf> {
     let started = std::time::Instant::now();
     let project_path = completed.project_path.clone();
+    *SCREEN_STOPPED_UPDATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = completed
+        .screen_stopped_updating_at
+        .map(|at| (project_path.clone(), at));
     let needs_remux = matches!(
         completed.meta.status(),
         cap_project::StudioRecordingStatus::NeedsRemux
@@ -440,7 +638,10 @@ async fn finalize_studio(
     let claim_progress = progress.clone();
     let completed = tokio::task::spawn_blocking(move || {
         if needs_remux {
-            ensure_finalization_storage(&project_path)?;
+            ensure_finalization_storage(
+                &project_path,
+                cap_utils::disk_space::FinalizationKind::Studio,
+            )?;
         }
         let preparing = claim_progress
             .as_ref()
@@ -450,20 +651,39 @@ async fn finalize_studio(
             None => RecoveryManager::remux_if_needed(&project_path),
         };
         result.map_err(anyhow::Error::from)?;
-        let placement = completed
-            .meta
-            .camera_path()
-            .and_then(|_| camera_snapshot.and_then(|snapshot| snapshot.placement));
+        let camera_picture =
+            studio_camera_picture(&project_path, completed.meta.camera_path().is_some());
+        if let Some(picture) = &camera_picture
+            && !set_project_camera_picture(&project_path, picture)
+        {
+            tracing::warn!("Could not record the camera picture in the project");
+        }
+        let camera_recorded = completed.meta.camera_path().is_some() || camera_picture.is_some();
+        let placement = camera_snapshot
+            .and_then(|snapshot| snapshot.placement)
+            .filter(|_| camera_recorded);
+        let shape = recorded_camera_shape(camera_recorded, camera_snapshot);
+        let preset_applied = apply_default_preset_to_project_config(
+            &project_path,
+            &crate::presets::PresetsStore::load(),
+        );
         apply_camera_preview_to_project_config(
             &project_path,
-            camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur),
+            if camera_picture.is_some() {
+                crate::store::BlurMode::Off
+            } else {
+                camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur)
+            },
             placement,
+            shape,
         );
-        let library = serde_json::from_value(serde_json::Value::Object(
-            crate::store::store_section("animated_gradients"),
-        ))
-        .unwrap_or_default();
-        apply_animated_gradient_to_project_config(&project_path, &capture_target, &library);
+        if !preset_applied {
+            let library = serde_json::from_value(serde_json::Value::Object(
+                crate::store::store_section("animated_gradients"),
+            ))
+            .unwrap_or_default();
+            apply_animated_gradient_to_project_config(&project_path, &capture_target, &library);
+        }
         if crate::store::studio_sound_by_default()
             && let Err(error) = enable_studio_sound(&project_path)
         {
@@ -578,12 +798,163 @@ where
     }
 }
 
+/// How long Stop stays in its stopping state once a Studio stop went past the
+/// stop limit, for the tracks to finish and the recording to be finalized.
+/// Late finishes measured 12 to 47 s past the limit; after this the app is
+/// handed back and the recording keeps saving.
+#[cfg(windows)]
+const STUDIO_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stop handed the app back while the recording was still saving.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct StudioStillSaving;
+
+#[cfg(windows)]
+impl std::fmt::Display for StudioStillSaving {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The recording is still saving")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for StudioStillSaving {}
+
+/// Stop handed the app back because the recording stopped making progress
+/// while saving, so it is not expected to finish.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct StudioSaveStalled;
+
+#[cfg(windows)]
+impl std::fmt::Display for StudioSaveStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The recording stopped making progress while saving")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for StudioSaveStalled {}
+
+#[cfg(windows)]
+async fn wait_for_studio_finish(
+    outcome: studio_recording::StudioStopOutcome,
+) -> Result<studio_recording::StudioStopOutcome, studio_recording::StudioFinishing> {
+    let Some(finishing) = outcome.finishing.clone() else {
+        return Ok(outcome);
+    };
+    let finished = tokio::select! {
+        biased;
+        finished = tokio::time::timeout(STUDIO_FINISH_WAIT, finishing.wait()) => finished.ok(),
+        () = finishing.stalled() => None,
+    };
+    finished.ok_or(finishing)
+}
+
+/// Keeps waiting for a failed Studio stop the app stopped waiting for and
+/// refreshes the library. `in_progress` keeps the library from deleting the
+/// folder until then.
+#[cfg(windows)]
+fn finish_studio_in_background(
+    finishing: studio_recording::StudioFinishing,
+    in_progress: Arc<crate::library::RecordingInProgress>,
+) {
+    let path = finishing.project_path().to_path_buf();
+    tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
+    drop(tokio::spawn(async move {
+        let _in_progress = in_progress;
+        match finishing.wait().await.result {
+            Ok(_) => {
+                tracing::info!(path = %path.display(), "Studio recording finished saving in the background");
+            }
+            Err(error) => {
+                tracing::error!(path = %path.display(), "Studio recording failed after saving in the background: {error}");
+            }
+        }
+        refresh_library_after_background_save().await;
+    }));
+}
+
+/// A clean Studio stop that went past the stop limit: the tracks finishing and
+/// the same finalize as an on-time stop run as one task. Stop waits for it up to
+/// `STUDIO_FINISH_WAIT`; past that the app is handed back and the task keeps
+/// saving in the background, holding `in_progress` until it ends.
+#[cfg(windows)]
+async fn finish_late_studio_stop(
+    finishing: studio_recording::StudioFinishing,
+    capture_target: ScreenCaptureTarget,
+    camera_snapshot: Option<StudioCameraSnapshot>,
+    in_progress: Arc<crate::library::RecordingInProgress>,
+) -> (bool, anyhow::Result<PathBuf>) {
+    let path = finishing.project_path().to_path_buf();
+    let tracks = finishing.clone();
+    let mut save = tokio::spawn(async move {
+        let _in_progress = in_progress;
+        let _finishing = finishing.clone();
+        finish_after_capture_stop(
+            async move {
+                let outcome = finishing.wait().await;
+                (
+                    outcome.capture_stopped,
+                    outcome.result.map_err(anyhow::Error::msg),
+                )
+            },
+            |completed| finalize_studio(completed, capture_target, None, camera_snapshot),
+        )
+        .await
+    });
+    let saved = tokio::select! {
+        biased;
+        saved = tokio::time::timeout(STUDIO_FINISH_WAIT, &mut save) => {
+            saved.map_err(|_| anyhow::Error::new(StudioStillSaving))
+        }
+        () = tracks.stalled() => Err(anyhow::Error::new(StudioSaveStalled)),
+    };
+    match saved {
+        Ok(joined) => joined.unwrap_or_else(|error| {
+            (
+                true,
+                Err(anyhow!(
+                    "Studio finalization task failed after capture stopped: {error}"
+                )),
+            )
+        }),
+        Err(handed_back) => {
+            tracing::warn!(path = %path.display(), "Studio recording is still saving; finishing it in the background");
+            drop(tokio::spawn(async move {
+                match save.await {
+                    Ok((_, Ok(project_dir))) => {
+                        tracing::info!(path = %project_dir.display(), "Studio recording finished saving in the background");
+                        crate::automation::studio_recording_finished(project_dir);
+                    }
+                    Ok((_, Err(error))) => {
+                        tracing::error!(path = %path.display(), "Studio recording could not be saved in the background: {error:#}");
+                    }
+                    Err(error) => {
+                        tracing::error!(path = %path.display(), "Studio background save task failed: {error}");
+                    }
+                }
+                refresh_library_after_background_save().await;
+            }));
+            (true, Err(handed_back))
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn refresh_library_after_background_save() {
+    if let Err(error) = crate::automation::refresh_library().await {
+        tracing::warn!("Could not refresh the library after a background save: {error}");
+    }
+}
+
 pub(crate) type CaptureStopFuture =
     std::pin::Pin<Box<dyn Future<Output = (bool, anyhow::Result<PathBuf>)> + Send>>;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StudioCameraSnapshot {
     pub blur: crate::store::BlurMode,
+    pub shape: crate::store::CameraShape,
     pub placement: Option<cap_recording::camera_placement::RecordingCameraPlacement>,
 }
 
@@ -798,7 +1169,9 @@ async fn finish_failed_capture(
     stop: impl Future<Output = anyhow::Result<()>>,
     persist_stopped: impl FnOnce() -> anyhow::Result<()>,
 ) -> (bool, anyhow::Result<PathBuf>) {
-    if let Err(error) = stop.await {
+    if let Err(error) = stop.await
+        && !cap_recording::instant_recording::capture_stopped_after_failure(&error)
+    {
         return (
             false,
             Err(error.context("Failed capture shutdown is unconfirmed; local files preserved")),
@@ -818,11 +1191,168 @@ async fn finish_failed_capture(
     )
 }
 
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) async fn finish_failed_instant(
+    stop: impl Future<Output = anyhow::Result<()>>,
+    project: PathBuf,
+    metadata_lock: Option<Arc<Mutex<()>>>,
+) -> (bool, anyhow::Result<PathBuf>) {
+    let result = finish_failed_capture(stop, || {
+        if let Some(lock) = &metadata_lock {
+            mark_instant_recording_stopped(&project, lock)?;
+        }
+        Ok(())
+    })
+    .await;
+    if !result.0 {
+        preserve_unconfirmed_loss(project, metadata_lock).await;
+    }
+    result
+}
+
+async fn preserve_unconfirmed_loss(project: PathBuf, metadata_lock: Option<Arc<Mutex<()>>>) {
+    let save = tokio::task::spawn_blocking(move || {
+        use crate::instant_integrity::Loss;
+        let Some(loss) = Loss::markers(&project).unwrap_or(Some(Loss::Unverified)) else {
+            return Ok(());
+        };
+        match crate::upload::queue::record_capture_loss(&project, loss) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Could not save recording warning in upload state")
+            }
+        }
+        let lock = metadata_lock.unwrap_or_default();
+        save_unconfirmed_upload_loss(&project, &lock, loss)
+    });
+    match tokio::time::timeout(std::time::Duration::from_millis(250), save).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => tracing::warn!(%error, "Could not preserve the recording warning"),
+        Ok(Err(error)) => tracing::warn!(%error, "Recording warning task failed"),
+        Err(_) => tracing::warn!("Recording warning check is still running"),
+    }
+}
+
+fn save_unconfirmed_upload_loss(
+    project: &std::path::Path,
+    lock: &Mutex<()>,
+    loss: crate::instant_integrity::Loss,
+) -> anyhow::Result<()> {
+    use crate::instant_integrity::Loss;
+    use cap_project::{InstantRecordingMeta, RecordingMeta, RecordingMetaInner, UploadMeta};
+
+    with_instant_metadata_lock(lock, || {
+        let mut meta = RecordingMeta::load_for_project(project)
+            .map_err(|error| anyhow!("loading recording metadata: {error}"))?;
+        anyhow::ensure!(
+            matches!(
+                meta.inner,
+                RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
+            ),
+            "Recording state changed while preserving the warning"
+        );
+        let warning = Loss::merge(Loss::from_meta(&meta), Some(loss)).unwrap_or(loss);
+        meta.sharing = None;
+        meta.upload = Some(UploadMeta::Failed {
+            error: warning.message().into(),
+        });
+        save_instant_metadata(&meta)?;
+        #[cfg(unix)]
+        std::fs::File::open(project)?.sync_all()?;
+        Ok(())
+    })
+}
+
 impl ActiveRecording {
     pub fn done_fut(&self) -> cap_recording::DoneFut {
         match &self.handle {
             Handle::Studio(handle) => handle.done_fut(),
             Handle::Instant(handle) => handle.done_fut(),
+        }
+    }
+
+    /// The feeds this recording opened for itself at start, when the app's
+    /// feed could not be locked.
+    pub(crate) fn owned_microphone_actor(&self) -> Option<ActorRef<MicrophoneFeed>> {
+        self._mic_feed.as_ref().map(|feed| feed.0.clone())
+    }
+
+    pub(crate) fn owned_camera_actor(&self) -> Option<ActorRef<CameraFeed>> {
+        self._camera_feed.as_ref().map(|feed| feed.0.clone())
+    }
+
+    /// A switch moved the recording off its own start-up feed; it is no
+    /// longer the one to reopen.
+    pub(crate) fn release_owned_microphone(&mut self) {
+        self._mic_feed = None;
+        self._mic_errors = None;
+    }
+
+    pub(crate) fn release_owned_camera(&mut self) {
+        self._camera_feed = None;
+    }
+
+    pub(crate) fn switched_microphone_actor(&self) -> Option<ActorRef<MicrophoneFeed>> {
+        self.switched_microphone
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|switched| switched._feed.0.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_camera_switch(&self) -> Option<LinuxInstantCameraSwitch> {
+        self.camera_switch.clone()
+    }
+
+    pub(crate) fn studio_handle(&self) -> Option<studio_recording::ActorHandle> {
+        match &self.handle {
+            Handle::Studio(handle) => Some(handle.clone()),
+            Handle::Instant(_) => None,
+        }
+    }
+
+    pub(crate) fn microphone_switch(&self) -> Option<cap_recording::sources::MicrophoneSwitch> {
+        self.microphone_switch.clone()
+    }
+
+    pub(crate) fn started_with_camera(&self) -> bool {
+        self.started_with_camera
+    }
+
+    pub(crate) fn camera_only(&self) -> bool {
+        self.camera_only
+    }
+
+    /// Keeps the feed a microphone switch moved the recording onto alive for
+    /// as long as the recording, releasing the one it replaced.
+    pub(crate) fn adopt_switched_microphone(&self, opened: OpenedMicrophone) {
+        let previous = self
+            .switched_microphone
+            .lock()
+            .unwrap()
+            .replace(SwitchedMicrophone {
+                _feed: opened.feed,
+                _errors: opened.errors,
+            });
+        drop(previous);
+    }
+
+    /// Marks `at` in a Studio recording and returns the new marker count.
+    /// Instant recordings have no editor timeline to put a marker on, so
+    /// they take none.
+    pub fn add_marker(&self, at: std::time::Instant) -> Option<usize> {
+        match &self.handle {
+            Handle::Studio(handle) => handle.add_marker(at),
+            Handle::Instant(_) => None,
+        }
+    }
+
+    pub fn marker_count(&self) -> usize {
+        match &self.handle {
+            Handle::Studio(handle) => handle.marker_count(),
+            Handle::Instant(_) => 0,
         }
     }
 
@@ -832,6 +1362,10 @@ impl ActiveRecording {
 
     pub(crate) fn instant_video_id(&self) -> Option<&str> {
         self.instant_video_id.as_deref()
+    }
+
+    pub(crate) fn recording_limit(&self) -> Option<std::time::Duration> {
+        self.recording_limit
     }
 
     /// Stop and finalize. Returns the project directory.
@@ -862,16 +1396,25 @@ impl ActiveRecording {
     pub fn resume_handle(
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
-        match &self.handle {
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
+        let resume = match &self.handle {
             Handle::Studio(handle) => {
                 let handle = handle.clone();
-                Box::pin(async move { handle.resume().await })
+                futures_util::future::Either::Left(async move { handle.resume().await })
             }
             Handle::Instant(handle) => {
                 let handle = handle.clone();
-                Box::pin(async move { handle.resume().await })
+                futures_util::future::Either::Right(async move { handle.resume().await })
             }
-        }
+        };
+        Box::pin(async move {
+            #[cfg(windows)]
+            if let Some(icons) = icons {
+                icons.check_before_resume(&crate::desktop_icons::marker_path())?;
+            }
+            resume.await
+        })
     }
 
     pub fn is_paused_handle(
@@ -915,6 +1458,15 @@ impl ActiveRecording {
         }))
     }
 
+    /// Marks a Windows Studio stop request at the moment it is made, so nothing
+    /// captured after it is saved however late the stop reaches the capture.
+    #[cfg(windows)]
+    pub(crate) fn mark_stop_requested(&self) {
+        if let Handle::Studio(handle) = &self.handle {
+            handle.mark_stop_requested();
+        }
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn clean_studio_stop_handle(
         &self,
@@ -925,11 +1477,35 @@ impl ActiveRecording {
             return None;
         };
         let handle = handle.clone();
+        #[cfg(windows)]
+        let in_progress = self._in_progress.clone();
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
         Some(Box::pin(async move {
             let capture_target = handle.capture_target.clone();
+            let outcome = handle.stop_with_outcome().await;
+            #[cfg(windows)]
+            if outcome.capture_stopped
+                && let Some(icons) = icons
+            {
+                icons.release();
+            }
+            #[cfg(windows)]
+            if let Some(finishing) = outcome.finishing.clone() {
+                let result = finish_late_studio_stop(
+                    finishing,
+                    capture_target,
+                    camera_snapshot,
+                    in_progress,
+                )
+                .await;
+                if let Some(progress) = progress {
+                    progress.complete(&result.1);
+                }
+                return result;
+            }
             let result = finish_after_capture_stop(
                 async move {
-                    let outcome = handle.stop_with_outcome().await;
                     (
                         outcome.capture_stopped,
                         outcome.result.map_err(anyhow::Error::msg),
@@ -951,7 +1527,49 @@ impl ActiveRecording {
     }
 
     #[cfg(any(target_os = "macos", windows))]
-    pub fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
+    pub fn discard_handle(&self) -> Option<CaptureStopFuture> {
+        let Handle::Instant(handle) = &self.handle else {
+            return self.studio_delete_handle();
+        };
+        let handle = handle.clone();
+        let upload = self.instant_upload.clone();
+        let directory = self.project_dir.clone();
+        let in_progress = self._in_progress.clone();
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
+        Some(Box::pin(async move {
+            let _in_progress = in_progress;
+            Self::finish_instant_discard(handle.cancel(), directory, upload.as_ref(), move || {
+                #[cfg(windows)]
+                if let Some(icons) = icons {
+                    icons.release();
+                }
+            })
+            .await
+        }))
+    }
+
+    #[cfg(any(target_os = "macos", windows, test))]
+    async fn finish_instant_discard(
+        cancel: impl Future<Output = anyhow::Result<()>>,
+        directory: PathBuf,
+        upload: Option<&SharedInstantUpload>,
+        on_capture_stopped: impl FnOnce(),
+    ) -> (bool, anyhow::Result<PathBuf>) {
+        let cancellation = cancel.await;
+        let stopped = match &cancellation {
+            Ok(()) => true,
+            Err(error) => instant_recording::capture_stopped_after_failure(error),
+        };
+        if stopped {
+            on_capture_stopped();
+        }
+        let result = Self::finish_discard(cancellation, &directory, upload, None, false).await;
+        (stopped, result.map(|()| directory))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn studio_delete_handle(&self) -> Option<CaptureStopFuture> {
         let Handle::Studio(handle) = &self.handle else {
             return None;
         };
@@ -1052,8 +1670,21 @@ impl ActiveRecording {
         {
             Handle::Studio(handle) => {
                 let handle = handle.clone();
+                #[cfg(windows)]
+                let in_progress = self._in_progress.clone();
                 return Box::pin(async move {
                     let outcome = handle.stop_with_outcome().await;
+                    #[cfg(windows)]
+                    let outcome = match wait_for_studio_finish(outcome).await {
+                        Ok(outcome) => outcome,
+                        Err(finishing) => {
+                            finish_studio_in_background(finishing, in_progress);
+                            return (
+                                true,
+                                Err(anyhow!("Recording pipeline failed; local files preserved")),
+                            );
+                        }
+                    };
                     (
                         outcome.capture_stopped,
                         outcome.result.map_err(anyhow::Error::msg).and_then(|_| {
@@ -1085,13 +1716,8 @@ impl ActiveRecording {
             if let Some(upload) = upload.as_mut() {
                 upload.abort_segments().await;
             }
-            finish_failed_capture(stop, || {
-                if let Some(upload) = upload.as_ref() {
-                    mark_instant_recording_stopped(&directory, upload.metadata_lock())?;
-                }
-                Ok(())
-            })
-            .await
+            let lock = upload.as_ref().map(|upload| upload.shared_metadata_lock());
+            finish_failed_instant(stop, directory, lock).await
         })
     }
 
@@ -1131,6 +1757,7 @@ impl ActiveRecording {
     /// Cancel without finalizing and delete the project directory -- the
     /// delete and restart flows. Deleting a directory this app just created is
     /// app behavior, same as the Tauri delete button.
+    #[cfg(not(any(target_os = "macos", windows)))]
     pub async fn cancel_and_delete(self) -> anyhow::Result<()> {
         self.cancel_and_delete_with_query(None, false).await
     }
@@ -1140,23 +1767,42 @@ impl ActiveRecording {
     /// that wrote media by the time capture stopped keeps it, as after a crash.
     pub(crate) async fn discard_cancelled_start(self) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
-        if !matches!(self.handle, Handle::Instant(_)) {
-            return self.cancel_preserving().await;
+        if let Handle::Studio(handle) = &self.handle {
+            let (Some(gate), Some(original)) = (&self.start_gate, &self.countdown_project) else {
+                return self.cancel_preserving().await;
+            };
+            gate.hold_failsafe();
+            let report = handle
+                .stop_with_intent(studio_recording::StudioStopIntent::Discard)
+                .await;
+            anyhow::ensure!(
+                report.accepted_intent
+                    && report.quiescence == studio_recording::StudioQuiescence::Joined,
+                "Studio countdown cancellation is unconfirmed"
+            );
+            if gate.is_armed() {
+                return report.result.map(|_| ()).map_err(anyhow::Error::msg);
+            }
+            let project = self.project_dir.clone();
+            let original = original.clone();
+            drop(self);
+            return tokio::task::spawn_blocking(move || {
+                crate::library::delete_cancelled_countdown(&project, &original)
+                    .map_err(anyhow::Error::msg)
+            })
+            .await?;
         }
         let query = crate::upload::instant_cleanup::delete_query(
             crate::upload::instant_cleanup::CleanupReason::StartCancelled,
             None,
         );
-        self.cancel_and_delete_with_query(query, cfg!(target_os = "linux"))
-            .await
+        self.cancel_and_delete_with_query(query, true).await
     }
 
-    /// `keep_media`: once capture has stopped, a folder holding media is kept
-    /// as a stopped recording with its server video instead of being deleted.
     async fn cancel_and_delete_with_query(
         self,
         query: Option<String>,
-        keep_media: bool,
+        superseded: bool,
     ) -> anyhow::Result<()> {
         if let Some(gate) = &self.start_gate {
             gate.arm();
@@ -1203,8 +1849,28 @@ impl ActiveRecording {
                 }
             }
         };
+        #[cfg(windows)]
+        drop(self.hidden_icons);
+        let guarded = superseded && matches!(self.handle, Handle::Instant(_));
+        Self::finish_discard(
+            result,
+            &self.project_dir,
+            self.instant_upload.as_ref(),
+            query,
+            guarded,
+        )
+        .await
+    }
+
+    async fn finish_discard(
+        result: anyhow::Result<()>,
+        project: &std::path::Path,
+        upload_slot: Option<&SharedInstantUpload>,
+        query: Option<String>,
+        guarded: bool,
+    ) -> anyhow::Result<()> {
         if let Err(error) = result {
-            if let Some(upload) = &self.instant_upload
+            if let Some(upload) = upload_slot
                 && let Some(upload) = upload.lock().await.as_mut()
             {
                 upload.abort_segments().await;
@@ -1212,8 +1878,8 @@ impl ActiveRecording {
             return Err(error);
         }
         #[cfg(target_os = "linux")]
-        if keep_media && crate::upload::instant_cleanup::project_holds_media(&self.project_dir) {
-            let mut upload = match self.instant_upload.as_ref() {
+        if guarded && crate::upload::instant_cleanup::project_holds_media(project) {
+            let mut upload = match upload_slot {
                 Some(upload) => Some(upload.lock().await),
                 None => None,
             };
@@ -1221,33 +1887,45 @@ impl ActiveRecording {
             if let Some(upload) = upload {
                 upload.abort_segments().await;
                 return persist_preserved_instant_stop(
-                    &self.project_dir,
+                    project,
                     Some(upload.metadata_lock()),
                     true,
                     Ok(()),
                 );
             }
-            return persist_preserved_instant_stop(&self.project_dir, None, true, Ok(()));
+            return persist_preserved_instant_stop(project, None, true, Ok(()));
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = keep_media;
-        let mut upload = match self.instant_upload.as_ref() {
+        let mut upload = match upload_slot {
             Some(upload) => upload.lock().await.take(),
             None => None,
         };
         let remote_result = if let Some(upload) = upload.as_mut() {
-            upload.cancel(query.as_deref()).await
+            upload
+                .cancel(query.as_deref(), guarded.then_some(project))
+                .await
         } else {
             Ok(())
         };
         remote_result.map_err(anyhow::Error::msg)?;
         tokio::task::spawn_blocking({
-            let dir = self.project_dir.clone();
-            move || std::fs::remove_dir_all(&dir)
+            let dir = project.to_path_buf();
+            move || {
+                if guarded {
+                    crate::upload::require_project_uploadable(&dir)
+                        .map_err(std::io::Error::other)?;
+                    #[cfg(target_os = "linux")]
+                    if crate::upload::instant_cleanup::project_holds_media(&dir) {
+                        return Err(std::io::Error::other(
+                            "Recorded media retained after cancellation",
+                        ));
+                    }
+                }
+                std::fs::remove_dir_all(&dir)
+            }
         })
         .await
         .context("delete task")?
-        .with_context(|| format!("deleting {}", self.project_dir.display()))?;
+        .with_context(|| format!("deleting {}", project.display()))?;
         Ok(())
     }
 
@@ -1270,7 +1948,11 @@ impl ActiveRecording {
                 finalize_studio(completed, capture_target, None, camera_snapshot).await
             }
             Handle::Instant(handle) => {
+                let mut stopped_or_joined = false;
                 let result = async {
+                    let upload_speed = instant_upload
+                        .as_ref()
+                        .and_then(|upload| upload.upload_speed_at_stop());
                     #[cfg(target_os = "linux")]
                     let stopped = {
                         let (joined, result) = joined_instant_result(handle.lifecycle(), handle.stop()).await;
@@ -1279,9 +1961,27 @@ impl ActiveRecording {
                     };
                     #[cfg(not(target_os = "linux"))]
                     let stopped = handle.stop().await;
+                    #[cfg(windows)]
+                    drop(self.hidden_icons);
+                    #[cfg(not(target_os = "linux"))]
+                    let stopped = match stopped {
+                        Err(error) if !instant_recording::capture_stopped_after_failure(&error) => return Err(error),
+                        result => result,
+                    };
+                    stopped_or_joined = true;
                     let metadata_result = match instant_upload.as_ref() {
                         Some(upload) => {
-                            mark_instant_recording_stopped(&self.project_dir, upload.metadata_lock())
+                            let project = self.project_dir.clone();
+                            let lock = upload.shared_metadata_lock();
+                            let record = tokio::task::spawn_blocking(move || mark_instant_recording_stopped(&project, &lock));
+                            if stopped.is_err() {
+                                match tokio::time::timeout(std::time::Duration::from_millis(250), record).await {
+                                    Ok(result) => result.context("stopped metadata task").and_then(|result| result),
+                                    Err(_) => Err(anyhow!("Stopped metadata is still being saved")),
+                                }
+                            } else {
+                                record.await.context("stopped metadata task")?
+                            }
                         }
                         None => Err(anyhow!("instant recording has no upload session")),
                     };
@@ -1291,6 +1991,8 @@ impl ActiveRecording {
                     let mut completed = stopped?;
                     metadata_result?;
                     let project_path = completed.project_path.clone();
+                    cap_recording::instant_video::ensure_finished(&project_path.join("content"))
+                        .map_err(anyhow::Error::msg)?;
                     let upload = instant_upload
                         .as_mut()
                         .ok_or_else(|| anyhow!("instant recording has no upload session"))?;
@@ -1303,7 +2005,10 @@ impl ActiveRecording {
                         let muxed = output_path.clone();
                         let project_path = project_path.clone();
                         tokio::task::spawn_blocking(move || {
-                            ensure_finalization_storage(&project_path)?;
+                            ensure_finalization_storage(
+                                &project_path,
+                                cap_utils::disk_space::FinalizationKind::Instant,
+                            )?;
                             match completion {
                                 Some(completion) => cap_recording::recovery::RecoveryManager::finalize_completed_instant_output(
                                     &display_dir,
@@ -1343,13 +2048,45 @@ impl ActiveRecording {
                     .await
                     .context("instant thumbnail task")?;
 
+                    crate::instant_integrity::require_finished(&completed.project_path.join("content"))
+                        .map_err(anyhow::Error::msg)?;
+                    if !preserve_local
+                        && let Some(size) = completed.screen_output_size
+                        && let Some(reading) = upload_speed
+                    {
+                        upload.remember_upload_speed(size, reading);
+                    }
                     Ok(completed.project_path)
                 }
                 .await;
-                if result.is_err()
+                if result.is_err() && !stopped_or_joined {
+                    let lock = instant_upload
+                        .as_ref()
+                        .map(|upload| upload.shared_metadata_lock());
+                    if let Some(upload) = instant_upload.as_mut() {
+                        upload.abort_segments().await;
+                    }
+                    preserve_unconfirmed_loss(self.project_dir.clone(), lock).await;
+                } else if let Err(error) = &result
                     && let Some(upload) = instant_upload.as_mut()
                 {
+                    let project = self.project_dir.clone();
+                    let lock = upload.shared_metadata_lock();
+                    let reported = error.chain().find_map(|cause| {
+                        crate::instant_integrity::Loss::from_message(&cause.to_string())
+                    });
+                    let save = tokio::task::spawn_blocking(move || {
+                        if let Err(error) = preserve_instant_loss(&project, &lock, reported) {
+                            tracing::warn!(%error, "Could not persist local recording warning");
+                        }
+                    });
                     upload.abort_segments().await;
+                    if tokio::time::timeout(std::time::Duration::from_millis(250), save)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Local recording warning check is still running");
+                    }
                 }
                 if let Ok(project) = &result
                     && let Some(upload) = upload_guard.as_deref_mut().and_then(Option::take)
@@ -1358,7 +2095,10 @@ impl ActiveRecording {
                 {
                     tracing::warn!(path = %project.display(), %error, "Local recording saved; upload needs attention");
                 }
-                result
+                let project = result?;
+                crate::instant_integrity::require_finished(&project.join("content"))
+                    .map_err(anyhow::Error::msg)?;
+                Ok(project)
             }
         }
     }
@@ -1374,14 +2114,36 @@ fn with_instant_metadata_lock<T>(
     update()
 }
 
-fn save_instant_metadata(meta: &cap_project::RecordingMeta) -> anyhow::Result<()> {
+pub(crate) fn save_instant_metadata(meta: &cap_project::RecordingMeta) -> anyhow::Result<()> {
     let contents = serde_json::to_vec_pretty(meta)?;
-    write_instant_metadata(&meta.project_path, |file| file.write_all(&contents))
+    let complete = matches!(
+        meta.inner,
+        cap_project::RecordingMetaInner::Instant(
+            cap_project::InstantRecordingMeta::Complete { .. }
+        )
+    );
+    write_instant_metadata(
+        &meta.project_path,
+        |file| file.write_all(&contents),
+        || {
+            if complete {
+                let prior = cap_project::RecordingMeta::load_for_project(&meta.project_path)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                if let Some(loss) = crate::instant_integrity::Loss::from_meta(&prior) {
+                    return Err(std::io::Error::other(loss.message()));
+                }
+                crate::upload::require_recording_uploadable(&meta.project_path, meta)
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn write_instant_metadata(
     project_path: &std::path::Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    before_rename: impl FnOnce() -> std::io::Result<()>,
 ) -> anyhow::Result<()> {
     let temporary = project_path.join(format!(
         ".recording-meta-{}.tmp",
@@ -1395,6 +2157,7 @@ fn write_instant_metadata(
         write(&mut file)?;
         file.sync_all()?;
         drop(file);
+        before_rename()?;
         std::fs::rename(&temporary, project_path.join("recording-meta.json"))
     })();
     if result.is_err() {
@@ -1422,6 +2185,50 @@ fn persist_preserved_instant_stop(
     capture_result.and(metadata_result)
 }
 
+fn save_instant_loss(
+    meta: &mut cap_project::RecordingMeta,
+    loss: crate::instant_integrity::Loss,
+) -> anyhow::Result<()> {
+    let error = loss.message();
+    meta.inner =
+        cap_project::RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Failed {
+            error: error.into(),
+        });
+    meta.sharing = None;
+    let metadata = save_instant_metadata(meta);
+    if let Err(error) = crate::upload::queue::record_failure(&meta.project_path, error) {
+        tracing::warn!(%error, "Could not save recording warning in upload state");
+    }
+    metadata
+}
+
+fn preserve_instant_loss(
+    project: &std::path::Path,
+    lock: &Mutex<()>,
+    reported: Option<crate::instant_integrity::Loss>,
+) -> anyhow::Result<()> {
+    use crate::instant_integrity::Loss;
+    with_instant_metadata_lock(lock, || {
+        let mut meta = match cap_project::RecordingMeta::load_for_project(project) {
+            Ok(meta) => meta,
+            Err(error) => {
+                if let Some(loss) = Loss::merge(
+                    reported,
+                    Loss::markers(project).unwrap_or(Some(Loss::Unverified)),
+                ) {
+                    crate::upload::queue::record_failure(project, loss.message())
+                        .map_err(anyhow::Error::msg)?;
+                }
+                return Err(anyhow!("loading recording metadata: {error}"));
+            }
+        };
+        if let Some(loss) = Loss::merge(reported, Loss::for_recovery(project, &meta)) {
+            save_instant_loss(&mut meta, loss)?;
+        }
+        Ok(())
+    })
+}
+
 fn mark_instant_recording_stopped(
     project_path: &std::path::Path,
     metadata_lock: &Mutex<()>,
@@ -1429,10 +2236,20 @@ fn mark_instant_recording_stopped(
     with_instant_metadata_lock(metadata_lock, || {
         let mut meta = cap_project::RecordingMeta::load_for_project(project_path)
             .map_err(|error| anyhow!("loading recording metadata: {error}"))?;
-        meta.inner = cap_project::RecordingMetaInner::Instant(
-            cap_project::InstantRecordingMeta::InProgress { recording: false },
-        );
-        save_instant_metadata(&meta)?;
+        if let Some(loss) = crate::instant_integrity::Loss::for_recovery(project_path, &meta) {
+            return save_instant_loss(&mut meta, loss);
+        }
+        if matches!(
+            meta.inner,
+            cap_project::RecordingMetaInner::Instant(
+                cap_project::InstantRecordingMeta::InProgress { .. }
+            )
+        ) {
+            meta.inner = cap_project::RecordingMetaInner::Instant(
+                cap_project::InstantRecordingMeta::InProgress { recording: false },
+            );
+            save_instant_metadata(&meta)?;
+        }
         Ok(())
     })
 }
@@ -1441,13 +2258,46 @@ pub fn available_recording_storage() -> std::io::Result<cap_utils::disk_space::R
     Ok(cap_utils::disk_space::RecordingStorage {
         available_bytes: cap_utils::disk_space::free_bytes_for_path(&recordings_dir())?,
         recording_bytes: 0,
+        finalization_copies: 3,
     })
 }
 
-pub(crate) fn ensure_finalization_storage(project_path: &std::path::Path) -> anyhow::Result<()> {
-    let storage = cap_utils::disk_space::recording_storage(project_path)
-        .context("checking storage before saving the recording")?;
+pub(crate) fn ensure_finalization_storage(
+    project_path: &std::path::Path,
+    kind: cap_utils::disk_space::FinalizationKind,
+) -> anyhow::Result<()> {
+    finalization_storage_verdict(
+        project_path,
+        cap_utils::disk_space::recording_storage(project_path, kind),
+    )
+}
+
+fn finalization_storage_verdict(
+    project_path: &std::path::Path,
+    storage: std::io::Result<cap_utils::disk_space::RecordingStorage>,
+) -> anyhow::Result<()> {
+    let storage = match storage {
+        Ok(storage) => storage,
+        // A check that could not run says nothing about the drive. Refusing
+        // here left a captured recording unsaved and blocked its recovery the
+        // same way, while the save stages its output beside the capture and
+        // reports a full drive itself, so only a measured shortage refuses.
+        Err(error) => {
+            tracing::warn!(
+                path = %project_path.display(),
+                %error,
+                "Could not check storage before saving the recording; saving without the check"
+            );
+            return Ok(());
+        }
+    };
     if !storage.can_finalize() {
+        tracing::warn!(
+            available_bytes = storage.available_bytes,
+            recording_bytes = storage.recording_bytes,
+            finalization_bytes = storage.finalization_bytes(),
+            "Not enough storage to save the recording; keeping its files"
+        );
         return Err(anyhow!(
             "Low storage. Your recording files are preserved at {}. Free up space, then recover the recording in Cap.",
             project_path.display()
@@ -1461,16 +2311,33 @@ pub fn recover_instant_recording(project_path: &std::path::Path) -> anyhow::Resu
 
     let mut meta = RecordingMeta::load_for_project(project_path)
         .map_err(|error| anyhow!("loading recording metadata: {error}"))?;
-    if !matches!(
-        meta.inner,
-        RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
-    ) {
+    let failure = crate::instant_integrity::Loss::salvage_reason(&meta);
+    if failure.is_none()
+        && !matches!(
+            meta.inner,
+            RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { .. })
+        )
+    {
         return Err(anyhow!(
             "This instant recording is not waiting to be saved."
         ));
     }
-    ensure_finalization_storage(project_path)?;
+    ensure_finalization_storage(
+        project_path,
+        cap_utils::disk_space::FinalizationKind::Instant,
+    )?;
     let output = project_path.join("content/output.mp4");
+    cap_recording::instant_video::ensure_finished(&project_path.join("content"))
+        .map_err(anyhow::Error::msg)?;
+    if let Some(reason) = failure {
+        RecoveryManager::salvage_instant_output(
+            &project_path.join("content/display"),
+            &project_path.join("content/audio"),
+            &output,
+            reason,
+        )?;
+        return Ok(project_path.to_path_buf());
+    }
     cap_recording::recovery::RecoveryManager::finalize_instant_output(
         &project_path.join("content/display"),
         &project_path.join("content/audio"),
@@ -1496,13 +2363,25 @@ pub fn recover_instant_recording(project_path: &std::path::Path) -> anyhow::Resu
                 .map(|decoder| decoder.rate())
         })
         .transpose()?;
-    if matches!(meta.upload, Some(UploadMeta::SegmentUpload { .. })) {
+    cap_recording::instant_video::ensure_finished(&project_path.join("content"))
+        .map_err(anyhow::Error::msg)?;
+    let loss = crate::instant_integrity::Loss::for_recovery(project_path, &meta);
+    if loss.is_none() && matches!(meta.upload, Some(UploadMeta::SegmentUpload { .. })) {
         seal_recovered_instant_tracks(project_path);
     }
-    meta.inner = RecordingMetaInner::Instant(InstantRecordingMeta::Complete {
-        fps: fps.round() as u32,
-        sample_rate,
-    });
+    let recovered = match crate::instant_integrity::Loss::merge(
+        crate::instant_integrity::Loss::for_recovery(project_path, &meta),
+        loss,
+    ) {
+        Some(loss) => InstantRecordingMeta::Failed {
+            error: loss.message().into(),
+        },
+        None => InstantRecordingMeta::Complete {
+            fps: fps.round() as u32,
+            sample_rate,
+        },
+    };
+    meta.inner = RecordingMetaInner::Instant(recovered);
     save_instant_metadata(&meta)?;
     write_bundle_thumbnail(project_path, &output);
     Ok(project_path.to_path_buf())
@@ -1514,8 +2393,9 @@ pub fn recover_instant_recording(project_path: &std::path::Path) -> anyhow::Resu
 /// the recording is saved locally either way, and its upload then fails as it
 /// did before sealing existed.
 ///
-/// Recovery can rescue a final fragment the manifest never listed, so the
-/// recovered `output.mp4` may hold more than the sealed tracks. Whenever
+/// Sealing adopts the finished segments the manifest never listed, as
+/// recovery does, but stops at the first damaged or missing one, so after
+/// damage the recovered `output.mp4` may hold more than the sealed tracks. Whenever
 /// sealing sets any media aside, or fails, the local recording is kept after
 /// its upload verifies, so it is never the only complete copy that gets
 /// deleted.
@@ -1634,6 +2514,16 @@ pub(crate) fn studio_thumbnails_pending() -> bool {
 /// recorded here would show the icon fallback forever, including in the
 /// shipping app.
 fn write_bundle_thumbnail(project_dir: &std::path::Path, source_video: &std::path::Path) {
+    let audio_only = cap_project::RecordingMeta::load_for_project(project_dir)
+        .ok()
+        .and_then(|meta| {
+            meta.studio_meta()
+                .map(cap_project::StudioRecordingMeta::is_audio_only)
+        })
+        .unwrap_or(false);
+    if audio_only {
+        return;
+    }
     let output = crate::library::bundle_thumbnail_path(project_dir);
     match crate::library::create_screenshot(source_video, &output, None) {
         Ok(()) => tracing::info!(path = %output.display(), "wrote recording thumbnail"),
@@ -1647,38 +2537,138 @@ fn write_bundle_thumbnail(project_dir: &std::path::Path, source_video: &std::pat
 pub(crate) fn preparing_presentation(
     project: &cap_project::ProjectConfiguration,
     camera_snapshot: Option<StudioCameraSnapshot>,
+    camera_recorded: bool,
+    camera_picture: Option<String>,
 ) -> Result<cap_project::ProjectConfiguration, String> {
+    let camera_recorded = camera_recorded || camera_picture.is_some();
     let library = serde_json::from_value(serde_json::Value::Object(crate::store::store_section(
         "animated_gradients",
     )))
     .map_err(|error| format!("Preparing appearance preferences did not parse: {error}"))?;
     let mut config = preparing_presentation_for(
         project,
-        camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur),
+        if camera_picture.is_some() {
+            crate::store::BlurMode::Off
+        } else {
+            camera_snapshot.map_or_else(current_camera_blur, |snapshot| snapshot.blur)
+        },
         &library,
+        &crate::presets::PresetsStore::load(),
     )?;
     if crate::store::studio_sound_by_default() {
         config.audio.improve = true;
         config.audio.isolation = crate::store::studio_sound_isolation();
     }
+    if let Some(shape) = recorded_camera_shape(camera_recorded, camera_snapshot) {
+        apply_preview_shape(&mut config.camera, shape);
+    }
     if let Some(placement) = camera_snapshot.and_then(|snapshot| snapshot.placement) {
         placement.apply(&mut config.camera);
     }
+    if camera_picture.is_some() {
+        config.camera_picture = camera_picture;
+    }
     Ok(config)
+}
+
+/// Where a Studio recording keeps the picture it was made with, relative to
+/// the project. Copied in as the recording starts, so the preparing editor
+/// and finalize both find it.
+pub(crate) const STUDIO_CAMERA_PICTURE: &str = "content/images/camera-picture.jpg";
+
+#[cfg(target_os = "linux")]
+fn linux_camera_picture(
+    path: &std::path::Path,
+) -> anyhow::Result<instant_recording::LinuxCameraPicture> {
+    let image = image::open(path)
+        .with_context(|| format!("Could not open the camera picture {}", path.display()))?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(instant_recording::LinuxCameraPicture {
+        width,
+        height,
+        rgba: image.into_raw().into(),
+    })
+}
+
+pub(crate) fn studio_camera_picture(
+    project: &std::path::Path,
+    camera_recorded: bool,
+) -> Option<String> {
+    (!camera_recorded && project.join(STUDIO_CAMERA_PICTURE).is_file())
+        .then(|| STUDIO_CAMERA_PICTURE.to_string())
+}
+
+fn set_project_camera_picture(project_dir: &std::path::Path, picture: &str) -> bool {
+    let path = project_dir.join("project-config.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(mut config)) = serde_json::from_slice(&bytes) else {
+        return false;
+    };
+    config.insert(
+        "cameraPicture".into(),
+        serde_json::Value::String(picture.to_string()),
+    );
+    let Ok(serialized) = serde_json::to_vec_pretty(&serde_json::Value::Object(config)) else {
+        return false;
+    };
+    let temp = path.with_extension("gpui-tmp");
+    if std::fs::write(&temp, serialized).is_err() {
+        return false;
+    }
+    if std::fs::rename(&temp, &path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    true
 }
 
 fn preparing_presentation_for(
     project: &cap_project::ProjectConfiguration,
     blur: crate::store::BlurMode,
     library: &cap_project::AnimatedGradientLibrary,
+    presets: &crate::presets::PresetsStore,
 ) -> Result<cap_project::ProjectConfiguration, String> {
-    if blur != crate::store::BlurMode::Off || project.camera.background_blur.is_active() {
+    if blur != crate::store::BlurMode::Off {
         return Err("Camera blur requires ordinary editor loading".into());
     }
-    if library.selected && library.last_used.is_some() {
+    let preset = presets.apply_default(project);
+    if preset.is_none() && library.selected && library.last_used.is_some() {
         return Err("Animated-gradient preferences require ordinary editor loading".into());
     }
-    Ok(project.clone())
+    let mut project = preset.unwrap_or_else(|| project.clone());
+    // Finalization replaces any saved blur with the live toggle, which is off here.
+    project.camera.background_blur = cap_project::BackgroundBlurConfig::default();
+    Ok(project)
+}
+
+/// Style a new recording with the default preset, as the Tauri app's
+/// `project_config_from_recording` did. The file was just written by
+/// `cap-recording` with this build's types, so a typed round trip drops nothing.
+fn apply_default_preset_to_project_config(
+    project_dir: &std::path::Path,
+    presets: &crate::presets::PresetsStore,
+) -> bool {
+    if presets.default.is_none() {
+        return false;
+    }
+    let project = match cap_project::ProjectConfiguration::load(project_dir) {
+        Ok(project) => project,
+        Err(error) => {
+            tracing::warn!(path = %project_dir.display(), "could not read new project config: {error}");
+            return false;
+        }
+    };
+    let Some(project) = presets.apply_default(&project) else {
+        return false;
+    };
+    if let Err(error) = project.write(project_dir) {
+        tracing::warn!(path = %project_dir.display(), "could not apply the default preset: {error}");
+        return false;
+    }
+    true
 }
 
 /// The camera preview bubble's current blur mode.
@@ -1693,6 +2683,60 @@ fn current_camera_blur() -> crate::store::BlurMode {
         .camera_window
         .map(|state| state.background_blur)
         .unwrap_or_default()
+}
+
+fn current_camera_shape() -> crate::store::CameraShape {
+    crate::store::load()
+        .camera_window
+        .map(|state| state.shape)
+        .unwrap_or_default()
+}
+
+/// The bubble's shape for a recording with a camera track. Without a snapshot
+/// (the bubble was closed while the camera kept recording) the saved shape is
+/// used, the same fallback blur takes.
+fn recorded_camera_shape(
+    camera_recorded: bool,
+    camera_snapshot: Option<StudioCameraSnapshot>,
+) -> Option<crate::store::CameraShape> {
+    recorded_camera_shape_with(camera_recorded, camera_snapshot, current_camera_shape)
+}
+
+fn recorded_camera_shape_with(
+    camera_recorded: bool,
+    camera_snapshot: Option<StudioCameraSnapshot>,
+    saved: impl FnOnce() -> crate::store::CameraShape,
+) -> Option<crate::store::CameraShape> {
+    camera_recorded.then(|| camera_snapshot.map_or_else(saved, |snapshot| snapshot.shape))
+}
+
+/// The Tauri app's `apply_recording_camera_preview_state`: the bubble's shape
+/// becomes the recorded camera's shape, so a round preview records round.
+fn preview_shape_settings(
+    shape: crate::store::CameraShape,
+) -> (
+    cap_project::CameraShape,
+    f32,
+    Option<cap_project::CornerStyle>,
+) {
+    match shape {
+        crate::store::CameraShape::Round => (
+            cap_project::CameraShape::Square,
+            100.0,
+            Some(cap_project::CornerStyle::Rounded),
+        ),
+        crate::store::CameraShape::Square => (cap_project::CameraShape::Square, 25.0, None),
+        crate::store::CameraShape::Full => (cap_project::CameraShape::Source, 25.0, None),
+    }
+}
+
+fn apply_preview_shape(camera: &mut cap_project::Camera, shape: crate::store::CameraShape) {
+    let (shape, rounding, rounding_type) = preview_shape_settings(shape);
+    camera.shape = shape;
+    camera.rounding = rounding;
+    if let Some(rounding_type) = rounding_type {
+        camera.rounding_type = rounding_type;
+    }
 }
 
 /// `BackgroundBlurMode`'s JSON spelling
@@ -1854,6 +2898,22 @@ fn apply_initial_animated_gradient(
             "padding".into(),
             serde_json::json!(crate::editor_sidebar::DEFAULT_BACKGROUND_PADDING),
         );
+        // New projects pad evenly; they also get the corner that goes with
+        // their framing when the gradient reveals the background.
+        let even = background
+            .get("paddingMode")
+            .and_then(serde_json::Value::as_str)
+            == Some("even");
+        let square = background
+            .get("rounding")
+            .and_then(serde_json::Value::as_f64)
+            .is_none_or(|rounding| rounding == 0.);
+        if even && square {
+            let _ = background.insert(
+                "rounding".into(),
+                serde_json::json!(cap_project::NEW_PROJECT_ROUNDING),
+            );
+        }
     }
     true
 }
@@ -1887,13 +2947,14 @@ fn apply_camera_blur_to_project_config(
     project_dir: &std::path::Path,
     blur: crate::store::BlurMode,
 ) -> bool {
-    apply_camera_preview_to_project_config(project_dir, blur, None)
+    apply_camera_preview_to_project_config(project_dir, blur, None, None)
 }
 
 fn apply_camera_preview_to_project_config(
     project_dir: &std::path::Path,
     blur: crate::store::BlurMode,
     placement: Option<cap_recording::camera_placement::RecordingCameraPlacement>,
+    shape: Option<crate::store::CameraShape>,
 ) -> bool {
     use serde_json::{Map, Value};
 
@@ -1934,6 +2995,22 @@ fn apply_camera_preview_to_project_config(
         "mode".to_string(),
         Value::String(blur_mode_json(blur).to_string()),
     );
+
+    if let Some(shape) = shape {
+        let (shape, rounding, rounding_type) = preview_shape_settings(shape);
+        let (Ok(shape), Ok(rounding), Ok(rounding_type)) = (
+            serde_json::to_value(shape),
+            serde_json::to_value(rounding),
+            rounding_type.map(serde_json::to_value).transpose(),
+        ) else {
+            return false;
+        };
+        camera.insert("shape".into(), shape);
+        camera.insert("rounding".into(), rounding);
+        if let Some(rounding_type) = rounding_type {
+            camera.insert("roundingType".into(), rounding_type);
+        }
+    }
 
     if let Some(placement) = placement {
         let mut positioned = cap_project::Camera::default();
@@ -1987,13 +3064,7 @@ fn persist_instant_meta(
             InstantRecordingMeta, Platform, ProjectConfiguration, RecordingMeta, RecordingMetaInner,
         };
 
-        let pretty_name = completed
-            .project_path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Cap Recording")
-            .to_string();
+        let pretty_name = project_pretty_name(&completed.project_path);
         let meta = match &completed.meta {
             InstantRecordingMeta::InProgress { .. } => InstantRecordingMeta::Failed {
                 error: "instant recording stopped before completion".to_string(),
@@ -2001,9 +3072,11 @@ fn persist_instant_meta(
             other => other.clone(),
         };
 
-        let previous_upload = RecordingMeta::load_for_project(&completed.project_path)
-            .ok()
-            .and_then(|meta| meta.upload);
+        let previous = RecordingMeta::load_for_project(&completed.project_path)
+            .map_err(|error| anyhow!("loading stopped recording metadata: {error}"))?;
+        crate::upload::require_recording_uploadable(&completed.project_path, &previous)
+            .map_err(anyhow::Error::msg)?;
+        let previous_upload = previous.upload;
 
         let meta = RecordingMeta {
             platform: Some(Platform::default()),
@@ -2017,6 +3090,8 @@ fn persist_instant_meta(
             inner: RecordingMetaInner::Instant(meta),
             upload: previous_upload,
         };
+        crate::upload::require_recording_uploadable(&completed.project_path, &meta)
+            .map_err(anyhow::Error::msg)?;
         save_instant_metadata(&meta)?;
 
         ProjectConfiguration::default()
@@ -2036,6 +3111,12 @@ pub(crate) fn persist_instant_upload_failure(
             cap_project::RecordingMeta::load_for_project(project_path).map_err(|load_error| {
                 anyhow!("loading failed instant recording metadata: {load_error}")
             })?;
+        if let Some(loss) = crate::instant_integrity::Loss::merge(
+            crate::instant_integrity::Loss::from_message(error),
+            crate::instant_integrity::Loss::for_recovery(project_path, &meta),
+        ) {
+            return save_instant_loss(&mut meta, loss);
+        }
         if matches!(
             meta.upload,
             Some(
@@ -2099,6 +3180,8 @@ pub(crate) fn persist_instant_upload_complete(
         check_instant_publication_cancelled(cancel)?;
         let mut meta = cap_project::RecordingMeta::load_for_project(project_path)
             .map_err(|error| anyhow!("loading instant recording metadata: {error}"))?;
+        crate::upload::require_recording_uploadable(project_path, &meta)
+            .map_err(anyhow::Error::msg)?;
         meta.upload = Some(cap_project::UploadMeta::Complete);
         check_instant_publication_cancelled(cancel)?;
         save_instant_metadata(&meta)?;
@@ -2127,12 +3210,7 @@ fn persist_in_progress_instant_meta(
                 recording_dir: project_path.to_path_buf(),
             }
         };
-        let pretty_name = project_path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Cap Recording")
-            .to_string();
+        let pretty_name = project_pretty_name(project_path);
 
         let meta = cap_project::RecordingMeta {
             platform: Some(cap_project::Platform::default()),
@@ -2189,10 +3267,22 @@ pub async fn start(config: StartConfig) -> anyhow::Result<ActiveRecording> {
 /// which never deletes a recording that holds media.
 #[cfg(target_os = "linux")]
 async fn discard_unstarted_video(attempt: &InstantAttempt, joined: bool) {
-    use crate::upload::instant_cleanup::{self, CleanupReason};
-    let Some((video_id, project_dir)) = attempt.0.video.lock().unwrap().take() else {
+    let Some(reserved) = attempt.0.video.lock().unwrap().take() else {
         return;
     };
+    reserved
+        .account
+        .run(discard_reserved_video(
+            reserved.video_id,
+            reserved.project_dir,
+            joined,
+        ))
+        .await;
+}
+
+#[cfg(target_os = "linux")]
+async fn discard_reserved_video(video_id: String, project_dir: PathBuf, joined: bool) {
+    use crate::upload::instant_cleanup::{self, CleanupReason};
     if !joined || instant_cleanup::project_holds_media(&project_dir) {
         instant_cleanup::abandon(&video_id, CleanupReason::StartCancelled, None);
         return;
@@ -2201,6 +3291,9 @@ async fn discard_unstarted_video(attempt: &InstantAttempt, joined: bool) {
     match crate::upload::delete_instant_video_with_query(&video_id, query.as_deref()).await {
         Ok(()) => {
             instant_cleanup::resolved(&video_id);
+            if instant_cleanup::project_holds_media(&project_dir) {
+                return;
+            }
             if let Err(error) = tokio::fs::remove_dir_all(&project_dir).await {
                 tracing::warn!(%error, path = %project_dir.display(), "Could not remove a cancelled start's folder");
             }
@@ -2228,6 +3321,22 @@ async fn start_internal(
     config: StartConfig,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
+    let context = config.instant_account.clone();
+    let start = start_with_inputs(
+        config,
+        #[cfg(target_os = "linux")]
+        attempt,
+    );
+    match context {
+        Some(context) => context.run(start).await,
+        None => start.await,
+    }
+}
+
+async fn start_with_inputs(
+    config: StartConfig,
+    #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
+) -> anyhow::Result<ActiveRecording> {
     #[cfg(target_os = "linux")]
     validate_linux_camera_request(
         config.mode,
@@ -2238,8 +3347,28 @@ async fn start_internal(
     if matches!(config.target, ScreenCaptureTarget::CameraOnly) && config.camera.is_none() {
         return Err(anyhow!("Camera-only recording requires a selected camera."));
     }
-    if config.mode == RecordingMode::Instant && !crate::store::auth_snapshot().signed_in() {
-        return Err(anyhow!("Please sign in to use instant recording"));
+    #[cfg(target_os = "linux")]
+    if config.mode == RecordingMode::Instant
+        && config.camera.is_none()
+        && config.camera_picture.is_some()
+        && !config.target.is_audio_only()
+        && config.linux_instant_picture.is_none()
+    {
+        return Err(anyhow!(
+            "Requested Instant picture has not been prepared. Please choose the picture again."
+        ));
+    }
+    if config.target.is_audio_only() && config.microphone.is_none() && !config.system_audio {
+        return Err(anyhow!(
+            cap_recording::studio_recording::AUDIO_ONLY_NEEDS_A_SOURCE
+        ));
+    }
+    if config.mode == RecordingMode::Instant {
+        config
+            .instant_account
+            .as_ref()
+            .context("Please sign in to use instant recording")?
+            .recording_auth()?;
     }
 
     let project_dir = create_project_dir(&config.target, config.mode)?;
@@ -2254,18 +3383,28 @@ async fn start_internal(
         .filter(|organization| !organization.is_empty())
         .map(str::to_string);
 
+    let mut recording_limit = None;
     let pre_created_video = if config.mode == RecordingMode::Instant {
-        let video = crate::upload::prepare_instant_upload(
+        let prepared = crate::upload::prepare_instant_upload(
             matches!(config.target, ScreenCaptureTarget::CameraOnly),
             project_name,
             organization_id,
         )
         .await
         .map_err(anyhow::Error::msg)?;
+        recording_limit = prepared.recording_limit;
+        let video = prepared.video;
         crate::upload::instant_cleanup::begin(&video.id, &project_dir);
         #[cfg(target_os = "linux")]
         if let Some(attempt) = &attempt {
-            *attempt.0.video.lock().unwrap() = Some((video.id.clone(), project_dir.clone()));
+            *attempt.0.video.lock().unwrap() = Some(ReservedInstantVideo {
+                video_id: video.id.clone(),
+                project_dir: project_dir.clone(),
+                account: config
+                    .instant_account
+                    .clone()
+                    .context("Missing Instant upload account")?,
+            });
         }
         Some(video)
     } else {
@@ -2279,7 +3418,11 @@ async fn start_internal(
         #[cfg(target_os = "linux")]
         attempt.clone(),
     )
-    .await;
+    .await
+    .map(|mut active| {
+        active.recording_limit = recording_limit;
+        active
+    });
     #[cfg(target_os = "linux")]
     if result.is_err()
         && let Some(attempt) = &attempt
@@ -2320,12 +3463,56 @@ async fn start_internal(
     result
 }
 
+#[cfg(any(windows, test))]
+fn records_desktop(
+    target: &ScreenCaptureTarget,
+    window_only: bool,
+    mode: RecordingMode,
+    camera_attached: bool,
+) -> bool {
+    match target {
+        ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. } => true,
+        ScreenCaptureTarget::Window { .. } => {
+            !window_only || (mode == RecordingMode::Instant && camera_attached)
+        }
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => false,
+    }
+}
+
+pub(crate) const RECORDING_FOLDER_UNAVAILABLE: &str =
+    "Cap can't safely save recordings here. Choose a local folder in Settings → General → Storage.";
+pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone.";
+
+pub(crate) fn is_missing_microphone(error: &str) -> bool {
+    error == "DeviceNotFound"
+        || error
+            .strip_prefix("BuildStream: ")
+            .is_some_and(microphone::build_stream_lost_device)
+}
+
+fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
+    if !is_missing_microphone(&error.root_cause().to_string()) {
+        return error;
+    }
+    tracing::warn!("Selected microphone unavailable: {error:#}");
+    anyhow!(MICROPHONE_UNAVAILABLE)
+}
+
 async fn start_attempt_with_upload(
-    config: StartConfig,
+    mut config: StartConfig,
     project_dir: PathBuf,
     pre_created_video: Option<cap_project::VideoUploadInfo>,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
+    // The selected camera stays selected for the next video recording, but an
+    // audio-only start never waits on it, locks it or fails because of it.
+    if config.target.is_audio_only() {
+        config.camera = None;
+        config.camera_picture = None;
+    }
+    if config.camera.is_some() {
+        config.camera_picture = None;
+    }
     #[cfg(target_os = "linux")]
     validate_linux_camera_request(
         config.mode,
@@ -2335,6 +3522,7 @@ async fn start_attempt_with_upload(
     )?;
 
     tracing::info!(dir = %project_dir.display(), "starting recording");
+    let in_progress = Arc::new(crate::library::RecordingInProgress::begin(&project_dir));
 
     if config.camera.is_some()
         && let Some(ready) = &config.input_readiness.camera
@@ -2344,7 +3532,10 @@ async fn start_attempt_with_upload(
     if config.microphone.is_some()
         && let Some(ready) = &config.input_readiness.microphone
     {
-        ready.clone().await.map_err(anyhow::Error::msg)?;
+        ready
+            .clone()
+            .await
+            .map_err(|error| microphone_start_error(anyhow::Error::msg(error)))?;
     }
 
     let (mic_feed, mic_lock, mic_errors) = match (&config.mic_feed, &config.microphone) {
@@ -2365,7 +3556,8 @@ async fn start_attempt_with_upload(
                     config.mic_meter.clone(),
                 )
                 .await
-                .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+                .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+                .map_err(microphone_start_error)?;
                 (Some(feed), Some(lock), Some(error_rx))
             }
         },
@@ -2376,7 +3568,8 @@ async fn start_attempt_with_upload(
                 config.mic_meter.clone(),
             )
             .await
-            .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+            .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+            .map_err(microphone_start_error)?;
             (Some(feed), Some(lock), Some(error_rx))
         }
         _ => (None, None, None),
@@ -2455,6 +3648,7 @@ async fn start_attempt_with_upload(
     #[cfg(target_os = "macos")]
     let shareable_content = match config.target {
         ScreenCaptureTarget::CameraOnly => None,
+        ScreenCaptureTarget::AudioOnly if !config.system_audio => None,
         _ => Some(read_shareable_content().await?),
     };
 
@@ -2468,16 +3662,9 @@ async fn start_attempt_with_upload(
         crash_recovery_recording: settings.crash_recovery_recording,
         max_fps: settings.max_fps,
         studio_recording_quality: settings.studio_recording_quality.into(),
+        studio_video_bitrate: settings.studio_video_bitrate(),
         out_of_process_muxer: settings.out_of_process_muxer,
         instant_mode_max_resolution: cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION,
-    };
-    // The instant output cap is plan-gated at start time, not at settings
-    // time (`recording.rs:1634-1639`): free stays at the free cap even if a
-    // stale store value says otherwise.
-    let instant_max_resolution = if crate::store::auth_snapshot().is_upgraded() {
-        settings.instant_mode_max_resolution
-    } else {
-        cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION
     };
 
     #[cfg(target_os = "macos")]
@@ -2497,11 +3684,31 @@ async fn start_attempt_with_upload(
         excluded
     };
     let mut instant_upload = None;
+    // Focus in the picker and the window capture style setting are the same
+    // stored choice; recording reads it here, as it starts.
+    // Instant draws a picture the way it draws a camera, by recording the
+    // bubble on screen, so like a camera it keeps the screen region.
+    let window_only = config.window_only(&settings);
+    #[cfg(windows)]
+    let hidden_icons = (settings.hide_desktop_icons
+        && records_desktop(
+            &config.target,
+            window_only,
+            config.mode,
+            camera_lock.is_some(),
+        ))
+    .then(crate::desktop_icons::hide_for_recording)
+    .transpose()
+    .context(
+        "Could not hide desktop icons. Turn off Hide desktop icons in recordings to continue",
+    )?;
     let handle = match config.mode {
         RecordingMode::Studio => {
             let mut builder = defaults.apply_to_studio_builder(
                 studio_recording::Actor::builder(project_dir.clone(), config.target.clone())
-                    .with_system_audio(config.system_audio),
+                    .with_system_audio(config.system_audio)
+                    .with_window_only(window_only)
+                    .with_pretty_name(project_pretty_name(&project_dir)),
                 camera_lock.is_some(),
                 None,
             );
@@ -2510,13 +3717,17 @@ async fn start_attempt_with_upload(
             }
             #[cfg(target_os = "macos")]
             {
-                builder = builder.with_excluded_windows(excluded_windows.clone());
+                builder = builder
+                    .with_excluded_windows(excluded_windows.clone())
+                    .with_hide_desktop_icons(settings.hide_desktop_icons);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);
             }
             if let Some(lock) = mic_lock.clone() {
-                builder = builder.with_mic_feed(lock);
+                builder = builder
+                    .with_mic_feed(lock)
+                    .with_stereo_mic(cfg!(target_os = "macos") && settings.stereo_microphone);
             }
             Handle::Studio(
                 builder
@@ -2529,16 +3740,20 @@ async fn start_attempt_with_upload(
             )
         }
         RecordingMode::Instant => {
+            let instant_max_resolution = config.instant_resolution(&settings)?;
             let mut builder =
                 instant_recording::Actor::builder(project_dir.clone(), config.target.clone())
                     .with_system_audio(config.system_audio)
+                    .with_window_only(window_only)
                     .with_max_output_size(instant_max_resolution);
             if let Some(gate) = config.start_gate.clone() {
                 builder = builder.with_start_gate(gate);
             }
             #[cfg(target_os = "macos")]
             {
-                builder = builder.with_excluded_windows(excluded_windows.clone());
+                builder = builder
+                    .with_excluded_windows(excluded_windows.clone())
+                    .with_hide_desktop_icons(settings.hide_desktop_icons);
             }
             if let Some(lock) = camera_lock.clone() {
                 builder = builder.with_camera_feed(lock);
@@ -2551,6 +3766,20 @@ async fn start_attempt_with_upload(
             {
                 builder = builder.with_linux_processed_camera(
                     source,
+                    request.presentation,
+                    request.reference_size,
+                );
+            }
+            #[cfg(target_os = "linux")]
+            if config.camera.is_none()
+                && let (Some(request), Some(path)) =
+                    (config.linux_instant_picture, config.camera_picture.clone())
+            {
+                let picture = tokio::task::spawn_blocking(move || linux_camera_picture(&path))
+                    .await
+                    .context("camera picture decode")??;
+                builder = builder.with_linux_camera_picture(
+                    picture,
                     request.presentation,
                     request.reference_size,
                 );
@@ -2602,6 +3831,40 @@ async fn start_attempt_with_upload(
         }
     };
 
+    // Only once the recording is running, so a start that fails never leaves
+    // a folder behind holding just the picture.
+    if config.mode == RecordingMode::Studio
+        && let Some(picture) = &config.camera_picture
+    {
+        let destination = project_dir.join(STUDIO_CAMERA_PICTURE);
+        if let Err(error) = destination
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(picture, &destination).map(|_| ()))
+        {
+            tracing::warn!(%error, "Could not keep the camera picture with the recording");
+        }
+    }
+
+    let microphone_switch = match &handle {
+        Handle::Instant(handle) => handle.microphone_switch(),
+        Handle::Studio(_) => None,
+    };
+    #[cfg(target_os = "linux")]
+    let camera_switch = match &handle {
+        Handle::Instant(handle) => handle.linux_camera_switch().and_then(|switch| {
+            let effects = match &config.linux_instant_camera {
+                Some(request) => request.effects,
+                None if !switch.processed() => instant_recording::LinuxCameraProcessing {
+                    mirrored: false,
+                    blur: instant_recording::LinuxCameraBlur::Off,
+                },
+                None => return None,
+            };
+            Some(LinuxInstantCameraSwitch { switch, effects })
+        }),
+        Handle::Studio(_) => None,
+    };
     #[cfg(target_os = "linux")]
     let instant_completion = instant_upload
         .as_ref()
@@ -2615,7 +3878,15 @@ async fn start_attempt_with_upload(
     let instant_upload =
         instant_upload.map(|upload| Arc::new(tokio::sync::Mutex::new(Some(upload))));
     Ok(ActiveRecording {
+        #[cfg(target_os = "linux")]
+        countdown_project: if matches!(&handle, Handle::Studio(_)) && config.start_gate.is_some() {
+            std::fs::File::open(&project_dir).ok().map(Arc::new)
+        } else {
+            None
+        },
         handle,
+        #[cfg(windows)]
+        hidden_icons,
         project_dir,
         start_gate: config.start_gate.clone(),
         instant_upload,
@@ -2629,6 +3900,14 @@ async fn start_attempt_with_upload(
         _mic_feed: mic_feed,
         _camera_feed: camera_feed,
         _mic_errors: mic_errors,
+        _in_progress: in_progress,
+        started_with_camera: config.camera.is_some(),
+        camera_only: matches!(config.target, ScreenCaptureTarget::CameraOnly),
+        microphone_switch,
+        #[cfg(target_os = "linux")]
+        camera_switch,
+        switched_microphone: Arc::new(Mutex::new(None)),
+        recording_limit: None,
     })
 }
 
@@ -2721,7 +4000,7 @@ async fn setup_microphone(
         })
         .await
         .map_err(|e| anyhow!("setup: {e}"))?;
-    ready.await.map_err(|e| anyhow!("init: {e}"))?;
+    ready.await.context("init")?;
     let lock = feed
         .ask(microphone::Lock)
         .await
@@ -2753,10 +4032,8 @@ async fn read_shareable_content() -> anyhow::Result<cap_recording::SendableShare
 /// (used by the automated end-to-end check so test recordings stay out of the
 /// user's library).
 pub fn recordings_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CAP_GPUI_RECORDINGS_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = cap_cli_install::recordings_override() {
+        return dir;
     }
 
     let custom = crate::store::GeneralSettings::load()
@@ -2777,6 +4054,7 @@ pub fn recordings_dir() -> PathBuf {
 /// guarded recursive delete as the library with the active recordings folder
 /// as its only allowed root.
 pub fn delete_recording_directory(path: &std::path::Path) -> Result<(), String> {
+    crate::transcription::cancel_refinement(path);
     crate::library::delete_recording_directory_in(&[recordings_dir()], path)
 }
 
@@ -2809,6 +4087,12 @@ fn create_project_dir(
         Err(error) => return Err(anyhow!("Could not check recording storage: {error}")),
     }
 
+    #[cfg(windows)]
+    cap_recording::recovery::check_recording_folder(&base).map_err(|error| {
+        tracing::warn!(%error, "Recording folder failed the recovery check");
+        anyhow!(RECORDING_FOLDER_UNAVAILABLE)
+    })?;
+
     let target_name = target.title().unwrap_or_else(|| "Unknown".into());
     let now = chrono::Local::now();
     let settings = crate::store::GeneralSettings::load();
@@ -2824,6 +4108,15 @@ fn create_project_dir(
         .map_err(|e| anyhow!("unique filename: {e}"))?;
 
     Ok(base.join(filename))
+}
+
+fn project_pretty_name(project_path: &std::path::Path) -> String {
+    project_path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Cap Recording")
+        .to_string()
 }
 
 /// Preserve GPUI's colon and slash replacement, then strip invalid characters
@@ -2855,13 +4148,14 @@ fn format_recording_project_name(
     let formatted = template
         .replace("{recording_mode}", recording_mode)
         .replace("{mode}", mode)
-        .replace("{target_kind}", target_kind)
-        .replace("{target_name}", &target_name);
+        .replace("{target_kind}", target_kind);
     let formatted = replace_datetime_template_token(&formatted, "date", "%Y-%m-%d", datetime);
     let formatted = replace_datetime_template_token(&formatted, "time", "%I:%M %p", datetime);
     let formatted =
         replace_datetime_template_token(&formatted, "moment", "%Y-%m-%d %H:%M", datetime);
-    formatted
+    // Last, so a window title keeps any placeholder it contains, as it does
+    // `{random}`.
+    formatted.replace("{target_name}", &target_name)
 }
 
 fn replace_random_template_tokens(input: &str) -> String {
@@ -2917,8 +4211,16 @@ fn replace_datetime_template_token(
         if token == name {
             output.push_str(&datetime.format(default_format).to_string());
         } else if let Some(custom_format) = token.strip_prefix(&format!("{name}:")) {
+            use std::fmt::Write as _;
             let format = cap_utils::moment_format_to_chrono(custom_format);
-            output.push_str(&datetime.format(&format).to_string());
+            // A format chrono cannot render (a stray `%`) stays as typed, like
+            // an unknown placeholder: `to_string` would panic the start.
+            let mut rendered = String::new();
+            if write!(rendered, "{}", datetime.format(&format)).is_ok() {
+                output.push_str(&rendered);
+            } else {
+                output.push_str(&candidate[..=end]);
+            }
         } else {
             output.push_str(&candidate[..=end]);
         }
@@ -2955,9 +4257,57 @@ mod tests {
 
     /// A real Instant recording copied mid-capture, which is what a crash
     /// leaves, then recovered: Recover saves it locally and seals its track,
-    /// so the upload resume accepts every segment the crash saved.
+    /// so the upload resume accepts every segment the crash saved. The copy
+    /// lists only its first segment, as when the crash lands before the
+    /// encoder's next manifest scan, and the upload must still match the
+    /// local recording.
     #[test]
     fn recovering_a_crashed_instant_recording_seals_it_for_upload() {
+        for recording in [true, false] {
+            recover_crash_fixture(recording, None);
+        }
+    }
+
+    #[test]
+    fn recovering_a_failed_mix_keeps_local_video_without_sealing_or_publishing() {
+        for recording in [true, false] {
+            recover_crash_fixture(
+                recording,
+                Some(("audio", cap_recording::instant_audio::INCOMPLETE_MESSAGE)),
+            );
+        }
+    }
+
+    #[test]
+    fn recovering_a_failed_writer_keeps_local_video_without_sealing_or_publishing() {
+        for recording in [true, false] {
+            recover_crash_fixture(
+                recording,
+                Some(("video", cap_recording::instant_video::INCOMPLETE_MESSAGE)),
+            );
+        }
+    }
+
+    #[test]
+    fn stopped_loss_without_a_marker_allows_only_local_remux() {
+        recover_crash_fixture(
+            false,
+            Some(("reported", cap_recording::instant_video::INCOMPLETE_MESSAGE)),
+        );
+    }
+
+    #[test]
+    fn unreadable_upload_state_keeps_crash_recovery_local() {
+        recover_crash_fixture(
+            false,
+            Some((
+                "journal",
+                crate::instant_integrity::Loss::Unverified.message(),
+            )),
+        );
+    }
+
+    fn recover_crash_fixture(recording: bool, loss: Option<(&str, &str)>) {
         use cap_enc_ffmpeg::segmented_stream::{
             SegmentMediaType, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
         };
@@ -3001,18 +4351,32 @@ mod tests {
         copy_tree(&display, &project.join("content/display"));
         encoder.finish().unwrap();
 
-        let manifest: Value = serde_json::from_slice(
-            &std::fs::read(project.join("content/display/manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest_path = project.join("content/display/manifest.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
         assert_eq!(manifest["is_complete"], Value::Bool(false));
-        let finished = manifest["segments"]
-            .as_array()
+        let finished = std::fs::read_dir(project.join("content/display"))
             .unwrap()
-            .iter()
-            .filter(|segment| segment["is_complete"] == Value::Bool(true))
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("segment_") && name.ends_with(".m4s")
+            })
             .count();
-        assert!(finished >= 1, "the crash saved no finished segment");
+        assert!(
+            finished >= 3,
+            "the crash saved {finished} finished segments"
+        );
+        let segments = manifest["segments"].as_array_mut().unwrap();
+        segments.truncate(1);
+        segments.push(serde_json::json!({
+            "path": "segment_002.m4s",
+            "index": 2,
+            "duration": 0.0,
+            "is_complete": false,
+            "file_size": null,
+        }));
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert!(
             cap_recording::upload_resume::collect_segment_events(&project, false).is_err(),
             "a crashed recording must not be resumable before Recover"
@@ -3029,9 +4393,7 @@ mod tests {
             project_path: project.clone(),
             pretty_name: "Crashed".into(),
             sharing: None,
-            inner: RecordingMetaInner::Instant(InstantRecordingMeta::InProgress {
-                recording: true,
-            }),
+            inner: RecordingMetaInner::Instant(InstantRecordingMeta::InProgress { recording }),
             upload: Some(UploadMeta::SegmentUpload {
                 video_id: video.id.clone(),
                 pre_created_video: video,
@@ -3041,14 +4403,80 @@ mod tests {
         .save_for_project()
         .unwrap();
 
+        let before = std::fs::read(&manifest_path).unwrap();
+        let warning_path = |track: &str| match track {
+            "journal" => project.join("instant-upload.json"),
+            _ => project.join(format!("content/.instant-{track}-incomplete")),
+        };
+        if let Some(("reported", _)) = loss {
+            preserve_instant_loss(
+                &project,
+                &Mutex::new(()),
+                Some(crate::instant_integrity::Loss::Video),
+            )
+            .unwrap();
+        }
+        let original = loss
+            .filter(|(track, _)| *track != "reported")
+            .map(|(track, _)| {
+                let path = warning_path(track);
+                std::fs::write(&path, b"retained").unwrap();
+                same_file::Handle::from_path(path).unwrap()
+            });
+        let saved_before = std::fs::read(project.join("recording-meta.json")).unwrap();
         recover_instant_recording(&project).unwrap();
-        assert!(project.join("content/output.mp4").is_file());
+        if matches!(loss, Some(("reported", _))) {
+            assert_eq!(
+                std::fs::read(project.join("recording-meta.json")).unwrap(),
+                saved_before
+            );
+            assert!(recover_instant_recording(&project).is_err());
+        }
+        let output = ffmpeg::format::input(&project.join("content/output.mp4")).unwrap();
+        let stream = output.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let local_duration = stream.duration() as f64 * f64::from(stream.time_base());
+        if let Some((track, message)) = loss {
+            let path = warning_path(track);
+            if track == "reported" {
+                assert!(!project.join("content/.instant-video-incomplete").exists());
+            } else {
+                assert_eq!(
+                    original.unwrap(),
+                    same_file::Handle::from_path(&path).unwrap()
+                );
+                assert_eq!(std::fs::read(path).unwrap(), b"retained");
+            }
+            assert!(local_duration > 0.0);
+            assert_eq!(std::fs::read(&manifest_path).unwrap(), before);
+            let saved = RecordingMeta::load_for_project(&project).unwrap();
+            assert!(matches!(
+                saved.inner,
+                RecordingMetaInner::Instant(InstantRecordingMeta::Failed { error })
+                    if error == message
+            ));
+            assert!(matches!(
+                saved.upload,
+                Some(UploadMeta::SegmentUpload { .. })
+            ));
+            assert!(cap_recording::upload_resume::collect_segment_events(&project, false).is_err());
+            return;
+        }
+        let saved = RecordingMeta::load_for_project(&project).unwrap();
+        assert!(matches!(
+            saved.inner,
+            RecordingMetaInner::Instant(InstantRecordingMeta::Complete { .. })
+        ));
         let events = cap_recording::upload_resume::collect_segment_events(&project, false).unwrap();
-        let segments = events
+        let video: Vec<_> = events
             .iter()
             .filter(|event| !event.is_init && event.media_type == SegmentMediaType::Video)
-            .count();
-        assert_eq!(segments, finished);
+            .collect();
+        assert_eq!(video.len(), finished);
+        let uploaded_duration: f64 = video.iter().map(|event| event.duration).sum();
+        assert!(
+            (uploaded_duration - local_duration).abs() < 0.1,
+            "uploaded {uploaded_duration} s, local {local_duration} s"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -3161,6 +4589,65 @@ mod tests {
     }
 
     #[test]
+    fn recording_project_names_keep_a_custom_format_chrono_cannot_render() {
+        let timestamp = chrono::Local
+            .with_ymd_and_hms(2026, 8, 25, 9, 15, 0)
+            .single()
+            .unwrap();
+
+        assert_eq!(
+            format_recording_project_name(
+                Some("{date:YYYY 100%}-{moment:YYYY %Q}-{time:HH.mm}"),
+                "Example Window",
+                "Window",
+                RecordingMode::Studio,
+                timestamp,
+            ),
+            "{date:YYYY 100%}-{moment:YYYY %Q}-09.15"
+        );
+    }
+
+    #[test]
+    fn recording_project_names_keep_date_placeholders_in_window_title() {
+        let timestamp = chrono::Local
+            .with_ymd_and_hms(2026, 8, 25, 9, 15, 0)
+            .single()
+            .unwrap();
+
+        assert_eq!(
+            format_recording_project_name(
+                Some("{target_name} {date}"),
+                "Notes {date} {time:100%}",
+                "Window",
+                RecordingMode::Studio,
+                timestamp,
+            ),
+            "Notes {date} {time:100%} 2026-08-25"
+        );
+    }
+
+    #[test]
+    fn studio_and_instant_projects_are_named_by_the_project_name_template() {
+        let timestamp = chrono::Local
+            .with_ymd_and_hms(2026, 11, 6, 15, 29, 14)
+            .single()
+            .unwrap();
+        let name = format_recording_project_name(
+            None,
+            "Untitled",
+            "Window",
+            RecordingMode::Studio,
+            timestamp,
+        );
+        let project_path = std::path::Path::new("/recordings").join(project_bundle_filename(&name));
+
+        assert_eq!(
+            project_pretty_name(&project_path),
+            "Untitled (Window) 2026-11-06 03.29 PM"
+        );
+    }
+
+    #[test]
     fn window_title_with_windows_reserved_characters_creates_a_project_directory() {
         let filename = project_bundle_filename(
             "NATO fighter jets | News World | Metro News : / * ? < > (Window)",
@@ -3187,6 +4674,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn desktop_icons_only_hide_when_the_recording_can_see_the_desktop() {
+        let window = ScreenCaptureTarget::Window {
+            id: "1".parse().unwrap(),
+        };
+        for mode in [RecordingMode::Studio, RecordingMode::Instant] {
+            assert!(records_desktop(&test_display_target(), false, mode, false));
+            assert!(records_desktop(&window, false, mode, false));
+            assert!(!records_desktop(&window, true, mode, false));
+            assert_eq!(
+                records_desktop(&window, true, mode, true),
+                mode == RecordingMode::Instant
+            );
+            for target in [
+                ScreenCaptureTarget::AudioOnly,
+                ScreenCaptureTarget::CameraOnly,
+            ] {
+                assert!(!records_desktop(&target, false, mode, true));
+            }
+        }
     }
 
     fn test_display_target() -> ScreenCaptureTarget {
@@ -3676,16 +5185,146 @@ mod tests {
     }
 
     #[test]
+    fn warning_survives_stopped_recording_restart_without_a_marker() {
+        use crate::instant_integrity::Loss;
+        use cap_project::{InstantRecordingMeta, RecordingMeta, RecordingMetaInner};
+        for loss in [Loss::Video, Loss::Audio, Loss::Both, Loss::Unverified] {
+            let project = tempfile::tempdir().unwrap();
+            let path = project.path();
+            let video = cap_project::VideoUploadInfo {
+                id: "id".into(),
+                link: "https://example.invalid/s/id".into(),
+                config: cap_project::S3UploadMeta { id: "id".into() },
+            };
+            let lock = Mutex::new(());
+            let content = path.join("content");
+            std::fs::create_dir(&content).unwrap();
+            let output = content.join("output.mp4");
+            std::fs::write(&output, b"local camera movie").unwrap();
+            let original = same_file::Handle::from_path(&output).unwrap();
+            persist_in_progress_instant_meta(path, &video, false, &lock).unwrap();
+            crate::upload::queue::record_capture(path, &video, false, true).unwrap();
+            preserve_instant_loss(path, &lock, Some(loss)).unwrap();
+            mark_instant_recording_stopped(path, &lock).unwrap();
+            let meta = RecordingMeta::load_for_project(path).unwrap();
+            assert!(
+                matches!(&meta.inner,RecordingMetaInner::Instant(InstantRecordingMeta::Failed{error}) if error == loss.message())
+            );
+            assert!(meta.sharing.is_none());
+            let state = crate::upload::queue::read_state(path).unwrap().unwrap();
+            assert_eq!(state.last_error.as_deref(), Some(loss.message()));
+            assert!(!state.can_retry());
+            assert!(persist_instant_upload_complete(path, &lock, None).is_err());
+            let mut stale = meta.clone();
+            stale.inner = RecordingMetaInner::Instant(InstantRecordingMeta::Complete {
+                fps: 30,
+                sample_rate: None,
+            });
+            assert!(save_instant_metadata(&stale).is_err());
+            assert_eq!(
+                crate::upload::require_project_uploadable(path).unwrap_err(),
+                loss.message()
+            );
+            assert_eq!(std::fs::read(&output).unwrap(), b"local camera movie");
+            assert_eq!(original, same_file::Handle::from_path(&output).unwrap());
+            assert_eq!(std::fs::read_dir(content).unwrap().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_shutdown_retains_the_active_flag_without_a_journal() {
+        use crate::instant_integrity::Loss;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        let lock = Arc::new(Mutex::new(()));
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        let video = cap_project::VideoUploadInfo {
+            id: "id".into(),
+            link: "https://example.invalid/s/id".into(),
+            config: cap_project::S3UploadMeta { id: "id".into() },
+        };
+        persist_in_progress_instant_meta(project, &video, true, &lock).unwrap();
+        let path = project.join("recording-meta.json");
+        let before = std::fs::read(&path).unwrap();
+        preserve_unconfirmed_loss(project.to_path_buf(), Some(lock.clone())).await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let audio = content.join(".instant-audio-incomplete");
+        std::fs::write(&audio, []).unwrap();
+        preserve_unconfirmed_loss(project.to_path_buf(), Some(lock.clone())).await;
+        std::fs::remove_file(audio).unwrap();
+        let video = content.join(".instant-video-incomplete");
+        std::fs::write(&video, []).unwrap();
+        preserve_unconfirmed_loss(project.to_path_buf(), Some(lock)).await;
+        std::fs::remove_file(video).unwrap();
+        let meta = cap_project::RecordingMeta::load_for_project(project).unwrap();
+        assert!(matches!(
+            meta.inner,
+            cap_project::RecordingMetaInner::Instant(
+                cap_project::InstantRecordingMeta::InProgress { recording: true }
+            )
+        ));
+        assert_eq!(Loss::from_meta(&meta), Some(Loss::Both));
+        assert!(meta.sharing.is_none());
+        assert!(crate::upload::require_project_uploadable(project).is_err());
+    }
+
+    #[test]
+    fn video_loss_after_metadata_write_preserves_the_in_progress_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let content = project.join("content");
+        std::fs::create_dir(&content).unwrap();
+        let path = project.join("recording-meta.json");
+        let original = br#"{"pretty_name":"Late warning","recording":false}"#;
+        std::fs::write(&path, original).unwrap();
+        let mut complete = cap_project::RecordingMeta::load_for_project(project).unwrap();
+        complete.inner =
+            cap_project::RecordingMetaInner::Instant(cap_project::InstantRecordingMeta::Complete {
+                fps: 30,
+                sample_rate: None,
+            });
+        let next = serde_json::to_vec(&complete).unwrap();
+        let marker = content.join(".instant-video-incomplete");
+        let mut identity = None;
+        let result = write_instant_metadata(
+            project,
+            |file| {
+                std::io::Write::write_all(file, &next)?;
+                std::fs::write(&marker, b"late")?;
+                identity = Some(same_file::Handle::from_path(&marker)?);
+                Ok(())
+            },
+            || {
+                crate::upload::require_recording_uploadable(project, &complete)
+                    .map_err(std::io::Error::other)
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert_eq!(
+            identity.unwrap(),
+            same_file::Handle::from_path(&marker).unwrap()
+        );
+        assert_eq!(std::fs::read(marker).unwrap(), b"late");
+        assert_eq!(std::fs::read_dir(project).unwrap().count(), 2);
+    }
+
+    #[test]
     fn failed_instant_metadata_write_preserves_the_previous_recording_state() {
         let dir = temp_project("instant-metadata-write-failure");
         let original = br#"{"pretty_name":"Storage test","sharing":null,"recording":true}"#;
         let path = dir.join("recording-meta.json");
         std::fs::write(&path, original).unwrap();
 
-        let result = write_instant_metadata(&dir, |file| {
-            std::io::Write::write_all(file, b"{partial")?;
-            Err(std::io::Error::other("simulated disk full"))
-        });
+        let result = write_instant_metadata(
+            &dir,
+            |file| {
+                std::io::Write::write_all(file, b"{partial")?;
+                Err(std::io::Error::other("simulated disk full"))
+            },
+            || Ok(()),
+        );
 
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -3750,6 +5389,7 @@ mod tests {
                     if finalized {
                         let completed = instant_recording::CompletedRecording {
                             project_path: stopped_dir,
+                            screen_output_size: None,
                             display_source: ScreenCaptureTarget::CameraOnly,
                             meta: cap_project::InstantRecordingMeta::Complete {
                                 fps: 30,
@@ -3800,6 +5440,73 @@ mod tests {
             ));
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    fn default_preset_store(config: serde_json::Value) -> crate::presets::PresetsStore {
+        crate::presets::PresetsStore {
+            presets: vec![
+                crate::presets::PresetEntry {
+                    name: "Other".into(),
+                    config: serde_json::json!({ "background": { "padding": 5.0 } }),
+                },
+                crate::presets::PresetEntry {
+                    name: "Mine".into(),
+                    config,
+                },
+            ],
+            default: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_new_recording_opens_with_the_default_preset_and_keeps_its_timeline() {
+        let dir = temp_project("default-preset");
+        let recorded: cap_project::ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 1, "start": 0.5, "end": 3.0, "timescale": 1.0 }],
+                "zoomSegments": []
+            },
+            "clips": [{ "index": 0, "offsets": { "mic": -0.125 } }]
+        }))
+        .unwrap();
+        recorded.write(&dir).unwrap();
+        let mut styled = cap_project::ProjectConfiguration::default();
+        styled.background.padding = 24.0;
+        styled.camera.size = 45.0;
+        let presets = default_preset_store(crate::presets::preset_config(&styled));
+
+        assert!(apply_default_preset_to_project_config(&dir, &presets));
+
+        let opened = cap_project::ProjectConfiguration::load(&dir).unwrap();
+        assert_eq!(opened.background.padding, 24.0);
+        assert_eq!(opened.camera.size, 45.0);
+        assert_eq!(
+            serde_json::to_value(&opened.timeline).unwrap(),
+            serde_json::to_value(&recorded.timeline).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&opened.clips).unwrap(),
+            serde_json::to_value(&recorded.clips).unwrap()
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn no_usable_default_preset_leaves_a_new_recording_untouched() {
+        let dir = temp_project("no-default-preset");
+        cap_project::ProjectConfiguration::default()
+            .write(&dir)
+            .unwrap();
+        let original = std::fs::read(dir.join("project-config.json")).unwrap();
+        let mut presets = default_preset_store(serde_json::json!({ "background": 42 }));
+        assert!(!apply_default_preset_to_project_config(&dir, &presets));
+        presets.default = None;
+        assert!(!apply_default_preset_to_project_config(&dir, &presets));
+        assert_eq!(
+            std::fs::read(dir.join("project-config.json")).unwrap(),
+            original
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The bridge writes exactly `camera.backgroundBlur.mode` and nothing else
@@ -3889,7 +5596,8 @@ mod tests {
             assert!(apply_camera_preview_to_project_config(
                 &dir,
                 blur,
-                Some(placement)
+                Some(placement),
+                None
             ));
             let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let mut expected = original.clone();
@@ -3900,6 +5608,158 @@ mod tests {
             assert_eq!(written, expected);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridging_preview_shape_sets_only_the_shape_keys() {
+        use crate::store::CameraShape;
+        let dir = temp_project("camera-shape");
+        let path = dir.join("project-config.json");
+        let original = serde_json::json!({
+            "camera": {
+                "size": 41.0,
+                "mirror": true,
+                "hide": false,
+                "shadow": 12.0,
+                "manualPosition": { "x": 0.1, "y": 0.9 },
+                "position": { "x": "right", "y": "bottom" },
+                "rounding": 40.0,
+                "roundingType": "squircle",
+                "shape": "square",
+                "backgroundBlur": { "mode": "off" },
+                "futureCameraSetting": "retained"
+            },
+            "futureProjectSetting": [1, 2, 3]
+        });
+        for (shape, json_shape, rounding, rounding_type) in [
+            (CameraShape::Round, "square", 100.0, "rounded"),
+            (CameraShape::Square, "square", 25.0, "squircle"),
+            (CameraShape::Full, "source", 25.0, "squircle"),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+            assert!(apply_camera_preview_to_project_config(
+                &dir,
+                BlurMode::Off,
+                None,
+                Some(shape)
+            ));
+            let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut expected = original.clone();
+            expected["camera"]["shape"] = json_shape.into();
+            expected["camera"]["rounding"] = rounding.into();
+            expected["camera"]["roundingType"] = rounding_type.into();
+            assert_eq!(written, expected, "{shape:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridged_preview_shape_matches_the_preparing_presentation() {
+        use crate::store::CameraShape;
+        let dir = temp_project("camera-shape-parity");
+        let path = dir.join("project-config.json");
+        let placement = cap_recording::camera_placement::RecordingCameraPlacement::from_bounds(
+            [860.0, 20.0, 200.0, 200.0],
+            [0.0, 0.0, 1920.0, 1080.0],
+        )
+        .unwrap();
+        let mut preset = cap_project::ProjectConfiguration::default();
+        preset.camera.rounding = 10.0;
+        preset.camera.size = 44.0;
+        preset.camera.mirror = true;
+        for shape in [CameraShape::Round, CameraShape::Square, CameraShape::Full] {
+            std::fs::write(&path, serde_json::to_vec(&preset).unwrap()).unwrap();
+            assert!(apply_camera_preview_to_project_config(
+                &dir,
+                BlurMode::Off,
+                Some(placement),
+                Some(shape)
+            ));
+            let finalized = cap_project::ProjectConfiguration::load(&dir).unwrap();
+            let mut shown = preset.clone();
+            apply_preview_shape(&mut shown.camera, shape);
+            placement.apply(&mut shown.camera);
+            assert_eq!(
+                serde_json::to_value(&finalized.camera).unwrap(),
+                serde_json::to_value(&shown.camera).unwrap(),
+                "{shape:?}"
+            );
+            assert_eq!(finalized.camera.size, 44.0);
+            assert!(finalized.camera.mirror);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_studio_picture_counts_only_without_a_recorded_camera() {
+        let dir = temp_project("camera-picture");
+        assert_eq!(studio_camera_picture(&dir, false), None);
+        std::fs::create_dir_all(dir.join("content/images")).unwrap();
+        std::fs::write(dir.join(STUDIO_CAMERA_PICTURE), b"jpeg").unwrap();
+        assert_eq!(
+            studio_camera_picture(&dir, false).as_deref(),
+            Some(STUDIO_CAMERA_PICTURE)
+        );
+        assert_eq!(studio_camera_picture(&dir, true), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_studio_picture_is_written_without_touching_other_keys() {
+        let dir = temp_project("camera-picture-config");
+        let path = dir.join("project-config.json");
+        let original = serde_json::json!({
+            "camera": { "hide": false, "futureCameraSetting": "retained" },
+            "futureProjectSetting": [1, 2, 3]
+        });
+        std::fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        assert!(set_project_camera_picture(&dir, STUDIO_CAMERA_PICTURE));
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut expected = original.clone();
+        expected["cameraPicture"] = STUDIO_CAMERA_PICTURE.into();
+        assert_eq!(written, expected);
+        assert_eq!(
+            cap_project::ProjectConfiguration::load(&dir)
+                .unwrap()
+                .camera_picture
+                .as_deref(),
+            Some(STUDIO_CAMERA_PICTURE)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preparing_and_final_shape_use_the_saved_shape_without_a_snapshot() {
+        use crate::store::CameraShape;
+        let snapshot = StudioCameraSnapshot {
+            blur: BlurMode::Off,
+            shape: CameraShape::Full,
+            placement: None,
+        };
+        let saved = || CameraShape::Round;
+        assert_eq!(
+            recorded_camera_shape_with(true, Some(snapshot), saved),
+            Some(CameraShape::Full)
+        );
+        assert_eq!(
+            recorded_camera_shape_with(true, None, saved),
+            Some(CameraShape::Round)
+        );
+        assert_eq!(
+            recorded_camera_shape_with(false, Some(snapshot), saved),
+            None
+        );
+        assert_eq!(recorded_camera_shape_with(false, None, saved), None);
+    }
+
+    #[test]
+    fn a_round_preview_records_a_circle_not_the_default_squircle() {
+        let mut camera = cap_project::Camera::default();
+        assert_eq!(camera.rounding_type, cap_project::CornerStyle::Squircle);
+        apply_preview_shape(&mut camera, crate::store::CameraShape::Round);
+        assert!(matches!(camera.shape, cap_project::CameraShape::Square));
+        assert_eq!(camera.rounding, 100.0);
+        assert_eq!(camera.rounding_type, cap_project::CornerStyle::Rounded);
     }
 
     #[test]
@@ -4107,6 +5967,8 @@ mod studio_finalization_tests {
             .unwrap(),
             cursor_data: Default::default(),
             clean_stopped: None,
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -4389,6 +6251,8 @@ mod studio_finalization_tests {
             meta,
             cursor_data: Default::default(),
             clean_stopped: None,
+            screen_frames: None,
+            screen_stopped_updating_at: None,
         }
     }
 
@@ -4484,12 +6348,95 @@ mod studio_finalization_tests {
     }
 }
 
+#[cfg(test)]
+mod finalization_storage_tests {
+    use super::*;
+
+    #[test]
+    fn finalization_storage_check_that_cannot_run_does_not_block_the_save() {
+        let directory = tempfile::tempdir().unwrap();
+        for kind in [
+            cap_utils::disk_space::FinalizationKind::Studio,
+            cap_utils::disk_space::FinalizationKind::Instant,
+        ] {
+            ensure_finalization_storage(&directory.path().join("missing.cap"), kind).unwrap();
+        }
+        finalization_storage_verdict(
+            directory.path(),
+            Err(std::io::Error::other(
+                "The system cannot find the path specified. (0x80070003)",
+            )),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn finalization_storage_check_still_refuses_a_measured_shortage() {
+        use cap_utils::disk_space::{RECORDING_DISK_RESERVE_BYTES, RecordingStorage};
+        let directory = tempfile::tempdir().unwrap();
+        let recording_bytes = 1024 * 1024 * 1024;
+        for finalization_copies in [2, 3] {
+            let needed = recording_bytes * finalization_copies + RECORDING_DISK_RESERVE_BYTES / 2;
+            let error = finalization_storage_verdict(
+                directory.path(),
+                Ok(RecordingStorage {
+                    available_bytes: needed,
+                    recording_bytes,
+                    finalization_copies,
+                }),
+            )
+            .unwrap_err();
+            assert!(error.to_string().starts_with("Low storage."), "{error}");
+            finalization_storage_verdict(
+                directory.path(),
+                Ok(RecordingStorage {
+                    available_bytes: needed + 1,
+                    recording_bytes,
+                    finalization_copies,
+                }),
+            )
+            .unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finalization_storage_check_accepts_a_project_past_max_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut project = directory.path().to_path_buf();
+        while project.as_os_str().len() < 286 {
+            project.push("p".repeat(40));
+        }
+        project.push("content");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("segment_000.m4s"), [0; 128]).unwrap();
+        ensure_finalization_storage(
+            project.parent().unwrap(),
+            cap_utils::disk_space::FinalizationKind::Studio,
+        )
+        .unwrap();
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod instant_lifecycle_tests {
     use super::*;
     use instant_recording::InstantQuiescence;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn an_unselected_portal_window_has_no_size_for_quality_advice() {
+        let window = ScreenCaptureTarget::Window {
+            id: "0".parse().unwrap(),
+        };
+        let display = ScreenCaptureTarget::Display {
+            id: "1".parse().unwrap(),
+        };
+        assert!(unresolved_portal_window(&window, true));
+        assert!(!unresolved_portal_window(&display, true));
+        assert!(!unresolved_portal_window(&window, false));
+    }
 
     #[tokio::test]
     async fn dropping_unpolled_start_or_cancelling_before_build_never_runs_setup() {
@@ -4780,6 +6727,78 @@ mod failed_capture_tests {
     }
 
     #[tokio::test]
+    async fn instant_discard_releases_icons_after_shutdown_before_upload_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("synthetic.cap");
+        std::fs::create_dir(&project).unwrap();
+        let upload = Arc::new(tokio::sync::Mutex::new(None));
+        let blocked = upload.lock().await;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let released = AtomicBool::new(false);
+        let discard = ActiveRecording::finish_instant_discard(
+            async { stopped.await.unwrap() },
+            project.clone(),
+            Some(&upload),
+            || released.store(true, Ordering::SeqCst),
+        );
+        tokio::pin!(discard);
+        assert!(futures_util::poll!(&mut discard).is_pending());
+        assert!(!released.load(Ordering::SeqCst));
+        stop.send(Ok(())).unwrap();
+        assert!(futures_util::poll!(&mut discard).is_pending());
+        assert!(released.load(Ordering::SeqCst));
+        assert!(project.exists());
+        drop(blocked);
+        let (stopped, result) = discard.await;
+        assert!(stopped);
+        assert_eq!(result.unwrap(), project);
+    }
+
+    #[tokio::test]
+    async fn failed_instant_discard_preserves_media_and_reports_capture_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("segment.m4s");
+        std::fs::write(&file, b"original").unwrap();
+        for joined in [false, true] {
+            let error = anyhow!("stop failed");
+            let error = if joined {
+                anyhow::Error::new(instant_recording::CaptureStoppedAfterFailure::from(error))
+            } else {
+                error
+            };
+            let released = AtomicBool::new(false);
+            let (stopped, result) = ActiveRecording::finish_instant_discard(
+                async { Err(error) },
+                dir.path().to_path_buf(),
+                None,
+                || released.store(true, Ordering::SeqCst),
+            )
+            .await;
+            assert_eq!(stopped, joined);
+            assert_eq!(released.load(Ordering::SeqCst), joined);
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        }
+    }
+
+    #[tokio::test]
+    async fn instant_restart_requires_both_shutdown_and_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("synthetic.cap");
+        std::fs::create_dir(&project).unwrap();
+        let (stopped, result) =
+            ActiveRecording::finish_instant_discard(async { Ok(()) }, project.clone(), None, || {})
+                .await;
+        assert!(stopped);
+        assert_eq!(result.unwrap(), project);
+        assert!(!project.exists());
+        let (stopped, result) =
+            ActiveRecording::finish_instant_discard(async { Ok(()) }, project, None, || {}).await;
+        assert!(stopped);
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
     async fn cancellation_error_never_persists_stopped_or_reports_success() {
         let written = AtomicBool::new(false);
         let (stopped, result) =
@@ -4791,6 +6810,28 @@ mod failed_capture_tests {
         assert!(!stopped);
         assert!(!written.load(Ordering::SeqCst));
         assert!(format!("{:#}", result.unwrap_err()).contains("cancel failed"));
+    }
+
+    #[tokio::test]
+    async fn stop_after_a_joined_pipeline_failure_confirms_capture_stopped() {
+        let written = AtomicBool::new(false);
+        let (stopped, result) = finish_failed_capture(
+            async {
+                Err(anyhow::Error::new(
+                    cap_recording::instant_recording::CaptureStoppedAfterFailure::from(anyhow!(
+                        "Task mux-video failed: encoder rejected a frame"
+                    )),
+                ))
+            },
+            || {
+                written.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(stopped);
+        assert!(written.load(Ordering::SeqCst));
+        assert!(format!("{:#}", result.unwrap_err()).contains("local files preserved"));
     }
 
     #[tokio::test]
@@ -4922,6 +6963,54 @@ mod windows_studio_stop_tests {
             .await;
         assert!(acknowledged);
         assert_eq!(result.unwrap(), PathBuf::from("preserved.cap"));
+    }
+}
+
+#[cfg(test)]
+mod microphone_start_error_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_microphone_has_the_same_message_for_preview_and_fresh_feeds() {
+        use microphone::SetInputError::{BuildStream, DeviceNotFound};
+
+        for cause in [
+            DeviceNotFound,
+            BuildStream(cpal::BuildStreamError::DeviceNotAvailable.to_string()),
+            BuildStream("ALSA: No such device (19)".into()),
+            BuildStream("ALSA: No such file or directory (2)".into()),
+        ] {
+            let ready = anyhow::Error::msg(cause.to_string());
+            let fresh = anyhow::Error::new(cause)
+                .context("init")
+                .context("Selected microphone 'default' is unavailable");
+            for error in [ready, fresh] {
+                assert_eq!(
+                    format!("{:#}", microphone_start_error(error)),
+                    MICROPHONE_UNAVAILABLE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_microphone_errors_keep_their_details() {
+        for reason in [
+            "Microphone permission denied",
+            "Device selection changed before it was ready",
+            "BuildStream: DeviceNotFound",
+            "BuildStream: Device or resource busy",
+            "BuildStream: Permission denied",
+            "BuildStream: The requested stream configuration is not supported by the device.",
+            "PlayStream: No such device",
+            "No such file or directory",
+        ] {
+            let error = anyhow::Error::msg(reason).context("init");
+            assert_eq!(
+                format!("{:#}", microphone_start_error(error)),
+                format!("init: {reason}")
+            );
+        }
     }
 }
 
@@ -5070,6 +7159,7 @@ mod preparing_presentation_tests {
             &project,
             crate::store::BlurMode::Off,
             &cap_project::AnimatedGradientLibrary::default(),
+            &crate::presets::PresetsStore::default(),
         )
         .unwrap();
         assert_eq!(
@@ -5088,6 +7178,7 @@ mod preparing_presentation_tests {
                     &project,
                     blur,
                     &cap_project::AnimatedGradientLibrary::default(),
+                    &crate::presets::PresetsStore::default(),
                 )
                 .is_err()
             );
@@ -5098,8 +7189,68 @@ mod preparing_presentation_tests {
             ..Default::default()
         };
         assert!(
-            preparing_presentation_for(&project, crate::store::BlurMode::Off, &library).is_err()
+            preparing_presentation_for(
+                &project,
+                crate::store::BlurMode::Off,
+                &library,
+                &crate::presets::PresetsStore::default(),
+            )
+            .is_err()
         );
         assert_eq!(serde_json::to_value(project).unwrap(), original);
+    }
+
+    #[test]
+    fn a_default_preset_saved_with_blur_follows_the_live_blur_toggle() {
+        let mut blurred = cap_project::ProjectConfiguration::default();
+        blurred.camera.background_blur.mode = cap_project::BackgroundBlurMode::Heavy;
+        let presets = crate::presets::PresetsStore {
+            presets: vec![crate::presets::PresetEntry {
+                name: "Blurred".into(),
+                config: crate::presets::preset_config(&blurred),
+            }],
+            default: Some(0),
+        };
+        let shown = preparing_presentation_for(
+            &cap_project::ProjectConfiguration::default(),
+            crate::store::BlurMode::Off,
+            &cap_project::AnimatedGradientLibrary::default(),
+            &presets,
+        )
+        .unwrap();
+        assert!(!shown.camera.background_blur.is_active());
+    }
+
+    #[test]
+    fn the_preparing_preview_shows_the_default_preset_instead_of_the_gradient() {
+        let project: cap_project::ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 1, "start": 0.5, "end": 3.0, "timescale": 1.0 }],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let mut styled = cap_project::ProjectConfiguration::default();
+        styled.background.padding = 24.0;
+        let presets = crate::presets::PresetsStore {
+            presets: vec![crate::presets::PresetEntry {
+                name: "Mine".into(),
+                config: crate::presets::preset_config(&styled),
+            }],
+            default: Some(0),
+        };
+        let library = cap_project::AnimatedGradientLibrary {
+            selected: true,
+            last_used: Some(cap_project::AnimatedGradientConfig::default()),
+            ..Default::default()
+        };
+        let shown =
+            preparing_presentation_for(&project, crate::store::BlurMode::Off, &library, &presets)
+                .unwrap();
+        assert_eq!(shown.background.padding, 24.0);
+        assert_eq!(
+            serde_json::to_value(&shown.timeline).unwrap(),
+            serde_json::to_value(&project.timeline).unwrap()
+        );
     }
 }

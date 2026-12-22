@@ -376,7 +376,7 @@ pub(crate) fn validate_input(input: &PreparingPreviewInput) -> Result<f64, Prepa
         || project.keyboard.is_some()
         || !project.annotations.is_empty()
         || !project.hidden_text_segments.is_empty()
-        || !project.overlay_order.is_empty()
+        || project.has_overlay_order()
         || !timeline.transitions.is_empty()
         || !timeline.scene_segments.is_empty()
         || !timeline.mask_segments.is_empty()
@@ -386,6 +386,7 @@ pub(crate) fn validate_input(input: &PreparingPreviewInput) -> Result<f64, Prepa
         || !timeline.audio_segments.is_empty()
         || !timeline.style_segments.is_empty()
         || !timeline.image_segments.is_empty()
+        || !timeline.shape_segments.is_empty()
         || !timeline.camera3d_segments.is_empty()
     {
         return Err(invalid("Presentation requires ordinary project loading"));
@@ -559,13 +560,8 @@ async fn run_preview(
     }
     .with_frozen_recorded_cursors(cursor_assets);
     control.check()?;
-    let mut layers = RendererLayers::new_for_preparing_preview(
-        &constants.device,
-        &constants.queue,
-        constants.is_software_adapter,
-        &project,
-    )
-    .map_err(|error| PreparingPreviewError::Render(error.to_string()))?;
+    let mut layers = RendererLayers::new_for_preparing_preview_on(&constants, &project)
+        .map_err(|error| PreparingPreviewError::Render(error.to_string()))?;
     control.check()?;
     layers.prepare_for_video_dimensions(
         &constants.device,
@@ -642,8 +638,13 @@ async fn run_preview(
             if !is_current(&requests, request) {
                 continue 'requests;
             }
-            let cursor_timeline =
-                cursor_cache.get(timeline_segment.recording_clip, &cursor, &project);
+            let cursor_timeline = cursor_cache.get_from(
+                timeline_segment.recording_clip,
+                &cursor,
+                &cap_rendering::HoverChanges::default(),
+                &project,
+                None,
+            );
             control.check()?;
             let zoom = cached_zoom(
                 &mut zoom_cache,
@@ -652,6 +653,7 @@ async fn run_preview(
                 &cursor,
                 duration,
                 screen_size,
+                camera_size.filter(|_| decoders.inputs[index].video.has_camera()),
             );
             zoom.ensure_precomputed_until((request.frame_number as f32 + 1.0) / request.fps as f32);
             control.check()?;
@@ -672,7 +674,7 @@ async fn run_preview(
                     cursor_timeline,
                 )
             } else {
-                ProjectUniforms::new(
+                ProjectUniforms::new_with_cursor_event_order(
                     &constants,
                     &project,
                     request.frame_number,
@@ -682,9 +684,10 @@ async fn run_preview(
                     &frames,
                     duration,
                     zoom,
+                    cursor_cache.event_order(&cursor),
                 )
             };
-            let layout = uniforms.frame_layout();
+            let mut layout = uniforms.frame_layout();
             let output = match options.frame_format {
                 EditorFrameFormat::Rgba => renderer
                     .render_immediate(frames, uniforms, &cursor, true, &mut layers)
@@ -696,6 +699,7 @@ async fn run_preview(
                     .await
                     .map(EditorFrameOutput::Surface),
             };
+            layout.caption = layers.caption_frame_box();
             check_cursor_error(&constants)?;
             control.check()?;
             decoders.check()?;
@@ -772,6 +776,7 @@ fn cached_zoom<'a>(
     cursor: &CursorEvents,
     duration: f64,
     screen_size: XY<u32>,
+    camera_size: Option<XY<u32>>,
 ) -> &'a mut ZoomTransformTimeline {
     if let Some(position) = cache.iter().position(|(index, _)| *index == clip) {
         let entry = cache
@@ -789,6 +794,7 @@ fn cached_zoom<'a>(
                 cursor,
                 duration,
                 screen_size,
+                camera_size,
                 clip,
             ),
         ));

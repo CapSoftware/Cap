@@ -7,6 +7,7 @@ import {
 	updateJob,
 	type VideoMetadata,
 } from "../lib/job-manager";
+import { trustLocalPlaylist } from "../lib/media-input-policy";
 import {
 	abortStorageUploadTarget,
 	generatePreviewGif,
@@ -27,14 +28,17 @@ import {
 	type Semaphore,
 } from "./fetch";
 import {
+	type AudioHandling,
 	buildAudioOnlyArgs,
 	buildRemuxArgs,
 	chooseContainer,
+	isAudioCopyFailure,
 	PLAYLIST_INPUT_ARGS,
 	probeCodecs,
 	probeOutput,
 	runCommand,
 } from "./media";
+import { isMissingHlsPlaylist, rebuildLoomHlsFromSegments } from "./rebuild";
 import { prefetchMaterializedHls, UnsupportedStreamError } from "./streaming";
 
 const storageUploadSchema = z.discriminatedUnion("type", [
@@ -210,11 +214,27 @@ async function prepareSource(
 	const segmentDir = join(workDir, "segments");
 	await mkdir(manifestDir);
 	await mkdir(segmentDir);
-	const master = await materializeStreamingInput(
-		request.videoUrl,
-		manifestDir,
-		signal,
-	);
+	let master: string;
+	try {
+		master = await materializeStreamingInput(
+			request.videoUrl,
+			manifestDir,
+			signal,
+			settings.allowedHosts,
+			{ allowAudioOnly: true },
+		);
+	} catch (error) {
+		const rebuilt = isMissingHlsPlaylist(error)
+			? await rebuildLoomHlsFromSegments(
+					request.videoUrl,
+					manifestDir,
+					allowedFetch,
+					signal,
+				)
+			: null;
+		if (!rebuilt) throw error;
+		master = rebuilt;
+	}
 	if (!master.endsWith(".m3u8"))
 		throw new UnsupportedStreamError("This Loom DASH layout is not supported");
 	const prefetched = await prefetchMaterializedHls(master, segmentDir, {
@@ -241,6 +261,7 @@ async function prepareSource(
 				);
 		},
 	});
+	trustLocalPlaylist(prefetched.masterPath);
 	return {
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
@@ -365,27 +386,46 @@ export async function runLoomImport(
 				workDir,
 				container === "webm" ? "original.webm" : "result.mp4",
 			);
-			await runCommand(
-				container === "audio-only" && codecs.audio
-					? buildAudioOnlyArgs(
-							source.inputArgs,
-							source.input,
-							outputPath,
-							codecs.audio,
-							codecs.duration === null
-								? null
-								: codecs.duration + source.skippedSeconds,
-						)
-					: buildRemuxArgs(
-							source.inputArgs,
-							source.input,
-							outputPath,
-							container === "webm" ? "webm" : "mp4",
-							codecs.audio !== null,
-						),
-				settings.remuxTimeoutMs,
-				signal,
-			);
+			const audioCodec = codecs.audio;
+			const packageOutput = (audio: AudioHandling) =>
+				runCommand(
+					container === "audio-only" && audioCodec
+						? buildAudioOnlyArgs(
+								source.inputArgs,
+								source.input,
+								outputPath,
+								audioCodec,
+								codecs.duration === null
+									? null
+									: codecs.duration + source.skippedSeconds,
+								audio,
+							)
+						: buildRemuxArgs(
+								source.inputArgs,
+								source.input,
+								outputPath,
+								container === "webm" ? "webm" : "mp4",
+								audioCodec !== null,
+								audio,
+								codecs.h264Level,
+							),
+					settings.remuxTimeoutMs,
+					signal,
+				);
+			try {
+				await packageOutput("copy");
+			} catch (error) {
+				if (
+					signal.aborted ||
+					audioCodec !== "aac" ||
+					!isAudioCopyFailure(error)
+				)
+					throw error;
+				console.warn(
+					`[loom-importer] ${job.jobId} AAC stream copy failed, re-encoding audio`,
+				);
+				await packageOutput("encode");
+			}
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}
 		const metadata = await probeOutput(outputPath, signal);

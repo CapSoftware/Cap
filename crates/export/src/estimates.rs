@@ -10,7 +10,7 @@ use std::{
 
 use cap_editor::{EditorInstance, SegmentMedia};
 use cap_enc_ffmpeg::{EncodedPacket, EncodedPacketStats};
-use cap_project::ProjectConfiguration;
+use cap_project::{ProjectConfiguration, StudioRecordingMeta};
 use cap_rendering::FrameWindows;
 use serde::Serialize;
 use specta::Type;
@@ -125,6 +125,31 @@ pub async fn estimate_export(
     project: ProjectConfiguration,
     settings: ExportSettings,
     cancel: Arc<AtomicBool>,
+    on_estimate: impl FnMut(ExportEstimates) + Send,
+) -> Result<ExportEstimates, String> {
+    estimate(editor, project, settings, false, cancel, on_estimate).await
+}
+
+/// [`estimate_export`] for an MP4 exported with
+/// [`crate::mp4::Mp4ExportSettings::export_prepared_turbo`]: the sample runs
+/// through the turbo encoder, so its size and pace are turbo's.
+pub async fn estimate_turbo_export(
+    editor: Arc<EditorInstance>,
+    project: ProjectConfiguration,
+    settings: ExportSettings,
+    cancel: Arc<AtomicBool>,
+    on_estimate: impl FnMut(ExportEstimates) + Send,
+) -> Result<ExportEstimates, String> {
+    let turbo = matches!(settings, ExportSettings::Mp4(_));
+    estimate(editor, project, settings, turbo, cancel, on_estimate).await
+}
+
+async fn estimate(
+    editor: Arc<EditorInstance>,
+    project: ProjectConfiguration,
+    settings: ExportSettings,
+    turbo: bool,
+    cancel: Arc<AtomicBool>,
     mut on_estimate: impl FnMut(ExportEstimates) + Send,
 ) -> Result<ExportEstimates, String> {
     if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
@@ -172,12 +197,7 @@ pub async fn estimate_export(
         return Err("An export clip is still preparing".into());
     }
     let total_frames = (duration * f64::from(settings.fps())).ceil() as u32;
-    let mut hasher = DefaultHasher::new();
-    editor.project_path.hash(&mut hasher);
-    serde_json::to_vec(&(&project, settings))
-        .map_err(|error| error.to_string())?
-        .hash(&mut hasher);
-    let key = hasher.finish();
+    let key = estimate_key(&editor.project_path, &mut project, &settings, turbo)?;
     if let Ok(cache) = CACHE.lock()
         && let Some(cached) = cache
             .iter()
@@ -185,6 +205,15 @@ pub async fn estimate_export(
     {
         return Ok(cached.estimate.clone());
     }
+    let studio_meta = editor
+        .meta()
+        .studio_meta()
+        .ok_or("Cannot estimate this recording")?;
+    let audio_bytes = if matches!(settings, ExportSettings::Mp4(_)) {
+        export_audio_bytes(&project, &editor.recordings, studio_meta)
+    } else {
+        0.0
+    };
     let _sampling = loop {
         if cancel.load(Ordering::Acquire) || editor.export_active.load(Ordering::Acquire) {
             return Err("Export estimate cancelled".into());
@@ -203,20 +232,6 @@ pub async fn estimate_export(
         .map_err(|_| "Export preview is busy")?;
     let _guard = PreviewGuard(&editor.export_preview_active);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while editor.segment_medias.iter().any(|segment| {
-        !segment.audio.progress().complete || !segment.system_audio.progress().complete
-    }) {
-        if editor.segment_medias.iter().any(|segment| {
-            segment.audio.progress().error.is_some()
-                || segment.system_audio.progress().error.is_some()
-        }) {
-            return Err("Audio is unavailable for export estimation".into());
-        }
-        tokio::select! {
-            _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-    }
 
     let temp = Arc::new(
         tempfile::Builder::new()
@@ -224,28 +239,25 @@ pub async fn estimate_export(
             .tempdir()
             .map_err(|error| error.to_string())?,
     );
+    let render_constants = editor.render_constants.clone();
     let setup_started = Instant::now();
-    let render_constants = tokio::select! {
-        _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
-        result = cap_rendering::RenderVideoConstants::new(
-            &editor.recordings.segments,
-            editor.meta().clone(),
-            editor.meta().studio_meta().ok_or("Cannot estimate this recording")?.clone(),
-        ) => Arc::new(result.map_err(|error| error.to_string())?),
-    };
     let sample_medias = tokio::select! {
         _ = wait_for_stop(&editor, &cancel, deadline) => return Err("Export estimate cancelled or timed out".into()),
         result = cap_editor::create_segments_without_audio(
-        editor.meta(),
-        editor.meta().studio_meta().ok_or("Cannot estimate this recording")?,
-        settings.force_ffmpeg_decoder(),
-    ) => result?,
+            editor.meta(),
+            studio_meta,
+            settings.force_ffmpeg_decoder(),
+        ) => result?,
     };
+    let setup_seconds = setup_started.elapsed().as_secs_f64();
     if sample_medias.len() != editor.segment_medias.len() {
         return Err("Recording sources changed during export estimation".into());
     }
-    let setup_seconds = setup_started.elapsed().as_secs_f64();
-    let plan = sample_plan(settings);
+    let plan = if turbo {
+        turbo_sample_plan(settings)
+    } else {
+        sample_plan(settings)
+    };
     let windows = sample_windows(
         total_frames,
         plan.window_frames,
@@ -275,22 +287,29 @@ pub async fn estimate_export(
             .iter()
             .zip(&sample_medias)
             .map(|(segment, sample)| SegmentMedia {
-                audio: segment.audio.clone(),
-                system_audio: segment.system_audio.clone(),
+                audio: sample.audio.clone(),
+                system_audio: sample.system_audio.clone(),
                 audio_timing_repair: segment.audio_timing_repair,
                 cursor: segment.cursor.clone(),
+                hover_changes: segment.hover_changes.clone(),
+                cursor_timelines: segment.cursor_timelines.clone(),
                 keyboard: segment.keyboard.clone(),
+                keyboard_offset_secs: segment.keyboard_offset_secs,
                 decoders: sample.decoders.clone(),
             })
             .collect(),
         output_path: temp.path().join("sample.mp4"),
+        reserved_encoder_path: None,
         streaming_audio: None,
-        streaming_output: None,
+        staged_output: None,
         audio_cancellation: None,
+        user_cancellation: None,
         sample_windows: Some(windows.clone()),
         sample_timing: Some(timing.clone()),
         #[cfg(feature = "test-hooks")]
         video_encoder_failure_at: None,
+        #[cfg(feature = "test-hooks")]
+        turbo_chunk_failure: None,
     };
     let progress_editor = editor.clone();
     let progress_cancel = cancel.clone();
@@ -302,6 +321,9 @@ pub async fn estimate_export(
     let started = Instant::now();
     let export = async {
         match settings {
+            ExportSettings::Mp4(settings) if turbo => {
+                crate::mp4::turbo::export_sampled(settings, base, on_progress).await
+            }
             ExportSettings::Mp4(settings) => settings.export(base, on_progress).await,
             ExportSettings::Gif(settings) => settings.export(base, on_progress).await,
             ExportSettings::Mov(settings) => settings.export(base, on_progress).await,
@@ -310,10 +332,8 @@ pub async fn estimate_export(
     tokio::pin!(export);
     let summarize = |measurement: &PassMeasurement| -> Result<ExportEstimates, String> {
         let mut estimate = summarize_pass(measurement)?;
-        estimate.estimated_time_seconds += setup_seconds;
-        for seconds in &mut estimate.time_range_seconds {
-            *seconds += setup_seconds;
-        }
+        add_audio_bytes(&mut estimate, audio_bytes);
+        add_setup_seconds(&mut estimate, setup_seconds);
         Ok(estimate)
     };
     let mut interim: Option<(usize, ExportEstimates)> = None;
@@ -444,6 +464,19 @@ fn sample_plan(settings: ExportSettings) -> SamplePlan {
             timing: FrameTiming::Steady,
             keyframe_interval,
         },
+    }
+}
+
+/// The turbo encoder is libx264 whether or not the file size is optimized,
+/// so every turbo sample spans a GOP the way an optimized one does.
+fn turbo_sample_plan(settings: ExportSettings) -> SamplePlan {
+    let keyframe_interval = keyframe_interval_frames(settings);
+    SamplePlan {
+        windows: 3,
+        window_frames: keyframe_interval.unwrap_or(settings.fps() * 2) + X264_WARMUP_FRAMES as u32,
+        leading_window: false,
+        timing: FrameTiming::GopAmortized,
+        keyframe_interval,
     }
 }
 
@@ -579,6 +612,94 @@ fn fixed_seconds(frames: &[(u32, Instant)], started: Instant, elapsed_seconds: O
         + pass_end(frames, started, elapsed_seconds)
             .saturating_duration_since(*last)
             .as_secs_f64()
+}
+
+const EXPORT_AUDIO_BYTES_PER_SECOND: f64 =
+    cap_enc_ffmpeg::aac::AACEncoder::OUTPUT_BITRATE as f64 / 8.0;
+
+fn export_audio_duration_seconds(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    let Some(timeline) = &project.timeline else {
+        return 0.0;
+    };
+    let project_duration = timeline.duration();
+    if project_duration <= 0.0 {
+        return 0.0;
+    }
+    let recording_duration = if project.audio.mute {
+        0.0
+    } else {
+        match studio {
+            StudioRecordingMeta::SingleSegment { segment } => segment
+                .audio
+                .as_ref()
+                .and_then(|_| recordings.segments.first())
+                .and_then(|recordings| recordings.mic.as_ref())
+                .map_or(0.0, |audio| audio.duration),
+            StudioRecordingMeta::MultipleSegments { inner } => recordings
+                .segments
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    inner.segments.get(*index).is_some_and(|segment| {
+                        segment.mic.is_some() || segment.usable_system_audio().is_some()
+                    })
+                })
+                .map(|(_, recordings)| {
+                    recordings
+                        .mic
+                        .as_ref()
+                        .map_or(0.0, |audio| audio.duration)
+                        .max(
+                            recordings
+                                .system_audio
+                                .as_ref()
+                                .map_or(0.0, |audio| audio.duration),
+                        )
+                })
+                .sum(),
+        }
+    };
+    let music_duration = timeline
+        .audio_segments
+        .iter()
+        .filter(|segment| {
+            segment.enabled && segment.end > segment.start && segment.volume_db > -60.0
+        })
+        .map(|segment| (segment.end.min(project_duration) - segment.start.max(0.0)).max(0.0))
+        .fold(0.0, f64::max);
+    recording_duration
+        .max(music_duration)
+        .min(project_duration)
+        .max(0.0)
+}
+
+fn export_audio_bytes(
+    project: &ProjectConfiguration,
+    recordings: &cap_rendering::ProjectRecordingsMeta,
+    studio: &StudioRecordingMeta,
+) -> f64 {
+    export_audio_duration_seconds(project, recordings, studio) * EXPORT_AUDIO_BYTES_PER_SECOND
+}
+
+fn add_audio_bytes(estimate: &mut ExportEstimates, audio_bytes: f64) {
+    let megabytes = audio_bytes / (1024.0 * 1024.0);
+    if megabytes <= 0.0 {
+        return;
+    }
+    estimate.estimated_size_mb += megabytes;
+    estimate.size_range_mb[0] += megabytes;
+    estimate.size_range_mb[1] += megabytes;
+}
+
+fn add_setup_seconds(estimate: &mut ExportEstimates, setup_seconds: f64) {
+    estimate.estimated_time_seconds += setup_seconds;
+    for seconds in &mut estimate.time_range_seconds {
+        *seconds += setup_seconds;
+    }
 }
 
 struct VideoSizeModel {
@@ -770,9 +891,140 @@ fn summarize_pass(measurement: &PassMeasurement) -> Result<ExportEstimates, Stri
     })
 }
 
+/// Markers never change an export, so a marker edit keeps the cached estimate.
+/// Screen enhancement is never serialized, so it is hashed on its own.
+fn estimate_key(
+    project_path: &std::path::Path,
+    project: &mut ProjectConfiguration,
+    settings: &ExportSettings,
+    turbo: bool,
+) -> Result<u64, String> {
+    let markers = std::mem::take(&mut project.markers);
+    let serialized = serde_json::to_vec(&(&*project, settings));
+    project.markers = markers;
+    let mut hasher = DefaultHasher::new();
+    project_path.hash(&mut hasher);
+    serialized
+        .map_err(|error| error.to_string())?
+        .hash(&mut hasher);
+    if turbo {
+        turbo.hash(&mut hasher);
+    }
+    if project.screen_enhancement.enabled {
+        project
+            .screen_enhancement
+            .effective_strength()
+            .to_bits()
+            .hash(&mut hasher);
+    }
+    Ok(hasher.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_estimate_uses_the_export_aac_bitrate() {
+        assert_eq!(
+            EXPORT_AUDIO_BYTES_PER_SECOND,
+            cap_enc_ffmpeg::aac::AACEncoder::OUTPUT_BITRATE as f64 / 8.0
+        );
+        assert_eq!(EXPORT_AUDIO_BYTES_PER_SECOND, 40_000.0);
+        let project = ProjectConfiguration {
+            timeline: Some(cap_project::TimelineConfiguration {
+                segments: vec![],
+                transitions: vec![],
+                zoom_segments: vec![],
+                scene_segments: vec![],
+                mask_segments: vec![],
+                text_segments: vec![],
+                caption_segments: vec![],
+                keyboard_segments: vec![],
+                audio_segments: vec![cap_project::AudioTrackSegment {
+                    start: 0.0,
+                    end: 10.0,
+                    track: 0,
+                    path: "music.mp3".to_string(),
+                    name: None,
+                    enabled: true,
+                    trim_start: 0.0,
+                    volume_db: 0.0,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    duration: Some(10.0),
+                }],
+                style_segments: vec![],
+                image_segments: vec![],
+                shape_segments: vec![],
+                camera3d_segments: vec![],
+            }),
+            ..ProjectConfiguration::default()
+        };
+        let recordings = cap_rendering::ProjectRecordingsMeta { segments: vec![] };
+        let studio = StudioRecordingMeta::MultipleSegments {
+            inner: cap_project::MultipleSegments {
+                segments: vec![],
+                cursors: Default::default(),
+                status: None,
+                cursor_shape_version: 0,
+                audio_only: false,
+                blank: false,
+            },
+        };
+        let bytes = export_audio_bytes(&project, &recordings, &studio);
+        assert!((bytes - 10.0 * EXPORT_AUDIO_BYTES_PER_SECOND).abs() < 1e-6);
+        let mut estimate = ExportEstimates {
+            duration_seconds: 10.0,
+            estimated_time_seconds: 0.0,
+            estimated_size_mb: 0.0,
+            time_range_seconds: [0.0; 2],
+            size_range_mb: [0.0; 2],
+        };
+        add_audio_bytes(&mut estimate, bytes);
+        let megabytes = 10.0 * EXPORT_AUDIO_BYTES_PER_SECOND / (1024.0 * 1024.0);
+        assert!((estimate.estimated_size_mb - megabytes).abs() < 1e-9);
+        assert_eq!(estimate.size_range_mb, [megabytes; 2]);
+    }
+
+    #[test]
+    fn marker_edits_keep_the_cached_estimate_and_other_edits_do_not() {
+        let path = std::path::Path::new("/tmp/project.cap");
+        let settings = ExportSettings::Gif(crate::gif::GifExportSettings::default());
+        let mut project = ProjectConfiguration::default();
+        let base = estimate_key(path, &mut project, &settings, false).unwrap();
+        project
+            .markers
+            .push(cap_project::TimelineMarker::new(0, 1.0));
+        assert_eq!(
+            estimate_key(path, &mut project, &settings, false).unwrap(),
+            base
+        );
+        assert_eq!(project.markers.len(), 1);
+        project.background.padding = 12.0;
+        assert_ne!(
+            estimate_key(path, &mut project, &settings, false).unwrap(),
+            base
+        );
+    }
+
+    #[test]
+    fn screen_enhancement_changes_the_cached_estimate() {
+        let path = std::path::Path::new("/tmp/project.cap");
+        let settings = ExportSettings::Gif(crate::gif::GifExportSettings::default());
+        let mut project = ProjectConfiguration::default();
+        let off = estimate_key(path, &mut project, &settings, false).unwrap();
+        project.screen_enhancement = cap_project::ScreenEnhancement::on();
+        assert_ne!(
+            estimate_key(path, &mut project, &settings, false).unwrap(),
+            off
+        );
+        project.screen_enhancement = cap_project::ScreenEnhancement::default();
+        assert_eq!(
+            estimate_key(path, &mut project, &settings, false).unwrap(),
+            off
+        );
+    }
 
     fn packet(bytes: u64, key: bool) -> EncodedPacket {
         EncodedPacket { bytes, key }

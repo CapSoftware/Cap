@@ -130,8 +130,13 @@ pub struct Button {
     /// Whether the disabled look is the plain surface's `opacity-50` rather
     /// than the settings surface's repaint.
     dim_disabled: bool,
+    dark: bool,
+    /// A flat fill behind these shadows instead of the sheen and drop shadow.
+    flat_ring: Option<Vec<gpui::BoxShadow>>,
     on_click: Option<ClickHandler>,
     on_open: Option<OpenHandler>,
+    /// Shown to screen readers as a button named by its label.
+    exposed: bool,
 }
 
 impl Button {
@@ -158,9 +163,32 @@ impl Button {
             full_width: false,
             height: None,
             dim_disabled: false,
+            dark: theme.is_dark(),
+            flat_ring: None,
             on_click: None,
             on_open: None,
+            exposed: false,
         }
+    }
+
+    /// The editor's panels. On the white light panel a grey button with a
+    /// sheen reads as muddy, so `Gray` there is the choice tiles' white with a
+    /// hairline instead; dark keeps the plain finish.
+    pub fn editor(
+        theme: &Theme,
+        id: impl Into<ElementId>,
+        variant: ButtonVariant,
+        size: ButtonSize,
+    ) -> Self {
+        let mut button = Self::plain(theme, id, variant, size);
+        if variant == ButtonVariant::Gray && !theme.is_dark() {
+            let editor = theme.editor;
+            button.paint.bg = Some(editor.choice_fill());
+            button.paint.hover_bg = Some(editor.choice_hover_fill());
+            button.paint.text = Hsla::from(editor.text_1);
+            button.flat_ring = Some(editor.choice_ring());
+        }
+        button
     }
 
     /// The main window: `Theme::body_*` already folds the panel material's
@@ -194,26 +222,44 @@ impl Button {
         variant: ButtonVariant,
         size: ButtonSize,
     ) -> Self {
-        let control_fill = theme
-            .material
-            .map(|material| Hsla::from(material.control_fill))
-            .unwrap_or_else(|| Hsla::from(theme.gray_5));
-
-        // No `:hover` arm: the settings block's hover rules land on the nav and
-        // profile rows, not on `button[data-variant]`, and the window has never
-        // drawn one.
+        // macOS's bordered buttons in a grouped form
+        // (`scripts/glass-reference/gallery.swift`): a capsule with a soft grey
+        // fill and no outline, or the accent for the prominent family.
+        let (fill, hover) = if theme.is_dark() {
+            (gpui::hsla(0., 0., 1., 0.12), gpui::hsla(0., 0., 1., 0.18))
+        } else {
+            (gpui::hsla(0., 0., 0., 0.06), gpui::hsla(0., 0., 0., 0.1))
+        };
+        // White labels need the deeper fill to clear 4.5:1.
+        let accent: Hsla = theme.editor.accent_fill.into();
+        let edge = if theme.is_dark() {
+            gpui::hsla(0., 0., 1., 0.08)
+        } else {
+            gpui::hsla(0., 0., 0., 0.07)
+        };
         let paint = match variant {
-            ButtonVariant::Gray | ButtonVariant::White | ButtonVariant::Outline => ButtonPaint {
-                bg: Some(control_fill),
-                hover_bg: None,
+            ButtonVariant::Gray
+            | ButtonVariant::White
+            | ButtonVariant::Outline
+            | ButtonVariant::Ghost => ButtonPaint {
+                bg: Some(fill),
+                hover_bg: Some(hover),
                 text: theme.settings_text(),
                 hover_text: None,
-                border: Some(theme.settings_border()),
+                border: Some(edge),
+                hover_border: None,
+            },
+            ButtonVariant::Destructive => ButtonPaint {
+                bg: Some(fill),
+                hover_bg: Some(hover),
+                text: gpui::rgb(0xff3b30).into(),
+                hover_text: None,
+                border: None,
                 hover_border: None,
             },
             _ => ButtonPaint {
-                bg: Some(gpui::rgb(Theme::SETTINGS_ACCENT).into()),
-                hover_bg: None,
+                bg: Some(accent),
+                hover_bg: Some(accent.blend(gpui::hsla(0., 0., 0., 0.1))),
                 text: gpui::white(),
                 hover_text: None,
                 border: None,
@@ -222,7 +268,7 @@ impl Button {
         };
 
         Self {
-            radius: Some(px(8.)),
+            radius: Some(px(999.)),
             ..Self::plain(theme, id, variant, size)
         }
         .paint(paint)
@@ -299,6 +345,12 @@ impl Button {
         self
     }
 
+    /// Screen readers see a button named by the label, which they can press.
+    pub fn exposed(mut self) -> Self {
+        self.exposed = true;
+        self
+    }
+
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
         self
@@ -328,6 +380,11 @@ impl Button {
     ) -> Self {
         self.on_open = Some(Box::new(handler));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hover_text_color(&self) -> Hsla {
+        self.paint.hover_text.unwrap_or(self.paint.text)
     }
 }
 
@@ -419,6 +476,8 @@ impl RenderOnce for Button {
             radius,
             disabled,
             dim_disabled,
+            dark,
+            flat_ring,
             gap,
             font_weight,
             width,
@@ -426,12 +485,47 @@ impl RenderOnce for Button {
             height,
             on_click,
             on_open,
+            exposed,
         } = self;
 
-        let icon_color = paint.text;
+        let flat = flat_ring.is_some();
+        let finish = paint.bg.map(|bg| match &flat_ring {
+            Some(ring) => ButtonFinish {
+                fill: bg.into(),
+                shadow: ring.clone(),
+            },
+            None => ButtonFinish::new(bg, dark),
+        });
+        let pressed_fill = paint
+            .hover_bg
+            .or(paint.bg)
+            .map(|bg| ButtonFinish::pressed(bg, dark));
+        let (fade, level) = super::hover_fade(window, cx, SharedString::from(format!("{id}-fade")));
+        let level = if disabled { 0. } else { level };
+        let text = paint.hover_text.map_or(paint.text, |hover| {
+            super::hover_blend(paint.text, hover, level)
+        });
+        let border = paint.border.map(|border| {
+            paint
+                .hover_border
+                .map_or(border, |hover| super::hover_blend(border, hover, level))
+        });
+        let faded_fill = paint.hover_bg.filter(|_| level > 0.).map(|hover| {
+            let rest = paint.bg.unwrap_or_else(|| hover.opacity(0.));
+            let mixed = super::hover_blend(rest, hover, level);
+            if flat || paint.bg.is_none() {
+                mixed.into()
+            } else {
+                ButtonFinish::sheen(mixed, dark)
+            }
+        });
 
         div()
             .id(id)
+            .when(exposed, |this| {
+                this.role(gpui::Role::Button)
+                    .when_some(label.clone(), |this, label| this.aria_label(label))
+            })
             .tab_index(0)
             .tab_stop(!disabled)
             .when(keyboard_nav::active(window, cx), keyboard_nav::ring)
@@ -452,34 +546,25 @@ impl RenderOnce for Button {
             })
             .text_size(size.text_size())
             .when_some(font_weight, |this, weight| this.font_weight(weight))
-            .text_color(paint.text)
-            .when_some(paint.bg, |this, bg| this.bg(bg))
-            .when_some(paint.border, |this, border| {
-                this.border_1().border_color(border)
+            .text_color(text)
+            .when_some(finish, |this, finish| {
+                this.bg(finish.fill).shadow(finish.shadow)
             })
+            .when_some(faded_fill, |this, fill| this.bg(fill))
+            .when_some(border, |this, border| this.border_1().border_color(border))
             .when(dim_disabled, |this| this.opacity(0.5))
-            .when(!disabled, |this| {
-                this.hover(move |style| {
-                    let style = match paint.hover_bg {
-                        Some(bg) => style.bg(bg),
-                        None => style,
-                    };
-                    let style = match paint.hover_text {
-                        Some(color) => style.text_color(color),
-                        None => style,
-                    };
-                    match paint.hover_border {
-                        Some(color) => style.border_color(color),
-                        None => style,
-                    }
-                })
+            .on_hover(move |hovered, _, cx| {
+                fade.update(cx, |fade, cx| {
+                    fade.set_hovered(*hovered);
+                    cx.notify();
+                });
             })
             .children(icon.map(|icon| {
                 svg()
                     .path(icon)
                     .size(size.icon_size())
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
             .children(label)
             .children(right_icon.map(|icon| {
@@ -487,12 +572,89 @@ impl RenderOnce for Button {
                     .path(icon)
                     .size(px(14.))
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
+            .when(!disabled, |this| {
+                this.active(move |style| match pressed_fill {
+                    Some(fill) => style.bg(fill),
+                    None => style.opacity(0.8),
+                })
+            })
             .when_some(on_click.filter(|_| !disabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .when_some(on_open.filter(|_| !disabled), crate::ui::Menu::trigger)
+    }
+}
+
+struct ButtonFinish {
+    fill: gpui::Background,
+    shadow: Vec<gpui::BoxShadow>,
+}
+
+impl ButtonFinish {
+    fn new(bg: Hsla, dark: bool) -> Self {
+        let opaque = bg.a > 0.9;
+        let saturated = opaque && bg.s > 0.35 && bg.l > 0.2 && bg.l < 0.8;
+        let highlight = if saturated {
+            0.22
+        } else if opaque && bg.l > 0.6 {
+            0.7
+        } else if opaque {
+            0.12
+        } else {
+            0.07
+        };
+        let mut shadow = vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 1., highlight),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        }];
+        if opaque {
+            shadow.push(gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., if dark { 0.35 } else { 0.12 }),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            });
+        }
+        if saturated {
+            shadow.push(gpui::BoxShadow {
+                color: bg.opacity(if dark { 0.35 } else { 0.28 }),
+                offset: gpui::point(px(0.), px(4.)),
+                blur_radius: px(12.),
+                spread_radius: px(-4.),
+                inset: false,
+            });
+        }
+        Self {
+            fill: Self::sheen(bg, dark),
+            shadow,
+        }
+    }
+
+    fn sheen(bg: Hsla, dark: bool) -> gpui::Background {
+        let lift = if dark { 0.09 } else { 0.06 };
+        let top = bg.blend(gpui::hsla(0., 0., 1., lift * bg.a.max(0.3)));
+        gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(top, 0.),
+            gpui::linear_color_stop(bg, 1.),
+        )
+    }
+
+    fn pressed(bg: Hsla, dark: bool) -> gpui::Background {
+        let shade = if bg.l > 0.6 && bg.a > 0.9 { 0.08 } else { 0.14 };
+        let pressed = bg.blend(gpui::hsla(
+            0.,
+            0.,
+            if dark && bg.l < 0.5 { 1. } else { 0. },
+            shade * bg.a.max(0.4),
+        ));
+        pressed.into()
     }
 }
 
@@ -656,6 +818,12 @@ impl RenderOnce for IconButton {
             rounded,
             on_click,
         } = self;
+        let fades = !disabled && !active && bg.is_none_or(|bg| bg.a <= 0.9);
+        let (fade, level) = super::hover_fade(window, cx, SharedString::from(format!("{id}-fade")));
+        let faded_bg = hover_bg.filter(|_| fades && level > 0.).map(|hover| {
+            let rest = bg.unwrap_or_else(|| hover.opacity(0.));
+            super::hover_blend(rest, hover, level)
+        });
 
         div()
             .id(id)
@@ -672,32 +840,53 @@ impl RenderOnce for IconButton {
                 Some(radius) => this.rounded(radius),
                 None => this.rounded_full(),
             })
-            .when_some(bg, |this, bg| this.bg(bg))
+            .when_some(bg, |this, bg| {
+                if bg.a > 0.9 {
+                    let finish = ButtonFinish::new(bg, bg.l > 0.5);
+                    this.bg(finish.fill).shadow(finish.shadow)
+                } else {
+                    this.bg(bg)
+                }
+            })
             .when_some(border, |this, border| this.border_1().border_color(border))
+            .when_some(faded_bg, |this, bg| this.bg(bg))
             .when(active, |this| {
                 this.when_some(active_bg, |this, bg| this.bg(bg))
             })
             .when(disabled, |this| this.opacity(0.45))
             .child(svg().path(icon).size(icon_size).text_color(if active {
                 active_color
+            } else if fades {
+                hover_color.map_or(idle, |hover| super::hover_blend(idle, hover, level))
             } else {
                 idle
             }))
+            .when(hover_bg.is_some() || hover_color.is_some(), |this| {
+                this.on_hover(move |hovered, _, cx| {
+                    fade.update(cx, |fade, cx| {
+                        fade.set_hovered(*hovered);
+                        cx.notify();
+                    });
+                })
+            })
             .when(
                 !disabled && (hover_bg.is_some() || hover_color.is_some()),
                 |this| {
                     this.hover(move |style| {
-                        let style = match hover_bg {
+                        let style = match hover_bg.filter(|_| !fades) {
                             Some(bg) => style.bg(bg),
                             None => style,
                         };
-                        match hover_color {
+                        match hover_color.filter(|_| !fades) {
                             Some(color) => style.text_color(color),
                             None => style,
                         }
                     })
                 },
             )
+            .when(!disabled && on_click.is_some(), |this| {
+                this.active(|style| style.opacity(0.78))
+            })
             .when_some(on_click.filter(|_| !disabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })

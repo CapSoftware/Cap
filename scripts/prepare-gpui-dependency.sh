@@ -12,18 +12,36 @@ patch_paths=(
 	"apps/desktop-gpui/patches/zed-wayland-visibility.patch"
 	"apps/desktop-gpui/patches/zed-wayland-activation.patch"
 	"apps/desktop-gpui/patches/zed-closed-window-events.patch"
+	"apps/desktop-gpui/patches/zed-glass.patch"
+	"apps/desktop-gpui/patches/zed-perf.patch"
+	"apps/desktop-gpui/patches/zed-device-lost.patch"
+	"apps/desktop-gpui/patches/zed-quiet-show.patch"
+	"apps/desktop-gpui/patches/zed-warp-atlas.patch"
+	"apps/desktop-gpui/patches/zed-x11-geometry.patch"
+	"apps/desktop-gpui/patches/zed-wayland-placement.patch"
+	"apps/desktop-gpui/patches/zed-atlas-removed-texture.patch"
+	"apps/desktop-gpui/patches/zed-wayland-unmap.patch"
+	"apps/desktop-gpui/patches/zed-wayland-outputs.patch"
+	"apps/desktop-gpui/patches/zed-wayland-drag.patch"
+	"apps/desktop-gpui/patches/zed-linux-emoji.patch"
+	"apps/desktop-gpui/patches/zed-mirror.patch"
 )
 patch_files=("${patch_paths[@]/#/$repo_root/}")
 base_revision="5d1f83d9f27a19bec1fb241dc33b42238af9cf8d"
 remote="https://github.com/wingleeio/zed.git"
 
 copy_patched_paths() {
-	local destination="$1" path_list="$2" added removed patched_path
-	while IFS=$'\t' read -r -d '' added removed patched_path; do
-		if [[ -e "$zed_dir/$patched_path" ]]; then
-			mkdir -p "$destination/$(dirname "$patched_path")"
-			cp -p "$zed_dir/$patched_path" "$destination/$patched_path"
+	local destination="$1" path_list="$2" patched_path target parent
+	while IFS=$'\t' read -r -d '' _ _ patched_path; do
+		target="$destination/$patched_path"
+		if [[ ! -e "$zed_dir/$patched_path" || -e "$target" ]]; then
+			continue
 		fi
+		parent="${target%/*}"
+		if [[ ! -d "$parent" ]]; then
+			mkdir -p "$parent"
+		fi
+		cp -p "$zed_dir/$patched_path" "$target"
 	done < "$path_list"
 }
 
@@ -61,7 +79,7 @@ update_stale_checkout() (
 		previous_files=()
 		unchanged=1
 		for patch_path in "${patch_paths[@]}"; do
-			previous_file="$candidate_dir/patches/$(basename "$patch_path")"
+			previous_file="$candidate_dir/patches/${patch_path##*/}"
 			git -C "$repo_root" show "$revision:$patch_path" > "$previous_file" 2> /dev/null || true
 			if [[ -s "$previous_file" ]]; then
 				previous_files+=("$previous_file")
@@ -97,11 +115,14 @@ update_stale_checkout() (
 		if [[ "$applied" == 0 ]]; then
 			continue
 		fi
-		while IFS=$'\t' read -r -d '' added removed patched_path; do
+		while IFS=$'\t' read -r -d '' _ _ patched_path; do
 			if [[ -e "$scratch_dir/$patched_path" ]]; then
 				if ! cmp -s "$scratch_dir/$patched_path" "$zed_dir/$patched_path"; then
-					mkdir -p "$zed_dir/$(dirname "$patched_path")"
-					cp "$scratch_dir/$patched_path" "$zed_dir/$patched_path"
+					target="$zed_dir/$patched_path"
+					if [[ ! -d "${target%/*}" ]]; then
+						mkdir -p "${target%/*}"
+					fi
+					cp "$scratch_dir/$patched_path" "$target"
 				fi
 			elif [[ -e "$zed_dir/$patched_path" ]]; then
 				rm -- "$zed_dir/$patched_path"

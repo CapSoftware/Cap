@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	signPart: vi.fn(),
 	complete: vi.fn(),
 	abort: vi.fn(),
+	head: vi.fn(),
 }));
 
 vi.mock("@cap/database", () => ({
@@ -136,6 +137,7 @@ function useStorage(provider = "s3") {
 		Effect.succeed([
 			{
 				provider,
+				headObject: mocks.head,
 				multipart: {
 					getPresignedUploadPartUrl: mocks.signPart,
 					complete: mocks.complete,
@@ -163,6 +165,12 @@ describe("media-server multipart fencing", () => {
 			}),
 		);
 		mocks.abort.mockReset().mockReturnValue(Effect.void);
+		mocks.head.mockReset().mockReturnValue(
+			Effect.succeed({
+				ETag: '"head-etag"',
+				ContentLength: 5 * 1024 * 1024 + 1024,
+			}),
+		);
 		useStorage();
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 	});
@@ -247,15 +255,20 @@ describe("media-server multipart fencing", () => {
 			location: "https://storage.test/output",
 			objectIdentity: '"output-etag"',
 		});
-		expect(mocks.complete).toHaveBeenCalledWith(outputKey, "multipart-upload", {
-			MultipartUpload: {
-				Parts: [
-					{ PartNumber: 1, ETag: '"part-1"' },
-					{ PartNumber: 2, ETag: '"part-2"' },
-				],
+		expect(mocks.complete).toHaveBeenCalledWith(
+			outputKey,
+			"multipart-upload",
+			{
+				MultipartUpload: {
+					Parts: [
+						{ PartNumber: 1, ETag: '"part-1"' },
+						{ PartNumber: 2, ETag: '"part-2"' },
+					],
+				},
+				IfNoneMatch: "*",
 			},
-			IfNoneMatch: "*",
-		});
+			{ retryWithoutUnsupportedIfNoneMatch: true },
+		);
 	});
 
 	it.each([[1, 3], [1, 1], [2], []])(
@@ -287,6 +300,43 @@ describe("media-server multipart fencing", () => {
 		expect((await request("complete")).status).toBe(409);
 	});
 
+	it.each([undefined, "output-etag", 'W/"output-etag"'])(
+		"reads the identity back from the object when completion returns %s",
+		async (ETag) => {
+			mocks.complete.mockReturnValueOnce(
+				Effect.succeed({ Location: "https://storage.test/output", ETag }),
+			);
+			const response = await request("complete");
+			expect(response.status).toBe(200);
+			expect((await response.json()).objectIdentity).toBe('"head-etag"');
+			expect(mocks.head).toHaveBeenCalledWith(outputKey);
+		},
+	);
+
+	it("keeps the completion identity when the object does not match the parts", async () => {
+		mocks.complete.mockReturnValueOnce(
+			Effect.succeed({ Location: "https://storage.test/output", ETag: "x" }),
+		);
+		mocks.head.mockReturnValueOnce(
+			Effect.succeed({ ETag: '"head-etag"', ContentLength: 1024 }),
+		);
+		expect((await (await request("complete")).json()).objectIdentity).toBe("x");
+		mocks.complete.mockReturnValueOnce(
+			Effect.succeed({ Location: "https://storage.test/output", ETag: "x" }),
+		);
+		mocks.head.mockReturnValueOnce(Effect.fail(new Error("unavailable")));
+		const response = await request("complete");
+		expect(response.status).toBe(200);
+		expect((await response.json()).objectIdentity).toBe("x");
+	});
+
+	it("does not read the object back when completion returns a strong identity", async () => {
+		expect((await (await request("complete")).json()).objectIdentity).toBe(
+			'"output-etag"',
+		);
+		expect(mocks.head).not.toHaveBeenCalled();
+	});
+
 	it("retains the canonical multipart contract for an unfenced legacy worker", async () => {
 		const body = {
 			...payload(),
@@ -295,16 +345,27 @@ describe("media-server multipart fencing", () => {
 			key: `${ownerId}/${videoId}/result.mp4`,
 		};
 		expect((await request("sign-part", body)).status).toBe(200);
-		expect((await request("complete", body)).status).toBe(200);
+		mocks.complete.mockReturnValueOnce(
+			Effect.succeed({ Location: "https://storage.test/output" }),
+		);
+		const completed = await request("complete", body);
+		expect(completed.status).toBe(200);
+		expect((await completed.json()).objectIdentity).toBeUndefined();
+		expect(mocks.head).not.toHaveBeenCalled();
 		expect(mocks.getState).not.toHaveBeenCalled();
-		expect(mocks.complete).toHaveBeenCalledWith(body.key, body.uploadId, {
-			MultipartUpload: {
-				Parts: [
-					{ PartNumber: 1, ETag: '"part-1"' },
-					{ PartNumber: 2, ETag: '"part-2"' },
-				],
+		expect(mocks.complete).toHaveBeenCalledWith(
+			body.key,
+			body.uploadId,
+			{
+				MultipartUpload: {
+					Parts: [
+						{ PartNumber: 1, ETag: '"part-1"' },
+						{ PartNumber: 2, ETag: '"part-2"' },
+					],
+				},
 			},
-		});
+			{ retryWithoutUnsupportedIfNoneMatch: false },
+		);
 	});
 
 	it.each([
@@ -410,6 +471,7 @@ describe("media-server multipart fencing", () => {
 				body.key,
 				body.uploadId,
 				expect.objectContaining({ IfNoneMatch: "*" }),
+				{ retryWithoutUnsupportedIfNoneMatch: false },
 			);
 		},
 	);

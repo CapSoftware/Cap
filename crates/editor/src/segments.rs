@@ -1,12 +1,14 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use cap_audio::AudioData;
+use cap_audio::{AudioData, AudioFileDecoder};
 use cap_project::ProjectConfiguration;
 use tracing::warn;
 
 use crate::{
     SegmentMedia,
-    audio::{AudioSegment, AudioSegmentTrack, MUSIC_SILENCE_DB, MusicTracks},
+    audio::{
+        AudioSegment, AudioSegmentTrack, MUSIC_SILENCE_DB, MusicTrack, MusicTracks, music_window_at,
+    },
 };
 
 fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
@@ -18,23 +20,14 @@ fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
     }
 }
 
-/// Decodes every distinct music/imported-audio file referenced by the project's
-/// timeline audio segments, reusing `cache` so repeated playback/export starts
-/// don't re-decode. Returns a snapshot keyed by the config path string for the
-/// renderer to mix. Files that fail to decode are skipped (logged) so a missing
-/// or corrupt track never aborts playback or export.
-pub fn load_music_tracks(
-    project: &ProjectConfiguration,
-    project_path: &Path,
-    cache: &mut MusicTracks,
-) -> MusicTracks {
-    let mut result = MusicTracks::new();
-
+/// The merged source sample ranges (48 kHz frames) of every distinct timeline audio
+/// file the mixer will play, keyed by the config path string. Silent, disabled
+/// and empty segments are left out because playback never reads them.
+pub fn music_track_ranges(project: &ProjectConfiguration) -> HashMap<&str, Vec<(usize, usize)>> {
+    let mut ranges: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     let Some(timeline) = &project.timeline else {
-        return result;
+        return ranges;
     };
-
-    let mut ranges: HashMap<&str, (usize, usize)> = HashMap::new();
     let sample_rate = AudioData::SAMPLE_RATE as f64;
 
     for segment in &timeline.audio_segments {
@@ -54,31 +47,78 @@ pub fn load_music_tracks(
         let trim_end = trim_start.saturating_add(duration);
         ranges
             .entry(segment.path.as_str())
-            .and_modify(|(source_start, source_end)| {
-                *source_start = (*source_start).min(trim_start);
-                *source_end = (*source_end).max(trim_end);
-            })
-            .or_insert((trim_start, trim_end));
+            .or_default()
+            .push((trim_start, trim_end));
     }
 
+    const SEEK_PREROLL: usize = 2 * AudioData::SAMPLE_RATE as usize;
+    for windows in ranges.values_mut() {
+        windows.sort_unstable();
+        windows.dedup_by(|next, current| {
+            if next.0 > current.1.saturating_add(SEEK_PREROLL) {
+                return false;
+            }
+            current.1 = current.1.max(next.1);
+            true
+        });
+    }
+    ranges
+}
+
+fn decode_music_windows(
+    path: &Path,
+    windows: &[(usize, usize)],
+    cached: Option<&MusicTrack>,
+) -> Result<MusicTrack, String> {
+    let mut decoder = AudioFileDecoder::open(path)?;
+    windows
+        .iter()
+        .map(|&(start, end)| {
+            if let Some(data) = cached.and_then(|track| music_window_at(track, start))
+                && data.source_start_sample() == start
+                && data.covered_source_end_sample() == end
+            {
+                return Ok(Arc::clone(data));
+            }
+            decoder.decode_range(start..end).map(Arc::new)
+        })
+        .collect()
+}
+
+/// Decodes every distinct music/imported-audio file referenced by the project's
+/// timeline audio segments, reusing `cache` so repeated playback/export starts
+/// don't re-decode. Returns a snapshot keyed by the config path string for the
+/// renderer to mix. Files that fail to decode are skipped (logged) so a missing
+/// or corrupt track never aborts playback or export.
+pub fn load_music_tracks(
+    project: &ProjectConfiguration,
+    project_path: &Path,
+    cache: &mut MusicTracks,
+) -> MusicTracks {
+    let mut result = MusicTracks::new();
+    let ranges = music_track_ranges(project);
+
     let mut missing = Vec::new();
-    for (path, (source_start, source_end)) in ranges {
-        if let Some(data) = cache.get(path)
-            && data.covers_source_range(source_start, source_end)
+    for (path, windows) in ranges {
+        if let Some(track) = cache.get(path)
+            && windows.iter().all(|&(start, end)| {
+                music_window_at(track, start)
+                    .is_some_and(|data| data.covers_source_range(start, end))
+            })
         {
-            result.insert(path.to_string(), Arc::clone(data));
+            result.insert(path.to_string(), Arc::clone(track));
         } else {
-            missing.push((path, source_start, source_end));
+            missing.push((path, windows));
         }
     }
 
-    let decode = |ranges: &[(&str, usize, usize)]| {
+    let decode = |ranges: &[(&str, Vec<(usize, usize)>)]| {
         ranges
             .iter()
-            .filter_map(|&(path, source_start, source_end)| {
+            .filter_map(|(path, windows)| {
                 let resolved = resolve_music_path(project_path, path);
-                match AudioData::from_file_range(&resolved, source_start, source_end) {
-                    Ok(data) => Some((path.to_string(), Arc::new(data))),
+                match decode_music_windows(&resolved, windows, cache.get(*path)) {
+                    Ok(data) => Some((path.to_string(), data)),
                     Err(error) => {
                         warn!(
                             path = %resolved.display(),
@@ -194,6 +234,67 @@ pub fn audio_segment_from_decoded(
         .into_iter()
         .flatten()
         .collect::<Vec<_>>(),
+    }
+}
+
+#[cfg(test)]
+mod music_track_range_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_merge_overlaps_repeats_and_gaps_up_to_seek_preroll() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [], "zoomSegments": [],
+                "audioSegments": [
+                    { "start": 0, "end": 15, "path": "a", "trimStart": 3585 },
+                    { "start": 0, "end": 1, "path": "a", "trimStart": 5 },
+                    { "start": 0, "end": 2, "path": "a", "trimStart": 1 },
+                    { "start": 0, "end": 2, "path": "a" },
+                    { "start": 0, "end": 2, "path": "a" },
+                    { "start": 0, "end": 1, "path": "a", "trimStart": 8.00002 }
+                ]
+            }
+        }))
+        .unwrap();
+        let rate = AudioData::SAMPLE_RATE as usize;
+        assert_eq!(
+            music_track_ranges(&project)["a"],
+            [
+                (0, 6 * rate),
+                (8 * rate + 1, 9 * rate + 1),
+                (3585 * rate, 3600 * rate)
+            ]
+        );
+    }
+
+    #[test]
+    fn ranges_union_each_files_audible_segments_in_source_frames() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [],
+                "zoomSegments": [],
+                "audioSegments": [
+                    { "start": 0.0, "end": 2.0, "path": "a.mp3", "trimStart": 1.0 },
+                    { "start": 10.0, "end": 11.0, "path": "a.mp3", "trimStart": 4.0 },
+                    { "start": 0.0, "end": 3.0, "path": "b.mp3" },
+                    { "start": 0.0, "end": 3.0, "path": "muted.mp3", "volumeDb": -60.0 },
+                    { "start": 0.0, "end": 3.0, "path": "off.mp3", "enabled": false },
+                    { "start": 2.0, "end": 2.0, "path": "empty.mp3" }
+                ]
+            }
+        }))
+        .expect("the fixture parses");
+        let rate = AudioData::SAMPLE_RATE as usize;
+        let mut ranges = music_track_ranges(&project).into_iter().collect::<Vec<_>>();
+        ranges.sort();
+        assert_eq!(
+            ranges,
+            vec![
+                ("a.mp3", vec![(rate, 5 * rate)]),
+                ("b.mp3", vec![(0, 3 * rate)])
+            ]
+        );
     }
 }
 

@@ -1,8 +1,9 @@
 import { z } from "zod";
 
-// The desktop app supplies `port` from tauri-plugin-oauth's local callback
-// server, which is always a numeric loopback port. Constraining it to an integer
-// port is what keeps the redirect target locked to 127.0.0.1: an unconstrained
+// The desktop app supplies `port` from its local sign-in callback server
+// (tauri-plugin-oauth in 0.6.0, a `127.0.0.1:0` listener since), which is
+// always a numeric loopback port. Constraining it to an integer port is what
+// keeps the redirect target locked to 127.0.0.1: an unconstrained
 // string such as `x@evil.example` would be parsed as a URL authority and would
 // redirect the browser — with the session token / API key in the query string —
 // to an attacker-controlled host.
@@ -12,7 +13,21 @@ export const desktopSessionRequestQuerySchema = z.object({
 	type: z
 		.union([z.literal("session"), z.literal("api_key")])
 		.default("session"),
+	state: z
+		.string()
+		.regex(/^[A-Za-z0-9_-]{16,128}$/)
+		.optional(),
 });
+
+export function buildDesktopCallbackParams(
+	data: Record<string, string>,
+	userId: string,
+	state: string | undefined,
+) {
+	const params = new URLSearchParams({ ...data, user_id: userId });
+	if (state !== undefined) params.set("state", state);
+	return params;
+}
 
 // Builds the desktop callback URL. The host is a fixed literal and only the
 // `port`/`search` setters are used, so the target is provably loopback: a

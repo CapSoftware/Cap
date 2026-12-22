@@ -29,6 +29,7 @@
 					"macos": ["export/*/ffmpeg", "export/backward-hold/*/mp430/*"],
 					"windows": [
 						"export/*/mp460/*",
+						"export/*/mp4-turbo60/*",
 						"export/backward-hold/*",
 						"export/jitter-camera-*",
 						"export/*/uhd-*"
@@ -41,14 +42,14 @@
 			"cases": {
 				"prefix": "export/",
 				"fast": {
-					"linux": 42,
-					"macos": 41,
-					"windows": 43
+					"linux": 43,
+					"macos": 42,
+					"windows": 44
 				},
 				"full": {
-					"linux": 43,
-					"macos": 69,
-					"windows": 67
+					"linux": 44,
+					"macos": 70,
+					"windows": 68
 				}
 			}
 		},

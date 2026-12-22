@@ -2,6 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>ja</string>
+		<string>fr</string>
+		<string>es</string>
+		<string>de</string>
+		<string>hi</string>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -20,11 +32,81 @@
 			<key>LSTypeIsPackage</key>
 			<true/>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+				<string>public.heic</string>
+				<string>public.heif</string>
+				<string>org.webmproject.webp</string>
+				<string>public.tiff</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Edit in Cap</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>editImageInCap</string>
+			<key>NSPortName</key>
+			<string>Cap</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+				<string>public.heic</string>
+				<string>public.heif</string>
+				<string>org.webmproject.webp</string>
+				<string>public.tiff</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Pin with Cap</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>pinImageWithCap</string>
+			<key>NSPortName</key>
+			<string>Cap</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+				<string>public.heic</string>
+				<string>public.heif</string>
+				<string>org.webmproject.webp</string>
+				<string>public.tiff</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Cap uses your camera to record you in your Caps</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Cap uses your microphone to record you in your Caps</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Cap records your computer's audio output during meetings so everyone in the call is transcribed</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Cap shows your upcoming meetings so it can offer to take notes</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Cap shows your upcoming meetings so it can offer to take notes</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Cap captures your screen as part of recording your Caps</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key>

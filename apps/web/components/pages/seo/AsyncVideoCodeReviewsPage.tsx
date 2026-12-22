@@ -174,7 +174,7 @@ export const asyncVideoCodeReviewsContent: SeoPageContent = {
 		{
 			title: "Cap for Distributed Engineering Teams",
 			description:
-				"Teams spread across multiple time zones struggle to schedule live code reviews. Cap lets the author record a walkthrough asynchronously and share a link in the PR. Reviewers in any time zone watch the video at their own pace, leave timestamped comments, and the cycle continues without anyone waiting on a meeting invite. <a href='/solutions/remote-team-collaboration'>See how distributed teams use Cap</a>.",
+				"Teams spread across multiple time zones struggle to schedule live code reviews. Cap lets the author record a walkthrough asynchronously and share a link in the PR. Reviewers in any time zone watch the video at their own pace, leave timestamped comments, and the cycle continues without anyone waiting on a meeting invite. To review as a team, start with a team workspace, which comes with every Cap plan, including Free. <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to individual members of your Cap organization. <a href='/solutions/remote-team-collaboration'>See how distributed teams use Cap</a>.",
 		},
 	],
 
@@ -275,18 +275,13 @@ export const asyncVideoCodeReviewsContent: SeoPageContent = {
 		},
 	],
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title:
-				"Cap async video code review demo showing screen recording of a pull request walkthrough with timestamped comments",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Start Doing Code Reviews with Async Video",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Pricing",
+		secondaryButtonHref: "/pricing",
 	},
 };
 

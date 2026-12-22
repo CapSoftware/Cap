@@ -84,7 +84,7 @@ export const employeeOnboardingContent: SeoPageContent = {
 		{
 			title: "System & Tool Training",
 			description:
-				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide.",
+				"Record detailed walkthroughs of company software, tools, and internal systems, complete with visual demonstrations that text-based documentation can't provide. For step-by-step help, read <a href='/blog/how-to-record-software-tutorials'>how to record software tutorials and training videos for your team</a>.",
 		},
 		{
 			title: "Remote & Hybrid Onboarding",
@@ -194,12 +194,7 @@ export const employeeOnboardingContent: SeoPageContent = {
 		],
 	},
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title: "Cap screen recording demo",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Ready to Transform Your Employee Onboarding Experience?",

@@ -1,6 +1,6 @@
 use cap_project::{
     AnimatedGradientCatalog, AnimatedGradientConfig, AnimatedGradientControl,
-    AnimatedGradientLibrary, AnimatedGradientPreset, AnimatedGradientStop,
+    AnimatedGradientLibrary, AnimatedGradientPreset, AnimatedGradientStop, AnimatedGradientStyle,
     animated_gradient_catalog,
 };
 use gpui::{AppContext as _, MouseButton};
@@ -107,10 +107,98 @@ impl AnimatedGradientState {
     }
 }
 
-fn control_groups(catalog: &AnimatedGradientCatalog) -> Vec<(&str, Vec<&AnimatedGradientControl>)> {
+/// The catalog's own labels are the English ones the Tauri app shares.
+fn control_label(control: &AnimatedGradientControl) -> SharedString {
+    SharedString::new_static(match control.key {
+        AnimatedGradientParameter::Direction => {
+            tr::editor::sidebar::animated_gradient::control::direction()
+        }
+        AnimatedGradientParameter::FlowScale => {
+            tr::editor::sidebar::animated_gradient::control::flow_scale()
+        }
+        AnimatedGradientParameter::FlowStrength => {
+            tr::editor::sidebar::animated_gradient::control::flow_strength()
+        }
+        AnimatedGradientParameter::Curvature => {
+            tr::editor::sidebar::animated_gradient::control::curvature()
+        }
+        AnimatedGradientParameter::Detail => {
+            tr::editor::sidebar::animated_gradient::control::detail()
+        }
+        AnimatedGradientParameter::Relief => {
+            tr::editor::sidebar::animated_gradient::control::relief()
+        }
+        AnimatedGradientParameter::Light => {
+            tr::editor::sidebar::animated_gradient::control::highlights()
+        }
+        AnimatedGradientParameter::Shade => {
+            tr::editor::sidebar::animated_gradient::control::shading()
+        }
+        AnimatedGradientParameter::Ripples => {
+            tr::editor::sidebar::animated_gradient::control::ripple_size()
+        }
+        AnimatedGradientParameter::GrainAmount => {
+            tr::editor::sidebar::animated_gradient::control::grain_amount()
+        }
+        AnimatedGradientParameter::GrainSize => {
+            tr::editor::sidebar::animated_gradient::control::grain_size()
+        }
+        AnimatedGradientParameter::Exposure => {
+            tr::editor::sidebar::animated_gradient::control::exposure()
+        }
+        AnimatedGradientParameter::Contrast => {
+            tr::editor::sidebar::animated_gradient::control::contrast()
+        }
+        AnimatedGradientParameter::Vibrance => {
+            tr::editor::sidebar::animated_gradient::control::vibrance()
+        }
+        AnimatedGradientParameter::MotionSpeed => {
+            tr::editor::sidebar::animated_gradient::control::motion_speed()
+        }
+        AnimatedGradientParameter::DitherSize => {
+            tr::editor::sidebar::animated_gradient::control::dither_size()
+        }
+    })
+}
+
+fn group_label(name: &str) -> SharedString {
+    match name {
+        "Flow" => SharedString::new_static(tr::editor::sidebar::animated_gradient::group::flow()),
+        "Lighting" => {
+            SharedString::new_static(tr::editor::sidebar::animated_gradient::group::lighting())
+        }
+        "Texture" => {
+            SharedString::new_static(tr::editor::sidebar::animated_gradient::group::texture())
+        }
+        "Colour" => {
+            SharedString::new_static(tr::editor::sidebar::animated_gradient::group::colour())
+        }
+        "Animation" => {
+            SharedString::new_static(tr::editor::sidebar::animated_gradient::group::animation())
+        }
+        _ => SharedString::from(name.to_string()),
+    }
+}
+
+/// The fine-tune groups for a gradient drawn in `style`: a dither draws only
+/// its palette, so it has no lighting or grain to tune, but it has a cell
+/// size; a smooth wash is the other way round.
+fn control_groups(
+    catalog: &AnimatedGradientCatalog,
+    style: AnimatedGradientStyle,
+) -> Vec<(&str, Vec<&AnimatedGradientControl>)> {
     let mut groups: Vec<(&str, Vec<&AnimatedGradientControl>)> = Vec::new();
     for control in &catalog.controls {
-        if control.key == AnimatedGradientParameter::MotionSpeed {
+        let dither = style == AnimatedGradientStyle::Dither;
+        let shown = match control.key {
+            AnimatedGradientParameter::MotionSpeed => false,
+            AnimatedGradientParameter::DitherSize => dither,
+            AnimatedGradientParameter::GrainAmount | AnimatedGradientParameter::GrainSize => {
+                !dither
+            }
+            _ => !(dither && control.group == "Lighting"),
+        };
+        if !shown {
             continue;
         }
         match groups.iter_mut().find(|(name, _)| *name == control.group) {
@@ -238,7 +326,9 @@ fn slider_unit(key: AnimatedGradientParameter) -> &'static str {
 fn format_control_value(control: &AnimatedGradientControl, value: f32) -> String {
     match control.key {
         AnimatedGradientParameter::Direction => format!("{}\u{b0}", value.round() as i32),
-        AnimatedGradientParameter::MotionSpeed if value == 0. => "Still".into(),
+        AnimatedGradientParameter::MotionSpeed if value == 0. => {
+            tr::editor::sidebar::animated_gradient::still().into()
+        }
         _ if control.step < 1. => format!("{value:.1}"),
         _ => format!("{}", value.round() as i32),
     }
@@ -453,7 +543,7 @@ impl EditorWindow {
         }
         let input = cx.new(|cx| {
             let mut input = ui::TextInputState::single_line(window, cx);
-            input.set_placeholder("Name this gradient");
+            input.set_placeholder(tr::editor::sidebar::animated_gradient::name_placeholder());
             input
         });
         self.push_text_subscription(cx.subscribe_in(
@@ -692,9 +782,9 @@ impl EditorWindow {
         let mut library = read_library();
         if library.save_preset(&name, &config).is_none() {
             self.sidebar.animated_gradient.error = Some(if name.trim().is_empty() {
-                "Enter a name for this gradient.".to_string()
+                tr::editor::sidebar::animated_gradient::name_required().to_string()
             } else {
-                format!("You can save up to {MAX_SAVED} gradients. Delete one to add another.")
+                tr::editor::sidebar::animated_gradient::limit_reached(MAX_SAVED)
             });
         } else if write_setting("presets", &library.presets) {
             self.sidebar.animated_gradient.library.presets = library.presets;
@@ -702,7 +792,7 @@ impl EditorWindow {
             self.close_animated_gradient_save(cx);
         } else {
             self.sidebar.animated_gradient.error =
-                Some("Could not save this gradient. Try again.".into());
+                Some(tr::editor::sidebar::animated_gradient::save_failed().into());
         }
         cx.notify();
     }
@@ -715,7 +805,7 @@ impl EditorWindow {
             self.sidebar.animated_gradient.error = None;
         } else {
             self.sidebar.animated_gradient.error =
-                Some("Could not delete this gradient. Try again.".into());
+                Some(tr::editor::sidebar::animated_gradient::delete_failed().into());
         }
         cx.notify();
     }
@@ -729,7 +819,7 @@ impl EditorWindow {
         let error = state.error.clone().or_else(|| {
             state
                 .persistence_failed
-                .then(|| "Could not remember your animated gradient settings.".to_string())
+                .then(|| tr::editor::sidebar::animated_gradient::remember_failed().to_string())
         });
 
         div()
@@ -742,6 +832,7 @@ impl EditorWindow {
                     .text_color(Hsla::from(theme.red_11))
                     .child(error)
             }))
+            .child(self.render_animated_gradient_style(config, cx))
             .child(self.render_animated_gradient_presets(cx))
             .child(dashed_divider(Hsla::from(theme.editor.line)))
             .child(self.render_animated_gradient_colours(config, cx))
@@ -750,6 +841,65 @@ impl EditorWindow {
             .child(dashed_divider(Hsla::from(theme.editor.line)))
             .child(self.render_animated_gradient_fine_tune(config, cx))
             .into_any_element()
+    }
+
+    /// Dither or smooth: the first choice, since it changes the whole look.
+    fn render_animated_gradient_style(
+        &self,
+        config: &AnimatedGradientConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let styles = [AnimatedGradientStyle::Dither, AnimatedGradientStyle::Smooth];
+        ui::Field::inline(&theme, tr::editor::sidebar::animated_gradient::style())
+            .value(
+                ui::SegmentedControl::editor(
+                    &theme,
+                    "animated-gradient-style",
+                    styles
+                        .iter()
+                        .map(|style| {
+                            ui::SegmentOption::new(
+                                match style {
+                                    AnimatedGradientStyle::Dither => {
+                                        tr::editor::sidebar::animated_gradient::style_dither()
+                                    }
+                                    AnimatedGradientStyle::Smooth => {
+                                        tr::editor::sidebar::animated_gradient::style_smooth()
+                                    }
+                                },
+                                *style == config.style,
+                            )
+                        })
+                        .collect(),
+                )
+                .on_select(cx.listener(move |this, index: &usize, window, cx| {
+                    let Some(&style) = styles.get(*index) else {
+                        return;
+                    };
+                    this.edit_animated_gradient(
+                        |config| {
+                            let changed = config.style != style;
+                            config.style = style;
+                            changed
+                        },
+                        window,
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            )
+            .into_any_element()
+    }
+
+    /// A template or a shuffle keeps the style already chosen; only a saved
+    /// gradient brings its own.
+    fn with_current_style(&self, mut config: AnimatedGradientConfig) -> AnimatedGradientConfig {
+        if let Some(current) = self.animated_gradient_config() {
+            config.style = current.style;
+            config.dither_size = current.dither_size;
+        }
+        config
     }
 
     fn render_animated_gradient_presets(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -772,7 +922,10 @@ impl EditorWindow {
             .text_color(Hsla::from(theme.editor.text_3))
             .cursor_pointer()
             .hover(|this| this.bg(Hsla::from(theme.editor.ctl_hover)))
-            .tooltip(move |_window, cx| ui::Tooltip::new(&theme, "Randomize").view(cx))
+            .tooltip(move |_window, cx| {
+                ui::Tooltip::new(&theme, tr::editor::sidebar::animated_gradient::randomize())
+                    .view(cx)
+            })
             .child(
                 svg()
                     .path("icons/shuffle.svg")
@@ -780,7 +933,8 @@ impl EditorWindow {
                     .text_color(Hsla::from(theme.editor.text_3)),
             )
             .on_click(cx.listener(|this, _, window, cx| {
-                this.select_animated_gradient(AnimatedGradientConfig::random(), window, cx);
+                let config = this.with_current_style(AnimatedGradientConfig::random());
+                this.select_animated_gradient(config, window, cx);
             }));
 
         let mut swatches = vec![shuffle.into_any_element()];
@@ -800,6 +954,12 @@ impl EditorWindow {
 
         let save_row = state.save_open.then(|| {
             let input = state.name_input.clone();
+            if let Some(input) = &input {
+                input.update(cx, |input, _| {
+                    input
+                        .set_placeholder(tr::editor::sidebar::animated_gradient::name_placeholder())
+                });
+            }
             let name_empty = input
                 .as_ref()
                 .is_none_or(|input| input.read(cx).text().trim().is_empty());
@@ -833,13 +993,13 @@ impl EditorWindow {
                                     this.focus_root(window, cx);
                                 }))
                         })
-                        .child("Save"),
+                        .child(tr::common::save()),
                 )
                 .child(icon_button(
                     &theme,
                     "animated-gradient-save-cancel",
                     "icons/x.svg",
-                    "Cancel",
+                    tr::common::cancel(),
                     false,
                     cx.listener(|this, _, window, cx| {
                         this.close_animated_gradient_save(cx);
@@ -849,14 +1009,14 @@ impl EditorWindow {
                 .into_any_element()
         });
 
-        ui::Field::section(&theme, "Presets")
+        ui::Field::section(&theme, tr::editor::sidebar::animated_gradient::presets())
             .value(
                 header_button(
                     &theme,
                     "animated-gradient-save-toggle",
                     "icons/save.svg",
-                    "Save",
-                    "Save the current gradient",
+                    tr::common::save(),
+                    tr::editor::sidebar::animated_gradient::save_tooltip(),
                     save_disabled,
                     save_open,
                     cx.listener(move |this, _, window, cx| {
@@ -882,7 +1042,7 @@ impl EditorWindow {
                             div()
                                 .text_size(px(11.))
                                 .text_color(Hsla::from(theme.editor.text_3))
-                                .child("Saved"),
+                                .child(tr::editor::sidebar::animated_gradient::saved()),
                         )
                         .child(swatch_rows(saved))
                     }),
@@ -898,8 +1058,12 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let theme = self.theme;
-        let selected = self.animated_gradient_config() == Some(&preset.config);
-        let config = preset.config.clone();
+        let config = if saved {
+            preset.config.clone()
+        } else {
+            self.with_current_style(preset.config.clone())
+        };
+        let selected = self.animated_gradient_config() == Some(&config);
         let name = SharedString::from(preset.name.clone());
         let id = preset.id.clone();
         let swatch = div()
@@ -938,7 +1102,13 @@ impl EditorWindow {
                         .shadow_sm()
                         .cursor_pointer()
                         .hover(|this| this.bg(Hsla::from(theme.red_11)))
-                        .tooltip(move |_window, cx| ui::Tooltip::new(&theme, "Delete").view(cx))
+                        .tooltip(move |_window, cx| {
+                            ui::Tooltip::new(
+                                &theme,
+                                tr::editor::sidebar::animated_gradient::delete(),
+                            )
+                            .view(cx)
+                        })
                         .child(
                             svg()
                                 .path("icons/x.svg")
@@ -1074,7 +1244,7 @@ impl EditorWindow {
                     &theme,
                     "animated-gradient-remove-stop",
                     "icons/trash.svg",
-                    "Remove colour",
+                    tr::editor::sidebar::animated_gradient::remove_colour(),
                     count <= MIN_STOPS,
                     cx.listener(move |this, _, window, cx| {
                         this.remove_animated_gradient_stop(selected, window, cx);
@@ -1082,14 +1252,14 @@ impl EditorWindow {
                 ))
         });
 
-        ui::Field::section(&theme, "Colours")
+        ui::Field::section(&theme, tr::editor::sidebar::animated_gradient::colours())
             .value(
                 header_button(
                     &theme,
                     "animated-gradient-add-stop",
                     "icons/plus.svg",
-                    "Add",
-                    "Add a colour",
+                    tr::common::add(),
+                    tr::editor::sidebar::animated_gradient::add_colour(),
                     count >= MAX_STOPS,
                     false,
                     cx.listener(|this, _, window, cx| {
@@ -1114,17 +1284,15 @@ impl EditorWindow {
         config: &AnimatedGradientConfig,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = self.theme;
         let control = AnimatedGradientParameter::MotionSpeed.control();
         let value = AnimatedGradientParameter::MotionSpeed.get(config);
-        ui::Field::inline(&theme, "Motion")
-            .value_text(format_control_value(&control, value))
-            .child(self.slider_flex(
-                SliderKey::AnimatedGradient(AnimatedGradientParameter::MotionSpeed),
-                slider_unit(AnimatedGradientParameter::MotionSpeed),
-                cx,
-            ))
-            .into_any_element()
+        self.slider_field_readout(
+            tr::editor::sidebar::animated_gradient::motion(),
+            SliderKey::AnimatedGradient(AnimatedGradientParameter::MotionSpeed),
+            format_control_value(&control, value),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn render_animated_gradient_fine_tune(
@@ -1135,7 +1303,7 @@ impl EditorWindow {
         let theme = self.theme;
         let state = &self.sidebar.animated_gradient;
         let open = state.fine_tune_open.is_open();
-        let groups = control_groups(&state.catalog);
+        let groups = control_groups(&state.catalog, config.style);
         let active = state.fine_tune_group.min(groups.len().saturating_sub(1));
 
         let tabs = ui::SegmentedControl::icons(
@@ -1144,7 +1312,9 @@ impl EditorWindow {
             groups
                 .iter()
                 .enumerate()
-                .map(|(index, (name, _))| ui::SegmentOption::new(name.to_string(), index == active))
+                .map(|(index, (name, _))| {
+                    ui::SegmentOption::new(group_label(name), index == active)
+                })
                 .collect(),
         )
         .item_padding(px(6.), px(4.))
@@ -1160,7 +1330,7 @@ impl EditorWindow {
             .iter()
             .map(|control| {
                 let value = control.key.get(config);
-                ui::Field::inline(&theme, control.label.clone())
+                ui::Field::inline(&theme, control_label(control))
                     .value_text(format_control_value(control, value))
                     .child(self.slider_flex(
                         SliderKey::AnimatedGradient(control.key),
@@ -1181,7 +1351,7 @@ impl EditorWindow {
                     .child(div().flex().flex_1().child(disclosure_row(
                         &theme,
                         "animated-gradient-fine-tune",
-                        "Fine-tune",
+                        tr::editor::sidebar::animated_gradient::fine_tune(),
                         open,
                         cx.listener(|this, _, window, cx| {
                             this.sidebar.animated_gradient.fine_tune_open.toggle();
@@ -1193,8 +1363,8 @@ impl EditorWindow {
                             &theme,
                             "animated-gradient-reset",
                             "icons/rotate-ccw.svg",
-                            "Reset",
-                            "Reset fine-tune settings",
+                            tr::common::reset(),
+                            tr::editor::sidebar::animated_gradient::reset_tooltip(),
                             false,
                             false,
                             cx.listener(|this, _, window, cx| {
@@ -1394,8 +1564,23 @@ mod tests {
     #[test]
     fn fine_tune_groups_exclude_motion() {
         let catalog = animated_gradient_catalog();
-        let groups = control_groups(&catalog);
+        let groups = control_groups(&catalog, AnimatedGradientStyle::Smooth);
         assert_eq!(groups.len(), 4);
+        // A dither has a cell size and no lighting or grain to tune.
+        let dither = control_groups(&catalog, AnimatedGradientStyle::Dither);
+        let keys: Vec<_> = dither
+            .iter()
+            .flat_map(|(_, controls)| controls.iter().map(|control| control.key))
+            .collect();
+        assert!(keys.contains(&AnimatedGradientParameter::DitherSize));
+        assert!(!keys.contains(&AnimatedGradientParameter::GrainAmount));
+        assert!(!keys.contains(&AnimatedGradientParameter::Relief));
+        assert!(
+            !groups
+                .iter()
+                .flat_map(|(_, controls)| controls)
+                .any(|control| control.key == AnimatedGradientParameter::DitherSize)
+        );
         assert!(groups.iter().all(|(name, _)| *name != "Animation"));
         assert!(
             groups

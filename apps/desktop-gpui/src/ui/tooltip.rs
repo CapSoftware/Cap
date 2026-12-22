@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use crate::{
+    i18n::tr,
     theme::Theme,
     ui::kbd::{KbdChip, kbd_symbol},
 };
@@ -61,7 +62,7 @@ impl Tooltip {
     /// `ComingSoonTooltip`: always the literal text, instant delay at the call
     /// site (`openDelay={0} closeDelay={0}`).
     pub fn coming_soon(theme: &Theme) -> Self {
-        Self::new(theme, "Coming Soon")
+        Self::new(theme, tr::ui::coming_soon())
     }
 
     /// `EditorButton`'s `kbd` prop: one chip per key, in order.
@@ -97,7 +98,7 @@ impl Render for Tooltip {
         };
         let keys = self.keys.clone();
 
-        div()
+        let bubble = div()
             .flex()
             .flex_row()
             .items_center()
@@ -117,6 +118,9 @@ impl Render for Tooltip {
             .children(
                 keys.into_iter()
                     .map(|key| KbdChip::tooltip(&theme, key.as_ref())),
-            )
+            );
+        #[cfg(target_os = "linux")]
+        let bubble = crate::controls_window::x11_shape::track_tooltip(bubble, _window, _cx);
+        bubble
     }
 }

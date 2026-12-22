@@ -20,6 +20,10 @@ use tokio_util::sync::CancellationToken;
 const CAMERA_ATTACH_TIMEOUT: Duration = Duration::from_millis(1500);
 const CAMERA_STALE_AFTER: Duration = Duration::from_secs(1);
 const SCREEN_CHANNEL_CAPACITY: usize = 4;
+const STILL_RECHECK: Duration = Duration::from_secs(3600);
+/// A released camera's last frame stays in the video while the next camera
+/// opens. If none is attached by then, the recording goes on without one.
+const CAMERA_HOLD_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Coordinates refer to the capture frame before the encoder applies output resizing.
@@ -227,15 +231,65 @@ impl std::fmt::Debug for LinuxCameraPixels {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxCameraSampleFormat {
+    Bgra,
+    Yuyv422,
+}
+
 #[derive(Debug, Clone)]
 pub struct LinuxProcessedCameraFrame {
-    pub bgra: LinuxCameraPixels,
+    pub pixels: LinuxCameraPixels,
+    pub format: LinuxCameraSampleFormat,
     pub dimensions: (u32, u32),
     pub stride: usize,
     pub timestamp: Timestamp,
     pub generation: u64,
     pub processing: LinuxCameraProcessing,
     pub mask: Option<LinuxCameraMaskReceipt>,
+}
+
+impl LinuxProcessedCameraFrame {
+    /// Tight copy of an even-width `YUYV422` camera plane. Blur stays on the
+    /// BGRA path: a blurred sample is already filtered, so it cannot be a raw
+    /// YUYV plane.
+    pub fn from_yuyv422(
+        frame: &ffmpeg::frame::Video,
+        timestamp: Timestamp,
+        generation: u64,
+        processing: LinuxCameraProcessing,
+    ) -> Option<Self> {
+        if processing.blur != LinuxCameraBlur::Off || frame.format() != Pixel::YUYV422 {
+            return None;
+        }
+        let width = frame.width();
+        let height = frame.height();
+        if width == 0 || height == 0 || !width.is_multiple_of(2) {
+            return None;
+        }
+        let row = (width as usize).checked_mul(2)?;
+        let source_stride = frame.stride(0);
+        if source_stride < row {
+            return None;
+        }
+        let source = frame.data(0);
+        let mut packed = vec![0u8; row.checked_mul(height as usize)?];
+        for y in 0..height as usize {
+            let start = y.checked_mul(source_stride)?;
+            let src = source.get(start..start + row)?;
+            packed[y * row..y * row + row].copy_from_slice(src);
+        }
+        Some(Self {
+            pixels: LinuxCameraPixels::new(packed),
+            format: LinuxCameraSampleFormat::Yuyv422,
+            dimensions: (width, height),
+            stride: row,
+            timestamp,
+            generation,
+            processing,
+            mask: None,
+        })
+    }
 }
 
 pub const LINUX_CAMERA_MAX_MASK_AGE: Duration = Duration::from_millis(750);
@@ -287,6 +341,36 @@ impl Drop for LinuxCameraPublisher {
 pub struct LinuxProcessedCameraSource {
     reader: ProcessedCameraReader,
     camera_feed: Arc<CameraFeedLock>,
+}
+
+/// A still picture shown in place of a camera: tightly packed RGBA rows.
+#[derive(Debug, Clone)]
+pub struct LinuxCameraPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+impl LinuxCameraPicture {
+    fn to_frame(&self) -> anyhow::Result<FFmpegVideoFrame> {
+        let width = self.width as usize;
+        let height = self.height as usize;
+        anyhow::ensure!(
+            width > 0 && height > 0 && self.rgba.len() == width * height * 4,
+            "Camera picture has invalid dimensions"
+        );
+        let mut frame = ffmpeg::frame::Video::new(Pixel::RGBA, self.width, self.height);
+        let stride = frame.stride(0);
+        let row = width * 4;
+        let data = frame.data_mut(0);
+        for (y, source) in self.rgba.chunks_exact(row).enumerate() {
+            data[y * stride..y * stride + row].copy_from_slice(source);
+        }
+        Ok(FFmpegVideoFrame {
+            inner: frame,
+            timestamp: Timestamp::Instant(Instant::now()),
+        })
+    }
 }
 
 struct ProcessedCameraReader {
@@ -438,34 +522,68 @@ fn validate_processed_frame(
         _ => anyhow::bail!("Processed camera blur was not applied as requested"),
     }
     let (width, height) = frame.dimensions;
+    let bytes_per_pixel = match frame.format {
+        LinuxCameraSampleFormat::Bgra => 4usize,
+        LinuxCameraSampleFormat::Yuyv422 => {
+            anyhow::ensure!(
+                expected.blur == LinuxCameraBlur::Off,
+                "YUYV camera samples cannot carry background blur"
+            );
+            anyhow::ensure!(width.is_multiple_of(2), "YUYV camera width must be even");
+            2
+        }
+    };
     let row = usize::try_from(width)
         .ok()
-        .and_then(|width| width.checked_mul(4))
+        .and_then(|width| width.checked_mul(bytes_per_pixel))
         .context("Processed camera row overflow")?;
     let size = frame
         .stride
         .checked_mul(height as usize)
         .context("Processed camera size overflow")?;
     anyhow::ensure!(
-        width > 0 && height > 0 && frame.stride >= row && frame.bgra.len() == size,
-        "Processed camera has invalid BGRA dimensions or stride"
+        width > 0 && height > 0 && frame.stride >= row && frame.pixels.len() == size,
+        "Processed camera has invalid dimensions or stride"
     );
     Ok(())
 }
 
 fn processed_to_ffmpeg(frame: &LinuxProcessedCameraFrame) -> anyhow::Result<FFmpegVideoFrame> {
     let (width, height) = frame.dimensions;
-    let mut inner = ffmpeg::frame::Video::new(Pixel::BGRA, width, height);
+    // Blur-off YUYV is mirrored in the packed plane, then scaled once to the
+    // overlay. That is not the previous two-stage bilinear (full BGRA, then
+    // BGRA to RGBA): chroma and edge pixels can differ.
+    let (pixel, bytes_per_pixel, mirror) = match frame.format {
+        LinuxCameraSampleFormat::Bgra => (Pixel::BGRA, 4usize, false),
+        LinuxCameraSampleFormat::Yuyv422 => (Pixel::YUYV422, 2usize, frame.processing.mirrored),
+    };
+    let mut inner = ffmpeg::frame::Video::new(pixel, width, height);
     let stride = inner.stride(0);
-    let row = width as usize * 4;
+    let row = width as usize * bytes_per_pixel;
     for y in 0..height as usize {
-        inner.data_mut(0)[y * stride..y * stride + row]
-            .copy_from_slice(&frame.bgra[y * frame.stride..y * frame.stride + row]);
+        let src = &frame.pixels[y * frame.stride..y * frame.stride + row];
+        let dst = &mut inner.data_mut(0)[y * stride..y * stride + row];
+        if mirror {
+            mirror_yuyv_row(src, dst);
+        } else {
+            dst.copy_from_slice(src);
+        }
     }
     Ok(FFmpegVideoFrame {
         inner,
         timestamp: frame.timestamp,
     })
+}
+
+fn mirror_yuyv_row(src: &[u8], dst: &mut [u8]) {
+    let pairs = src.len() / 4;
+    for (index, dst_pair) in dst.chunks_exact_mut(4).enumerate() {
+        let src_pair = &src[(pairs - 1 - index) * 4..][..4];
+        dst_pair[0] = src_pair[2];
+        dst_pair[1] = src_pair[1];
+        dst_pair[2] = src_pair[0];
+        dst_pair[3] = src_pair[3];
+    }
 }
 
 pub(super) struct Config {
@@ -474,8 +592,118 @@ pub(super) struct Config {
 }
 
 pub(super) struct PreparedCamera {
-    camera_feed: Arc<CameraFeedLock>,
+    camera_feed: Option<Arc<CameraFeedLock>>,
     frames: PreparedCameraFrames,
+    mjpeg_overlay: Option<camera::MjpegOverlayHold>,
+    /// The presentation as asked for, mapped to the capture: a camera
+    /// switched in later is prepared from it again.
+    requested: LinuxCameraPresentation,
+    info: VideoInfo,
+    switch_requests: Option<flume::Receiver<CameraSwitchRequest>>,
+}
+
+enum CameraSwitchCommand {
+    Release,
+    Attach(Box<PreparedCamera>),
+    Hide,
+}
+
+struct CameraSwitchRequest {
+    command: CameraSwitchCommand,
+    reply: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+}
+
+/// Changes the camera a running Instant recording draws. The screen and the
+/// audio keep recording through it.
+#[derive(Clone)]
+pub struct LinuxCameraSwitch {
+    requests: flume::Sender<CameraSwitchRequest>,
+    presentation: LinuxCameraPresentation,
+    info: VideoInfo,
+    processed: bool,
+}
+
+impl LinuxCameraSwitch {
+    /// The recording draws its camera through the app's processed stream
+    /// (mirror, blur), so a new camera must come through one too.
+    pub fn processed(&self) -> bool {
+        self.processed
+    }
+
+    /// Takes the camera off the recording and drops its feed lock, so the
+    /// feed can open another device. Its last frame stays in the video until
+    /// `attach` or `hide`, for at most [`CAMERA_HOLD_LIMIT`].
+    pub async fn release(&self) -> anyhow::Result<()> {
+        self.send(CameraSwitchCommand::Release).await
+    }
+
+    /// Draws `camera_feed` from its first fresh frame on, in the place, shape
+    /// and effects the recording started with. Nothing changes on failure.
+    pub async fn attach(
+        &self,
+        camera_feed: Arc<CameraFeedLock>,
+        processed: Option<LinuxProcessedCameraSource>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            processed.is_some() == self.processed,
+            "The new camera must be processed the way the recording's camera was"
+        );
+        let (camera, _) = PreparedCamera::prepare(
+            camera_feed,
+            Some(self.presentation),
+            processed,
+            None,
+            self.info,
+        )
+        .await?;
+        self.send(CameraSwitchCommand::Attach(Box::new(camera)))
+            .await
+    }
+
+    pub async fn hide(&self) -> anyhow::Result<()> {
+        self.send(CameraSwitchCommand::Hide).await
+    }
+
+    async fn send(&self, command: CameraSwitchCommand) -> anyhow::Result<()> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.requests
+            .send_async(CameraSwitchRequest { command, reply })
+            .await
+            .map_err(|_| anyhow!("The recording's camera is no longer running"))?;
+        response
+            .await
+            .map_err(|_| anyhow!("The recording's camera stopped while switching"))?
+    }
+}
+
+async fn next_switch_request(
+    requests: &mut Option<flume::Receiver<CameraSwitchRequest>>,
+) -> Option<CameraSwitchRequest> {
+    let Some(receiver) = requests.as_ref() else {
+        return std::future::pending().await;
+    };
+    let request = receiver.recv_async().await.ok();
+    if request.is_none() {
+        *requests = None;
+    }
+    request
+}
+
+/// Portable blur downscales the camera to this before the matte. Scaled IDCT
+/// has to cover it, or an instant recording with blur upscales a bubble-sized
+/// decode into the segmenter.
+const INSTANT_BLUR_COVERAGE: (u32, u32) = (640, 360);
+
+fn instant_mjpeg_coverage(presentation: &LinuxCameraPresentation, blur: bool) -> (u32, u32) {
+    let rect = presentation.rect;
+    if blur {
+        (
+            rect.width.max(INSTANT_BLUR_COVERAGE.0),
+            rect.height.max(INSTANT_BLUR_COVERAGE.1),
+        )
+    } else {
+        (rect.width, rect.height)
+    }
 }
 
 struct PreparedCameraFrames {
@@ -497,6 +725,10 @@ impl PreparedCamera {
         if let Some(reference) = reference_size {
             presentation = presentation.resolve(reference, (info.width, info.height))?;
         }
+        let requested = presentation;
+        let (coverage_width, coverage_height) =
+            instant_mjpeg_coverage(&presentation, processed.is_some());
+        let mjpeg_overlay = camera_feed.hold_instant_overlay(coverage_width, coverage_height);
         let receiver = if let Some(processed) = processed {
             anyhow::ensure!(
                 Arc::ptr_eq(&processed.camera_feed, &camera_feed),
@@ -528,8 +760,54 @@ impl PreparedCamera {
         let (frames, timestamps) = prepare_camera_frames(receiver, info, presentation).await?;
         Ok((
             Self {
-                camera_feed,
+                camera_feed: Some(camera_feed),
                 frames,
+                mjpeg_overlay: Some(mjpeg_overlay),
+                requested,
+                info,
+                switch_requests: None,
+            },
+            timestamps,
+        ))
+    }
+
+    /// `None` for a picture, which has nothing to switch.
+    pub(super) fn switch(&mut self) -> Option<LinuxCameraSwitch> {
+        self.camera_feed.as_ref()?;
+        let (requests, receiver) = flume::bounded(1);
+        self.switch_requests = Some(receiver);
+        Some(LinuxCameraSwitch {
+            requests,
+            presentation: self.requested,
+            info: self.info,
+            processed: matches!(self.frames.receiver, CameraReceiver::Processed(_)),
+        })
+    }
+
+    /// A picture is shown as the bubble shows it: never mirrored or blurred.
+    pub(super) async fn prepare_picture(
+        picture: LinuxCameraPicture,
+        presentation: Option<LinuxCameraPresentation>,
+        reference_size: Option<(u32, u32)>,
+        info: VideoInfo,
+    ) -> anyhow::Result<(Self, cap_timestamp::Timestamps)> {
+        let mut presentation = presentation
+            .unwrap_or_else(|| LinuxCameraPresentation::default_for(info.width, info.height));
+        if let Some(reference) = reference_size {
+            presentation = presentation.resolve(reference, (info.width, info.height))?;
+        }
+        presentation.mirrored = false;
+        presentation.effect = LinuxCameraEffect::None;
+        let receiver = CameraReceiver::Still(picture.to_frame()?);
+        let (frames, timestamps) = prepare_camera_frames(receiver, info, presentation).await?;
+        Ok((
+            Self {
+                camera_feed: None,
+                frames,
+                mjpeg_overlay: None,
+                requested: presentation,
+                info,
+                switch_requests: None,
             },
             timestamps,
         ))
@@ -559,8 +837,15 @@ async fn prepare_camera_frames(
 pub(super) struct CameraCompositeSource {
     inner: screen_capture::VideoSource,
     info: VideoInfo,
-    _camera_feed: Arc<CameraFeedLock>,
     _compositor_stop: tokio_util::sync::DropGuard,
+}
+
+/// What keeps a camera open for the compositor. A switch drops it, so the
+/// feed can open another device.
+#[derive(Default)]
+struct CameraHolds {
+    _camera_feed: Option<Arc<CameraFeedLock>>,
+    _mjpeg_overlay: Option<camera::MjpegOverlayHold>,
 }
 
 impl VideoSource for CameraCompositeSource {
@@ -578,13 +863,22 @@ impl VideoSource for CameraCompositeSource {
         let PreparedCamera {
             camera_feed,
             frames,
+            mjpeg_overlay,
+            switch_requests,
+            ..
         } = config.camera;
+        let holds = CameraHolds {
+            _camera_feed: camera_feed,
+            _mjpeg_overlay: mjpeg_overlay,
+        };
         let PreparedCameraFrames {
             receiver: camera_rx,
             first: first_camera,
             presentation,
         } = frames;
-        validate_camera_frame(&first_camera, Instant::now())?;
+        if !camera_rx.is_still() {
+            validate_camera_frame(&first_camera, Instant::now())?;
+        }
         let (screen_tx, screen_rx) = mpsc::channel(SCREEN_CHANNEL_CAPACITY);
         let inner = screen_capture::VideoSource::setup(config.screen_capture, screen_tx, ctx)
             .await
@@ -602,12 +896,16 @@ impl VideoSource for CameraCompositeSource {
                     health_tx,
                     Compositor::new(info, presentation),
                     first_camera,
+                    CompositorSwitching {
+                        holds,
+                        requests: switch_requests,
+                        hold_limit: CAMERA_HOLD_LIMIT,
+                    },
                 )
             });
         Ok(Self {
             inner,
             info,
-            _camera_feed: camera_feed,
             _compositor_stop: compositor_stop,
         })
     }
@@ -628,11 +926,21 @@ impl VideoSource for CameraCompositeSource {
 enum CameraReceiver {
     Raw(flume::Receiver<FFmpegVideoFrame>),
     Processed(ProcessedCameraReader),
+    /// A picture never changes and never goes stale.
+    Still(FFmpegVideoFrame),
 }
 
 impl CameraReceiver {
+    fn is_still(&self) -> bool {
+        matches!(self, Self::Still(_))
+    }
+
     async fn first(&mut self, stop: &CancellationToken) -> anyhow::Result<FFmpegVideoFrame> {
         match self {
+            Self::Still(frame) => Ok(FFmpegVideoFrame {
+                inner: frame.inner.clone(),
+                timestamp: frame.timestamp,
+            }),
             Self::Raw(rx) => first_camera_frame(rx, stop, CAMERA_ATTACH_TIMEOUT).await,
             Self::Processed(source) => {
                 tokio::select! {
@@ -653,6 +961,7 @@ impl CameraReceiver {
                 .recv_async()
                 .await
                 .context("Required camera disconnected"),
+            Self::Still(_) => std::future::pending().await,
             Self::Processed(source) => loop {
                 source
                     .state
@@ -675,6 +984,7 @@ impl CameraReceiver {
                     anyhow::bail!("Required camera disconnected")
                 }
             },
+            Self::Still(_) => Ok(None),
             Self::Processed(source) => {
                 if source
                     .state
@@ -718,17 +1028,44 @@ fn validate_camera_frame(frame: &FFmpegVideoFrame, now: Instant) -> anyhow::Resu
     Ok(())
 }
 
+struct CompositorSwitching {
+    holds: CameraHolds,
+    requests: Option<flume::Receiver<CameraSwitchRequest>>,
+    hold_limit: Duration,
+}
+
+enum DrawnCamera {
+    Live {
+        receiver: CameraReceiver,
+        _holds: CameraHolds,
+    },
+    /// Released for a switch: the last frame, frozen, until `Instant`.
+    Held(Instant),
+    Hidden,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compositor_thread(
     screen_rx: mpsc::Receiver<FFmpegVideoFrame>,
-    mut camera_rx: CameraReceiver,
+    camera_rx: CameraReceiver,
     mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
     mut compositor: Compositor,
     first_camera: FFmpegVideoFrame,
+    switching: CompositorSwitching,
 ) -> anyhow::Result<()> {
     let result = futures::executor::block_on(async {
         let mut screen_rx = screen_rx.fuse();
+        let CompositorSwitching {
+            holds,
+            requests: mut switch_requests,
+            hold_limit,
+        } = switching;
+        let mut drawn = DrawnCamera::Live {
+            receiver: camera_rx,
+            _holds: holds,
+        };
         let mut latest_camera = first_camera;
         let mut camera_generation = 0u64;
         let mut freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
@@ -738,16 +1075,35 @@ fn compositor_thread(
                 Stale,
                 Camera(anyhow::Result<FFmpegVideoFrame>),
                 Screen(Option<FFmpegVideoFrame>),
+                Switch(CameraSwitchRequest),
             }
             let event = {
+                let remaining = match &drawn {
+                    DrawnCamera::Live { receiver, .. } if receiver.is_still() => STILL_RECHECK,
+                    DrawnCamera::Live { .. } => {
+                        CAMERA_STALE_AFTER.saturating_sub(freshness_anchor.elapsed())
+                    }
+                    DrawnCamera::Held(until) => until.saturating_duration_since(Instant::now()),
+                    DrawnCamera::Hidden => STILL_RECHECK,
+                };
                 let stop = stop_token.cancelled().fuse();
-                let camera = camera_rx.recv().fuse();
+                let camera = async {
+                    match &mut drawn {
+                        DrawnCamera::Live { receiver, .. } => receiver.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                }
+                .fuse();
                 let screen = screen_rx.next().fuse();
-                let remaining = CAMERA_STALE_AFTER.saturating_sub(freshness_anchor.elapsed());
+                let switch = next_switch_request(&mut switch_requests).fuse();
                 let stale = tokio::time::sleep(remaining).fuse();
-                futures::pin_mut!(stop, camera, screen, stale);
+                futures::pin_mut!(stop, camera, screen, switch, stale);
                 futures::select_biased! {
                     _ = stop => Event::Stop,
+                    request = switch => match request {
+                        Some(request) => Event::Switch(request),
+                        None => continue,
+                    },
                     _ = stale => Event::Stale,
                     result = camera => Event::Camera(result),
                     result = screen => Event::Screen(result),
@@ -755,7 +1111,31 @@ fn compositor_thread(
             };
             match event {
                 Event::Stop | Event::Screen(None) => break,
-                Event::Stale => anyhow::bail!("Required camera stopped delivering fresh frames"),
+                Event::Switch(CameraSwitchRequest { command, reply }) => {
+                    let result = switch_camera(
+                        command,
+                        &mut drawn,
+                        &compositor,
+                        hold_limit,
+                        &mut latest_camera,
+                        &mut camera_generation,
+                        &mut freshness_anchor,
+                    );
+                    let _ = reply.send(result);
+                }
+                Event::Stale => match drawn {
+                    DrawnCamera::Live { ref receiver, .. } if receiver.is_still() => {}
+                    DrawnCamera::Live { .. } => {
+                        anyhow::bail!("Required camera stopped delivering fresh frames")
+                    }
+                    DrawnCamera::Held(_) => {
+                        tracing::warn!(
+                            "no camera was attached after a switch; recording without one"
+                        );
+                        drawn = DrawnCamera::Hidden;
+                    }
+                    DrawnCamera::Hidden => {}
+                },
                 Event::Camera(frame) => {
                     latest_camera = frame?;
                     camera_generation += 1;
@@ -763,15 +1143,25 @@ fn compositor_thread(
                     freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
                 }
                 Event::Screen(Some(screen)) => {
-                    if let Some(frame) = camera_rx.latest()? {
-                        latest_camera = frame;
-                        camera_generation += 1;
-                        freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
+                    let output = match &mut drawn {
+                        DrawnCamera::Live { receiver, .. } => {
+                            if let Some(frame) = receiver.latest()? {
+                                latest_camera = frame;
+                                camera_generation += 1;
+                                freshness_anchor =
+                                    camera_freshness_anchor(&latest_camera, Instant::now());
+                            }
+                            if !receiver.is_still() {
+                                validate_camera_frame(&latest_camera, Instant::now())?;
+                            }
+                            compositor.compose(screen, &latest_camera, camera_generation)
+                        }
+                        DrawnCamera::Held(_) => {
+                            compositor.compose(screen, &latest_camera, camera_generation)
+                        }
+                        DrawnCamera::Hidden => compositor.passthrough(screen),
                     }
-                    validate_camera_frame(&latest_camera, Instant::now())?;
-                    let output = compositor
-                        .compose(screen, &latest_camera, camera_generation)
-                        .context("Required camera composition failed")?;
+                    .context("Required camera composition failed")?;
                     if stop_token.is_cancelled() {
                         break;
                     }
@@ -800,6 +1190,61 @@ fn compositor_thread(
         );
     }
     result
+}
+
+fn switch_camera(
+    command: CameraSwitchCommand,
+    drawn: &mut DrawnCamera,
+    compositor: &Compositor,
+    hold_limit: Duration,
+    latest_camera: &mut FFmpegVideoFrame,
+    camera_generation: &mut u64,
+    freshness_anchor: &mut Instant,
+) -> anyhow::Result<()> {
+    match command {
+        CameraSwitchCommand::Release => {
+            if matches!(drawn, DrawnCamera::Live { .. }) {
+                *drawn = DrawnCamera::Held(Instant::now() + hold_limit);
+                tracing::info!("instant camera released for a switch");
+            }
+            Ok(())
+        }
+        CameraSwitchCommand::Hide => {
+            *drawn = DrawnCamera::Hidden;
+            tracing::info!("instant camera hidden");
+            Ok(())
+        }
+        CameraSwitchCommand::Attach(camera) => {
+            let PreparedCamera {
+                camera_feed,
+                frames,
+                mjpeg_overlay,
+                ..
+            } = *camera;
+            anyhow::ensure!(
+                !frames.receiver.is_still(),
+                "A picture cannot replace a running camera"
+            );
+            anyhow::ensure!(
+                frames.presentation == compositor.presentation,
+                "The new camera does not match the recording's camera presentation"
+            );
+            let now = Instant::now();
+            validate_camera_frame(&frames.first, now)?;
+            *latest_camera = frames.first;
+            *camera_generation += 1;
+            *freshness_anchor = camera_freshness_anchor(latest_camera, now);
+            *drawn = DrawnCamera::Live {
+                receiver: frames.receiver,
+                _holds: CameraHolds {
+                    _camera_feed: camera_feed,
+                    _mjpeg_overlay: mjpeg_overlay,
+                },
+            };
+            tracing::info!("instant camera attached");
+            Ok(())
+        }
+    }
 }
 
 fn camera_is_fresh(received_at: Instant, now: Instant) -> bool {
@@ -1172,6 +1617,24 @@ impl Compositor {
         })
     }
 
+    /// The screen frame as the encoder takes it, with no camera on it.
+    fn passthrough(&mut self, screen: FFmpegVideoFrame) -> anyhow::Result<FFmpegVideoFrame> {
+        let inner = &screen.inner;
+        if inner.format() == self.info.pixel_format
+            && inner.width() == self.info.width
+            && inner.height() == self.info.height
+        {
+            return Ok(screen);
+        }
+        let rgba = self.convert_screen(&screen.inner)?;
+        let mut output = self.convert_to_screen(&rgba)?;
+        output.set_pts(screen.inner.pts());
+        Ok(FFmpegVideoFrame {
+            inner: output,
+            timestamp: screen.timestamp,
+        })
+    }
+
     fn camera_overlay(
         &mut self,
         input: &ffmpeg::frame::Video,
@@ -1288,6 +1751,10 @@ impl RgbaConverter {
         {
             return Err(anyhow!("invalid video dimensions for compositor"));
         }
+        let mut flags = ffmpeg::software::scaling::Flags::BILINEAR;
+        if source_format == Pixel::YUYV422 && destination_format == Pixel::RGBA {
+            flags |= ffmpeg::software::scaling::Flags::FULL_CHR_H_INT;
+        }
         let context = ffmpeg::software::scaling::Context::get(
             source_format,
             source_width,
@@ -1295,7 +1762,7 @@ impl RgbaConverter {
             destination_format,
             destination_width,
             destination_height,
-            ffmpeg::software::scaling::Flags::BILINEAR,
+            flags,
         )?;
         Ok(Self {
             context,
@@ -2232,10 +2699,11 @@ mod tests {
 
     fn processed_frame(now: Instant, generation: u64) -> LinuxProcessedCameraFrame {
         LinuxProcessedCameraFrame {
-            bgra: LinuxCameraPixels::new([
+            pixels: LinuxCameraPixels::new([
                 10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99, 70, 80, 90, 255, 100, 110, 120,
                 255, 99, 99, 99, 99u8,
             ]),
+            format: LinuxCameraSampleFormat::Bgra,
             dimensions: (2, 2),
             stride: 12,
             timestamp: Timestamp::Instant(now),
@@ -2256,10 +2724,10 @@ mod tests {
         validate_processed_frame(&frame, frame.processing, 7, now, now).unwrap();
         let converted = processed_to_ffmpeg(&frame).unwrap();
         assert_eq!(converted.inner.format(), Pixel::BGRA);
-        assert_eq!(&converted.inner.data(0)[..8], &frame.bgra[..8]);
+        assert_eq!(&converted.inner.data(0)[..8], &frame.pixels[..8]);
         assert_eq!(
             &converted.inner.data(0)[converted.inner.stride(0)..][..8],
-            &frame.bgra[12..20]
+            &frame.pixels[12..20]
         );
         assert!(matches!(converted.timestamp, Timestamp::Instant(timestamp) if timestamp == now));
         let mut compositor = Compositor::new(
@@ -2317,7 +2785,7 @@ mod tests {
         invalid.stride = 7;
         assert!(validate_processed_frame(&invalid, frame.processing, 7, now, now).is_err());
         invalid = frame.clone();
-        invalid.bgra = LinuxCameraPixels::new([0u8; 23]);
+        invalid.pixels = LinuxCameraPixels::new([0u8; 23]);
         assert!(validate_processed_frame(&invalid, frame.processing, 7, now, now).is_err());
         invalid = frame.clone();
         invalid.timestamp = Timestamp::SystemTime(std::time::SystemTime::now());
@@ -2461,6 +2929,7 @@ mod tests {
                     presentation(2, 2),
                 ),
                 processed_to_ffmpeg(&frame).unwrap(),
+                CompositorSwitching::none(),
             );
             let _ = done_tx.send(result);
         });
@@ -2736,9 +3205,80 @@ mod tests {
         output: mpsc::Receiver<FFmpegVideoFrame>,
         done: tokio::sync::oneshot::Receiver<anyhow::Result<()>>,
         stop: CancellationToken,
+        switch: flume::Sender<CameraSwitchRequest>,
+    }
+
+    impl TestCompositor {
+        async fn request(&self, command: CameraSwitchCommand) -> anyhow::Result<()> {
+            let (reply, response) = tokio::sync::oneshot::channel();
+            self.switch
+                .send_async(CameraSwitchRequest { command, reply })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn draw(&mut self, pts: i64) -> FFmpegVideoFrame {
+            let mut screen = camera_frame();
+            screen.inner.data_mut(0).fill(0);
+            screen.inner.set_pts(Some(pts));
+            self.screen.send(screen).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), self.output.next())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    /// A camera prepared the way `LinuxCameraSwitch::attach` prepares one,
+    /// without a feed lock.
+    fn prepared_raw(
+        first: FFmpegVideoFrame,
+        presentation: LinuxCameraPresentation,
+    ) -> (PreparedCamera, flume::Sender<FFmpegVideoFrame>) {
+        let (camera, receiver) = flume::bounded(1);
+        (
+            PreparedCamera {
+                camera_feed: None,
+                frames: PreparedCameraFrames {
+                    receiver: CameraReceiver::Raw(receiver),
+                    first,
+                    presentation,
+                },
+                mjpeg_overlay: None,
+                requested: presentation,
+                info: VideoInfo::from_raw_ffmpeg(Pixel::RGBA, 4, 4, 30),
+                switch_requests: None,
+            },
+            camera,
+        )
+    }
+
+    fn colored_camera(rgba: [u8; 4]) -> FFmpegVideoFrame {
+        let mut frame = camera_frame();
+        for pixel in frame.inner.data_mut(0).chunks_exact_mut(4) {
+            pixel.copy_from_slice(&rgba);
+        }
+        frame
     }
 
     fn start_test_compositor(first_camera: FFmpegVideoFrame) -> TestCompositor {
+        start_switching_compositor(first_camera, CAMERA_HOLD_LIMIT)
+    }
+
+    fn start_switching_compositor(
+        first_camera: FFmpegVideoFrame,
+        hold_limit: Duration,
+    ) -> TestCompositor {
+        let (switch, switch_requests) = flume::bounded(1);
+        let switching = CompositorSwitching {
+            holds: CameraHolds::default(),
+            requests: Some(switch_requests),
+            hold_limit,
+        };
         let (screen, screen_rx) = mpsc::channel(1);
         let (camera, camera_rx) = flume::bounded(1);
         let (video_tx, output) = mpsc::channel(1);
@@ -2758,6 +3298,7 @@ mod tests {
                 health_tx,
                 Compositor::new(info, presentation(2, 2)),
                 first_camera,
+                switching,
             );
             let _ = done_tx.send(result);
         });
@@ -2767,7 +3308,130 @@ mod tests {
             output,
             done,
             stop,
+            switch,
         }
+    }
+
+    impl CompositorSwitching {
+        fn none() -> Self {
+            Self {
+                holds: CameraHolds::default(),
+                requests: None,
+                hold_limit: CAMERA_HOLD_LIMIT,
+            }
+        }
+    }
+
+    const RED: [u8; 4] = [200, 10, 20, 255];
+    const BLUE: [u8; 4] = [20, 40, 220, 255];
+
+    /// The switch's whole path: the old camera is released and its last
+    /// frame held well past the staleness deadline, then the new camera is
+    /// drawn from its first frame, with the screen recording throughout.
+    #[tokio::test]
+    async fn released_camera_is_held_past_staleness_then_the_new_camera_is_drawn() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        assert_eq!(&worker.draw(1).await.inner.data(0)[..4], &RED);
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (closed, _) = flume::bounded(1);
+        drop(std::mem::replace(&mut worker.camera, closed));
+        tokio::time::sleep(CAMERA_STALE_AFTER + Duration::from_millis(300)).await;
+        let held = worker.draw(2).await;
+        assert_eq!(&held.inner.data(0)[..4], &RED);
+        assert_eq!(held.inner.pts(), Some(2));
+
+        let (next, next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        assert_eq!(&worker.draw(3).await.inner.data(0)[..4], &BLUE);
+        next_camera.send(colored_camera(BLUE)).unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        next_camera.send(colored_camera(BLUE)).unwrap();
+        assert_eq!(&worker.draw(4).await.inner.data(0)[..4], &BLUE);
+
+        worker.stop.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), worker.done)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    /// The attached camera is a required camera again: once it stops
+    /// delivering, the recording fails as it would with the first one.
+    #[tokio::test]
+    async fn attached_camera_is_held_to_the_freshness_deadline() {
+        ffmpeg::init().unwrap();
+        let worker = start_test_compositor(colored_camera(RED));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (next, _next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(3), worker.done)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(failed.to_string().contains("fresh frames"), "{failed:#}");
+    }
+
+    /// A camera that does not fit the recording's camera place is refused
+    /// and the held frame stays: nothing changes on a failed attach.
+    #[tokio::test]
+    async fn attach_with_another_presentation_or_a_stale_frame_changes_nothing() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (other, _camera) = prepared_raw(colored_camera(BLUE), presentation(4, 4));
+        assert!(
+            worker
+                .request(CameraSwitchCommand::Attach(Box::new(other)))
+                .await
+                .is_err()
+        );
+        let mut stale_frame = colored_camera(BLUE);
+        stale_frame.timestamp =
+            Timestamp::Instant(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        let (stale, _camera) = prepared_raw(stale_frame, presentation(2, 2));
+        assert!(
+            worker
+                .request(CameraSwitchCommand::Attach(Box::new(stale)))
+                .await
+                .is_err()
+        );
+        assert_eq!(&worker.draw(1).await.inner.data(0)[..4], &RED);
+    }
+
+    /// With no camera attached in time, or when the person picks no camera,
+    /// the screen records on without one instead of failing.
+    #[tokio::test]
+    async fn hold_limit_or_hide_records_the_screen_without_a_camera() {
+        ffmpeg::init().unwrap();
+        let mut worker =
+            start_switching_compositor(colored_camera(RED), Duration::from_millis(300));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let output = worker.draw(1).await;
+        assert_eq!(&output.inner.data(0)[..4], &[0, 0, 0, 0]);
+        assert_eq!(output.inner.pts(), Some(1));
+
+        let (next, next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        assert_eq!(&worker.draw(2).await.inner.data(0)[..4], &BLUE);
+        worker.request(CameraSwitchCommand::Hide).await.unwrap();
+        drop(next_camera);
+        tokio::time::sleep(CAMERA_STALE_AFTER + Duration::from_millis(300)).await;
+        assert_eq!(&worker.draw(3).await.inner.data(0)[..4], &[0, 0, 0, 0]);
     }
 
     #[tokio::test]
@@ -2889,6 +3553,59 @@ mod tests {
         assert!(worker.output.next().await.is_none());
     }
 
+    #[tokio::test]
+    async fn a_picture_is_drawn_on_every_frame_and_never_goes_stale() {
+        ffmpeg::init().unwrap();
+        let picture = LinuxCameraPicture {
+            width: 2,
+            height: 2,
+            rgba: [200u8, 10, 20, 255].repeat(4).into(),
+        };
+        let mut first = picture.to_frame().unwrap();
+        first.timestamp =
+            Timestamp::Instant(Instant::now().checked_sub(Duration::from_secs(5)).unwrap());
+        let (mut screen_tx, screen_rx) = mpsc::channel(1);
+        let (video_tx, mut output) = mpsc::channel(1);
+        let (health_tx, _health_rx) = tokio::sync::mpsc::channel(4);
+        let stop = CancellationToken::new();
+        let thread_stop = stop.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let still = CameraReceiver::Still(picture.to_frame().unwrap());
+        let worker = std::thread::spawn(move || {
+            let _runtime = runtime.enter();
+            compositor_thread(
+                screen_rx,
+                still,
+                video_tx,
+                thread_stop,
+                health_tx,
+                Compositor::new(
+                    VideoInfo::from_raw_ffmpeg(Pixel::RGBA, 4, 4, 30),
+                    presentation(2, 2),
+                ),
+                first,
+                CompositorSwitching::none(),
+            )
+        });
+        for pts in [1, 2] {
+            if pts == 2 {
+                tokio::time::sleep(CAMERA_STALE_AFTER + Duration::from_millis(200)).await;
+            }
+            let mut screen = camera_frame();
+            screen.inner.data_mut(0).fill(0);
+            screen.inner.set_pts(Some(pts));
+            screen_tx.send(screen).await.unwrap();
+            let composed = tokio::time::timeout(Duration::from_secs(2), output.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&composed.inner.data(0)[..4], &[200, 10, 20, 255]);
+        }
+        stop.cancel();
+        drop(screen_tx);
+        assert!(worker.join().unwrap().is_ok());
+    }
+
     #[test]
     fn camera_freshness_expires_after_one_second() {
         let now = Instant::now();
@@ -2912,6 +3629,24 @@ mod tests {
         };
         assert!(!camera_is_fresh(camera_freshness_anchor(&frame, now), now));
         assert_eq!(camera_freshness_anchor(&frame, now), captured_at);
+    }
+
+    #[test]
+    fn instant_mjpeg_coverage_is_the_overlay_unless_blur_needs_more() {
+        let presentation = LinuxCameraPresentation::default_for(1920, 1080);
+        assert_eq!(presentation.rect.width, 324);
+        assert_eq!(instant_mjpeg_coverage(&presentation, false), (324, 324));
+        assert_eq!(instant_mjpeg_coverage(&presentation, true), (640, 360));
+        let large = LinuxCameraPresentation {
+            rect: LinuxCameraRect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 800,
+            },
+            ..LinuxCameraPresentation::default_for(1920, 1080)
+        };
+        assert_eq!(instant_mjpeg_coverage(&large, true), (800, 800));
     }
 
     #[test]
@@ -3007,11 +3742,12 @@ mod tests {
         for pixel in bytes.chunks_exact_mut(4) {
             pixel.copy_from_slice(&[11, 22, 33, 255]);
         }
-        let bgra = LinuxCameraPixels::new(bytes);
-        let shared_pixels = bgra.clone();
+        let pixels = LinuxCameraPixels::new(bytes);
+        let shared_pixels = pixels.clone();
         let source = shared_pixels.as_ptr();
         let processed = LinuxProcessedCameraFrame {
-            bgra,
+            pixels,
+            format: LinuxCameraSampleFormat::Bgra,
             dimensions: (size, size),
             stride: row,
             timestamp: Timestamp::Instant(now),
@@ -3023,7 +3759,7 @@ mod tests {
             mask: None,
         };
         let converted = processed_to_ffmpeg(&processed).expect("processed frame");
-        assert_eq!(processed.bgra.as_ptr(), source);
+        assert_eq!(processed.pixels.as_ptr(), source);
         assert_eq!(shared_pixels.as_ptr(), source);
         assert_ne!(converted.inner.data(0).as_ptr(), source);
         let camera_pixels = converted.inner.data(0).as_ptr();
@@ -3117,7 +3853,7 @@ mod tests {
         assert_eq!(camera_frame.inner.data(0).as_ptr(), camera_pixels);
         assert_eq!(shared_frame.data(0).as_ptr(), camera_pixels);
         assert_eq!(plane_buffer_refcount(&camera_frame.inner), 2);
-        assert_eq!(processed.bgra.as_ptr(), source);
+        assert_eq!(processed.pixels.as_ptr(), source);
         assert_eq!(shared_pixels.as_ptr(), source);
         assert_eq!(&shared_pixels[..4], &[11, 22, 33, 255]);
     }
@@ -4686,5 +5422,561 @@ mod tests {
                 }),
             );
         }
+    }
+
+    fn solid_yuyv(width: u32, height: u32, y: u8, u: u8, v: u8) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUYV422, width, height);
+        for pixel in frame.data_mut(0).chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[y, u, y, v]);
+        }
+        frame
+    }
+
+    fn split_yuyv(width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUYV422, width, height);
+        let stride = frame.stride(0);
+        let row = width as usize * 2;
+        let half_pairs = width as usize / 4;
+        let data = frame.data_mut(0);
+        for y in 0..height as usize {
+            for (pair, pixel) in data[y * stride..y * stride + row]
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let luma = if pair < half_pairs { 16 } else { 235 };
+                pixel.copy_from_slice(&[luma, 128, luma, 128]);
+            }
+        }
+        frame
+    }
+
+    fn overlay_at(width: u32, height: u32, shape: LinuxCameraShape) -> Compositor {
+        Compositor::new(
+            VideoInfo::from_raw_ffmpeg(Pixel::RGBA, width.max(16), height.max(16), 30),
+            LinuxCameraPresentation {
+                rect: LinuxCameraRect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                shape,
+                mirrored: false,
+                effect: LinuxCameraEffect::None,
+            },
+        )
+    }
+
+    fn rgb_sum(frame: &ffmpeg::frame::Video, x: usize, y: usize) -> u16 {
+        let offset = y * frame.stride(0) + x * 4;
+        let pixel = &frame.data(0)[offset..offset + 3];
+        u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2])
+    }
+
+    fn max_channel_delta(left: &ffmpeg::frame::Video, right: &ffmpeg::frame::Video) -> u8 {
+        assert_eq!(
+            (left.width(), left.height()),
+            (right.width(), right.height())
+        );
+        let row = left.width() as usize * 4;
+        let mut max = 0u8;
+        for y in 0..left.height() as usize {
+            let left_row = &left.data(0)[y * left.stride(0)..][..row];
+            let right_row = &right.data(0)[y * right.stride(0)..][..row];
+            for (left_byte, right_byte) in left_row.iter().zip(right_row) {
+                max = max.max(left_byte.abs_diff(*right_byte));
+            }
+        }
+        max
+    }
+
+    fn yuyv_sample(frame: &ffmpeg::frame::Video, mirrored: bool) -> LinuxProcessedCameraFrame {
+        LinuxProcessedCameraFrame::from_yuyv422(
+            frame,
+            Timestamp::Instant(Instant::now()),
+            1,
+            LinuxCameraProcessing {
+                mirrored,
+                blur: LinuxCameraBlur::Off,
+            },
+        )
+        .expect("yuyv sample")
+    }
+
+    #[test]
+    fn mirrored_yuyv_row_keeps_distinct_luma_and_chroma() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let mut source = ffmpeg::frame::Video::new(Pixel::YUYV422, 4, 1);
+        // Hand-written mirror of distinct Y0/U/Y1/V macropixels. Deriving the
+        // expected bytes from `mirror_yuyv_row`, or repeating luma and chroma
+        // inside each pair, lets a missed luma swap or a U/V exchange pass.
+        let row = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+        source.data_mut(0)[..row.len()].copy_from_slice(&row);
+        let frame = processed_to_ffmpeg(&yuyv_sample(&source, true)).expect("mirrored yuyv");
+        assert!(frame.inner.stride(0) >= row.len());
+        assert_eq!(
+            &frame.inner.data(0)[..row.len()],
+            &[0x70, 0x60, 0x50, 0x80, 0x30, 0x20, 0x10, 0x40]
+        );
+    }
+
+    #[test]
+    fn yuyv_overlay_scales_without_expanding_to_bgra_and_mirrors_once() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let source = split_yuyv(8, 2);
+        let plain = yuyv_sample(&source, false);
+        assert_eq!(plain.format, LinuxCameraSampleFormat::Yuyv422);
+        assert_eq!(plain.pixels.len(), 8 * 2 * 2);
+        let stored = plain.pixels.to_vec();
+        let converted = processed_to_ffmpeg(&plain).expect("yuyv frame");
+        assert_eq!(converted.inner.format(), Pixel::YUYV422);
+        assert_eq!(&*plain.pixels, stored.as_slice());
+        assert_eq!(&converted.inner.data(0)[..16], &stored[..16]);
+
+        let mirrored = yuyv_sample(&source, true);
+        let mirrored_frame = processed_to_ffmpeg(&mirrored).expect("mirrored yuyv");
+        let mut expected = vec![0u8; 16];
+        mirror_yuyv_row(&stored[..16], &mut expected);
+        assert_eq!(&mirrored_frame.inner.data(0)[..16], expected.as_slice());
+        assert_ne!(&mirrored_frame.inner.data(0)[..16], &stored[..16]);
+
+        let mut plain_compositor = overlay_at(
+            8,
+            2,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let plain_overlay = plain_compositor
+            .camera_overlay(&converted.inner, 1)
+            .expect("plain overlay")
+            .clone();
+        assert_eq!(
+            plain_compositor
+                .camera_to_rgba
+                .as_ref()
+                .expect("scaler")
+                .source_format,
+            Pixel::YUYV422
+        );
+        assert_eq!(
+            plain_compositor
+                .camera_to_rgba
+                .as_ref()
+                .expect("scaler")
+                .destination_format,
+            Pixel::RGBA
+        );
+        assert_eq!(
+            (
+                plain_compositor
+                    .camera_to_rgba
+                    .as_ref()
+                    .expect("scaler")
+                    .destination_width,
+                plain_compositor
+                    .camera_to_rgba
+                    .as_ref()
+                    .expect("scaler")
+                    .destination_height
+            ),
+            (8, 2)
+        );
+        let mut mirrored_compositor = overlay_at(
+            8,
+            2,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let mirrored_overlay = mirrored_compositor
+            .camera_overlay(&mirrored_frame.inner, 1)
+            .expect("mirrored overlay")
+            .clone();
+        assert!(rgb_sum(&plain_overlay, 0, 0) < rgb_sum(&plain_overlay, 7, 0));
+        assert!(rgb_sum(&mirrored_overlay, 0, 0) > rgb_sum(&mirrored_overlay, 7, 0));
+
+        let colored = solid_yuyv(8, 2, 128, 200, 100);
+        let colored_frame = processed_to_ffmpeg(&yuyv_sample(&colored, false)).expect("color");
+        let mut color_compositor = overlay_at(
+            8,
+            2,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let color = color_compositor
+            .camera_overlay(&colored_frame.inner, 1)
+            .expect("color overlay");
+        let pixel = &color.data(0)[..4];
+        assert!(pixel[2] > pixel[0] && pixel[2] > pixel[1], "{pixel:?}");
+        assert_eq!(pixel[3], 255);
+
+        let mut round = overlay_at(8, 8, LinuxCameraShape::Round);
+        let round_source =
+            processed_to_ffmpeg(&yuyv_sample(&solid_yuyv(8, 8, 140, 128, 128), false))
+                .expect("round source");
+        let round_overlay = round
+            .camera_overlay(&round_source.inner, 1)
+            .expect("round overlay");
+        assert_eq!(round_overlay.data(0)[3], 0);
+        let center = 4 * round_overlay.stride(0) + 4 * 4;
+        assert_eq!(round_overlay.data(0)[center + 3], 255);
+
+        let wide = solid_yuyv(32, 18, 160, 128, 128);
+        let mut direct = overlay_at(
+            16,
+            9,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let direct_frame = processed_to_ffmpeg(&yuyv_sample(&wide, false)).expect("direct");
+        let direct_scaled = direct
+            .convert_camera(&direct_frame.inner, 16, 9)
+            .expect("direct scale");
+        assert_eq!((direct_scaled.width(), direct_scaled.height()), (16, 9));
+        let mut expand =
+            RgbaConverter::new(Pixel::YUYV422, 32, 18, Pixel::BGRA, 32, 18).expect("expand");
+        let expanded = expand.convert(&wide).expect("full bgra");
+        assert_eq!(expanded.format(), Pixel::BGRA);
+        let mut two_stage = overlay_at(
+            16,
+            9,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let staged = two_stage
+            .convert_camera(&expanded, 16, 9)
+            .expect("staged scale");
+        assert_eq!(
+            two_stage
+                .camera_to_rgba
+                .as_ref()
+                .expect("bgra scaler")
+                .source_format,
+            Pixel::BGRA
+        );
+        let delta = max_channel_delta(&direct_scaled, &staged);
+        assert!(
+            delta <= 8,
+            "solid downscale drifted from the two-stage bilinear path by {delta}"
+        );
+
+        let now = Instant::now();
+        let mut blurred = yuyv_sample(&solid_yuyv(4, 2, 16, 128, 128), false);
+        blurred.timestamp = Timestamp::Instant(now);
+        blurred.processing.blur = LinuxCameraBlur::Light;
+        blurred.mask = Some(LinuxCameraMaskReceipt {
+            generation: 1,
+            submitted_at: now,
+            completed_at: now,
+        });
+        blurred.generation = 1;
+        let error = validate_processed_frame(&blurred, blurred.processing, 1, now, now)
+            .expect_err("blur cannot ride on yuyv");
+        assert!(error.to_string().contains("YUYV"), "{error}");
+        blurred.processing.blur = LinuxCameraBlur::Off;
+        blurred.mask = None;
+        blurred.dimensions.0 = 3;
+        let error = validate_processed_frame(&blurred, blurred.processing, 1, now, now)
+            .expect_err("odd yuyv");
+        assert!(error.to_string().contains("even"), "{error}");
+        assert!(
+            LinuxProcessedCameraFrame::from_yuyv422(
+                &ffmpeg::frame::Video::new(Pixel::BGRA, 4, 2),
+                Timestamp::Instant(now),
+                1,
+                LinuxCameraProcessing {
+                    mirrored: false,
+                    blur: LinuxCameraBlur::Off,
+                },
+            )
+            .is_none()
+        );
+    }
+
+    fn chroma_psnr(left: &ffmpeg::frame::Video, right: &ffmpeg::frame::Video) -> f64 {
+        assert_eq!(
+            (left.width(), left.height()),
+            (right.width(), right.height())
+        );
+        let row = left.width() as usize * 4;
+        let mut squared_error = 0.0;
+        for y in 0..left.height() as usize {
+            let left_row = &left.data(0)[y * left.stride(0)..][..row];
+            let right_row = &right.data(0)[y * right.stride(0)..][..row];
+            for (left_pixel, right_pixel) in left_row.chunks_exact(4).zip(right_row.chunks_exact(4))
+            {
+                let r = f64::from(left_pixel[0]) - f64::from(right_pixel[0]);
+                let g = f64::from(left_pixel[1]) - f64::from(right_pixel[1]);
+                let b = f64::from(left_pixel[2]) - f64::from(right_pixel[2]);
+                let u = -0.148223 * r - 0.290993 * g + 0.439216 * b;
+                let v = 0.439216 * r - 0.367788 * g - 0.071427 * b;
+                squared_error += u * u + v * v;
+            }
+        }
+        let samples = f64::from(left.width()) * f64::from(left.height()) * 2.0;
+        10.0 * (255.0 * 255.0 * samples / squared_error).log10()
+    }
+
+    #[test]
+    fn yuyv_overlay_preserves_spatial_chroma() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let mut source = solid_yuyv(640, 360, 128, 128, 128);
+        let stride = source.stride(0);
+        for y in 0..source.height() as usize {
+            for (pair, pixel) in source.data_mut(0)[y * stride..][..640 * 2]
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let x = (pair * 2) as f64;
+                pixel[1] = (128.0 + 45.0 * (x / 8.0 + y as f64 / 15.0).sin()).round() as u8;
+                pixel[3] = (128.0 + 45.0 * (x / 15.0 - y as f64 / 18.0).cos()).round() as u8;
+            }
+        }
+        let mut compositor = overlay_at(
+            192,
+            108,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let actual = compositor
+            .convert_camera(&source, 192, 108)
+            .expect("camera overlay");
+        let mut reference_scaler = ffmpeg::software::scaling::Context::get(
+            Pixel::YUYV422,
+            640,
+            360,
+            Pixel::RGBA,
+            192,
+            108,
+            ffmpeg::software::scaling::Flags::LANCZOS
+                | ffmpeg::software::scaling::Flags::FULL_CHR_H_INT,
+        )
+        .expect("reference scaler");
+        let mut reference = ffmpeg::frame::Video::empty();
+        reference_scaler
+            .run(&source, &mut reference)
+            .expect("reference overlay");
+        let psnr = chroma_psnr(&actual, &reference);
+        assert!(psnr > 45.0, "overlay chroma PSNR fell to {psnr:.2} dB");
+        println!("overlay chroma PSNR against Lanczos reference: {psnr:.2} dB");
+    }
+
+    #[test]
+    #[ignore = "release timing benchmark; run with --release --ignored --nocapture"]
+    fn yuyv_overlay_scale_benchmark() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        const WARMUP: usize = 8;
+        const RUNS: usize = 31;
+        let width = 1920u32;
+        let height = 1080u32;
+        let dst_w = 576u32;
+        let dst_h = 324u32;
+        let cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("model name"))
+                    .and_then(|line| line.split(':').nth(1))
+                    .map(|value| value.trim().to_string())
+            })
+            .unwrap_or_else(|| "unknown".to_string());
+        println!("cpu: {cpu}");
+        println!(
+            "rustc 1.88.0; warmup {WARMUP} excluded; median is sorted index {} of {RUNS}",
+            RUNS / 2
+        );
+        println!(
+            "path: Compositor::convert_camera swscale BILINEAR | FULL_CHR_H_INT for YUYV->RGBA"
+        );
+        println!(
+            "before is full-frame YUYV->BGRA bilinear, a tight BGRA copy, then BGRA->RGBA overlay"
+        );
+        println!("after is a tight YUYV copy plus one YUYV->RGBA overlay scale");
+        println!("single-scale pixels are not bit-identical to that two-stage bilinear");
+
+        let mut yuyv = solid_yuyv(width, height, 140, 160, 90);
+        let row = width as usize * 2;
+        let stride = yuyv.stride(0);
+        for y in 0..height as usize {
+            for (x, pixel) in yuyv.data_mut(0)[y * stride..y * stride + row]
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let luma = 16u8.wrapping_add((x as u8).wrapping_mul(3).wrapping_add(y as u8));
+                pixel[0] = luma;
+                pixel[2] = luma.wrapping_add(8);
+            }
+        }
+        let timestamp = Timestamp::Instant(Instant::now());
+        let unmirrored = LinuxCameraProcessing {
+            mirrored: false,
+            blur: LinuxCameraBlur::Off,
+        };
+        let mirrored = LinuxCameraProcessing {
+            mirrored: true,
+            blur: LinuxCameraBlur::Off,
+        };
+
+        let mut expand =
+            RgbaConverter::new(Pixel::YUYV422, width, height, Pixel::BGRA, width, height)
+                .expect("expand");
+        let expanded = expand.convert(&yuyv).expect("warmup expand");
+        let mut bgra_scaler = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let mut yuyv_scaler = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let bgra_scaled = bgra_scaler
+            .convert_camera(&expanded, dst_w, dst_h)
+            .expect("bgra scale");
+        let yuyv_scaled = yuyv_scaler
+            .convert_camera(&yuyv, dst_w, dst_h)
+            .expect("yuyv scale");
+        assert_eq!((bgra_scaled.width(), bgra_scaled.height()), (dst_w, dst_h));
+        assert_eq!((yuyv_scaled.width(), yuyv_scaled.height()), (dst_w, dst_h));
+        let delta = max_channel_delta(&bgra_scaled, &yuyv_scaled);
+        println!("max_abs_channel_delta scaler_only 1920x1080->576x324 = {delta}");
+
+        let millis = |sample: (u128, u128, u128)| {
+            (
+                sample.0 as f64 / 1_000_000.0,
+                sample.1 as f64 / 1_000_000.0,
+                sample.2 as f64 / 1_000_000.0,
+            )
+        };
+        let print_ms = |label: &str, sample: (u128, u128, u128)| {
+            let (min, median, max) = millis(sample);
+            println!("{label} median {median:.3} ms min {min:.3} max {max:.3} n={RUNS}");
+        };
+
+        print_ms(
+            "scaler BGRA 1920x1080 -> RGBA 576x324",
+            time_crop(WARMUP, RUNS, || {
+                let scaled = bgra_scaler
+                    .convert_camera(std::hint::black_box(&expanded), dst_w, dst_h)
+                    .expect("timed bgra scale");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
+        print_ms(
+            "scaler YUYV 1920x1080 -> RGBA 576x324",
+            time_crop(WARMUP, RUNS, || {
+                let scaled = yuyv_scaler
+                    .convert_camera(std::hint::black_box(&yuyv), dst_w, dst_h)
+                    .expect("timed yuyv scale");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
+
+        let mut bgra_e2e = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let mut yuyv_e2e = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let mut previous_yuyv_e2e = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        let mut previous_converter =
+            RgbaConverter::new(Pixel::YUYV422, width, height, Pixel::RGBA, dst_w, dst_h)
+                .expect("previous converter");
+        previous_converter.context = ffmpeg::software::scaling::Context::get(
+            Pixel::YUYV422,
+            width,
+            height,
+            Pixel::RGBA,
+            dst_w,
+            dst_h,
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
+        .expect("previous bilinear scaler");
+        previous_yuyv_e2e.camera_to_rgba = Some(previous_converter);
+        let mut yuyv_mirror_e2e = overlay_at(
+            dst_w,
+            dst_h,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 },
+        );
+        print_ms(
+            "e2e two-stage YUYV->full BGRA + copy + BGRA->overlay",
+            time_crop(WARMUP, RUNS, || {
+                let expanded = expand.convert(std::hint::black_box(&yuyv)).expect("expand");
+                let row = width as usize * 4;
+                let mut owned = vec![0u8; row * height as usize];
+                for y in 0..height as usize {
+                    owned[y * row..y * row + row]
+                        .copy_from_slice(&expanded.data(0)[y * expanded.stride(0)..][..row]);
+                }
+                let processed = LinuxProcessedCameraFrame {
+                    pixels: LinuxCameraPixels::new(owned),
+                    format: LinuxCameraSampleFormat::Bgra,
+                    dimensions: (width, height),
+                    stride: row,
+                    timestamp,
+                    generation: 1,
+                    processing: unmirrored,
+                    mask: None,
+                };
+                let frame = processed_to_ffmpeg(&processed).expect("bgra ffmpeg");
+                let scaled = bgra_e2e
+                    .convert_camera(&frame.inner, dst_w, dst_h)
+                    .expect("e2e bgra");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
+        print_ms(
+            "e2e direct YUYV before full_chroma_int",
+            time_crop(WARMUP, RUNS, || {
+                let sample = LinuxProcessedCameraFrame::from_yuyv422(
+                    std::hint::black_box(&yuyv),
+                    timestamp,
+                    1,
+                    unmirrored,
+                )
+                .expect("previous sample");
+                let frame = processed_to_ffmpeg(&sample).expect("previous yuyv ffmpeg");
+                let scaled = previous_yuyv_e2e
+                    .convert_camera(&frame.inner, dst_w, dst_h)
+                    .expect("previous e2e yuyv");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
+        print_ms(
+            "e2e direct YUYV copy + YUYV->overlay",
+            time_crop(WARMUP, RUNS, || {
+                let sample = LinuxProcessedCameraFrame::from_yuyv422(
+                    std::hint::black_box(&yuyv),
+                    timestamp,
+                    1,
+                    unmirrored,
+                )
+                .expect("sample");
+                let frame = processed_to_ffmpeg(&sample).expect("yuyv ffmpeg");
+                let scaled = yuyv_e2e
+                    .convert_camera(&frame.inner, dst_w, dst_h)
+                    .expect("e2e yuyv");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
+        print_ms(
+            "e2e direct mirrored YUYV copy + YUYV->overlay",
+            time_crop(WARMUP, RUNS, || {
+                let sample = LinuxProcessedCameraFrame::from_yuyv422(
+                    std::hint::black_box(&yuyv),
+                    timestamp,
+                    1,
+                    mirrored,
+                )
+                .expect("mirrored sample");
+                let frame = processed_to_ffmpeg(&sample).expect("mirrored ffmpeg");
+                let scaled = yuyv_mirror_e2e
+                    .convert_camera(&frame.inner, dst_w, dst_h)
+                    .expect("e2e mirror");
+                std::hint::black_box(scaled.data(0)[0]);
+            }),
+        );
     }
 }

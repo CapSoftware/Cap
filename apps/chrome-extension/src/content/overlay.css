@@ -1,3 +1,5 @@
+@import "../shared/confirmation-dialog.css";
+
 :host {
 	all: initial;
 	position: fixed;
@@ -264,37 +266,6 @@
 	border-right: 2px solid;
 	border-bottom: 2px solid;
 	border-radius: 0 0 6px;
-}
-
-.cap-extension-camera-dismiss-btn {
-	position: absolute;
-	top: 10px;
-	right: 10px;
-	z-index: 12;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 26px;
-	height: 26px;
-	border: none;
-	border-radius: 50%;
-	background: rgba(18, 18, 23, 0.65);
-	color: #ffffff;
-	cursor: pointer;
-	opacity: 0;
-	pointer-events: none;
-	transition: all 140ms ease;
-	backdrop-filter: blur(8px);
-}
-
-.cap-extension-camera-window:hover .cap-extension-camera-dismiss-btn {
-	opacity: 1;
-	pointer-events: auto;
-}
-
-.cap-extension-camera-dismiss-btn:hover {
-	background: rgba(239, 68, 68, 0.9);
-	transform: scale(1.1);
 }
 
 .cap-extension-camera-iframe {
@@ -578,6 +549,23 @@
 	box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
 }
 
+.cap-extension-control-bar-dot.is-starting {
+	background: #f5a524;
+	box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.18);
+	animation: cap-extension-pulse 1.6s ease-in-out infinite;
+}
+
+.cap-extension-control-bar-dot.is-error {
+	background: #e5484d;
+	box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.16);
+}
+
+.cap-extension-control-bar-subtitle-text {
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .cap-extension-control-bar-divider {
 	width: 1px;
 	align-self: stretch;
@@ -714,6 +702,19 @@
 .cap-extension-control-bar-pill.is-start:hover:not(:disabled),
 .cap-extension-control-bar-pill.is-start:focus-visible {
 	background: #1d4ed8;
+}
+
+.cap-extension-control-bar-pill.is-cancel {
+	gap: 7px;
+	background: #f4f4f5;
+	border-color: rgba(18, 18, 23, 0.1);
+	box-shadow: none;
+	color: #18181b;
+}
+
+.cap-extension-control-bar-pill.is-cancel:hover:not(:disabled),
+.cap-extension-control-bar-pill.is-cancel:focus-visible {
+	background: #e4e4e7;
 }
 
 .cap-extension-recording-rail {
@@ -1112,6 +1113,12 @@
 .cap-extension-dock-btn.is-pause.is-paused {
 	background: #eab308;
 	color: #ffffff;
+}
+
+.cap-extension-dock-btn.is-restart:hover,
+.cap-extension-dock-btn.is-restart:focus-visible {
+	background: #e2edff;
+	color: #2563eb;
 }
 
 .cap-extension-dock-btn.is-blur.is-active {
@@ -1553,140 +1560,5 @@
 	}
 	.cap-extension-countdown-ring-progress {
 		animation-timing-function: linear;
-	}
-}
-
-/* Shared confirm prompt (no mic / no sound) — a floating card centered over
-   the page that the user must answer before recording starts. */
-.cap-extension-confirm {
-	position: fixed;
-	inset: 0;
-	z-index: 2147483647;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 24px;
-	pointer-events: auto;
-	font-family:
-		Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-		"Segoe UI", sans-serif;
-	animation: cap-countdown-backdrop-in 160ms ease-out both;
-}
-
-.cap-extension-confirm-backdrop {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	margin: 0;
-	padding: 0;
-	border: 0;
-	cursor: default;
-	background: rgba(8, 9, 13, 0.5);
-	backdrop-filter: blur(4px);
-	-webkit-backdrop-filter: blur(4px);
-}
-
-.cap-extension-confirm-card {
-	position: relative;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 12px;
-	width: min(340px, 100%);
-	padding: 24px;
-	border-radius: 18px;
-	background: #fff;
-	color: #18181b;
-	text-align: center;
-	box-shadow:
-		0 1px 2px rgba(0, 0, 0, 0.08),
-		0 12px 40px rgba(0, 0, 0, 0.28);
-	animation: cap-confirm-card-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.cap-extension-confirm-icon {
-	width: 26px;
-	height: 26px;
-	padding: 9px;
-	box-sizing: content-box;
-	border-radius: 9999px;
-	background: #fde8e8;
-	color: #dc2626;
-}
-
-.cap-extension-confirm-title {
-	margin: 0;
-	font-size: 16px;
-	font-weight: 600;
-	line-height: 1.25;
-	color: #18181b;
-}
-
-.cap-extension-confirm-message {
-	margin: 0;
-	font-size: 13.5px;
-	font-weight: 400;
-	line-height: 1.45;
-	color: #52525b;
-}
-
-.cap-extension-confirm-actions {
-	display: flex;
-	gap: 10px;
-	width: 100%;
-	margin-top: 6px;
-}
-
-.cap-extension-confirm-button {
-	flex: 1 1 0;
-	min-width: 0;
-	height: 40px;
-	padding: 0 16px;
-	border-radius: 9999px;
-	border: 1px solid transparent;
-	font-family: inherit;
-	font-size: 14px;
-	font-weight: 500;
-	line-height: 1;
-	white-space: nowrap;
-	cursor: pointer;
-	transition:
-		background-color 150ms ease,
-		border-color 150ms ease;
-}
-
-.cap-extension-confirm-button:focus-visible {
-	outline: 2px solid #2563eb;
-	outline-offset: 2px;
-}
-
-.cap-extension-confirm-button.is-secondary {
-	background: #f4f4f5;
-	border-color: #e4e4e7;
-	color: #27272a;
-}
-
-.cap-extension-confirm-button.is-secondary:hover {
-	background: #e4e4e7;
-}
-
-.cap-extension-confirm-button.is-primary {
-	background: #18181b;
-	color: #fafafa;
-}
-
-.cap-extension-confirm-button.is-primary:hover {
-	background: #27272a;
-}
-
-@keyframes cap-confirm-card-in {
-	from {
-		opacity: 0;
-		transform: translateY(8px) scale(0.96);
-	}
-	to {
-		opacity: 1;
-		transform: translateY(0) scale(1);
 	}
 }

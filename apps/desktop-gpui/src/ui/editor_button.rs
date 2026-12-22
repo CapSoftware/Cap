@@ -30,9 +30,6 @@ pub struct EditorButton {
     label: Option<SharedString>,
     left_icon: Option<SharedString>,
     right_icon: Option<SharedString>,
-    /// `rightIconEnd` -- pushes the right icon to `ml-auto` and the row to
-    /// `justify-between`, which is how the select-style triggers park their
-    /// chevron.
     right_icon_end: bool,
     icon_size: Pixels,
     right_icon_size: Pixels,
@@ -95,6 +92,13 @@ impl EditorButton {
         self.variant = EditorButtonVariant::Danger;
         self.pressed_bg = Hsla::from(theme.red_300);
         self.pressed_text = Hsla::from(theme.gray_1);
+        self
+    }
+
+    /// A pressed toggle that reads as on: accent fill, white glyph.
+    pub fn accent(mut self, theme: &Theme) -> Self {
+        self.pressed_bg = Hsla::from(theme.blue_9);
+        self.pressed_text = gpui::white();
         self
     }
 
@@ -183,7 +187,7 @@ impl EditorButton {
 }
 
 impl RenderOnce for EditorButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let EditorButton {
             id,
             label,
@@ -226,9 +230,12 @@ impl RenderOnce for EditorButton {
             other => SharedString::from(format!("eb-{other:?}")),
         };
         let icon_hover = (!disabled && !pressed).then_some(hover_text);
+        let (fade, level) =
+            crate::ui::hover_fade(window, cx, SharedString::from(format!("{group}-fade")));
 
         div()
             .id(id)
+            .debug_selector(|| group.to_string())
             .group(group.clone())
             .tab_index(0)
             .flex()
@@ -250,8 +257,21 @@ impl RenderOnce for EditorButton {
             .when(pressed, |this| this.bg(pressed_bg))
             .when(!disabled && !pressed, |this| {
                 this.cursor_pointer()
-                    .hover(move |this| this.bg(hover_bg).text_color(hover_text))
+                    .when(level > 0., |this| {
+                        this.bg(crate::ui::hover_blend(
+                            hover_bg.opacity(0.),
+                            hover_bg,
+                            level,
+                        ))
+                    })
+                    .hover(move |this| this.text_color(hover_text))
                     .active(move |this| this.bg(active_bg))
+            })
+            .on_hover(move |hovered, _, cx| {
+                fade.update(cx, |fade, cx| {
+                    fade.set_hovered(*hovered);
+                    cx.notify();
+                });
             })
             .children(left_icon.map(|icon| {
                 let group = group.clone();
@@ -269,8 +289,8 @@ impl RenderOnce for EditorButton {
                 svg()
                     .path(icon)
                     .size(right_icon_size)
+                    .debug_selector(|| format!("{group}-right-icon"))
                     .flex_shrink_0()
-                    .when(right_icon_end, |this| this.ml_auto())
                     .text_color(if disabled { disabled_text } else { chevron })
             }))
             .when_some(tooltip, |this, (theme, label)| {
@@ -281,5 +301,56 @@ impl RenderOnce for EditorButton {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .when_some(on_open.filter(|_| !disabled), crate::ui::Menu::trigger)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, VisualTestContext, size};
+    use std::{cell::Cell, rc::Rc};
+
+    struct ZoomButton {
+        label: &'static str,
+        theme: Theme,
+        clicked: Rc<Cell<bool>>,
+    }
+
+    impl Render for ZoomButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicked = self.clicked.clone();
+            div().flex().p(px(12.)).child(
+                EditorButton::plain(&self.theme, "zoom")
+                    .label(self.label)
+                    .right_icon("icons/chevron-down.svg")
+                    .right_icon_end(true)
+                    .width(px(72.))
+                    .on_click(move |_, _, _| clicked.set(true)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn zoom_chevron_stays_clickable(cx: &mut gpui::TestAppContext) {
+        for theme in [Theme::light(), Theme::dark()] {
+            for label in ["5%", "24%", "100%", "400%"] {
+                let clicked = Rc::new(Cell::new(false));
+                let window = cx.open_window(size(px(240.), px(70.)), |_, _| ZoomButton {
+                    label,
+                    theme,
+                    clicked: clicked.clone(),
+                });
+                cx.run_until_parked();
+                let mut visual = VisualTestContext::from_window(window.into(), cx);
+                let button = visual.debug_bounds("eb-zoom").unwrap();
+                let icon = visual.debug_bounds("eb-zoom-right-icon").unwrap();
+                assert!(
+                    icon.left() >= button.left() && icon.right() <= button.right(),
+                    "{label}"
+                );
+                visual.simulate_click(icon.center(), Default::default());
+                assert!(clicked.get(), "{label}");
+            }
+        }
     }
 }

@@ -89,7 +89,7 @@ export const remoteTeamCollaborationContent: SeoPageContent = {
 		{
 			title: "Remote Onboarding & Training",
 			description:
-				"Create reusable screen recordings for common processes and tools, allowing new team members to learn at their own pace while reducing repetitive training sessions for managers.",
+				"Create reusable screen recordings for common processes and tools, allowing new team members to learn at their own pace while reducing repetitive training sessions for managers. When a training session happens live on a call, you can keep it too. Here is <a href='/blog/how-to-record-a-zoom-meeting'>how to record a Zoom meeting</a> with Cap.",
 		},
 		{
 			title: "Bug Reporting & Troubleshooting",
@@ -190,12 +190,7 @@ export const remoteTeamCollaborationContent: SeoPageContent = {
 		],
 	},
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title: "Cap screen recording demo",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Ready to Transform Your Remote Team Communication?",

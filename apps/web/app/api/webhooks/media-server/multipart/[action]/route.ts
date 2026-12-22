@@ -5,16 +5,19 @@ import { serverEnv } from "@cap/env";
 import { Storage } from "@cap/web-backend";
 import { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
+import { Effect } from "effect";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getProcessingState } from "@/lib/desktop-recording-jobs";
 import { getDesktopRecordingOutputKey } from "@/lib/desktop-recording-source";
+import { recordingObjectIdentitySchema } from "@/lib/desktop-recording-verification";
 import {
 	LOOM_IMPORT_MAX_BYTES,
 	LOOM_IMPORT_PART_BYTES,
 } from "@/lib/loom-import-upload";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
+import { integer } from "@/utils/zod";
 
 const baseSchema = z.object({
 	videoId: z.string().min(1),
@@ -32,17 +35,17 @@ const baseSchema = z.object({
 });
 
 const signPartSchema = baseSchema.extend({
-	partNumber: z.number().int().min(1),
-	contentLength: z.number().int().min(1),
+	partNumber: integer().min(1),
+	contentLength: integer().min(1),
 });
 
 const completeSchema = baseSchema.extend({
 	parts: z
 		.array(
 			z.object({
-				partNumber: z.number().int().min(1),
+				partNumber: integer().min(1),
 				etag: z.string().min(1),
-				size: z.number().int().min(1),
+				size: integer().min(1),
 			}),
 		)
 		.min(1),
@@ -271,19 +274,49 @@ export async function POST(
 				);
 			}
 
-			const result = await multipartContext.bucket.multipart
-				.complete(payload.data.key, payload.data.uploadId, {
-					MultipartUpload: { Parts: parts },
-					...(multipartContext.fenced || multipartContext.loom
-						? { IfNoneMatch: "*" }
-						: {}),
-				})
-				.pipe(runPromise);
+			const size = payload.data.parts.reduce(
+				(total, part) => total + part.size,
+				0,
+			);
+			const { result, objectIdentity } = await multipartContext.bucket.multipart
+				.complete(
+					payload.data.key,
+					payload.data.uploadId,
+					{
+						MultipartUpload: { Parts: parts },
+						...(multipartContext.fenced || multipartContext.loom
+							? { IfNoneMatch: "*" }
+							: {}),
+					},
+					{ retryWithoutUnsupportedIfNoneMatch: multipartContext.fenced },
+				)
+				.pipe(
+					Effect.flatMap((result) => {
+						const completed = { result, objectIdentity: result.ETag };
+						// Some S3-compatible storage leaves the ETag out of the completion
+						// response or returns it unquoted; read it back from the object.
+						if (
+							!multipartContext.fenced ||
+							recordingObjectIdentitySchema.safeParse(result.ETag).success
+						)
+							return Effect.succeed(completed);
+						return multipartContext.bucket.headObject(payload.data.key).pipe(
+							Effect.map((head) =>
+								head.ContentLength === size &&
+								recordingObjectIdentitySchema.safeParse(head.ETag).success
+									? { result, objectIdentity: head.ETag }
+									: completed,
+							),
+							Effect.catchAllCause(() => Effect.succeed(completed)),
+						);
+					}),
+					runPromise,
+				);
 
 			return NextResponse.json({
 				success: true,
 				location: result.Location,
-				objectIdentity: result.ETag,
+				objectIdentity,
 			});
 		}
 

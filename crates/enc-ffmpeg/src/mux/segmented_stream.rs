@@ -1,5 +1,5 @@
 use super::fragment_metadata::read_fragment_metadata;
-use super::write_behind::{MuxSink, MuxTarget};
+use super::write_behind::{MuxSink, MuxTarget, PendingFinish};
 use cap_media_info::VideoInfo;
 use ffmpeg::{format, frame};
 use serde::Serialize;
@@ -7,13 +7,184 @@ use std::{
     ffi::CString,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
+use crate::base::PacketSink;
 use crate::video::h264::{
     DEFAULT_KEYFRAME_INTERVAL_SECS, H264Encoder, H264EncoderBuilder, H264EncoderError, H264Preset,
+    HardwareTailLoss, QueueFrameError as EncodeError, VideoEncoderChoice,
 };
+
+/// Consecutive codec errors from a hardware encoder before it is replaced
+/// with libx264: one bad frame is dropped and retried, a dead device is not.
+const HARDWARE_FAILURES_BEFORE_FALLBACK: u32 = 3;
+
+/// Codec errors within a hardware encoder's last 64 frames before it is
+/// replaced, so one failing every few frames is not kept for the whole
+/// recording just because successes keep breaking up the streak.
+const HARDWARE_FAILURES_IN_WINDOW_BEFORE_FALLBACK: u32 = 8;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct CodecFailureHistory {
+    consecutive: u32,
+    recent: u64,
+}
+
+impl CodecFailureHistory {
+    fn record(&mut self, failed: bool) {
+        self.recent = (self.recent << 1) | u64::from(failed);
+        self.consecutive = if failed {
+            self.consecutive.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    fn recent_failures(&self) -> u32 {
+        self.recent.count_ones()
+    }
+
+    fn warrants_fallback(&self) -> bool {
+        self.consecutive >= HARDWARE_FAILURES_BEFORE_FALLBACK
+            || self.recent_failures() >= HARDWARE_FAILURES_IN_WINDOW_BEFORE_FALLBACK
+    }
+}
+
+/// Whether a hardware encoder that fails mid-recording is replaced with
+/// libx264. Windows encoders report a lost or hung GPU (driver reset, sleep,
+/// display change) as an error on every later frame, and so does
+/// VideoToolbox once its session is invalidated and cannot be recreated
+/// (`-12903`), so without this the rest of the recording is lost.
+const RUNTIME_SOFTWARE_FALLBACK: bool = cfg!(any(windows, target_os = "macos"));
+
+/// Tells an encoder failure apart from a write failure: only the first
+/// warrants switching encoders.
+struct SinkProbe<'a, S: ?Sized> {
+    inner: &'a mut S,
+    failed: bool,
+    written: u64,
+    clock: Option<&'a mut SegmentClock>,
+}
+
+impl<'a, S: PacketSink + ?Sized> SinkProbe<'a, S> {
+    fn new(inner: &'a mut S) -> Self {
+        Self {
+            inner,
+            failed: false,
+            written: 0,
+            clock: None,
+        }
+    }
+
+    fn with_clock(inner: &'a mut S, clock: Option<&'a mut SegmentClock>) -> Self {
+        Self {
+            clock,
+            ..Self::new(inner)
+        }
+    }
+}
+
+impl<S: PacketSink + ?Sized> PacketSink for SinkProbe<'_, S> {
+    fn stream_time_base(&self, stream_index: usize) -> ffmpeg::Rational {
+        self.inner.stream_time_base(stream_index)
+    }
+
+    fn write_packet(&mut self, packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+        if let Some(clock) = self.clock.as_deref_mut() {
+            clock.observe(&packet, self.inner.stream_time_base(packet.stream()));
+        }
+        let result = self.inner.write_packet(packet);
+        self.failed |= result.is_err();
+        self.written += u64::from(result.is_ok());
+        result
+    }
+}
+
+/// A hardware encoder that failed while flushing at stop. The recording keeps
+/// every frame it had already produced; the frames it still held are lost.
+#[derive(Debug, Clone)]
+pub struct EncoderFlushFailure {
+    pub encoder: String,
+    pub error: ffmpeg::Error,
+}
+
+/// Follows the DASH muxer's segment cuts from the packets it is given: a new
+/// segment starts on a keyframe once the current one holds the segment
+/// duration, counted from where the previous segment ended.
+#[derive(Debug)]
+struct SegmentClock {
+    segment_duration_us: i64,
+    start: i64,
+    end: Option<i64>,
+    packets: u64,
+}
+
+impl SegmentClock {
+    fn new(segment_duration: Duration) -> Self {
+        Self {
+            segment_duration_us: segment_duration.as_micros() as i64,
+            start: 0,
+            end: None,
+            packets: 0,
+        }
+    }
+
+    fn observe(&mut self, packet: &ffmpeg::Packet, time_base: ffmpeg::Rational) {
+        let Some(pts) = packet.pts() else {
+            return;
+        };
+        if packet.is_key() && self.cuts_at(pts, time_base) {
+            self.packets = 0;
+        }
+        if self.packets == 0 {
+            self.start = self.end.unwrap_or(pts);
+        }
+        let end = pts + packet.duration();
+        self.end = Some(self.end.map_or(end, |last| last.max(end)));
+        self.packets += 1;
+    }
+
+    fn cuts_at(&self, pts: i64, time_base: ffmpeg::Rational) -> bool {
+        self.packets > 0
+            && unsafe {
+                ffmpeg::ffi::av_compare_ts(
+                    pts - self.start,
+                    time_base.into(),
+                    self.segment_duration_us,
+                    ffmpeg::ffi::AVRational {
+                        num: 1,
+                        den: 1_000_000,
+                    },
+                )
+            } >= 0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum SoftwareSwitch {
+    Switched {
+        from: String,
+        to: String,
+        hardware_tail_loss: Option<HardwareTailLoss>,
+    },
+    Failed {
+        encoder: String,
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct EncoderFallback {
+    pub failed_encoder: String,
+    pub error: ffmpeg::Error,
+    pub replacement: String,
+}
 
 const INIT_SEGMENT_NAME: &str = "init.mp4";
 
@@ -44,6 +215,17 @@ pub(crate) fn notify_segment(sender: &SegmentSender, event: SegmentCompletedEven
 }
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
+    atomic_write_json_unless(path, data, || false)
+}
+
+/// Writes like [`atomic_write_json`], but drops the write instead of
+/// publishing it when `cancelled` turns true before the rename, so abandoned
+/// bookkeeping cannot replace a manifest after its muxer has finished.
+fn atomic_write_json_unless<T: Serialize>(
+    path: &Path,
+    data: &T,
+    cancelled: impl Fn() -> bool,
+) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -51,6 +233,14 @@ fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()>
     let mut file = std::fs::File::create(&temp_path)?;
     file.write_all(json.as_bytes())?;
     file.sync_all()?;
+
+    if cancelled() {
+        drop(file);
+        if let Err(error) = std::fs::remove_file(&temp_path) {
+            tracing::debug!(%error, path = %temp_path.display(), "Could not remove an unpublished manifest");
+        }
+        return Ok(());
+    }
 
     std::fs::rename(&temp_path, path)?;
 
@@ -99,23 +289,57 @@ pub struct SegmentedVideoEncoder {
     segment_duration: Duration,
 
     disk_space_callback: Option<DiskSpaceCallback>,
+
+    runtime_fallback: bool,
+    codec_failures: CodecFailureHistory,
+    pending_fallback: Option<EncoderFallback>,
+    unrecovered_codec_failure: Option<(String, ffmpeg::Error)>,
+    flush_failure: Option<EncoderFlushFailure>,
+    packets_written: Arc<AtomicU64>,
+    packets_lost: Arc<AtomicU64>,
+    segment_clock: Option<SegmentClock>,
+    software_switch: Option<SwitchWait>,
+    finished_switch: Option<SoftwareSwitch>,
+    handover_tail_lost: bool,
+}
+
+#[derive(Debug, Default)]
+struct SwitchWait {
+    previous_pts: Option<i64>,
+}
+
+struct VideoCompletion {
+    report: Option<Arc<dyn Fn() + Send + Sync>>,
+    lost: Arc<AtomicU64>,
+}
+
+impl Drop for VideoCompletion {
+    fn drop(&mut self) {
+        if let Some(report) = self.report.take() {
+            report();
+        }
+    }
 }
 
 struct SegmentMux {
-    base_path: PathBuf,
+    inline_video: Option<VideoCompletion>,
     output: format::context::Output,
-
-    current_index: u32,
-
-    completed_segments: Vec<VideoSegmentInfo>,
-
     frames_since_segment_scan: u32,
+    bookkeeping: Bookkeeping,
+    initial_manifest_pending: bool,
+    encoder_tail_lost: bool,
+    #[cfg(windows)]
+    storage_call: Option<super::write_behind::StorageCall>,
+}
 
+struct SegmentLedger {
+    base_path: PathBuf,
+    current_index: u32,
+    completed_segments: Vec<VideoSegmentInfo>,
     codec_info: CodecInfo,
-
     segment_tx: SegmentSender,
     init_notified: bool,
-    initial_manifest_pending: bool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl MuxTarget for SegmentMux {
@@ -127,20 +351,275 @@ impl MuxTarget for SegmentMux {
         &mut self.output
     }
 
+    fn inline_write_failed(&mut self) {
+        if let Some(video) = &self.inline_video
+            && video.lost.fetch_add(1, Ordering::Relaxed) == 0
+            && let Some(report) = &video.report
+        {
+            report();
+        }
+    }
+
     fn writer_started(&mut self) {
         self.write_initial_manifest();
     }
 
     fn packet_written(&mut self) {
-        // The encoder holds one packet back to stamp real durations, so the
-        // init segment materializes a frame later than the first queue call;
-        // keep trying until it lands (no-op once notified).
-        self.try_notify_init_segment();
-
         self.frames_since_segment_scan += 1;
-        if self.frames_since_segment_scan >= 10 {
+        let scan = self.frames_since_segment_scan >= 10;
+        if scan {
             self.frames_since_segment_scan = 0;
-            self.flush_pending_segments();
+        }
+        // Bookkeeping left on this thread reads the segments back, which is
+        // a storage call like the write itself.
+        #[cfg(windows)]
+        let storage_call = self
+            .storage_call
+            .as_ref()
+            .filter(|_| matches!(self.bookkeeping, Bookkeeping::Inline(_)));
+        #[cfg(windows)]
+        if let Some(call) = storage_call {
+            call.set(true);
+        }
+        self.bookkeeping.packet_written(scan);
+        #[cfg(windows)]
+        if let Some(call) = storage_call {
+            call.set(false);
+        }
+    }
+
+    #[cfg(windows)]
+    fn storage_call(&self) -> Option<&super::write_behind::StorageCall> {
+        self.storage_call.as_ref()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+enum Bookkeeping {
+    Inline(SegmentLedger),
+    Background(BackgroundBookkeeping),
+}
+
+impl Bookkeeping {
+    fn packet_written(&mut self, scan: bool) {
+        match self {
+            Self::Inline(ledger) => {
+                // The encoder holds one packet back to stamp real durations, so the
+                // init segment materializes a frame later than the first queue call;
+                // keep trying until it lands (no-op once notified).
+                ledger.try_notify_init_segment();
+                if scan {
+                    ledger.flush_pending_segments();
+                }
+            }
+            Self::Background(background) => background.request(scan),
+        }
+    }
+
+    fn try_notify_init_segment(&mut self) {
+        match self {
+            Self::Inline(ledger) => ledger.try_notify_init_segment(),
+            Self::Background(background) => background.request(false),
+        }
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&SegmentLedger) -> R) -> R {
+        match self {
+            Self::Inline(ledger) => f(ledger),
+            Self::Background(background) => f(lock(&background.shared.ledger)
+                .as_ref()
+                .expect("segment ledger is only taken when bookkeeping stops")),
+        }
+    }
+
+    fn move_to_background(&mut self) -> std::io::Result<()> {
+        let Self::Inline(ledger) = self else {
+            return Ok(());
+        };
+        let init_notified = ledger.init_notified;
+        let shared = Arc::new(BookkeepingShared {
+            ledger: Mutex::new(None),
+            requests: Mutex::new(BookkeepingRequests::default()),
+            changed: Condvar::new(),
+            init_notified: AtomicBool::new(init_notified),
+            cancelled: ledger.cancelled.clone(),
+        });
+        let thread = std::thread::Builder::new()
+            .name("segment-bookkeeping".to_string())
+            .spawn({
+                let shared = shared.clone();
+                move || run_bookkeeping(&shared)
+            })?;
+        let Self::Inline(ledger) = std::mem::replace(
+            self,
+            Self::Background(BackgroundBookkeeping {
+                shared: shared.clone(),
+                thread: Some(thread),
+            }),
+        ) else {
+            unreachable!("checked above");
+        };
+        *lock(&shared.ledger) = Some(ledger);
+        Ok(())
+    }
+
+    fn reclaim_within(&mut self, limit: Duration) -> Option<&mut SegmentLedger> {
+        if let Self::Background(background) = self {
+            *self = Self::Inline(background.stop_within(limit)?);
+        }
+        match self {
+            Self::Inline(ledger) => Some(ledger),
+            Self::Background(_) => unreachable!("bookkeeping reclaimed above"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct BookkeepingRequests {
+    pending: bool,
+    scan: bool,
+    busy: bool,
+    stop: bool,
+    exited: bool,
+}
+
+struct BookkeepingShared {
+    ledger: Mutex<Option<SegmentLedger>>,
+    requests: Mutex<BookkeepingRequests>,
+    changed: Condvar,
+    init_notified: AtomicBool,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Runs the ledger's segment scans on a helper thread: reopening a segment
+/// that was just written can block for a long time on Windows, and the
+/// encoder must keep accepting frames meanwhile. Requests coalesce, and every
+/// scan walks all segments that have landed since the last one, so the
+/// results match inline scanning; `finish` takes the ledger back first.
+struct BackgroundBookkeeping {
+    shared: Arc<BookkeepingShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl BackgroundBookkeeping {
+    fn request(&self, scan: bool) {
+        if !scan && self.shared.init_notified.load(Ordering::Acquire) {
+            return;
+        }
+        let mut requests = lock(&self.shared.requests);
+        requests.pending = true;
+        requests.scan |= scan;
+        drop(requests);
+        self.shared.changed.notify_one();
+    }
+
+    fn stop_within(&mut self, limit: Duration) -> Option<SegmentLedger> {
+        if let Some(thread) = self.thread.take() {
+            let deadline = std::time::Instant::now().checked_add(limit);
+            let mut requests = lock(&self.shared.requests);
+            requests.stop = true;
+            self.shared.changed.notify_all();
+            while !requests.exited {
+                requests = match deadline {
+                    None => self
+                        .shared
+                        .changed
+                        .wait(requests)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                    Some(deadline) => {
+                        let remaining =
+                            deadline.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        self.shared
+                            .changed
+                            .wait_timeout(requests, remaining)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .0
+                    }
+                };
+            }
+            if !requests.exited {
+                drop(requests);
+                self.shared.cancelled.store(true, Ordering::Release);
+                tracing::warn!(
+                    limit_ms = limit.as_millis() as u64,
+                    "Segment bookkeeping did not finish in time; leaving the segments for recovery"
+                );
+                return None;
+            }
+            drop(requests);
+            if thread.join().is_err() {
+                tracing::error!("Segment bookkeeping thread panicked");
+            }
+        }
+        lock(&self.shared.ledger).take()
+    }
+}
+
+struct BookkeepingExit<'a>(&'a BookkeepingShared);
+
+impl Drop for BookkeepingExit<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.requests).exited = true;
+        self.0.changed.notify_all();
+    }
+}
+
+impl Drop for BackgroundBookkeeping {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        self.shared.cancelled.store(true, Ordering::Release);
+        let busy = {
+            let mut requests = lock(&self.shared.requests);
+            requests.stop = true;
+            requests.busy
+        };
+        self.shared.changed.notify_all();
+        if !busy && thread.join().is_err() {
+            tracing::error!("Segment bookkeeping thread panicked");
+        }
+    }
+}
+
+fn run_bookkeeping(shared: &BookkeepingShared) {
+    let _exit = BookkeepingExit(shared);
+    loop {
+        let scan = {
+            let mut requests = lock(&shared.requests);
+            requests.busy = false;
+            loop {
+                if requests.stop {
+                    return;
+                }
+                if std::mem::take(&mut requests.pending) {
+                    requests.busy = true;
+                    break std::mem::take(&mut requests.scan);
+                }
+                requests = shared
+                    .changed
+                    .wait(requests)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        let mut ledger = lock(&shared.ledger);
+        let Some(ledger) = ledger.as_mut().filter(|ledger| !ledger.is_cancelled()) else {
+            return;
+        };
+        ledger.try_notify_init_segment();
+        if ledger.init_notified {
+            shared.init_notified.store(true, Ordering::Release);
+        }
+        if scan {
+            ledger.flush_pending_segments();
         }
     }
 }
@@ -189,6 +668,8 @@ struct Manifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     total_duration: Option<f64>,
     is_complete: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    encoder_tail_lost: bool,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -219,6 +700,56 @@ pub enum FinishError {
     FFmpeg(#[from] ffmpeg::Error),
     #[error("IO: {0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "The {encoder} video encoder stopped working ({error}); the segments recorded before it stopped are kept"
+    )]
+    EncoderStopped {
+        encoder: String,
+        error: ffmpeg::Error,
+    },
+}
+
+type WriterFinish = PendingFinish<Result<(), FinishError>>;
+
+pub struct PendingVideoFinish {
+    writer: WriterFinish,
+    encoder_tail_lost: bool,
+    packets_lost: u64,
+}
+
+impl PendingVideoFinish {
+    pub fn media_lost(&self) -> bool {
+        self.encoder_tail_lost || self.packets_lost != 0
+    }
+
+    /// The waiting thread took at least 500 ms to return from a 50 ms timeout.
+    /// This cannot distinguish a blocked disk from a starved writer.
+    pub fn scheduling_delayed(&self) -> bool {
+        self.writer.scheduling_delayed()
+    }
+
+    pub fn wait_until(self, deadline: Instant) -> Result<(), FinishError> {
+        self.wait_while(deadline, || true)
+    }
+
+    pub fn wait_while(
+        self,
+        deadline: Instant,
+        active: impl Fn() -> bool,
+    ) -> Result<(), FinishError> {
+        let media_lost = self.media_lost();
+        self.writer
+            .wait_while(deadline, active)
+            .map_err(std::io::Error::from)??;
+        if media_lost {
+            return Err(std::io::Error::other(format!(
+                "Late video finalization lost media (encoder tail lost: {}, packets lost: {})",
+                self.encoder_tail_lost, self.packets_lost
+            ))
+            .into());
+        }
+        Ok(())
+    }
 }
 
 pub struct SegmentedVideoEncoderConfig {
@@ -231,6 +762,7 @@ pub struct SegmentedVideoEncoderConfig {
     /// [`SegmentedVideoEncoder::queue_hw_pixel_buffer`]) before falling back
     /// to the software-frame path. Ignored on other platforms.
     pub prefer_videotoolbox_hw_input: bool,
+    pub video_encoder: VideoEncoderChoice,
 }
 
 impl Default for SegmentedVideoEncoderConfig {
@@ -241,6 +773,7 @@ impl Default for SegmentedVideoEncoderConfig {
             bpp: H264EncoderBuilder::QUALITY_BPP,
             output_size: None,
             prefer_videotoolbox_hw_input: false,
+            video_encoder: VideoEncoderChoice::Automatic,
         }
     }
 }
@@ -251,7 +784,7 @@ impl SegmentedVideoEncoder {
         video_config: VideoInfo,
         config: SegmentedVideoEncoderConfig,
     ) -> Result<Self, InitError> {
-        Self::init_with_options(base_path, video_config, config, false, false)
+        Self::init_with_options(base_path, video_config, config, false, false, None)
     }
 
     pub fn init_with_timed_fragments(
@@ -260,7 +793,14 @@ impl SegmentedVideoEncoder {
         config: SegmentedVideoEncoderConfig,
         timed_fragments: bool,
     ) -> Result<Self, InitError> {
-        Self::init_with_options(base_path, video_config, config, timed_fragments, false)
+        Self::init_with_options(
+            base_path,
+            video_config,
+            config,
+            timed_fragments,
+            false,
+            None,
+        )
     }
 
     /// Like [`Self::init_with_timed_fragments`], but muxing, segment
@@ -275,7 +815,7 @@ impl SegmentedVideoEncoder {
         config: SegmentedVideoEncoderConfig,
         timed_fragments: bool,
     ) -> Result<Self, InitError> {
-        Self::init_with_options(base_path, video_config, config, timed_fragments, true)
+        Self::init_with_options(base_path, video_config, config, timed_fragments, true, None)
     }
 
     fn init_with_options(
@@ -284,6 +824,7 @@ impl SegmentedVideoEncoder {
         config: SegmentedVideoEncoderConfig,
         timed_fragments: bool,
         write_behind: bool,
+        encoder_priority: Option<&'static [&'static str]>,
     ) -> Result<Self, InitError> {
         std::fs::create_dir_all(&base_path)?;
 
@@ -327,7 +868,11 @@ impl SegmentedVideoEncoder {
 
         let mut builder = H264EncoderBuilder::new(video_config)
             .with_preset(config.preset)
-            .with_bpp(config.bpp);
+            .with_bpp(config.bpp)
+            .with_video_encoder(config.video_encoder);
+        if let Some(priority) = encoder_priority {
+            builder = builder.with_encoder_priority_override(priority);
+        }
 
         if let Some((width, height)) = config.output_size {
             builder = builder.with_output_size(width, height)?;
@@ -387,18 +932,25 @@ impl SegmentedVideoEncoder {
             "Initialized segmented video encoder with FFmpeg DASH muxer (init.mp4 + m4s segments)"
         );
 
+        let segment_tx = SegmentSender::default();
         let mux = SegmentMux {
-            base_path: base_path.clone(),
+            inline_video: None,
             output,
-            current_index: 1,
-            completed_segments: Vec::new(),
             frames_since_segment_scan: 0,
-            codec_info,
-            segment_tx: SegmentSender::default(),
-            init_notified: false,
+            bookkeeping: Bookkeeping::Inline(SegmentLedger {
+                base_path: base_path.clone(),
+                current_index: 1,
+                completed_segments: Vec::new(),
+                codec_info,
+                segment_tx: segment_tx.clone(),
+                init_notified: false,
+                cancelled: Arc::default(),
+            }),
             initial_manifest_pending: true,
+            encoder_tail_lost: false,
+            #[cfg(windows)]
+            storage_call: None,
         };
-        let segment_tx = mux.segment_tx.clone();
 
         let mut instance = Self {
             base_path,
@@ -407,12 +959,34 @@ impl SegmentedVideoEncoder {
             segment_tx,
             segment_duration: config.segment_duration,
             disk_space_callback: None,
+            runtime_fallback: RUNTIME_SOFTWARE_FALLBACK,
+            codec_failures: CodecFailureHistory::default(),
+            pending_fallback: None,
+            unrecovered_codec_failure: None,
+            flush_failure: None,
+            packets_written: Arc::new(AtomicU64::new(0)),
+            packets_lost: Arc::new(AtomicU64::new(0)),
+            segment_clock: None,
+            software_switch: None,
+            finished_switch: None,
+            handover_tail_lost: false,
         };
+        if instance.encoder.is_past_ceiling_hardware() {
+            instance.segment_clock = Some(SegmentClock::new(config.segment_duration));
+        }
 
         if write_behind {
             let budget = super::write_behind::video_budget_bytes(instance.encoder.bit_rate());
             match instance.mux.enable_write_behind("video", budget) {
-                Ok(()) => tracing::debug!(budget_bytes = budget, "Video write-behind enabled"),
+                Ok(()) => {
+                    tracing::debug!(budget_bytes = budget, "Video write-behind enabled");
+                    if let Some(written) = instance.mux.written_packets_counter() {
+                        instance.packets_written = written;
+                    }
+                    if let Some(lost) = instance.mux.lost_packets_counter() {
+                        instance.packets_lost = lost;
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "Video write-behind unavailable, muxing inline");
                 }
@@ -429,14 +1003,48 @@ impl SegmentedVideoEncoder {
         self.disk_space_callback = Some(callback);
     }
 
+    pub fn on_incomplete_video(&mut self, report: impl Fn() + Send + Sync + 'static) {
+        if let MuxSink::Direct(mux) = &mut self.mux {
+            mux.inline_video = Some(VideoCompletion {
+                report: Some(Arc::new(report)),
+                lost: self.packets_lost.clone(),
+            });
+        } else {
+            self.mux.on_incomplete_video(report);
+        }
+    }
+
     pub fn set_segment_callback(&mut self, tx: std::sync::mpsc::Sender<SegmentCompletedEvent>) {
         *self
             .segment_tx
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tx);
         if !self.mux.is_write_behind() {
-            self.mux.with_target(SegmentMux::try_notify_init_segment);
+            self.mux
+                .with_target(|mux| mux.bookkeeping.try_notify_init_segment());
         }
+    }
+
+    /// Moves segment bookkeeping (reading back, fsyncing and announcing each
+    /// finished segment, and rewriting the in-progress manifest) to a helper
+    /// thread, so queueing a frame never waits on reopening a segment. The
+    /// files written and the events sent are unchanged; `finish` completes
+    /// the bookkeeping before it writes the final manifest. Keeps inline
+    /// bookkeeping if the thread cannot start.
+    pub fn offload_segment_bookkeeping(&mut self) -> std::io::Result<()> {
+        self.mux
+            .with_target(|mux| mux.bookkeeping.move_to_background())
+    }
+
+    /// Hands out a marker that is raised while a write to the segment files
+    /// has not returned, so whoever waits on this encoder can tell slow
+    /// storage from an encoder that is stuck.
+    #[cfg(windows)]
+    pub fn watch_storage_calls(&mut self) -> super::write_behind::StorageCall {
+        let call = super::write_behind::StorageCall::default();
+        self.mux
+            .with_target(|mux| mux.storage_call = Some(call.clone()));
+        call
     }
 
     /// Whether frames should be queued as CVPixelBuffers via
@@ -472,27 +1080,321 @@ impl SegmentedVideoEncoder {
         // anchors pts at the first frame, so capture gaps (static content,
         // stream restarts, dropped frames) stay in the timeline instead of
         // compressing it and drifting video ahead of audio.
-        self.encoder
-            .queue_frame_to(frame, timestamp, &mut self.mux)?;
+        if self.software_switch.is_some() {
+            self.switch_at_segment_start(timestamp);
+        }
+        let inline = !self.mux.is_write_behind();
+        let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
+        let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
+        let sink_failed = sink.failed;
+        if inline {
+            self.packets_written
+                .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
+        }
+        match result {
+            Ok(()) => self.codec_failures.record(false),
+            Err(EncodeError::Encode(error)) if !sink_failed => {
+                if !self.recover_from_codec_failure(error) {
+                    return Err(EncodeError::Encode(error).into());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
 
         self.mux.frame_queued();
 
         Ok(())
     }
 
+    fn recover_from_codec_failure(&mut self, error: ffmpeg::Error) -> bool {
+        self.codec_failures.record(true);
+        if !self.runtime_fallback
+            || !self.encoder.is_hardware()
+            || !self.codec_failures.warrants_fallback()
+        {
+            return false;
+        }
+        let failed_encoder = self.encoder.codec_name();
+        if !self.encoder.can_replace_with_software() {
+            self.unrecovered_codec_failure
+                .get_or_insert((failed_encoder, error));
+            return false;
+        }
+
+        tracing::warn!(
+            encoder = %failed_encoder,
+            %error,
+            consecutive_failures = self.codec_failures.consecutive,
+            recent_failures = self.codec_failures.recent_failures(),
+            "Hardware video encoder stopped working mid-recording; switching to the software encoder"
+        );
+        match self.encoder.replace_with_software() {
+            Ok(()) => {
+                let replacement = self.encoder.codec_name();
+                tracing::info!(
+                    failed_encoder = %failed_encoder,
+                    replacement = %replacement,
+                    "Recording continues on the software video encoder"
+                );
+                self.codec_failures = CodecFailureHistory::default();
+                self.pending_fallback = Some(EncoderFallback {
+                    failed_encoder,
+                    error,
+                    replacement,
+                });
+                true
+            }
+            Err(replace_error) => {
+                tracing::error!(
+                    encoder = %failed_encoder,
+                    %error,
+                    %replace_error,
+                    "Software video encoder could not replace the failed hardware encoder"
+                );
+                self.unrecovered_codec_failure = Some((failed_encoder, error));
+                false
+            }
+        }
+    }
+
+    pub fn take_encoder_fallback(&mut self) -> Option<EncoderFallback> {
+        self.pending_fallback.take()
+    }
+
+    pub fn can_switch_to_software(&self) -> bool {
+        self.runtime_fallback
+            && self.segment_clock.is_some()
+            && self.encoder.is_past_ceiling_hardware()
+            && self.encoder.can_replace_with_software()
+    }
+
+    /// Switches to the software encoder where the next segment starts. Does
+    /// nothing unless [`Self::can_switch_to_software`]; a recording switches
+    /// at most once and never back.
+    pub fn request_software_switch(&mut self) -> bool {
+        if self.software_switch.is_none() && self.can_switch_to_software() {
+            self.software_switch = Some(SwitchWait::default());
+        }
+        self.software_switch.is_some()
+    }
+
+    pub fn take_software_switch(&mut self) -> Option<SoftwareSwitch> {
+        self.finished_switch.take()
+    }
+
+    pub fn frames_in_codec(&self) -> u64 {
+        self.encoder.frames_in_codec()
+    }
+
+    /// Hands over on the first frame whose keyframe would start a segment
+    /// while the frame before it would not, so the frames the hardware
+    /// encoder still holds all stay in the current segment and the software
+    /// encoder's first keyframe opens the next one.
+    fn switch_at_segment_start(&mut self, timestamp: Duration) {
+        let (Some(wait), Some(clock)) = (&mut self.software_switch, &self.segment_clock) else {
+            return;
+        };
+        let time_base = self.mux.stream_time_base(0);
+        let pts = self.encoder.next_packet_pts(timestamp, time_base);
+        let previous = wait.previous_pts.replace(pts);
+        if !previous.is_some_and(|previous| {
+            clock.cuts_at(pts, time_base) && !clock.cuts_at(previous, time_base)
+        }) {
+            return;
+        }
+
+        let from = self.encoder.codec_name();
+        let inline = !self.mux.is_write_behind();
+        let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
+        let result = self.encoder.hand_over_to_software(&mut sink);
+        if inline {
+            self.packets_written
+                .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.software_switch = None;
+        self.segment_clock = None;
+        self.finished_switch = Some(match result {
+            Ok(hardware_tail_loss) => {
+                self.handover_tail_lost |= hardware_tail_loss.is_some();
+                SoftwareSwitch::Switched {
+                    from,
+                    to: self.encoder.codec_name(),
+                    hardware_tail_loss,
+                }
+            }
+            Err(error) => SoftwareSwitch::Failed {
+                encoder: from,
+                error: error.to_string(),
+            },
+        });
+    }
+
+    /// The hardware encoder that stopped working and could not be replaced,
+    /// after which every frame fails.
+    pub fn unrecovered_encoder_failure(&self) -> Option<(&str, ffmpeg::Error)> {
+        self.unrecovered_codec_failure
+            .as_ref()
+            .map(|(encoder, error)| (encoder.as_str(), *error))
+    }
+
     pub fn finish(&mut self) -> Result<(), FinishError> {
+        self.finish_within(Duration::MAX)
+    }
+
+    /// Like [`Self::finish`], but waits at most `bookkeeping_limit` for segment
+    /// bookkeeping still running on its helper thread. When the limit passes,
+    /// finishing fails with [`super::write_behind::StorageStalled`] and leaves
+    /// the segments on disk for recovery, as an encoder that missed its finish
+    /// limit does.
+    pub fn finish_within(&mut self, bookkeeping_limit: Duration) -> Result<(), FinishError> {
+        self.finish_inner(bookkeeping_limit, None, || {})
+    }
+
+    /// Like [`Self::finish_with_timestamp`], but a timeout after the writer starts
+    /// publishing its trailer also returns the only receiver for its final result.
+    pub fn finish_with_pending(
+        &mut self,
+        _timestamp: Duration,
+        on_claimed: impl FnOnce() + Send + 'static,
+    ) -> (Result<(), FinishError>, Option<PendingVideoFinish>) {
+        let mut pending = None;
+        let result = self.finish_inner(Duration::MAX, Some(&mut pending), on_claimed);
+        let pending = pending.map(|writer| PendingVideoFinish {
+            writer,
+            encoder_tail_lost: self.handover_tail_lost || self.flush_failure.is_some(),
+            packets_lost: self.packets_lost(),
+        });
+        (result, pending)
+    }
+
+    fn finish_inner(
+        &mut self,
+        bookkeeping_limit: Duration,
+        pending: Option<&mut Option<WriterFinish>>,
+        on_claimed: impl FnOnce() + Send + 'static,
+    ) -> Result<(), FinishError> {
+        // A hardware encoder that dies at the very end loses only the frames
+        // it still held, so its flush error alone does not fail the
+        // recording. One that already lost frames it could not hand on does.
+        let tolerate_codec_flush_failure = self.runtime_fallback
+            && self.encoder.is_hardware()
+            && self.unrecovered_codec_failure.is_none();
+        let encoder_name = self.encoder.codec_name();
+        let unrecovered = self.unrecovered_codec_failure.clone();
         let encoder = &mut self.encoder;
-        self.mux
-            .finish(
-                |mux| encoder.flush_to(mux),
-                |mux: &mut SegmentMux, flush_result| {
-                    let flush_result = flush_result.inspect_err(|error| {
-                        tracing::warn!(%error, "Video encoder flush failed");
-                    });
-                    mux.finish(flush_result)
-                },
-            )
-            .map_err(std::io::Error::from)?
+        let mut tolerated_flush_error = None;
+        let tail_lost = Arc::new(std::sync::atomic::AtomicBool::new(self.handover_tail_lost));
+        let finalize_tail_lost = tail_lost.clone();
+        let packets_written = self.packets_written.clone();
+        let report = self.mux.video_failure_report();
+        let lost_packets = report.as_ref().map(|_| self.packets_lost.clone());
+        let claim_packets_lost =
+            (pending.is_some() && self.mux.is_write_behind()).then(|| self.packets_lost.clone());
+        let finished = self.mux.finish_tracking(
+            |mux| {
+                let inline = !mux.is_write_behind();
+                let mut sink = SinkProbe::new(mux);
+                let result = encoder.flush_to(&mut sink);
+                if inline {
+                    packets_written.fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
+                }
+                match result {
+                    Err(error) if tolerate_codec_flush_failure && !sink.failed => {
+                        tracing::warn!(
+                            encoder = %encoder_name,
+                            %error,
+                            "Hardware video encoder failed while flushing; keeping the frames it already produced"
+                        );
+                        tolerated_flush_error = Some(error);
+                        tail_lost.store(true, std::sync::atomic::Ordering::Release);
+                        Ok(())
+                    }
+                    result => result,
+                }
+            },
+            move |mux: &mut SegmentMux, flush_result| {
+                // Only the writer knows the terminal result after the Stop waiter detaches.
+                let mut completion = mux.inline_video.take().or_else(|| lost_packets.map(|lost| VideoCompletion { report, lost }));
+                mux.encoder_tail_lost =
+                    finalize_tail_lost.load(std::sync::atomic::Ordering::Acquire);
+                if let Some(lost) = claim_packets_lost
+                    && flush_result.is_ok()
+                    && !mux.encoder_tail_lost
+                    && lost.load(Ordering::Relaxed) == 0
+                {
+                    on_claimed();
+                }
+                let flush_result = flush_result.inspect_err(|error| {
+                    tracing::warn!(%error, "Video encoder flush failed");
+                });
+                let lost = completion.as_ref().map_or(0, |video| video.lost.load(Ordering::Relaxed));
+                let result = mux.finish(flush_result, bookkeeping_limit, lost);
+                if result.is_ok() && let Some(video) = &mut completion {
+                    video.report = None;
+                }
+                match (result, unrecovered) {
+                    (Err(FinishError::FFmpeg(_)), Some((encoder, error))) => {
+                        Err(FinishError::EncoderStopped { encoder, error })
+                    }
+                    (result, _) => result,
+                }
+            },
+            pending,
+        );
+        if let Some(error) = tolerated_flush_error {
+            self.flush_failure = Some(EncoderFlushFailure {
+                encoder: encoder_name,
+                error,
+            });
+        }
+        finished.map_err(std::io::Error::from)?
+    }
+
+    /// The flush failure a finished recording tolerated, if any. Its manifest
+    /// is marked `encoder_tail_lost` too.
+    pub fn take_flush_failure(&mut self) -> Option<EncoderFlushFailure> {
+        self.flush_failure.take()
+    }
+
+    pub fn packets_written(&self) -> u64 {
+        self.packets_written
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn packets_written_counter(&self) -> Arc<AtomicU64> {
+        self.packets_written.clone()
+    }
+
+    pub fn packets_lost(&self) -> u64 {
+        self.packets_lost.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn init_libx264(
+        base_path: PathBuf,
+        video_config: VideoInfo,
+        config: SegmentedVideoEncoderConfig,
+    ) -> Result<Self, InitError> {
+        Self::init_with_options(
+            base_path,
+            video_config,
+            config,
+            false,
+            false,
+            Some(&["libx264"]),
+        )
+    }
+
+    #[cfg(test)]
+    fn force_runtime_fallback(&mut self, enabled: bool) {
+        self.runtime_fallback = enabled;
+    }
+
+    #[cfg(test)]
+    fn pretend_past_ceiling_hardware(&mut self, replacement_preset: Option<H264Preset>) {
+        self.encoder
+            .pretend_past_ceiling_hardware(replacement_preset);
+        self.segment_clock = Some(SegmentClock::new(self.segment_duration));
     }
 
     pub fn finish_with_timestamp(&mut self, _timestamp: Duration) -> Result<(), FinishError> {
@@ -500,8 +1402,10 @@ impl SegmentedVideoEncoder {
     }
 
     pub fn completed_segments(&self) -> Vec<VideoSegmentInfo> {
-        self.mux
-            .with_target_ref(|mux| mux.completed_segments.clone())
+        self.mux.with_target_ref(|mux| {
+            mux.bookkeeping
+                .read(|ledger| ledger.completed_segments.clone())
+        })
     }
 
     pub fn current_encoder(&self) -> Option<&H264Encoder> {
@@ -521,7 +1425,8 @@ impl SegmentedVideoEncoder {
     }
 
     pub fn current_index(&self) -> u32 {
-        self.mux.with_target_ref(|mux| mux.current_index)
+        self.mux
+            .with_target_ref(|mux| mux.bookkeeping.read(|ledger| ledger.current_index))
     }
 
     pub fn init_segment_path(&self) -> PathBuf {
@@ -562,8 +1467,56 @@ impl SegmentedVideoEncoder {
 impl SegmentMux {
     fn write_initial_manifest(&mut self) {
         if std::mem::take(&mut self.initial_manifest_pending) {
-            self.write_in_progress_manifest();
+            self.bookkeeping
+                .read(SegmentLedger::write_in_progress_manifest);
         }
+    }
+
+    fn finish(
+        &mut self,
+        flush_result: Result<(), ffmpeg::Error>,
+        bookkeeping_limit: Duration,
+        lost: u64,
+    ) -> Result<(), FinishError> {
+        let trailer_result = self.output.write_trailer().inspect_err(|error| {
+            tracing::warn!(%error, "Video trailer publication failed");
+        });
+
+        let encoder_tail_lost = self.encoder_tail_lost;
+        let Some(ledger) = self.bookkeeping.reclaim_within(bookkeeping_limit) else {
+            return Err(std::io::Error::from(super::write_behind::StorageStalled).into());
+        };
+        ledger.try_notify_init_segment();
+        ledger.finalize_pending_tmp_files();
+        ledger.collect_pending_segments();
+        ledger.collect_orphaned_segments();
+
+        if let Err(error) = flush_result.and(trailer_result) {
+            ledger.write_in_progress_manifest();
+            return Err(error.into());
+        }
+        if lost != 0 {
+            ledger.write_in_progress_manifest();
+            return Err(std::io::Error::other(format!(
+                "Video packets lost during saving ({lost})"
+            ))
+            .into());
+        }
+        if let Err(error) = super::dash_output::verify_final_manifest(&ledger.base_path) {
+            ledger.write_in_progress_manifest();
+            return Err(error.into());
+        }
+        ledger
+            .finalize_manifest(encoder_tail_lost)
+            .inspect_err(|_| ledger.write_in_progress_manifest())?;
+
+        Ok(())
+    }
+}
+
+impl SegmentLedger {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
     }
 
     fn try_notify_init_segment(&mut self) {
@@ -592,6 +1545,13 @@ impl SegmentMux {
 
     fn flush_pending_segments(&mut self) {
         let first_index = self.current_index;
+        self.collect_pending_segments();
+        if self.current_index != first_index && !self.is_cancelled() {
+            self.write_in_progress_manifest();
+        }
+    }
+
+    fn collect_pending_segments(&mut self) {
         loop {
             let index = self.current_index;
             let segment_path = self.base_path.join(format!("segment_{index:03}.m4s"));
@@ -604,6 +1564,16 @@ impl SegmentMux {
                     break;
                 }
             };
+            if self.is_cancelled() {
+                return;
+            }
+            // The manifest is fsynced, so the fragment must be durable before
+            // it is declared complete or a power loss leaves a torn file the
+            // manifest still vouches for.
+            sync_file(&segment_path);
+            if self.is_cancelled() {
+                return;
+            }
 
             self.completed_segments.push(VideoSegmentInfo {
                 path: segment_path.clone(),
@@ -620,10 +1590,6 @@ impl SegmentMux {
                 media_type: SegmentMediaType::Video,
             });
             self.current_index += 1;
-        }
-
-        if self.current_index != first_index {
-            self.write_in_progress_manifest();
         }
     }
 
@@ -671,39 +1637,17 @@ impl SegmentMux {
             segments,
             total_duration: None,
             is_complete: false,
+            encoder_tail_lost: false,
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
+        if let Err(e) = atomic_write_json_unless(&manifest_path, &manifest, || self.is_cancelled())
+        {
             tracing::warn!(
                 "Failed to write in-progress manifest to {}: {e}",
                 manifest_path.display()
             );
         }
-    }
-
-    fn finish(&mut self, flush_result: Result<(), ffmpeg::Error>) -> Result<(), FinishError> {
-        let trailer_result = self.output.write_trailer().inspect_err(|error| {
-            tracing::warn!(%error, "Video trailer publication failed");
-        });
-
-        self.try_notify_init_segment();
-        self.finalize_pending_tmp_files();
-        self.flush_pending_segments();
-
-        self.collect_orphaned_segments();
-
-        if let Err(error) = flush_result.and(trailer_result) {
-            self.write_in_progress_manifest();
-            return Err(error.into());
-        }
-        if let Err(error) = super::dash_output::verify_final_manifest(&self.base_path) {
-            self.write_in_progress_manifest();
-            return Err(error.into());
-        }
-        self.finalize_manifest()?;
-
-        Ok(())
     }
 
     fn finalize_pending_tmp_files(&self) {
@@ -839,7 +1783,7 @@ impl SegmentMux {
         self.completed_segments.sort_by_key(|s| s.index);
     }
 
-    fn finalize_manifest(&self) -> std::io::Result<()> {
+    fn finalize_manifest(&self, encoder_tail_lost: bool) -> std::io::Result<()> {
         let total_duration: Duration = self.completed_segments.iter().map(|s| s.duration).sum();
 
         let manifest = Manifest {
@@ -865,6 +1809,7 @@ impl SegmentMux {
                 .collect(),
             total_duration: Some(total_duration.as_secs_f64()),
             is_complete: true,
+            encoder_tail_lost,
         };
 
         let manifest_path = self.base_path.join("manifest.json");
@@ -1004,6 +1949,495 @@ mod tests {
             .collect()
     }
 
+    type SegmentEventSummary = (String, u32, u64, u64, bool);
+
+    struct RecordedOutput {
+        files: std::collections::BTreeMap<String, Vec<u8>>,
+        events: Vec<SegmentEventSummary>,
+        completed: Vec<(u32, Duration, Option<u64>)>,
+        current_index: u32,
+    }
+
+    fn bookkeeping_test_config(camera: bool) -> SegmentedVideoEncoderConfig {
+        if camera {
+            SegmentedVideoEncoderConfig {
+                segment_duration: Duration::from_secs(3),
+                ..Default::default()
+            }
+        } else {
+            SegmentedVideoEncoderConfig::default()
+        }
+    }
+
+    fn libx264_encoder(
+        base_path: &Path,
+        timed_fragments: bool,
+        background: bool,
+        camera: bool,
+    ) -> (SegmentedVideoEncoder, mpsc::Receiver<SegmentCompletedEvent>) {
+        let mut encoder = SegmentedVideoEncoder::init_with_options(
+            base_path.to_path_buf(),
+            test_video_info(),
+            bookkeeping_test_config(camera),
+            timed_fragments,
+            false,
+            Some(&["libx264"]),
+        )
+        .unwrap();
+        if background {
+            encoder.offload_segment_bookkeeping().unwrap();
+        }
+        let is_background = encoder
+            .mux
+            .with_target_ref(|mux| matches!(mux.bookkeeping, Bookkeeping::Background(_)));
+        assert_eq!(is_background, background);
+        let (tx, rx) = mpsc::channel();
+        encoder.set_segment_callback(tx);
+        (encoder, rx)
+    }
+
+    fn event_summary(event: &SegmentCompletedEvent) -> SegmentEventSummary {
+        (
+            event
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            event.index,
+            event.duration.to_bits(),
+            event.file_size,
+            event.is_init,
+        )
+    }
+
+    fn mask_wall_clock(text: &str) -> String {
+        let mut masked = text.to_string();
+        for attribute in ["availabilityStartTime=\"", "publishTime=\""] {
+            let mut from = 0;
+            while let Some(start) = masked[from..].find(attribute) {
+                let value = from + start + attribute.len();
+                let end = value + masked[value..].find('"').unwrap();
+                masked.replace_range(value..end, "");
+                from = value;
+            }
+        }
+        masked
+            .lines()
+            .map(|line| {
+                if line.starts_with("#EXT-X-PROGRAM-DATE-TIME:") {
+                    "#EXT-X-PROGRAM-DATE-TIME:"
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn output_files(base_path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(base_path)
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = std::fs::read(entry.path()).unwrap();
+                let bytes = if name.ends_with(".mpd") || name.ends_with(".m3u8") {
+                    mask_wall_clock(&String::from_utf8(bytes).unwrap()).into_bytes()
+                } else {
+                    bytes
+                };
+                (name, bytes)
+            })
+            .collect()
+    }
+
+    fn finish_recording(
+        mut encoder: SegmentedVideoEncoder,
+        rx: mpsc::Receiver<SegmentCompletedEvent>,
+        base_path: &Path,
+    ) -> RecordedOutput {
+        encoder.finish().unwrap();
+        let completed = encoder
+            .completed_segments()
+            .iter()
+            .map(|segment| (segment.index, segment.duration, segment.file_size))
+            .collect();
+        let current_index = encoder.current_index();
+        drop(encoder);
+        RecordedOutput {
+            files: output_files(base_path),
+            events: rx.try_iter().map(|event| event_summary(&event)).collect(),
+            completed,
+            current_index,
+        }
+    }
+
+    const RECORDED_FRAMES: u64 = 600;
+
+    fn queue_test_frames(encoder: &mut SegmentedVideoEncoder, frames: std::ops::Range<u64>) {
+        for i in frames {
+            let _ = encoder.queue_frame(
+                create_test_frame(320, 240),
+                Duration::from_micros(i * 33_333),
+            );
+        }
+    }
+
+    fn record_libx264(
+        base_path: &Path,
+        timed_fragments: bool,
+        background: bool,
+        codec_failure_after: Option<usize>,
+        camera: bool,
+    ) -> RecordedOutput {
+        let (mut encoder, rx) = libx264_encoder(base_path, timed_fragments, background, camera);
+        if let Some(healthy_frames) = codec_failure_after {
+            encoder.force_runtime_fallback(true);
+            encoder.encoder.inject_codec_failure_after(
+                healthy_frames,
+                HARDWARE_FAILURE,
+                Some(H264Preset::Ultrafast),
+            );
+        }
+        queue_test_frames(&mut encoder, 0..RECORDED_FRAMES);
+        finish_recording(encoder, rx, base_path)
+    }
+
+    fn assert_same_output(expected: &RecordedOutput, actual: &RecordedOutput) {
+        assert_eq!(
+            expected.files.keys().collect::<Vec<_>>(),
+            actual.files.keys().collect::<Vec<_>>()
+        );
+        for (name, bytes) in &expected.files {
+            match (
+                std::str::from_utf8(bytes),
+                std::str::from_utf8(&actual.files[name]),
+            ) {
+                (Ok(expected_text), Ok(actual_text)) if !name.ends_with(".m4s") => {
+                    assert_eq!(expected_text, actual_text, "{name} differs")
+                }
+                _ => assert!(actual.files[name] == *bytes, "{name} differs"),
+            }
+        }
+        assert_eq!(expected.events, actual.events);
+        assert_eq!(expected.completed, actual.completed);
+        assert_eq!(expected.current_index, actual.current_index);
+    }
+
+    fn background_shared(encoder: &SegmentedVideoEncoder) -> Arc<BookkeepingShared> {
+        encoder.mux.with_target_ref(|mux| match &mux.bookkeeping {
+            Bookkeeping::Background(background) => background.shared.clone(),
+            Bookkeeping::Inline(_) => panic!("segment bookkeeping is inline"),
+        })
+    }
+
+    fn while_stalled<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(work());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the encoder waited for stalled segment bookkeeping")
+    }
+
+    fn m4s_names(base_path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(base_path)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".m4s"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn background_bookkeeping_writes_the_same_bytes_and_events_as_inline_for(camera: bool) {
+        ffmpeg::init().unwrap();
+        for (timed_fragments, codec_failure_after) in
+            [(false, None), (true, None), (true, Some(50))]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let run = |name: &str, background: bool| {
+                let path = temp.path().join(name);
+                record_libx264(
+                    &path,
+                    timed_fragments,
+                    background,
+                    codec_failure_after,
+                    camera,
+                )
+            };
+            let inline = run("inline", false);
+            let inline_again = run("inline-again", false);
+            let background = run("background", true);
+
+            assert!(
+                inline.events.iter().filter(|event| !event.4).count() >= 3,
+                "timed {timed_fragments} failure {codec_failure_after:?}: {:?} {:?}",
+                inline.events,
+                inline.files.keys().collect::<Vec<_>>()
+            );
+            assert!(inline.files.contains_key(INIT_SEGMENT_NAME));
+            assert!(inline.files.contains_key("media_0.m3u8"));
+            assert_same_output(&inline, &inline_again);
+            assert_same_output(&inline, &background);
+        }
+    }
+
+    fn queue_frame_keeps_returning_while_bookkeeping_is_stalled_for(camera: bool) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let expected = record_libx264(&temp.path().join("inline"), true, false, None, camera);
+
+        let base_path = temp.path().join("stalled");
+        let (mut encoder, rx) = libx264_encoder(&base_path, true, true, camera);
+        let initial_manifest = std::fs::read(base_path.join("manifest.json")).unwrap();
+        let shared = background_shared(&encoder);
+        let stalled = lock(&shared.ledger);
+        let encoder = while_stalled(move || {
+            queue_test_frames(&mut encoder, 0..RECORDED_FRAMES);
+            encoder
+        });
+        assert!(m4s_names(&base_path).len() >= 3);
+        assert_eq!(
+            std::fs::read(base_path.join("manifest.json")).unwrap(),
+            initial_manifest
+        );
+        let early: Vec<_> = rx.try_iter().map(|event| event_summary(&event)).collect();
+        assert!(early.iter().all(|event| event.4));
+        drop(stalled);
+
+        let mut actual = finish_recording(encoder, rx, &base_path);
+        actual.events.splice(0..0, early);
+        assert_same_output(&expected, &actual);
+    }
+
+    fn finish_waits_for_bookkeeping_in_flight_for(camera: bool) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let expected = record_libx264(&temp.path().join("inline"), true, false, None, camera);
+
+        let base_path = temp.path().join("stalled");
+        let (mut encoder, rx) = libx264_encoder(&base_path, true, true, camera);
+        queue_test_frames(&mut encoder, 0..RECORDED_FRAMES - 1);
+        let shared = background_shared(&encoder);
+        let stalled = lock(&shared.ledger);
+        queue_test_frames(&mut encoder, RECORDED_FRAMES - 1..RECORDED_FRAMES);
+        let (done_tx, done_rx) = mpsc::channel();
+        let finishing = std::thread::spawn({
+            let base_path = base_path.clone();
+            move || {
+                let actual = finish_recording(encoder, rx, &base_path);
+                let _ = done_tx.send(());
+                actual
+            }
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(500)).is_err());
+        assert_eq!(read_manifest(&base_path)["is_complete"], false);
+        drop(stalled);
+        done_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("finish completes once the bookkeeping is released");
+        let actual = finishing.join().unwrap();
+
+        assert_eq!(read_manifest(&base_path)["is_complete"], true);
+        assert_same_output(&expected, &actual);
+    }
+
+    fn bookkeeping_that_never_returns_leaves_a_recoverable_recording_for(camera: bool) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let (mut encoder, rx) = libx264_encoder(&base_path, true, true, camera);
+        let initial_manifest = std::fs::read(base_path.join("manifest.json")).unwrap();
+        let shared = background_shared(&encoder);
+        let stalled = lock(&shared.ledger);
+        while_stalled(move || {
+            queue_test_frames(&mut encoder, 0..RECORDED_FRAMES);
+            drop(encoder);
+        });
+        drop(stalled);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&shared) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&shared), 1);
+        assert!(rx.try_iter().all(|event| event.is_init));
+        assert_eq!(
+            std::fs::read(base_path.join("manifest.json")).unwrap(),
+            initial_manifest
+        );
+        let segments = m4s_names(&base_path);
+        assert!(segments.len() >= 3);
+        for name in &segments {
+            read_fragment_metadata(&base_path.join(name)).unwrap();
+        }
+        assert!(base_path.join(INIT_SEGMENT_NAME).is_file());
+    }
+
+    fn finish_within_gives_up_on_stalled_bookkeeping_and_leaves_a_recoverable_recording_for(
+        camera: bool,
+    ) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let (mut encoder, rx) = libx264_encoder(&base_path, true, true, camera);
+        let initial_manifest = std::fs::read(base_path.join("manifest.json")).unwrap();
+        let shared = background_shared(&encoder);
+        let stalled = lock(&shared.ledger);
+        let result = while_stalled(move || {
+            queue_test_frames(&mut encoder, 0..RECORDED_FRAMES);
+            let result = encoder.finish_within(Duration::from_millis(200));
+            drop(encoder);
+            result
+        });
+        let error = result.expect_err("finishing gives up while bookkeeping is stalled");
+        assert!(matches!(
+            &error,
+            FinishError::Io(io) if super::super::write_behind::StorageStalled::is_in(io)
+        ));
+        assert!(base_path.join("dash_manifest.mpd").is_file());
+        drop(stalled);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&shared) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&shared), 1);
+        assert!(rx.try_iter().all(|event| event.is_init));
+        assert_eq!(
+            std::fs::read(base_path.join("manifest.json")).unwrap(),
+            initial_manifest
+        );
+        let segments = m4s_names(&base_path);
+        assert!(segments.len() >= 4);
+        for name in &segments {
+            read_fragment_metadata(&base_path.join(name)).unwrap();
+        }
+    }
+
+    fn finish_within_waits_for_bookkeeping_that_returns_in_time_for(camera: bool) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let expected = record_libx264(&temp.path().join("inline"), true, false, None, camera);
+
+        let base_path = temp.path().join("limited");
+        let (mut encoder, rx) = libx264_encoder(&base_path, true, true, camera);
+        queue_test_frames(&mut encoder, 0..RECORDED_FRAMES);
+        encoder.finish_within(Duration::from_secs(30)).unwrap();
+        let completed = encoder
+            .completed_segments()
+            .iter()
+            .map(|segment| (segment.index, segment.duration, segment.file_size))
+            .collect();
+        let current_index = encoder.current_index();
+        drop(encoder);
+        let actual = RecordedOutput {
+            files: output_files(&base_path),
+            events: rx.try_iter().map(|event| event_summary(&event)).collect(),
+            completed,
+            current_index,
+        };
+        assert_same_output(&expected, &actual);
+    }
+
+    #[test]
+    fn background_bookkeeping_writes_the_same_bytes_and_events_as_inline() {
+        background_bookkeeping_writes_the_same_bytes_and_events_as_inline_for(false);
+    }
+
+    #[test]
+    fn camera_background_bookkeeping_writes_the_same_bytes_and_events_as_inline() {
+        background_bookkeeping_writes_the_same_bytes_and_events_as_inline_for(true);
+    }
+
+    #[test]
+    fn queue_frame_keeps_returning_while_bookkeeping_is_stalled() {
+        queue_frame_keeps_returning_while_bookkeeping_is_stalled_for(false);
+    }
+
+    #[test]
+    fn camera_queue_frame_keeps_returning_while_bookkeeping_is_stalled() {
+        queue_frame_keeps_returning_while_bookkeeping_is_stalled_for(true);
+    }
+
+    #[test]
+    fn finish_waits_for_bookkeeping_in_flight() {
+        finish_waits_for_bookkeeping_in_flight_for(false);
+    }
+
+    #[test]
+    fn camera_finish_waits_for_bookkeeping_in_flight() {
+        finish_waits_for_bookkeeping_in_flight_for(true);
+    }
+
+    #[test]
+    fn bookkeeping_that_never_returns_leaves_a_recoverable_recording() {
+        bookkeeping_that_never_returns_leaves_a_recoverable_recording_for(false);
+    }
+
+    #[test]
+    fn camera_bookkeeping_that_never_returns_leaves_a_recoverable_recording() {
+        bookkeeping_that_never_returns_leaves_a_recoverable_recording_for(true);
+    }
+
+    #[test]
+    fn finish_within_gives_up_on_stalled_bookkeeping_and_leaves_a_recoverable_recording() {
+        finish_within_gives_up_on_stalled_bookkeeping_and_leaves_a_recoverable_recording_for(false);
+    }
+
+    #[test]
+    fn camera_finish_within_gives_up_on_stalled_bookkeeping_and_leaves_a_recoverable_recording() {
+        finish_within_gives_up_on_stalled_bookkeeping_and_leaves_a_recoverable_recording_for(true);
+    }
+
+    #[test]
+    fn finish_within_waits_for_bookkeeping_that_returns_in_time() {
+        finish_within_waits_for_bookkeeping_that_returns_in_time_for(false);
+    }
+
+    #[test]
+    fn camera_finish_within_waits_for_bookkeeping_that_returns_in_time() {
+        finish_within_waits_for_bookkeeping_that_returns_in_time_for(true);
+    }
+
+    #[test]
+    fn cancelled_manifest_write_publishes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("manifest.json");
+        std::fs::write(&path, b"previous").unwrap();
+
+        atomic_write_json_unless(&path, &serde_json::json!({ "next": true }), || true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        assert!(!temp.path().join("manifest.json.tmp").exists());
+
+        atomic_write_json_unless(&path, &serde_json::json!({ "next": true }), || false).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["next"], true);
+    }
+
+    #[test]
+    fn idle_background_bookkeeping_joins_on_drop() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let (encoder, _rx) = libx264_encoder(temp.path(), true, true, false);
+        let shared = background_shared(&encoder);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while {
+            let requests = lock(&shared.requests);
+            requests.busy || requests.pending
+        } && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(encoder);
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
     fn published_index(base_path: &Path) -> (Vec<String>, String, serde_json::Value) {
         let mut names: Vec<String> = std::fs::read_dir(base_path)
             .unwrap()
@@ -1019,6 +2453,342 @@ mod tests {
             segment.as_object_mut().unwrap().remove("file_size");
         }
         (names, mpd, manifest)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn storage_call_marker_is_lowered_once_every_write_returned() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        for offloaded in [false, true] {
+            let base_path = temp.path().join(format!("offloaded-{offloaded}"));
+            let mut encoder = SegmentedVideoEncoder::init_libx264(
+                base_path,
+                test_video_info(),
+                SegmentedVideoEncoderConfig::default(),
+            )
+            .unwrap();
+            if offloaded {
+                encoder.offload_segment_bookkeeping().unwrap();
+            }
+            let call = encoder.watch_storage_calls();
+            assert!(!call.in_progress());
+            for i in 0..120u64 {
+                encoder
+                    .queue_frame(
+                        create_test_frame(320, 240),
+                        Duration::from_micros(i * 33_333),
+                    )
+                    .unwrap();
+                assert!(!call.in_progress());
+            }
+            assert!(encoder.packets_written() > 0);
+            encoder
+                .finish_with_timestamp(Duration::from_secs(4))
+                .unwrap();
+            assert!(!call.in_progress());
+        }
+    }
+
+    #[test]
+    fn instant_writer_notifies_only_on_actual_finalizer_failure() {
+        ffmpeg::init().unwrap();
+        for (fail, late) in [(true, false), (true, true), (false, true), (false, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut encoder = SegmentedVideoEncoder::init_with_options(
+                temp.path().to_path_buf(),
+                test_video_info(),
+                bookkeeping_test_config(false),
+                false,
+                true,
+                Some(&["libx264"]),
+            )
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            encoder.on_incomplete_video(move || tx.send(()).unwrap());
+            queue_test_frames(&mut encoder, 0..21);
+            encoder.mux.drain();
+            encoder.offload_segment_bookkeeping().unwrap();
+            let shared = background_shared(&encoder);
+            let stalled = late.then(|| lock(&shared.ledger));
+            if fail {
+                let path = temp.path().join("manifest.json");
+                std::fs::rename(&path, temp.path().join("original.json")).unwrap();
+                std::fs::create_dir(path).unwrap();
+            }
+            let (result, pending) = encoder.finish_with_pending(Duration::from_secs(1), || {});
+            assert_eq!(pending.is_some(), late);
+            let result = if let Some(pending) = pending {
+                assert!(
+                    matches!(result, Err(FinishError::Io(error)) if super::super::write_behind::StorageStalled::is_in(&error))
+                );
+                assert!(rx.try_recv().is_err());
+                drop(stalled);
+                pending.wait_until(Instant::now() + Duration::from_secs(10))
+            } else {
+                result
+            };
+            assert_eq!(result.is_err(), fail);
+            drop(encoder);
+            assert_eq!(rx.try_iter().count(), usize::from(fail));
+            assert!(temp.path().join("segment_001.m4s").is_file());
+        }
+    }
+
+    #[test]
+    fn instant_writer_inline_failure_is_sticky_through_finalization() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            bookkeeping_test_config(false),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        encoder.on_incomplete_video(move || tx.send(()).unwrap());
+        queue_test_frames(&mut encoder, 0..21);
+        let mut packet = ffmpeg::Packet::copy(&[0; 16]);
+        packet.set_stream(7);
+        packet.set_pts(Some(1024));
+        packet.set_dts(Some(1024));
+        assert!(encoder.mux.write_packet(packet).is_err());
+        rx.try_recv().unwrap();
+        assert!(encoder.finish().is_err());
+        rx.try_recv().unwrap();
+        assert_eq!(encoder.packets_lost(), 1);
+        assert_eq!(read_manifest(temp.path())["is_complete"], false);
+    }
+
+    #[test]
+    fn instant_writer_loss_keeps_recovery_media_without_publishing_success() {
+        ffmpeg::init().unwrap();
+        for pending in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut encoder = SegmentedVideoEncoder::init_with_options(
+                temp.path().to_path_buf(),
+                test_video_info(),
+                bookkeeping_test_config(false),
+                false,
+                true,
+                Some(&["libx264"]),
+            )
+            .unwrap();
+            let (tx, rx) = mpsc::channel();
+            encoder.on_incomplete_video(move || tx.send(()).unwrap());
+            queue_test_frames(&mut encoder, 0..21);
+            let mut packet = ffmpeg::Packet::copy(&[0; 16]);
+            packet.set_stream(7);
+            packet.set_pts(Some(1024));
+            packet.set_dts(Some(1024));
+            encoder.mux.write_packet(packet).unwrap();
+            encoder.mux.drain();
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let Err(FinishError::Io(error)) = (if pending {
+                let (result, late) = encoder.finish_with_pending(Duration::from_secs(1), || {
+                    panic!("loss cannot qualify for a later save")
+                });
+                assert!(late.is_none());
+                result
+            } else {
+                encoder.finish_with_timestamp(Duration::from_secs(1))
+            }) else {
+                panic!("known packet loss passed finalization or lost its cause")
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("Video packets lost during saving (1)")
+            );
+            assert_eq!(encoder.packets_written(), 21);
+            assert_eq!(encoder.packets_lost(), 1);
+            rx.try_recv().unwrap();
+            let manifest = read_manifest(temp.path());
+            assert_eq!(manifest["is_complete"], false);
+            assert_eq!(manifest["segments"][0]["is_complete"], true);
+            assert!(temp.path().join("segment_001.m4s").is_file());
+        }
+    }
+
+    enum LateVideoFault {
+        None,
+        Handover,
+        Flush,
+        BadPacket,
+    }
+
+    fn pending_video_case(fault: LateVideoFault) {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_with_options(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            bookkeeping_test_config(false),
+            false,
+            true,
+            Some(&["libx264"]),
+        )
+        .unwrap();
+        if matches!(fault, LateVideoFault::Flush) {
+            encoder.force_runtime_fallback(true);
+            encoder.encoder.inject_codec_failure_after(
+                90,
+                HARDWARE_FAILURE,
+                Some(H264Preset::Ultrafast),
+            );
+            queue_test_frames(&mut encoder, 0..90);
+        } else {
+            queue_test_frames(&mut encoder, 0..21);
+        }
+        if matches!(fault, LateVideoFault::Handover) {
+            encoder.handover_tail_lost = true;
+        }
+        if matches!(fault, LateVideoFault::BadPacket) {
+            let mut packet = ffmpeg::Packet::copy(&[0; 16]);
+            packet.set_stream(7);
+            packet.set_pts(Some(1024));
+            packet.set_dts(Some(1024));
+            encoder.mux.write_packet(packet).unwrap();
+        }
+        encoder.mux.drain();
+        encoder.offload_segment_bookkeeping().unwrap();
+        let shared = background_shared(&encoder);
+        let stalled = lock(&shared.ledger);
+        let (notify, claimed) = mpsc::channel();
+        let packets = encoder.packets_written_counter();
+        let (result, pending) = encoder.finish_with_pending(Duration::from_secs(3), move || {
+            notify
+                .send((std::thread::current().id(), packets.load(Ordering::Relaxed)))
+                .unwrap();
+        });
+        if matches!(fault, LateVideoFault::None) {
+            let (thread, written_at_claim) = claimed.try_recv().unwrap();
+            assert_ne!(thread, std::thread::current().id());
+            assert_eq!(written_at_claim, 21);
+        } else {
+            assert!(claimed.try_recv().is_err());
+        }
+        assert!(matches!(
+            result,
+            Err(FinishError::Io(io)) if super::super::write_behind::StorageStalled::is_in(&io)
+        ));
+        assert_eq!(
+            encoder.take_flush_failure().is_some(),
+            matches!(fault, LateVideoFault::Flush)
+        );
+        assert_eq!(read_manifest(temp.path())["is_complete"], false);
+        drop(stalled);
+        let pending = pending.unwrap();
+        assert_eq!(pending.media_lost(), !matches!(fault, LateVideoFault::None));
+        let result = pending.wait_until(Instant::now() + Duration::from_secs(10));
+        if matches!(fault, LateVideoFault::None) {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().to_string().contains("lost media"));
+        }
+        assert_eq!(read_manifest(temp.path())["is_complete"], true);
+        assert_eq!(
+            encoder.packets_lost(),
+            u64::from(matches!(fault, LateVideoFault::BadPacket))
+        );
+        assert_eq!(
+            decode_every_packet(&recorded_track(temp.path())).frames as u64,
+            encoder.packets_written()
+        );
+        assert_eq!(claimed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn pending_video_finish_publishes_the_original_tail_once() {
+        pending_video_case(LateVideoFault::None);
+    }
+
+    #[test]
+    fn pending_video_finish_refuses_a_lost_handover_tail() {
+        pending_video_case(LateVideoFault::Handover);
+    }
+
+    #[test]
+    fn pending_video_finish_refuses_a_tolerated_flush_failure() {
+        pending_video_case(LateVideoFault::Flush);
+    }
+
+    #[test]
+    fn pending_video_finish_refuses_an_earlier_packet_write_failure() {
+        pending_video_case(LateVideoFault::BadPacket);
+    }
+
+    #[test]
+    fn timely_video_finish_with_a_lost_tail_cannot_claim_a_longer_stop() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_with_options(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            bookkeeping_test_config(false),
+            false,
+            true,
+            Some(&["libx264"]),
+        )
+        .unwrap();
+        assert!(encoder.mux.is_write_behind());
+        queue_test_frames(&mut encoder, 0..21);
+        encoder.handover_tail_lost = true;
+        let (result, pending) = encoder.finish_with_pending(Duration::from_secs(1), || {
+            panic!("a lossy writer must not extend the outer Stop deadline");
+        });
+        result.unwrap();
+        assert!(pending.is_none());
+        assert_eq!(read_manifest(temp.path())["encoder_tail_lost"], true);
+    }
+
+    #[test]
+    fn inline_video_finish_never_claims_a_background_writer() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut encoder, _rx) = libx264_encoder(temp.path(), false, false, false);
+        queue_test_frames(&mut encoder, 0..21);
+        let (result, pending) = encoder.finish_with_pending(Duration::from_secs(1), || {
+            panic!("inline muxers have no independent finalizer");
+        });
+        result.unwrap();
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn write_behind_counts_the_packets_the_writer_put_in_the_file() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_write_behind(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+            false,
+        )
+        .unwrap();
+        assert!(encoder.mux.is_write_behind());
+        let counter = encoder.packets_written_counter();
+        for i in 0..120u64 {
+            encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .unwrap();
+        }
+        encoder
+            .finish_with_timestamp(Duration::from_secs(4))
+            .unwrap();
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert!(decoded.frames >= 119);
+        assert_eq!(encoder.packets_written(), decoded.frames as u64);
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::Relaxed),
+            decoded.frames as u64,
+            "a counter taken before recording follows the writer"
+        );
+        assert_eq!(encoder.packets_lost(), 0);
     }
 
     #[test]
@@ -1734,5 +3504,1055 @@ mod tests {
             "assembled output must carry the full 6.6s of content, got {duration:.2}s"
         );
         assert!(crate::remux::probe_video_can_decode(&remuxed_path).unwrap_or(false));
+    }
+
+    fn recorded_track(base_path: &Path) -> PathBuf {
+        let mut segment_paths: Vec<PathBuf> = std::fs::read_dir(base_path)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+            .collect();
+        segment_paths.sort();
+        let mut track = std::fs::read(base_path.join(INIT_SEGMENT_NAME)).unwrap();
+        for segment in &segment_paths {
+            track.extend(std::fs::read(segment).unwrap());
+        }
+        let path = base_path.join("recorded_track.mp4");
+        std::fs::write(&path, track).unwrap();
+        path
+    }
+
+    struct DecodedTrack {
+        frames: usize,
+        last_pts_secs: f64,
+        in_band_sps_profiles: Vec<u8>,
+        frame_pts_secs: Vec<f64>,
+    }
+
+    fn decode_every_packet(path: &Path) -> DecodedTrack {
+        let mut input = format::input(&path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let stream_index = stream.index();
+        let time_base = f64::from(stream.time_base());
+        let mut context =
+            ffmpeg::codec::context::Context::from_parameters(stream.parameters()).unwrap();
+        let explode = unsafe {
+            ffmpeg::ffi::av_opt_set(
+                context.as_mut_ptr().cast(),
+                c"err_detect".as_ptr(),
+                c"explode".as_ptr(),
+                0,
+            )
+        };
+        assert_eq!(explode, 0);
+        let mut decoder = context.decoder().video().unwrap();
+        let mut decoded = DecodedTrack {
+            frames: 0,
+            last_pts_secs: 0.0,
+            in_band_sps_profiles: Vec::new(),
+            frame_pts_secs: Vec::new(),
+        };
+        let mut frame = ffmpeg::frame::Video::empty();
+        let mut receive = |decoder: &mut ffmpeg::decoder::Video, decoded: &mut DecodedTrack| {
+            while decoder.receive_frame(&mut frame).is_ok() {
+                assert_eq!(unsafe { (*frame.as_ptr()).decode_error_flags }, 0);
+                decoded.frames += 1;
+                if let Some(pts) = frame.pts() {
+                    decoded.frame_pts_secs.push(pts as f64 * time_base);
+                    decoded.last_pts_secs = decoded.last_pts_secs.max(pts as f64 * time_base);
+                }
+            }
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() != stream_index {
+                continue;
+            }
+            let mut nal_units = packet.data().unwrap_or_default();
+            while nal_units.len() > 4 {
+                let length = u32::from_be_bytes(nal_units[..4].try_into().unwrap()) as usize;
+                let nal = &nal_units[4..(4 + length).min(nal_units.len())];
+                if nal.len() > 1 && nal[0] & 0x1f == 7 {
+                    decoded.in_band_sps_profiles.push(nal[1]);
+                }
+                nal_units = &nal_units[(4 + length).min(nal_units.len())..];
+            }
+            decoder
+                .send_packet(&packet)
+                .expect("every recorded packet decodes");
+            receive(&mut decoder, &mut decoded);
+        }
+        decoder.send_eof().unwrap();
+        receive(&mut decoder, &mut decoded);
+        decoded
+    }
+
+    const HARDWARE_FAILURE: ffmpeg::Error = ffmpeg::Error::Other {
+        errno: ffmpeg::error::EIO,
+    };
+
+    fn segment_starts(base_path: &Path) -> Vec<usize> {
+        let mut segment_paths: Vec<PathBuf> = std::fs::read_dir(base_path)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+            .collect();
+        segment_paths.sort();
+        let mut starts = Vec::new();
+        let mut frames = 0;
+        for segment in &segment_paths {
+            let mut track = std::fs::read(base_path.join(INIT_SEGMENT_NAME)).unwrap();
+            track.extend(std::fs::read(segment).unwrap());
+            let path = base_path.join("one_segment.mp4");
+            std::fs::write(&path, track).unwrap();
+            let mut input = format::input(&path).unwrap();
+            let index = input
+                .streams()
+                .best(ffmpeg::media::Type::Video)
+                .unwrap()
+                .index();
+            starts.push(frames);
+            frames += input
+                .packets()
+                .filter(|(stream, _)| stream.index() == index)
+                .count();
+        }
+        starts
+    }
+
+    fn assert_continuous(decoded: &DecodedTrack, frames: usize, step_secs: f64) {
+        assert_eq!(decoded.frames, frames);
+        let mut pts = decoded.frame_pts_secs.clone();
+        pts.sort_by(f64::total_cmp);
+        for (index, pair) in pts.windows(2).enumerate() {
+            assert!(
+                (pair[1] - pair[0] - step_secs).abs() < 0.001,
+                "frame {} at {:.4}s follows {:.4}s",
+                index + 1,
+                pair[1],
+                pair[0]
+            );
+        }
+    }
+
+    fn record_with_switch_request(
+        encoder: &mut SegmentedVideoEncoder,
+        total_frames: u64,
+        request_at: u64,
+        step: Duration,
+        mut queue: impl FnMut(&mut SegmentedVideoEncoder, Duration),
+    ) -> Vec<(usize, SoftwareSwitch)> {
+        let mut switches = Vec::new();
+        for i in 0..total_frames {
+            if i == request_at {
+                assert!(encoder.request_software_switch());
+            }
+            queue(encoder, step * i as u32);
+            if let Some(switch) = encoder.take_software_switch() {
+                switches.push((i as usize, switch));
+            }
+        }
+        assert!(!encoder.can_switch_to_software());
+        assert!(!encoder.request_software_switch(), "never switches again");
+        switches
+    }
+
+    #[test]
+    fn software_switch_happens_once_at_a_segment_start_and_keeps_every_frame() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                preset: H264Preset::Medium,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!encoder.can_switch_to_software());
+        assert!(!encoder.request_software_switch());
+        encoder.force_runtime_fallback(true);
+        encoder.pretend_past_ceiling_hardware(Some(H264Preset::Ultrafast));
+        assert!(encoder.can_switch_to_software());
+
+        let total_frames = 300;
+        let switches = record_with_switch_request(
+            &mut encoder,
+            total_frames,
+            100,
+            Duration::from_micros(33_333),
+            |encoder, timestamp| {
+                encoder
+                    .queue_frame(create_test_frame(320, 240), timestamp)
+                    .unwrap();
+            },
+        );
+        encoder.finish().unwrap();
+
+        let [
+            (
+                at,
+                SoftwareSwitch::Switched {
+                    to,
+                    hardware_tail_loss: None,
+                    ..
+                },
+            ),
+        ] = switches.as_slice()
+        else {
+            panic!("one clean switch expected, got {switches:?}");
+        };
+        assert_eq!(to, "libx264");
+        assert!(*at >= 100 && *at < 100 + 2 * 60, "switch at frame {at}");
+        let starts = segment_starts(&base_path);
+        assert!(
+            starts.contains(at),
+            "the switch at frame {at} opens a segment: {starts:?}"
+        );
+        assert_eq!(encoder.packets_written(), total_frames);
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_continuous(&decoded, total_frames as usize, 0.033_333);
+        let baseline = 66;
+        assert!(decoded.in_band_sps_profiles.first() != Some(&baseline));
+        assert_eq!(decoded.in_band_sps_profiles.last(), Some(&baseline));
+    }
+
+    fn pretend_past_ceiling_libx264(base_path: &Path) -> SegmentedVideoEncoder {
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                preset: H264Preset::Medium,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        encoder.pretend_past_ceiling_hardware(Some(H264Preset::Ultrafast));
+        encoder
+    }
+
+    #[test]
+    fn a_failed_software_replacement_is_not_retried() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        encoder.encoder.inject_codec_failure_after(
+            10,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+        encoder.encoder.fail_software_open();
+        assert!(encoder.encoder.can_replace_with_software());
+        for i in 0..60u64 {
+            let _ = encoder.queue_frame(
+                create_test_frame(320, 240),
+                Duration::from_micros(i * 33_333),
+            );
+            if encoder.unrecovered_encoder_failure().is_some() {
+                assert!(
+                    !encoder.encoder.can_replace_with_software(),
+                    "a failed replacement consumes its builder, so later frames never retry it"
+                );
+            }
+        }
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert!(encoder.unrecovered_encoder_failure().is_some());
+        assert!(!encoder.encoder.can_replace_with_software());
+    }
+
+    #[test]
+    fn a_failed_software_open_at_the_switch_stays_on_hardware_once() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = pretend_past_ceiling_libx264(&base_path);
+        encoder.encoder.fail_software_open();
+
+        let total_frames = 300;
+        let switches = record_with_switch_request(
+            &mut encoder,
+            total_frames,
+            100,
+            Duration::from_micros(33_333),
+            |encoder, timestamp| {
+                encoder
+                    .queue_frame(create_test_frame(320, 240), timestamp)
+                    .unwrap();
+            },
+        );
+        let [(_, SoftwareSwitch::Failed { .. })] = switches.as_slice() else {
+            panic!("one failed switch expected, got {switches:?}");
+        };
+        assert!(
+            encoder.encoder.can_replace_with_software(),
+            "the failure path keeps its replacement"
+        );
+        encoder.finish().unwrap();
+        assert_eq!(encoder.packets_written(), total_frames);
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_continuous(&decoded, total_frames as usize, 0.033_333);
+        assert!(!decoded.in_band_sps_profiles.contains(&66));
+    }
+
+    #[test]
+    fn a_failed_drain_at_the_switch_marks_the_lost_tail() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = pretend_past_ceiling_libx264(&base_path);
+
+        let total_frames = 300;
+        let step = Duration::from_micros(33_333);
+        let switches = record_with_switch_request(
+            &mut encoder,
+            total_frames,
+            100,
+            step,
+            |encoder, timestamp| {
+                if timestamp == step * 150 {
+                    encoder.encoder.fail_handover_drain(HARDWARE_FAILURE);
+                }
+                encoder
+                    .queue_frame(create_test_frame(320, 240), timestamp)
+                    .unwrap();
+            },
+        );
+        let [
+            (
+                at,
+                SoftwareSwitch::Switched {
+                    hardware_tail_loss: Some(loss),
+                    ..
+                },
+            ),
+        ] = switches.as_slice()
+        else {
+            panic!("one switch with a lost tail expected, got {switches:?}");
+        };
+        assert_eq!(loss.error, HARDWARE_FAILURE);
+        assert!(loss.frames > 0, "the encoder held frames at the switch");
+        encoder.finish().unwrap();
+
+        assert_eq!(read_manifest(&base_path)["encoder_tail_lost"], true);
+        assert!(encoder.take_flush_failure().is_none());
+        assert_eq!(encoder.packets_written() + loss.frames, total_frames);
+        assert!(segment_starts(&base_path).contains(&(*at - loss.frames as usize)));
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_eq!(decoded.frames as u64, total_frames - loss.frames);
+        let mut pts = decoded.frame_pts_secs.clone();
+        pts.sort_by(f64::total_cmp);
+        assert!(pts.windows(2).all(|pair| pair[1] > pair[0]));
+    }
+
+    #[test]
+    fn stopping_while_the_switch_is_armed_keeps_every_frame() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = pretend_past_ceiling_libx264(&base_path);
+        let total_frames = 150u64;
+        for i in 0..total_frames {
+            if i == 100 {
+                assert!(encoder.request_software_switch());
+            }
+            encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .unwrap();
+            assert!(encoder.take_software_switch().is_none());
+        }
+        encoder.finish().unwrap();
+        assert_eq!(encoder.packets_written(), total_frames);
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_continuous(&decoded, total_frames as usize, 0.033_333);
+        assert!(!decoded.in_band_sps_profiles.contains(&66));
+    }
+
+    #[test]
+    fn segment_clock_follows_the_dash_muxer_cuts() {
+        ffmpeg::init().unwrap();
+        let time_base = ffmpeg::Rational(1, 90_000);
+        let mut clock = SegmentClock::new(Duration::from_secs(2));
+        let packet = |pts: i64, key: bool| {
+            let mut packet = ffmpeg::Packet::empty();
+            packet.set_pts(Some(pts));
+            packet.set_duration(3_000);
+            if key {
+                packet.set_flags(ffmpeg::packet::Flags::KEY);
+            }
+            packet
+        };
+        assert!(!clock.cuts_at(0, time_base));
+        clock.observe(&packet(0, true), time_base);
+        assert!(!clock.cuts_at(179_999, time_base));
+        assert!(clock.cuts_at(180_000, time_base));
+        clock.observe(&packet(183_000, false), time_base);
+        assert!(clock.cuts_at(186_000, time_base), "only keyframes cut");
+        clock.observe(&packet(190_000, true), time_base);
+        assert!(!clock.cuts_at(193_000, time_base));
+        assert!(!clock.cuts_at(186_000 + 179_999, time_base));
+        assert!(
+            clock.cuts_at(186_000 + 180_000, time_base),
+            "a segment starts where the previous one ended, not at its keyframe"
+        );
+    }
+
+    #[test]
+    fn hardware_encoder_failure_mid_recording_continues_on_the_software_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig {
+                preset: H264Preset::Medium,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        encoder.encoder.inject_codec_failure_after(
+            50,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+
+        let total_frames = 150u64;
+        let mut rejected = 0;
+        for i in 0..total_frames {
+            if encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .is_err()
+            {
+                rejected += 1;
+            }
+        }
+        let fallback = encoder.take_encoder_fallback().expect("encoder replaced");
+        assert_eq!(fallback.replacement, "libx264");
+        assert_eq!(fallback.error, HARDWARE_FAILURE);
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert_eq!(rejected, HARDWARE_FAILURES_BEFORE_FALLBACK - 1);
+        encoder.finish().unwrap();
+
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert_eq!(
+            decoded.frames,
+            total_frames as usize - HARDWARE_FAILURES_BEFORE_FALLBACK as usize
+        );
+        assert_eq!(
+            encoder.packets_written(),
+            decoded.frames as u64,
+            "the frame that triggered the switch is not counted as written"
+        );
+        assert!(
+            (decoded.last_pts_secs - (total_frames - 1) as f64 / 30.0).abs() < 0.01,
+            "frames after the switch keep the capture timeline, last pts {:.3}s",
+            decoded.last_pts_secs
+        );
+        let baseline = 66;
+        assert!(decoded.in_band_sps_profiles.first() != Some(&baseline));
+        assert_eq!(decoded.in_band_sps_profiles.last(), Some(&baseline));
+
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base_path.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["is_complete"], true);
+        assert!(manifest["total_duration"].as_f64().unwrap() > 4.5);
+    }
+
+    fn record_with_intermittent_failures(
+        base_path: &Path,
+        healthy_frames_between_failures: usize,
+        total_frames: u64,
+    ) -> (SegmentedVideoEncoder, usize) {
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        encoder.encoder.inject_intermittent_codec_failures(
+            healthy_frames_between_failures,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+        let rejected = (0..total_frames)
+            .filter(|i| {
+                encoder
+                    .queue_frame(
+                        create_test_frame(320, 240),
+                        Duration::from_micros(i * 33_333),
+                    )
+                    .is_err()
+            })
+            .count();
+        (encoder, rejected)
+    }
+
+    #[test]
+    fn hardware_encoder_failing_every_other_frame_continues_on_the_software_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let total_frames = 150;
+        let (mut encoder, rejected) =
+            record_with_intermittent_failures(temp.path(), 1, total_frames);
+
+        let fallback = encoder
+            .take_encoder_fallback()
+            .expect("an encoder failing every other frame is replaced");
+        assert_eq!(fallback.replacement, "libx264");
+        assert!(
+            rejected < 16,
+            "{rejected} frames rejected before the switch"
+        );
+        encoder.finish().unwrap();
+
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        assert_eq!(decoded.frames, total_frames as usize - rejected - 1);
+    }
+
+    #[test]
+    fn hardware_encoder_with_rare_failures_is_kept() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let total_frames = 150;
+        let (mut encoder, rejected) =
+            record_with_intermittent_failures(temp.path(), 15, total_frames);
+
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert_eq!(rejected, total_frames as usize / 16);
+        encoder.finish().unwrap();
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        assert_eq!(decoded.frames, total_frames as usize - rejected);
+    }
+
+    #[test]
+    fn hardware_encoder_failure_while_flushing_keeps_the_recording() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        let total_frames = 90;
+        encoder.encoder.inject_codec_failure_after(
+            total_frames,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+        for i in 0..total_frames as u64 {
+            encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .unwrap();
+        }
+
+        encoder.finish().unwrap();
+
+        assert!(encoder.take_encoder_fallback().is_none());
+        let decoded = decode_every_packet(&recorded_track(&base_path));
+        assert!(decoded.frames >= total_frames - 1);
+        super::super::dash_output::verify_final_manifest(&base_path).unwrap();
+    }
+
+    fn encoder_failing_at_flush(base_path: &Path) -> SegmentedVideoEncoder {
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        let total_frames = 90;
+        encoder.encoder.inject_codec_failure_after(
+            total_frames,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+        for i in 0..total_frames as u64 {
+            encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .unwrap();
+        }
+        encoder
+    }
+
+    fn read_manifest(base_path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(base_path.join("manifest.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hardware_encoder_failure_while_flushing_marks_the_lost_tail() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = encoder_failing_at_flush(temp.path());
+
+        encoder.finish().unwrap();
+
+        let manifest = read_manifest(temp.path());
+        assert_eq!(manifest["is_complete"], true);
+        assert_eq!(manifest["encoder_tail_lost"], true);
+        let failure = encoder
+            .take_flush_failure()
+            .expect("the tolerated flush failure is reported");
+        assert_eq!(failure.error, HARDWARE_FAILURE);
+        assert_eq!(failure.encoder, "libx264");
+        assert!(encoder.take_flush_failure().is_none());
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        assert_eq!(encoder.packets_written(), decoded.frames as u64);
+        assert!(
+            encoder.packets_written() < 90,
+            "frames the encoder held at the failed flush are not counted as written"
+        );
+    }
+
+    #[test]
+    fn hardware_encoder_failure_while_flushing_still_reports_a_trailer_failure() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = encoder_failing_at_flush(temp.path());
+        let dash_manifest = temp.path().join("dash_manifest.mpd");
+        if dash_manifest.exists() {
+            std::fs::remove_file(&dash_manifest).unwrap();
+        }
+        std::fs::create_dir(&dash_manifest).unwrap();
+
+        assert!(encoder.finish().is_err());
+
+        let manifest = read_manifest(temp.path());
+        assert_eq!(manifest["is_complete"], false);
+        assert!(manifest.get("encoder_tail_lost").is_none());
+    }
+
+    #[test]
+    fn clean_finish_leaves_the_manifest_unmarked() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        for i in 0..90u64 {
+            encoder
+                .queue_frame(
+                    create_test_frame(320, 240),
+                    Duration::from_micros(i * 33_333),
+                )
+                .unwrap();
+        }
+
+        encoder.finish().unwrap();
+
+        let manifest = read_manifest(temp.path());
+        assert_eq!(manifest["is_complete"], true);
+        assert!(manifest.get("encoder_tail_lost").is_none());
+        assert!(encoder.take_flush_failure().is_none());
+        assert_eq!(encoder.packets_written(), 90);
+    }
+
+    #[test]
+    fn hardware_encoder_without_a_replacement_fails_naming_the_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base_path = temp.path().to_path_buf();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.clone(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        encoder
+            .encoder
+            .inject_codec_failure_after(60, HARDWARE_FAILURE, None);
+        for i in 0..120u64 {
+            let result = encoder.queue_frame(
+                create_test_frame(320, 240),
+                Duration::from_micros(i * 33_333),
+            );
+            assert_eq!(result.is_ok(), i < 60);
+        }
+
+        let error = encoder.finish().unwrap_err();
+
+        assert!(matches!(
+            error,
+            FinishError::EncoderStopped { error, .. } if error == HARDWARE_FAILURE
+        ));
+        assert!(
+            error
+                .to_string()
+                .contains("libx264 video encoder stopped working")
+        );
+        assert_eq!(
+            encoder.unrecovered_encoder_failure(),
+            Some(("libx264", HARDWARE_FAILURE))
+        );
+        assert!(base_path.join(INIT_SEGMENT_NAME).is_file());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base_path.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["is_complete"], false);
+        assert!(!manifest["segments"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn encoder_failures_without_runtime_fallback_keep_their_previous_outcome() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            temp.path().to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(false);
+        encoder.encoder.inject_codec_failure_after(
+            30,
+            HARDWARE_FAILURE,
+            Some(H264Preset::Ultrafast),
+        );
+        for i in 0..60u64 {
+            let result = encoder.queue_frame(
+                create_test_frame(320, 240),
+                Duration::from_micros(i * 33_333),
+            );
+            assert_eq!(result.is_ok(), i < 30);
+        }
+
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert!(matches!(
+            encoder.finish(),
+            Err(FinishError::FFmpeg(error)) if error == HARDWARE_FAILURE
+        ));
+    }
+
+    #[test]
+    fn codec_failure_history_trips_on_streaks_and_sustained_failure_rates() {
+        let mut history = CodecFailureHistory::default();
+        for _ in 0..HARDWARE_FAILURES_BEFORE_FALLBACK - 1 {
+            history.record(true);
+            assert!(!history.warrants_fallback());
+        }
+        history.record(true);
+        assert!(history.warrants_fallback());
+
+        let mut history = CodecFailureHistory::default();
+        let mut frames = 0;
+        while !history.warrants_fallback() {
+            history.record(frames % 2 == 1);
+            frames += 1;
+        }
+        assert_eq!(frames, 16);
+
+        let mut history = CodecFailureHistory::default();
+        for frame in 0..10_000 {
+            history.record(frame % 16 == 15);
+            assert!(!history.warrants_fallback());
+        }
+
+        let mut history = CodecFailureHistory::default();
+        history.record(true);
+        history.record(true);
+        for _ in 0..10_000 {
+            history.record(false);
+            assert!(!history.warrants_fallback());
+        }
+        assert_eq!(history.recent_failures(), 0);
+    }
+
+    /// `None` where VideoToolbox has no hardware encoder (Blacksmith Macs),
+    /// unless `CAP_REQUIRE_VIDEOTOOLBOX` is set, as on the hosted Mac that
+    /// runs the encoder tests, where that is a failure.
+    #[cfg(target_os = "macos")]
+    fn record_videotoolbox_input(
+        base_path: &Path,
+        total_frames: u64,
+        failure: Option<(usize, Option<H264Preset>)>,
+    ) -> Option<(SegmentedVideoEncoder, Vec<bool>)> {
+        let (width, height) = (640, 360);
+        let mut encoder = SegmentedVideoEncoder::init(
+            base_path.to_path_buf(),
+            VideoInfo {
+                width,
+                height,
+                ..test_video_info()
+            },
+            SegmentedVideoEncoderConfig {
+                prefer_videotoolbox_hw_input: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if !encoder.is_videotoolbox_hw_input() {
+            assert!(
+                std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                "zero-copy VideoToolbox input is required but unavailable"
+            );
+            eprintln!("skipped: zero-copy VideoToolbox input unavailable");
+            return None;
+        }
+        assert_eq!(encoder.encoder.codec_name(), "h264_videotoolbox");
+        if let Some((healthy_frames, replacement)) = failure {
+            encoder.encoder.inject_codec_failure_after(
+                healthy_frames,
+                HARDWARE_FAILURE,
+                replacement,
+            );
+        }
+        let accepted = (0..total_frames)
+            .map(|i| {
+                let pixel_buffer = encoder
+                    .encoder
+                    .test_videotoolbox_frame(&create_test_frame(width, height));
+                let pixel_buffer = unsafe { (*pixel_buffer.as_ptr()).data[3] }.cast();
+                unsafe {
+                    encoder.queue_hw_pixel_buffer(pixel_buffer, Duration::from_micros(i * 33_333))
+                }
+                .is_ok()
+            })
+            .collect();
+        Some((encoder, accepted))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn past_ceiling_hardware_switches_once_at_a_segment_start_without_losing_frames() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let (width, height) = (1920, 1080);
+        let open = |path: &Path, choice: VideoEncoderChoice, fps: i32| {
+            SegmentedVideoEncoder::init(
+                path.to_path_buf(),
+                VideoInfo {
+                    width,
+                    height,
+                    frame_rate: ffmpeg::Rational(fps, 1),
+                    ..test_video_info()
+                },
+                SegmentedVideoEncoderConfig {
+                    prefer_videotoolbox_hw_input: true,
+                    video_encoder: choice,
+                    segment_duration: Duration::from_secs(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        for (index, (choice, fps)) in [
+            (VideoEncoderChoice::Automatic, 60),
+            (VideoEncoderChoice::Hardware, 60),
+            (VideoEncoderChoice::Automatic, 180),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut encoder = open(&temp.path().join(index.to_string()), choice, fps);
+            assert!(!encoder.can_switch_to_software(), "{choice:?} {fps}");
+            assert!(!encoder.request_software_switch(), "{choice:?} {fps}");
+        }
+
+        let base_path = temp.path().join("past");
+        let mut encoder = open(&base_path, VideoEncoderChoice::Hardware, 180);
+        if !encoder.is_videotoolbox_hw_input() {
+            assert!(
+                std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                "zero-copy VideoToolbox input is required but unavailable"
+            );
+            eprintln!("skipped: zero-copy VideoToolbox input unavailable");
+            return;
+        }
+        assert_eq!(encoder.encoder.codec_name(), "h264_videotoolbox");
+        assert!(encoder.can_switch_to_software());
+
+        let gray = create_test_frame(width, height);
+        let total_frames = 450;
+        let switches = record_with_switch_request(
+            &mut encoder,
+            total_frames,
+            60,
+            Duration::from_micros(5_556),
+            |encoder, timestamp| {
+                let frame = encoder.encoder.test_videotoolbox_frame(&gray);
+                let pixel_buffer = unsafe { (*frame.as_ptr()).data[3] }.cast();
+                unsafe { encoder.queue_hw_pixel_buffer(pixel_buffer, timestamp) }.unwrap();
+            },
+        );
+        encoder.finish().unwrap();
+
+        let [
+            (
+                at,
+                SoftwareSwitch::Switched {
+                    from,
+                    to,
+                    hardware_tail_loss: None,
+                },
+            ),
+        ] = switches.as_slice()
+        else {
+            panic!("one clean switch expected, got {switches:?}");
+        };
+        assert_eq!(from, "h264_videotoolbox");
+        assert_eq!(to, "libx264");
+        assert!(*at >= 60 && *at < 60 + 2 * 180, "switch at frame {at}");
+        let starts = segment_starts(&base_path);
+        assert!(
+            starts.contains(at),
+            "the switch at frame {at} opens a segment: {starts:?}"
+        );
+        assert_eq!(encoder.packets_written(), total_frames);
+        assert_continuous(
+            &decode_every_packet(&recorded_track(&base_path)),
+            total_frames as usize,
+            0.005_556,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_input_failure_mid_recording_continues_on_the_software_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let healthy_frames = 30;
+        let total_frames = 120;
+        let Some((mut encoder, accepted)) = record_videotoolbox_input(
+            temp.path(),
+            total_frames,
+            Some((healthy_frames, Some(H264Preset::Ultrafast))),
+        ) else {
+            return;
+        };
+
+        let fallback = encoder
+            .take_encoder_fallback()
+            .expect("the failed VideoToolbox encoder is replaced");
+        assert_eq!(fallback.failed_encoder, "h264_videotoolbox");
+        assert_eq!(fallback.replacement, "libx264");
+        assert_eq!(fallback.error, HARDWARE_FAILURE);
+        let rejected = accepted.iter().filter(|accepted| !**accepted).count();
+        assert_eq!(rejected, HARDWARE_FAILURES_BEFORE_FALLBACK as usize - 1);
+        assert!(encoder.is_videotoolbox_hw_input());
+        assert!(encoder.unrecovered_encoder_failure().is_none());
+        encoder.finish().unwrap();
+
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        let software_frames =
+            total_frames as usize - healthy_frames - HARDWARE_FAILURES_BEFORE_FALLBACK as usize;
+        assert!(
+            decoded.frames > software_frames && decoded.frames <= total_frames as usize,
+            "{} frames decoded, {software_frames} from libx264",
+            decoded.frames
+        );
+        assert!(
+            (decoded.last_pts_secs - (total_frames - 1) as f64 / 30.0).abs() < 0.01,
+            "frames after the switch keep the capture timeline, last pts {:.3}s",
+            decoded.last_pts_secs
+        );
+        assert_eq!(read_manifest(temp.path())["is_complete"], true);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_input_without_a_replacement_reports_the_stopped_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let Some((mut encoder, accepted)) =
+            record_videotoolbox_input(temp.path(), 60, Some((30, None)))
+        else {
+            return;
+        };
+
+        assert!(accepted[..30].iter().all(|accepted| *accepted));
+        assert!(accepted[30..].iter().all(|accepted| !*accepted));
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert_eq!(
+            encoder.unrecovered_encoder_failure(),
+            Some(("h264_videotoolbox", HARDWARE_FAILURE))
+        );
+        assert!(matches!(
+            encoder.finish(),
+            Err(FinishError::EncoderStopped { error, .. }) if error == HARDWARE_FAILURE
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn healthy_videotoolbox_input_keeps_the_hardware_encoder() {
+        ffmpeg::init().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let total_frames = 90;
+        let Some((mut encoder, accepted)) =
+            record_videotoolbox_input(temp.path(), total_frames, None)
+        else {
+            return;
+        };
+
+        assert!(accepted.iter().all(|accepted| *accepted));
+        assert!(encoder.take_encoder_fallback().is_none());
+        assert_eq!(encoder.encoder.codec_name(), "h264_videotoolbox");
+        encoder.finish().unwrap();
+        assert!(encoder.take_flush_failure().is_none());
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        assert_eq!(decoded.frames, total_frames as usize);
+    }
+
+    #[test]
+    fn runtime_software_fallback_covers_windows_and_macos() {
+        assert_eq!(
+            RUNTIME_SOFTWARE_FALLBACK,
+            cfg!(any(windows, target_os = "macos"))
+        );
+    }
+
+    #[test]
+    fn sink_probe_reports_only_write_failures() {
+        struct RejectingSink;
+        impl PacketSink for RejectingSink {
+            fn stream_time_base(&self, _stream_index: usize) -> ffmpeg::Rational {
+                ffmpeg::Rational(1, 90_000)
+            }
+            fn write_packet(&mut self, _packet: ffmpeg::Packet) -> Result<(), ffmpeg::Error> {
+                Err(ffmpeg::Error::Other {
+                    errno: ffmpeg::error::ENOSPC,
+                })
+            }
+        }
+        let mut accepting = crate::base::PacketQueue::new(ffmpeg::Rational(1, 90_000));
+        let mut probe = SinkProbe::new(&mut accepting);
+        probe.write_packet(ffmpeg::Packet::copy(b"ok")).unwrap();
+        assert!(!probe.failed);
+
+        let mut rejecting = RejectingSink;
+        let mut probe = SinkProbe::new(&mut rejecting);
+        assert!(probe.write_packet(ffmpeg::Packet::copy(b"no")).is_err());
+        assert!(probe.failed);
     }
 }

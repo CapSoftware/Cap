@@ -99,6 +99,25 @@ const STANDARD_SAMPLE_RATES: [u32; 13] = [
 ];
 
 #[cfg(target_os = "linux")]
+fn sample_follows_route_resume(
+    resume: &RouteResume,
+    callback_received: Instant,
+    capture_delay: Option<Duration>,
+) -> bool {
+    let not_before_nanos = resume.not_before_nanos.load(Ordering::Acquire);
+    if not_before_nanos == 0 {
+        return true;
+    }
+    let captured_at = capture_delay
+        .and_then(|delay| callback_received.checked_sub(delay))
+        .unwrap_or(callback_received);
+    captured_at
+        .saturating_duration_since(resume.base)
+        .as_nanos()
+        >= u128::from(not_before_nanos)
+}
+
+#[cfg(target_os = "linux")]
 fn audio_follows_confirmed_route(
     callback_received: Instant,
     capture_delay: Option<Duration>,
@@ -110,6 +129,203 @@ fn audio_follows_confirmed_route(
             .and_then(|delay| callback_received.checked_sub(delay))
             .zip(routed_at)
             .is_some_and(|(captured_at, routed_at)| captured_at >= routed_at.instant())
+}
+
+/// Timestamps for a microphone whose callbacks arrive in bursts, as ALSA's
+/// pulse plugin delivers them from PipeWire's pulse server. Linux stamps
+/// audio with the time its callback runs, so a burst made the muxer see a
+/// gap, insert silence and then trim the late audio as overlap. Here each
+/// buffer is placed by the frames delivered so far from the earliest anchor
+/// its arrivals allow: steady delivery keeps the arrival times exactly and a
+/// late callback no longer moves its audio.
+///
+/// Arrivals falling behind the frames is not lost audio by itself: after the
+/// sound card wakes, PipeWire 1.0 delivers every frame but builds up about
+/// 200 ms of latency over the first seconds. So only an arrival that jumps
+/// past the arrivals just before it marks lost frames, and only drift that
+/// shows once the stream has settled moves the anchor, a little per window,
+/// as a device clock that runs slow or fast does. Lost frames can take the audio the
+/// server held with them, its latency then building up again: for a while
+/// after a loss the anchor follows the arrivals back to the lag they had.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct SteadyDeliveryClock {
+    anchor: Option<Instant>,
+    rate: u32,
+    frames: u64,
+    /// When the stream (or its recovery from a loss) has settled.
+    settle_at: Option<Instant>,
+    /// Candidate minima in arrival order. A later, lower implied anchor
+    /// outlives the earlier one in both the history and recent windows.
+    recent: std::collections::VecDeque<(Instant, Instant)>,
+    window_started: Option<Instant>,
+    window_earliest: Option<Instant>,
+    /// How far behind the anchor arrivals settled once the stream had.
+    settled_lag: Option<Duration>,
+    /// Before the stream settles, the lag a loss is measured back to.
+    last_lag: Option<Duration>,
+    /// After a loss: until when, and the lag arrivals had before it.
+    recovery: Option<(Instant, Duration)>,
+}
+
+#[cfg(target_os = "linux")]
+impl SteadyDeliveryClock {
+    const WINDOW: Duration = Duration::from_secs(2);
+    /// An arrival this much later than every arrival kept is a stall that
+    /// lost frames, marked where it happened. PipeWire delivers even its
+    /// largest quantum in bursts of about 200 ms.
+    const STALL: Duration = Duration::from_millis(250);
+    /// When the earliest of the last RECENT of arrivals lags the earliest of
+    /// the ones kept before them (HISTORY) by this much, frames were lost:
+    /// smaller losses, or ones that added up. A latency ramp adds far less in
+    /// that time (PipeWire 1.0's under 100 ms), and comparing earliest
+    /// arrivals rides out bursts.
+    const LOSS: Duration = Duration::from_millis(150);
+    const RECENT: Duration = Duration::from_millis(500);
+    const HISTORY: Duration = Duration::from_millis(2_500);
+    /// Long after the latency a stream starts with has settled.
+    const SETTLE: Duration = Duration::from_secs(30);
+    /// The most drift followed per window, 1000 ppm: well past any sound
+    /// card's clock, far below a latency ramp.
+    const MAX_DRIFT_STEP: Duration = Duration::from_millis(2);
+    /// How long after a loss the anchor follows the arrivals' lag back.
+    const RECOVERY: Duration = Duration::from_secs(15);
+
+    fn timestamp(&mut self, received: Instant, frame_count: usize, rate: u32) -> Timestamp {
+        if rate == 0 {
+            return Timestamp::Instant(received);
+        }
+        if rate != self.rate {
+            *self = Self {
+                rate,
+                ..Self::default()
+            };
+        }
+        // The mixer places the first sample of each packet. Counting the
+        // current packet here turns a change of packet size into a gap.
+        let delivered = Duration::from_secs_f64(self.frames as f64 / f64::from(rate));
+        self.frames = self.frames.saturating_add(frame_count as u64);
+        let implied = received.checked_sub(delivered).unwrap_or(received);
+        let Some(mut anchor) = self.anchor else {
+            self.anchor = Some(implied);
+            self.settle_at = Some(received + Self::SETTLE);
+            self.window_started = Some(received);
+            self.recent.push_back((received, implied));
+            return Timestamp::Instant(received);
+        };
+        if implied < anchor {
+            // Arrivals are never early, so this one shows the anchor was late.
+            if let Some(settled) = self.settled_lag.as_mut() {
+                *settled += anchor.saturating_duration_since(implied);
+            }
+            anchor = implied;
+        }
+        // Arrivals from the last HISTORY; the latest one always stays, so
+        // the first arrival after a long stall is measured against it.
+        while self.recent.len() > 1
+            && self
+                .recent
+                .front()
+                .is_some_and(|(at, _)| received.saturating_duration_since(*at) > Self::HISTORY)
+        {
+            self.recent.pop_front();
+        }
+        let kept_floor = self.recent[0].1;
+        while self
+            .recent
+            .back()
+            .is_some_and(|&(_, floor)| floor >= implied)
+        {
+            self.recent.pop_back();
+        }
+        self.recent.push_back((received, implied));
+        let stall = implied.saturating_duration_since(kept_floor);
+        // If the minimum is itself recent, the recent floor cannot have risen.
+        // Otherwise it is the older floor to compare the first recent entry to.
+        let first_recent = self
+            .recent
+            .partition_point(|(at, _)| received.saturating_duration_since(*at) > Self::RECENT);
+        let rise = self.recent[first_recent]
+            .1
+            .saturating_duration_since(kept_floor);
+        if stall > Self::STALL || rise > Self::LOSS {
+            let lost = if stall > Self::STALL { stall } else { rise };
+            // The frames between were lost, so the audio after them moves on
+            // by as much.
+            anchor += lost;
+            self.recent.clear();
+            self.recent.push_back((received, implied));
+            self.window_started = Some(received);
+            self.window_earliest = None;
+            let before = self.settled_lag.or(self.last_lag).unwrap_or_default();
+            self.recovery = Some((received + Self::RECOVERY, before));
+            self.settled_lag = None;
+            self.settle_at = Some(received + Self::RECOVERY);
+        }
+        // Losses too short to stand out one by one have added up: even the
+        // earliest recent arrival lags far more than once the stream settled.
+        if let Some(settled) = self.settled_lag
+            && let Some(&(_, floor)) = self.recent.front()
+            && floor.saturating_duration_since(anchor) > settled + Self::LOSS
+        {
+            anchor += floor
+                .saturating_duration_since(anchor)
+                .saturating_sub(settled);
+            self.recent.clear();
+            self.recent.push_back((received, implied));
+            self.window_earliest = None;
+            self.window_started = Some(received);
+        }
+        self.window_earliest = Some(
+            self.window_earliest
+                .map_or(implied, |earliest| earliest.min(implied)),
+        );
+        if self
+            .window_started
+            .is_some_and(|started| received.saturating_duration_since(started) >= Self::WINDOW)
+        {
+            let lag = self
+                .window_earliest
+                .take()
+                .map_or(Duration::ZERO, |earliest| {
+                    earliest.saturating_duration_since(anchor)
+                });
+            match (self.recovery, self.settled_lag) {
+                // Since the loss, arrivals lag the anchor by more (or less)
+                // than before it: the audio the server held went with the
+                // lost frames, or less was lost than the arrivals showed.
+                (Some((until, before)), _) if received < until => {
+                    if lag > before {
+                        anchor += lag.saturating_sub(before);
+                    } else {
+                        anchor = anchor
+                            .checked_sub(before.saturating_sub(lag))
+                            .unwrap_or(anchor);
+                    }
+                }
+                // The window's arrivals lag the anchor by more than once the
+                // stream settled (the device clock runs slow) or by less (it
+                // runs fast): follow, a little per window.
+                (_, Some(settled)) => {
+                    if lag > settled {
+                        anchor += lag.saturating_sub(settled).min(Self::MAX_DRIFT_STEP);
+                    } else {
+                        let step = settled.saturating_sub(lag).min(Self::MAX_DRIFT_STEP);
+                        anchor = anchor.checked_sub(step).unwrap_or(anchor);
+                    }
+                }
+                (_, None) if self.settle_at.is_some_and(|at| received >= at) => {
+                    self.settled_lag = Some(lag);
+                    self.recovery = None;
+                }
+                _ => {}
+            }
+            self.last_lag = Some(lag);
+            self.window_started = Some(received);
+        }
+        self.anchor = Some(anchor);
+        Timestamp::Instant(anchor + delivered)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -128,14 +344,14 @@ fn cancellable_system_stream_ready(
 
 fn microphone_stream_error_handler(
     error_sender: flume::Sender<StreamError>,
-    mut on_first_error: impl FnMut() + Send + 'static,
+    mut on_first_error: impl FnMut(&StreamError) + Send + 'static,
 ) -> impl FnMut(StreamError) + Send + 'static {
     let mut logged = false;
     move |error| {
         if !logged {
             error!("Microphone stream error: {error}");
             logged = true;
-            on_first_error();
+            on_first_error(&error);
         }
         if error_sender.is_empty() {
             let _ = error_sender.try_send(error);
@@ -161,6 +377,8 @@ pub struct MicrophoneSamples {
     pub channels: u16,
     pub info: InputCallbackInfo,
     pub timestamp: Timestamp,
+    #[cfg(target_os = "linux")]
+    pub(crate) capture_epoch: u64,
 }
 
 /// Debounces sample-rate changes: a freshly-inferred rate is only adopted after it is
@@ -168,6 +386,8 @@ pub struct MicrophoneSamples {
 /// observation cannot flip a correctly-clocked device to the wrong standard rate.
 struct RateChangeGate {
     current_rate: u32,
+    #[cfg(target_os = "linux")]
+    fixed_pulse_rate: bool,
     pending_rate: Option<u32>,
     agreements: u32,
 }
@@ -176,6 +396,8 @@ impl RateChangeGate {
     fn new(rate: u32) -> Self {
         Self {
             current_rate: rate,
+            #[cfg(target_os = "linux")]
+            fixed_pulse_rate: false,
             pending_rate: None,
             agreements: 0,
         }
@@ -183,6 +405,13 @@ impl RateChangeGate {
 
     /// Feed one window's inferred rate; returns the effective (debounced) rate.
     fn observe(&mut self, inferred: u32) -> u32 {
+        // Pulse converts input to the negotiated ALSA stream rate. Delayed
+        // callbacks can mimic another rate for several windows without changing the PCM.
+        #[cfg(target_os = "linux")]
+        if self.fixed_pulse_rate {
+            return self.current_rate;
+        }
+
         if inferred == self.current_rate {
             self.pending_rate = None;
             self.agreements = 0;
@@ -236,13 +465,13 @@ impl CallbackSampleRateEstimator {
 
     fn sample_rate_for(
         &mut self,
-        timestamp: cpal::InputStreamTimestamp,
+        capture: cpal::StreamInstant,
         frame_count: usize,
     ) -> SampleRateEstimate {
         if let (Some(previous_capture), Some(previous_frame_count)) =
             (self.previous_capture, self.previous_frame_count)
         {
-            match timestamp.capture.duration_since(&previous_capture) {
+            match capture.duration_since(&previous_capture) {
                 Some(delta) => {
                     if let Some(inferred) = self.observation.push(previous_frame_count, delta) {
                         let previous_rate = self.gate.current_rate;
@@ -268,7 +497,7 @@ impl CallbackSampleRateEstimator {
             }
         }
 
-        self.previous_capture = Some(timestamp.capture);
+        self.previous_capture = Some(capture);
         self.previous_frame_count = Some(frame_count);
         SampleRateEstimate {
             sample_rate: self.gate.current_rate,
@@ -470,14 +699,190 @@ fn prepare_pending_samples(pending_samples: &mut VecDeque<MicrophoneSamples>, sa
     }
 }
 
+const ENQUEUE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A feed that falls behind fails the hand-off for every callback buffer, on
+/// the realtime audio thread, so only the first failure is logged and then at
+/// most one summary per interval. `dropped_message_count` still counts each.
+#[derive(Default)]
+struct EnqueueFailureLog {
+    last_logged: Option<Instant>,
+    unlogged: u64,
+}
+
+impl EnqueueFailureLog {
+    fn record(&mut self, error: impl std::fmt::Display, now: Instant) {
+        match self.last_logged {
+            Some(last) if now.saturating_duration_since(last) < ENQUEUE_FAILURE_LOG_INTERVAL => {
+                self.unlogged += 1;
+            }
+            Some(_) => {
+                warn!(
+                    dropped_since_last_report = self.unlogged + 1,
+                    "Failed to enqueue microphone samples: {error}"
+                );
+                self.last_logged = Some(now);
+                self.unlogged = 0;
+            }
+            None => {
+                warn!("Failed to enqueue microphone samples: {error}");
+                self.last_logged = Some(now);
+            }
+        }
+    }
+}
+
 fn enqueue_microphone_samples(
     actor_ref: &ActorRef<MicrophoneFeed>,
     dropped_message_count: &AtomicU64,
+    failure_log: &mut EnqueueFailureLog,
     samples: MicrophoneSamples,
 ) {
     if let Err(error) = actor_ref.tell(samples).try_send() {
         dropped_message_count.fetch_add(1, Ordering::Relaxed);
-        warn!("Failed to enqueue microphone samples: {error}");
+        failure_log.record(error, Instant::now());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn release_staged_system_audio(
+    staging: &Arc<
+        std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+    >,
+    event: crate::sources::screen_capture::SystemAudioWatch,
+) -> Vec<MicrophoneSamples> {
+    use crate::sources::screen_capture::{
+        SystemAudioRouteCheck, SystemAudioRoutePlan, SystemAudioWatch,
+    };
+    let mut staging = staging.lock().unwrap();
+    match event {
+        SystemAudioWatch::Checked {
+            plan: SystemAudioRoutePlan::Keep,
+            check_started,
+        } => staging.observe(SystemAudioRouteCheck::OnMonitor { check_started }),
+        SystemAudioWatch::Checked {
+            plan: SystemAudioRoutePlan::Reattach | SystemAudioRoutePlan::Lost,
+            ..
+        } => staging.observe(SystemAudioRouteCheck::NotOnMonitor {
+            observed_at: Instant::now(),
+        }),
+        SystemAudioWatch::Checked {
+            plan: SystemAudioRoutePlan::Ignore,
+            ..
+        } => Vec::new(),
+        SystemAudioWatch::Reattached { at } => {
+            staging.note_attached(at);
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn on_system_audio_route_event(
+    staging: &Arc<
+        std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+    >,
+    health: Option<&RecordingSourceHealth>,
+    stream_id: u32,
+    event: crate::sources::screen_capture::SystemAudioWatch,
+) -> Vec<MicrophoneSamples> {
+    use crate::sources::screen_capture::{SystemAudioRoutePlan, SystemAudioWatch};
+    let released = release_staged_system_audio(staging, event);
+    if let Some(health) = health {
+        match event {
+            SystemAudioWatch::Checked { plan, .. } => {
+                health.apply_system_audio_route(stream_id, plan);
+            }
+            SystemAudioWatch::Reattached { .. } => {
+                health.apply_system_audio_route(stream_id, SystemAudioRoutePlan::Keep);
+            }
+        }
+    }
+    released
+}
+
+#[cfg(target_os = "linux")]
+struct SystemAudioRouteWatchSlot {
+    cancel: tokio_util::sync::CancellationToken,
+    generation: u64,
+    running: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+struct SystemAudioRouteWatch {
+    slot: std::sync::Mutex<SystemAudioRouteWatchSlot>,
+    health: Arc<std::sync::Mutex<Option<RecordingSourceHealth>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemAudioRouteWatch {
+    fn new() -> Self {
+        Self {
+            slot: std::sync::Mutex::new(SystemAudioRouteWatchSlot {
+                cancel: tokio_util::sync::CancellationToken::new(),
+                generation: 0,
+                running: None,
+            }),
+            health: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn set_health(&self, health: Option<RecordingSourceHealth>) {
+        *self.health.lock().unwrap() = health;
+    }
+
+    fn stop(&self) {
+        let mut slot = self.slot.lock().unwrap();
+        slot.cancel.cancel();
+        slot.running = None;
+        drop(slot);
+        self.set_health(None);
+    }
+
+    fn ensure_started(
+        &self,
+        actor: ActorRef<MicrophoneFeed>,
+        staging: Arc<
+            std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+        >,
+        route: Arc<
+            std::sync::Mutex<Option<crate::sources::screen_capture::SystemAudioCaptureRoute>>,
+        >,
+        dropped: Arc<AtomicU64>,
+    ) {
+        let cancel = {
+            let mut slot = self.slot.lock().unwrap();
+            if slot.running.is_some() && !slot.cancel.is_cancelled() {
+                return;
+            }
+            slot.cancel.cancel();
+            slot.cancel = tokio_util::sync::CancellationToken::new();
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.running = Some(slot.generation);
+            slot.cancel.clone()
+        };
+        let health = self.health.clone();
+        let _ = std::thread::Builder::new()
+            .name("system-audio-route".into())
+            .spawn(move || {
+                let mut failure_log = EnqueueFailureLog::default();
+                crate::sources::screen_capture::watch_system_audio_route(
+                    cancel,
+                    route,
+                    move |stream_id, event| {
+                        let attached = health.lock().unwrap().clone();
+                        let released = on_system_audio_route_event(
+                            &staging,
+                            attached.as_ref(),
+                            stream_id,
+                            event,
+                        );
+                        for sample in released {
+                            enqueue_microphone_samples(&actor, &dropped, &mut failure_log, sample);
+                        }
+                    },
+                );
+            });
     }
 }
 
@@ -485,6 +890,12 @@ fn enqueue_microphone_samples(
 struct StreamHealth {
     id: u32,
     failed: AtomicBool,
+    #[cfg(target_os = "linux")]
+    alsa_card_id: std::sync::OnceLock<String>,
+    #[cfg(target_os = "linux")]
+    closed: tokio_util::sync::CancellationToken,
+    #[cfg(windows)]
+    device_lost: AtomicBool,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -493,8 +904,45 @@ impl StreamHealth {
         Self {
             id,
             failed: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            alsa_card_id: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            closed: tokio_util::sync::CancellationToken::new(),
+            #[cfg(windows)]
+            device_lost: AtomicBool::new(false),
         }
     }
+}
+
+/// A rebuild that failed because the microphone is gone: its error says
+/// there was nothing to open, or the microphone is no longer present (the
+/// pulse plugin reports a server with no source left as an I/O error).
+#[cfg(target_os = "linux")]
+fn rebuild_lost_device(error: &SetInputError, present: impl FnOnce() -> bool) -> bool {
+    rebuild_found_no_device(error) || !present()
+}
+
+/// A rebuild that failed because there is nothing to open: the device was
+/// unplugged, or the sound server has no source left to route it to.
+#[cfg(target_os = "linux")]
+fn rebuild_found_no_device(error: &SetInputError) -> bool {
+    match error {
+        SetInputError::DeviceNotFound => true,
+        SetInputError::BuildStream(message) => build_stream_lost_device(message),
+        _ => false,
+    }
+}
+
+pub fn build_stream_lost_device(message: &str) -> bool {
+    [
+        // cpal's BuildStreamError::DeviceNotAvailable
+        "no longer available",
+        // ALSA: the PCM, or the sound server's target for it, is gone
+        "No such file or directory",
+        "No such device",
+    ]
+    .iter()
+    .any(|gone| message.contains(gone))
 }
 
 #[cfg(target_os = "linux")]
@@ -508,11 +956,94 @@ struct RecordingSourceHealthState {
     pending: Option<Arc<StreamHealth>>,
     recovery_origin: Option<u32>,
     terminal: Option<String>,
+    deferred: Option<(std::time::Instant, String)>,
+    defer_for: std::time::Duration,
+    capture_blocked: bool,
+    capture_gate: Arc<SystemCaptureGate>,
+    route_lost_until: Option<(std::time::Instant, String)>,
+    last_frame: Option<Instant>,
+    /// Since the last frame before a rebuild found no device to open.
+    missing_since: Option<Instant>,
+    missing_total: Duration,
 }
 
 #[cfg(target_os = "linux")]
+struct RouteResume {
+    base: Instant,
+    not_before_nanos: AtomicU64,
+}
+
+#[cfg(target_os = "linux")]
+struct SystemCaptureGate {
+    open: AtomicBool,
+    epoch: AtomicU64,
+    resume: RouteResume,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemCaptureGate {
+    fn open() -> Self {
+        Self {
+            open: AtomicBool::new(true),
+            epoch: AtomicU64::new(0),
+            resume: RouteResume {
+                base: Instant::now(),
+                not_before_nanos: AtomicU64::new(0),
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl RecordingSourceHealthState {
+    fn remember_loss(&mut self, error: String) {
+        if self.terminal.is_some() {
+            return;
+        }
+        if self.defer_for.is_zero() {
+            self.terminal.get_or_insert(error);
+            return;
+        }
+        if self.deferred.is_none() {
+            self.deferred = Some((std::time::Instant::now(), error));
+        }
+    }
+
+    fn promote_deferred_loss(&mut self) {
+        let ready = self
+            .deferred
+            .as_ref()
+            .is_some_and(|(since, _)| since.elapsed() >= self.defer_for);
+        if ready && let Some((_, error)) = self.deferred.take() {
+            self.terminal.get_or_insert(error);
+        }
+        let route_ready = self
+            .route_lost_until
+            .as_ref()
+            .is_some_and(|(deadline, _)| std::time::Instant::now() >= *deadline);
+        if route_ready && let Some((_, error)) = self.route_lost_until.take() {
+            self.terminal.get_or_insert(error);
+        }
+    }
+}
+
+// Same window as the audio-only reconnect grace. A monitor that returns is
+// captured again. One that stays gone ends the system-audio track.
+#[cfg(target_os = "linux")]
+const SYSTEM_AUDIO_ROUTE_GRACE: Duration = Duration::from_secs(3);
+
+#[cfg(target_os = "linux")]
 impl RecordingSourceHealth {
+    #[cfg(test)]
     fn new(generation: u64, current: Arc<StreamHealth>) -> Self {
+        Self::with_capture_gate(generation, current, Arc::new(SystemCaptureGate::open()))
+    }
+
+    fn with_capture_gate(
+        generation: u64,
+        current: Arc<StreamHealth>,
+        capture_gate: Arc<SystemCaptureGate>,
+    ) -> Self {
         Self(Arc::new(std::sync::Mutex::new(
             RecordingSourceHealthState {
                 generation,
@@ -520,8 +1051,94 @@ impl RecordingSourceHealth {
                 pending: None,
                 recovery_origin: None,
                 terminal: None,
+                deferred: None,
+                defer_for: std::time::Duration::ZERO,
+                capture_blocked: false,
+                capture_gate,
+                route_lost_until: None,
+                last_frame: None,
+                missing_since: None,
+                missing_total: Duration::ZERO,
             },
         )))
+    }
+
+    fn invalidate_system_audio_capture(state: &mut RecordingSourceHealthState) {
+        state.capture_gate.open.store(false, Ordering::Release);
+        state.capture_blocked = true;
+        state.capture_gate.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn capture_epoch_current(&self, epoch: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .capture_gate
+            .epoch
+            .load(Ordering::Acquire)
+            == epoch
+    }
+
+    fn apply_system_audio_route(
+        &self,
+        stream_id: u32,
+        plan: crate::sources::screen_capture::SystemAudioRoutePlan,
+    ) {
+        use crate::sources::screen_capture::SystemAudioRoutePlan;
+        match plan {
+            SystemAudioRoutePlan::Keep => self.restore_system_audio_capture(stream_id),
+            SystemAudioRoutePlan::Reattach => self.block_system_audio_capture(stream_id),
+            SystemAudioRoutePlan::Lost => {
+                self.note_system_audio_route_loss(stream_id, SYSTEM_AUDIO_ROUTE_GRACE)
+            }
+            SystemAudioRoutePlan::Ignore => {}
+        }
+    }
+
+    fn block_system_audio_capture(&self, stream_id: u32) {
+        let mut state = self.0.lock().unwrap();
+        if state.terminal.is_some() || state.current.id != stream_id {
+            return;
+        }
+        Self::invalidate_system_audio_capture(&mut state);
+    }
+
+    fn note_system_audio_route_loss(&self, stream_id: u32, grace: Duration) {
+        let mut state = self.0.lock().unwrap();
+        if state.terminal.is_some() || state.current.id != stream_id {
+            return;
+        }
+        Self::invalidate_system_audio_capture(&mut state);
+        if state.route_lost_until.is_none() {
+            state.route_lost_until = Some((
+                std::time::Instant::now() + grace,
+                "System audio capture left the output monitor".into(),
+            ));
+        }
+    }
+
+    fn restore_system_audio_capture(&self, stream_id: u32) {
+        let mut state = self.0.lock().unwrap();
+        if state.terminal.is_some() || state.current.id != stream_id {
+            return;
+        }
+        let was_blocked = state.capture_blocked;
+        state.capture_blocked = false;
+        if was_blocked {
+            state.route_lost_until = None;
+            let elapsed = Instant::now()
+                .saturating_duration_since(state.capture_gate.resume.base)
+                .as_nanos();
+            state.capture_gate.resume.not_before_nanos.store(
+                u64::try_from(elapsed).unwrap_or(u64::MAX),
+                Ordering::Release,
+            );
+        }
+        state.capture_gate.open.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn defer_loss(&self, defer_for: std::time::Duration) {
+        self.0.lock().unwrap().defer_for = defer_for;
     }
 
     #[cfg(test)]
@@ -539,21 +1156,34 @@ impl RecordingSourceHealth {
             .store(true, Ordering::Release);
     }
 
+    /// `present` says whether the selected microphone is still there.
     fn observe_ready(
         &self,
         generation: u64,
         id: u32,
         ready: StreamReadyFuture,
+        present: impl FnOnce() -> bool + Send + 'static,
     ) -> StreamReadyFuture {
         let health = self.clone();
         ready
             .map(move |result| {
-                if let Err(error) = &result {
-                    health.fail_reconnect(
+                match &result {
+                    // The device is gone (unplugged, or the sound server has
+                    // no source left): as on Windows, the recording goes on
+                    // with silence and the next reconnect attempt tries again.
+                    // Stop still reports it if no replacement ever delivers.
+                    Err(error) if rebuild_lost_device(error, present) => {
+                        warn!(
+                            "Recording microphone is gone ({error}); recording silence until it returns"
+                        );
+                        health.lose_reconnect(generation, id);
+                    }
+                    Err(error) => health.fail_reconnect(
                         generation,
                         id,
                         format!("Requested audio stream rebuild failed: {error}"),
-                    );
+                    ),
+                    Ok(_) => {}
                 }
                 result
             })
@@ -591,9 +1221,10 @@ impl RecordingSourceHealth {
             return;
         };
         if pending.failed.load(Ordering::Acquire) {
-            state.terminal = Some("Replacement audio stream failed before acceptance".into());
+            state.remember_loss("Replacement audio stream failed before acceptance".into());
             return;
         }
+        state.deferred = None;
         if state.current.failed.load(Ordering::Acquire) || state.recovery_origin.is_some() {
             state.recovery_origin = Some(state.current.id);
         }
@@ -617,8 +1248,32 @@ impl RecordingSourceHealth {
                 .as_ref()
                 .is_some_and(|pending| pending.id == id)
         {
-            state.terminal.get_or_insert(error);
+            state.remember_loss(error);
         }
+    }
+
+    /// A rebuild that found no device: not terminal, but unresolved at Stop
+    /// unless a later attempt replaces it.
+    fn lose_reconnect(&self, generation: u64, id: u32) {
+        let mut state = self.0.lock().unwrap();
+        if state.generation == generation
+            && let Some(pending) = state.pending.as_ref().filter(|pending| pending.id == id)
+        {
+            pending.failed.store(true, Ordering::Release);
+            let since = state.last_frame.unwrap_or_else(Instant::now);
+            state.missing_since.get_or_insert(since);
+        }
+    }
+
+    /// How long the microphone was missing in this recording, once it is back.
+    pub(crate) fn missing_report(&self) -> Option<String> {
+        let state = self.0.lock().unwrap();
+        (state.missing_total > Duration::ZERO).then(|| {
+            format!(
+                "Recording microphone was missing for {:.1} s",
+                state.missing_total.as_secs_f64()
+            )
+        })
     }
 
     pub(crate) fn fail(&self, error: String) {
@@ -626,12 +1281,29 @@ impl RecordingSourceHealth {
     }
 
     pub(crate) fn terminal_error(&self) -> Option<String> {
-        self.0.lock().unwrap().terminal.clone()
+        let mut state = self.0.lock().unwrap();
+        state.promote_deferred_loss();
+        state.terminal.clone()
+    }
+
+    pub(crate) fn reconnectable_frame(&self, id: u32) -> bool {
+        let state = self.0.lock().unwrap();
+        state.terminal.is_none()
+            && state.current.id == id
+            && !state.capture_blocked
+            && !state.current.failed.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_recover_backend(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.current.failed.store(false, Ordering::Release);
+        state.deferred = None;
     }
 
     pub(crate) fn frame_is_current(&self, id: u32) -> bool {
         let mut state = self.0.lock().unwrap();
-        if state.current.id != id || state.terminal.is_some() {
+        if state.current.id != id || state.terminal.is_some() || state.capture_blocked {
             return false;
         }
         if state.current.failed.load(Ordering::Acquire) {
@@ -644,6 +1316,18 @@ impl RecordingSourceHealth {
 
     pub(crate) fn accepted_frame(&self, id: u32) {
         let mut state = self.0.lock().unwrap();
+        let now = Instant::now();
+        if state.current.id == id
+            && let Some(since) = state.missing_since.take()
+        {
+            let missing = now.saturating_duration_since(since);
+            state.missing_total += missing;
+            warn!(
+                missing_ms = missing.as_millis() as u64,
+                "Recording microphone is back after being missing"
+            );
+        }
+        state.last_frame = Some(now);
         if state.current.id == id
             && state.terminal.is_none()
             && !state.current.failed.load(Ordering::Acquire)
@@ -654,7 +1338,16 @@ impl RecordingSourceHealth {
     }
 
     pub(crate) fn stop_error(&self) -> Option<String> {
-        let state = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap();
+        state.promote_deferred_loss();
+        if state.terminal.is_none()
+            && let Some(since) = state.missing_since
+        {
+            return Some(format!(
+                "Requested microphone was missing for {:.0} s at Stop: it was unplugged and did not come back",
+                since.elapsed().as_secs_f64()
+            ));
+        }
         state.terminal.clone().or_else(|| {
             (state.current.failed.load(Ordering::Acquire)
                 || state
@@ -700,20 +1393,15 @@ impl RecordingSubscription {
 
     pub(crate) fn error(&self) -> Option<String> {
         let mut state = self.state.lock().unwrap();
-        if !state.retired
-            && state.failure.is_none()
-            && (state
-                .current
-                .as_ref()
-                .is_some_and(|stream| stream.failed.load(Ordering::Acquire))
-                || state
-                    .pending
-                    .as_ref()
-                    .is_some_and(|stream| stream.failed.load(Ordering::Acquire)))
-        {
+        if !state.retired && state.failure.is_none() && state.backend_failed() {
             state.failure = Some("Requested microphone backend failed".into());
         }
         state.failure.clone()
+    }
+
+    pub(crate) fn device_lost(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.retired && state.current_device_lost()
     }
 
     pub(crate) fn accepts_frame(&self, id: u32) -> bool {
@@ -729,17 +1417,7 @@ impl RecordingSubscription {
 
     pub(crate) fn retire(&self) -> Option<String> {
         let mut state = self.state.lock().unwrap();
-        if !state.retired
-            && state.failure.is_none()
-            && (state
-                .current
-                .as_ref()
-                .is_some_and(|stream| stream.failed.load(Ordering::Acquire))
-                || state
-                    .pending
-                    .as_ref()
-                    .is_some_and(|stream| stream.failed.load(Ordering::Acquire)))
-        {
+        if !state.retired && state.failure.is_none() && state.backend_failed() {
             state.failure = Some("Requested microphone backend failed at Stop".into());
         }
         state.retired = true;
@@ -772,7 +1450,9 @@ impl RecordingSubscription {
             return;
         }
         if let Some(pending) = state.pending.take() {
-            if pending.id == id && !pending.failed.load(Ordering::Acquire) {
+            if pending.id == id
+                && (!pending.failed.load(Ordering::Acquire) || state.current_device_lost())
+            {
                 state.current = Some(pending);
             } else {
                 state.pending = Some(pending);
@@ -789,8 +1469,42 @@ impl RecordingSubscription {
                 .as_ref()
                 .is_some_and(|pending| pending.id == id)
         {
-            state.failure.get_or_insert(error);
+            if state.current_device_lost() {
+                state.pending = None;
+            } else {
+                state.failure.get_or_insert(error);
+            }
         }
+    }
+}
+
+#[cfg(windows)]
+impl RecordingSubscriptionState {
+    fn current_device_lost(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|stream| stream.device_lost.load(Ordering::Acquire))
+    }
+
+    fn backend_failed(&self) -> bool {
+        let failed = |stream: &Option<Arc<StreamHealth>>| {
+            stream
+                .as_ref()
+                .is_some_and(|stream| stream.failed.load(Ordering::Acquire))
+        };
+        failed(&self.current) || (failed(&self.pending) && !self.current_device_lost())
+    }
+}
+
+// WASAPI reports a removed endpoint as DeviceNotAvailable. The recording keeps
+// going on silence and takes the device back when it returns, as on macOS and
+// Linux; any other backend error still fails the requested microphone.
+#[cfg(windows)]
+fn record_stream_error(health: &StreamHealth, error: &StreamError) {
+    if matches!(error, StreamError::DeviceNotAvailable) {
+        health.device_lost.store(true, Ordering::Release);
+    } else {
+        health.failed.store(true, Ordering::Release);
     }
 }
 
@@ -868,6 +1582,21 @@ pub struct MicrophoneFeed {
     system_failed_input: Option<u32>,
     #[cfg(target_os = "linux")]
     system_reconnect: Option<SystemReconnect>,
+    #[cfg(target_os = "linux")]
+    alsa_reconnect: Option<AlsaReconnect>,
+    #[cfg(target_os = "linux")]
+    system_capture_route:
+        Arc<std::sync::Mutex<Option<crate::sources::screen_capture::SystemAudioCaptureRoute>>>,
+    #[cfg(target_os = "linux")]
+    system_capture_gate: Arc<std::sync::Mutex<Arc<SystemCaptureGate>>>,
+    #[cfg(target_os = "linux")]
+    system_audio_staging: Option<
+        Arc<
+            std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+        >,
+    >,
+    #[cfg(target_os = "linux")]
+    route_watch: Arc<SystemAudioRouteWatch>,
     input_id_counter: u32,
     lock_generation: u64,
     state: State,
@@ -875,6 +1604,13 @@ pub struct MicrophoneFeed {
     senders: Vec<MicrophoneFeedSender>,
     error_sender: flume::Sender<StreamError>,
     dropped_message_count: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "linux")]
+struct AlsaReconnect {
+    id: u32,
+    ready: futures::future::Shared<StreamReadyFuture>,
+    _cancel: tokio_util::sync::DropGuard,
 }
 
 #[cfg(target_os = "linux")]
@@ -889,7 +1625,10 @@ struct SystemReconnect {
 impl Drop for MicrophoneFeed {
     fn drop(&mut self) {
         #[cfg(target_os = "linux")]
-        self.system_stream_cancel.cancel();
+        {
+            self.system_stream_cancel.cancel();
+            self.route_watch.stop();
+        }
     }
 }
 
@@ -1080,6 +1819,258 @@ fn macos_device_name_released(device_id: coreaudio::sys::AudioDeviceID) -> Optio
     Some(unsafe { CFString::wrap_under_create_rule(device_name) }.to_string())
 }
 
+/// Every ALSA card's name, the name cpal gives the card's input device,
+/// without opening any of its PCMs.
+#[cfg(target_os = "linux")]
+fn alsa_cards() -> Vec<(std::ffi::c_int, String)> {
+    use std::ffi::{CStr, c_char, c_int};
+
+    #[link(name = "asound")]
+    unsafe extern "C" {
+        fn snd_card_next(card: *mut c_int) -> c_int;
+        fn snd_card_get_name(card: c_int, name: *mut *mut c_char) -> c_int;
+    }
+
+    let mut cards = Vec::new();
+    let mut card: c_int = -1;
+    while unsafe { snd_card_next(&mut card) } >= 0 && card >= 0 {
+        let mut name: *mut c_char = std::ptr::null_mut();
+        if unsafe { snd_card_get_name(card, &mut name) } >= 0 && !name.is_null() {
+            cards.push((
+                card,
+                unsafe { CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
+            unsafe { libc::free(name.cast()) };
+        }
+    }
+    cards
+}
+
+#[cfg(target_os = "linux")]
+fn alsa_card_id(index: std::ffi::c_int) -> Option<String> {
+    let id = std::fs::read_to_string(format!("/sys/class/sound/card{index}/id"))
+        .or_else(|_| std::fs::read_to_string(format!("/proc/asound/card{index}/id")))
+        .ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn alsa_card_present(card_id: &str) -> bool {
+    #[link(name = "asound")]
+    unsafe extern "C" {
+        fn snd_card_get_index(name: *const std::ffi::c_char) -> std::ffi::c_int;
+    }
+    std::ffi::CString::new(card_id).is_ok_and(|id| unsafe { snd_card_get_index(id.as_ptr()) } >= 0)
+}
+
+#[cfg(target_os = "linux")]
+fn direct_alsa_device(card_id: &str) -> Device {
+    alsa_device(&format!("plughw:CARD={card_id}"))
+}
+
+#[cfg(target_os = "linux")]
+fn alsa_card_index_by_id(root: &std::path::Path, id: &str) -> Option<i32> {
+    let mut found = None;
+    for entry in std::fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        let Some(index) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("card"))
+            .and_then(|index| index.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let actual_id = std::fs::read_to_string(entry.path().join("id")).ok()?;
+        if actual_id.trim() == id && found.replace(index).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn single_owned_alsa_capture(card: &std::path::Path, owner: i32) -> Option<()> {
+    let mut found = None;
+    for pcm in std::fs::read_dir(card).ok()? {
+        let pcm = pcm.ok()?;
+        if !pcm.file_name().to_str().is_some_and(|name| {
+            name.strip_prefix("pcm")
+                .and_then(|name| name.strip_suffix('c'))
+                .is_some_and(|index| index.parse::<u32>().is_ok())
+        }) {
+            continue;
+        }
+        for sub in std::fs::read_dir(pcm.path()).ok()? {
+            let sub = sub.ok()?;
+            if !sub.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("sub")
+                    .is_some_and(|index| index.parse::<u32>().is_ok())
+            }) {
+                continue;
+            }
+            let status = std::fs::read_to_string(sub.path().join("status")).ok()?;
+            let same_owner = status.lines().any(|line| {
+                line.split_once(':').is_some_and(|(key, value)| {
+                    key.trim() == "owner_pid" && value.trim().parse() == Ok(owner)
+                })
+            });
+            if same_owner && found.replace(()).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn owned_alsa_default_card_id() -> Option<String> {
+    use crate::sources::screen_capture::{AlsaHardwareCard, default_microphone_alsa_card};
+    use std::path::Path;
+
+    let card = default_microphone_alsa_card()?;
+    let index = match &card {
+        AlsaHardwareCard::Index(index) => *index,
+        AlsaHardwareCard::Id(id) => alsa_card_index_by_id(Path::new("/sys/class/sound"), id)?,
+    };
+    let id = alsa_card_id(index)?;
+    if let AlsaHardwareCard::Id(configured_id) = card
+        && configured_id != id
+    {
+        return None;
+    }
+    let card = Path::new("/proc/asound").join(format!("card{index}"));
+    single_owned_alsa_capture(&card, unsafe { libc::gettid() })?;
+    (alsa_card_id(index).as_deref() == Some(id.as_str())).then_some(id)
+}
+
+#[cfg(target_os = "linux")]
+struct DirectAlsaReopen {
+    card_id: String,
+    default_pcm: bool,
+    previous: Arc<StreamHealth>,
+    stop: SyncSender<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectAlsaReopen {
+    fn for_attachment(
+        streams: &std::collections::HashMap<u32, Arc<StreamHealth>>,
+        attached: &AttachedState,
+        label: &str,
+    ) -> Option<Self> {
+        if attached.label != label {
+            return None;
+        }
+        let previous = streams.get(&attached.id)?;
+        Some(Self {
+            card_id: previous.alsa_card_id.get()?.clone(),
+            default_pcm: label == "default",
+            previous: previous.clone(),
+            stop: attached.done_tx.clone(),
+        })
+    }
+
+    fn close(&self, cancelled: impl Fn() -> bool) -> bool {
+        const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+        let started = Instant::now();
+        let mut requested = false;
+        loop {
+            if cancelled() {
+                return false;
+            }
+            let remaining = CLOSE_TIMEOUT.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                warn!(card = %self.card_id, elapsed_ms = started.elapsed().as_millis(),
+                    "Timed out releasing direct ALSA microphone");
+                return false;
+            }
+            if self.previous.closed.is_cancelled() {
+                debug!(card = %self.card_id, elapsed_ms = started.elapsed().as_millis(),
+                    "Released direct ALSA microphone");
+                return true;
+            }
+            if !requested {
+                requested = !matches!(self.stop.try_send(()), Err(mpsc::TrySendError::Full(())));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reopen_direct_alsa<T>(
+    card_id: &str,
+    close: impl FnOnce() -> bool,
+    present: impl FnOnce(&str) -> bool,
+    cancelled: impl Fn() -> bool,
+    mut open: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    if !close() || cancelled() || !present(card_id) {
+        return None;
+    }
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if cancelled() {
+            return None;
+        }
+        if let Some(opened) = open(card_id) {
+            return Some(opened);
+        }
+    }
+    None
+}
+
+/// The ALSA software PCMs cpal lists by name, ahead of the sound cards.
+#[cfg(target_os = "linux")]
+const ALSA_SOFTWARE_INPUTS: [&str; 5] = ["default", "pipewire", "pulse", "jack", "oss"];
+
+/// An ALSA PCM by name, without listing devices. cpal's list opens every PCM
+/// it finds, both ways, starting with "default": where that is the bare sound
+/// card, listing takes the card from the sound server for a moment.
+#[cfg(target_os = "linux")]
+fn alsa_device(pcm_id: &str) -> Device {
+    cpal::platform::AlsaDevice::from_pcm_id(pcm_id).into()
+}
+
+/// The sound server's input that records the microphone selected as `label`,
+/// when ALSA would open that selection on the bare sound card (see
+/// [`crate::sources::screen_capture::microphone_input_device`]). Its formats
+/// are the ones the recording gets, and probing the card instead fails while
+/// the server holds it.
+#[cfg(target_os = "linux")]
+fn sound_server_input(label: &str) -> Option<Device> {
+    crate::sources::screen_capture::microphone_input_device(label).map(|input| alsa_device(&input))
+}
+
+/// Input names from the last device list (at launch, and whenever a device
+/// menu lists them again), so that starting a recording lists nothing.
+#[cfg(target_os = "linux")]
+static LISTED_INPUT_NAMES: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn remember_listed_inputs(names: Vec<String>) {
+    if let Ok(mut listed) = LISTED_INPUT_NAMES.lock() {
+        *listed = Some(names);
+    }
+}
+
+/// The input names the last device list found, or a fresh list when nothing
+/// has listed them in this process yet.
+#[cfg(target_os = "linux")]
+pub(crate) fn listed_input_names() -> Vec<String> {
+    let listed = LISTED_INPUT_NAMES
+        .lock()
+        .ok()
+        .and_then(|listed| listed.clone());
+    listed.unwrap_or_else(list_input_device_names)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn list_input_device_names() -> Vec<String> {
     let host = cpal::default_host();
@@ -1103,7 +2094,29 @@ fn list_input_device_names() -> Vec<String> {
         }
     }
 
-    names.into_keys().collect()
+    let names = names.into_keys().collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    remember_listed_inputs(names.clone());
+    names
+}
+
+#[cfg(windows)]
+fn register_microphone_callback_thread() -> bool {
+    thread_local! {
+        static MMCSS_HANDLE: std::cell::OnceCell<
+            Option<cap_mediafoundation_utils::MmcssAudioHandle>,
+        > = const { std::cell::OnceCell::new() };
+    }
+    MMCSS_HANDLE.with(|cell| {
+        cell.get_or_init(|| {
+            let handle = cap_mediafoundation_utils::MmcssAudioHandle::register_audio();
+            if handle.is_none() {
+                debug!("Microphone callback thread was not registered with MMCSS");
+            }
+            handle
+        })
+        .is_some()
+    })
 }
 
 impl MicrophoneFeed {
@@ -1118,6 +2131,18 @@ impl MicrophoneFeed {
             system_failed_input: None,
             #[cfg(target_os = "linux")]
             system_reconnect: None,
+            #[cfg(target_os = "linux")]
+            alsa_reconnect: None,
+            #[cfg(target_os = "linux")]
+            system_capture_route: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(target_os = "linux")]
+            system_capture_gate: Arc::new(std::sync::Mutex::new(Arc::new(
+                SystemCaptureGate::open(),
+            ))),
+            #[cfg(target_os = "linux")]
+            system_audio_staging: None,
+            #[cfg(target_os = "linux")]
+            route_watch: Arc::new(SystemAudioRouteWatch::new()),
             #[cfg(any(target_os = "linux", windows))]
             stream_health: std::collections::HashMap::new(),
             #[cfg(target_os = "linux")]
@@ -1143,11 +2168,35 @@ impl MicrophoneFeed {
     pub(crate) fn new_system_audio(error_sender: flume::Sender<StreamError>) -> Self {
         let mut feed = Self::new(error_sender);
         feed.pulse_input_role = crate::sources::screen_capture::PulseInputRole::SystemAudio;
+        feed.system_audio_staging = Some(Arc::new(std::sync::Mutex::new(
+            crate::sources::screen_capture::SystemAudioStaging::new(
+                crate::sources::screen_capture::SYSTEM_AUDIO_STAGING_HOLD,
+            ),
+        )));
         feed
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_system_audio_route_watch(&self, actor: ActorRef<Self>) {
+        let Some(staging) = self.system_audio_staging.clone() else {
+            return;
+        };
+        self.route_watch.ensure_started(
+            actor,
+            staging,
+            self.system_capture_route.clone(),
+            self.dropped_message_count.clone(),
+        );
     }
 
     pub fn default_device() -> Option<(String, Device, SupportedStreamConfig)> {
         let host = cpal::default_host();
+        #[cfg(target_os = "linux")]
+        if let Some((_, device, config)) =
+            sound_server_input("default").and_then(|device| get_usable_device(device, None))
+        {
+            return Some(("default".to_string(), device, config));
+        }
         host.default_input_device()
             .and_then(|device| get_usable_device(device, None))
     }
@@ -1160,21 +2209,65 @@ impl MicrophoneFeed {
         list_input_device_names()
     }
 
+    /// Whether the input device with this name is still plugged in.
+    ///
+    /// On Linux, [`Self::list_names`] lists a sound card only if it can open
+    /// it, and ALSA hardware PCMs are exclusive: the card a feed is recording
+    /// from drops out of that list. A card counts as present for as long as
+    /// ALSA still has it, which needs no PCM to be opened.
+    ///
+    /// That list holds "default" (always), the cards and ALSA's other
+    /// software PCMs, so this opens at most the one PCM asked about: a
+    /// recording asks every second, and listing opens every device, which
+    /// takes a bare-card default from the sound server each time.
+    pub fn is_connected(name: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if name == "default" {
+                // Its sound server has an input for it: once none is left
+                // (the only microphone unplugged) the recording warns.
+                return crate::sources::screen_capture::default_microphone_present();
+            }
+            if alsa_cards().iter().any(|(_, card)| card == name) {
+                return true;
+            }
+            if !ALSA_SOFTWARE_INPUTS.contains(&name) {
+                return false;
+            }
+            let device = alsa_device(name);
+            device.supported_input_configs().is_ok() || device.supported_output_configs().is_ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        list_input_device_names()
+            .iter()
+            .any(|listed| listed == name)
+    }
+
     pub fn list_with_settings(settings: Option<&MicrophoneDeviceSettings>) -> MicrophonesMap {
         let host = cpal::default_host();
         let mut device_map = IndexMap::new();
 
-        if let Some((name, device, config)) = host
-            .default_input_device()
-            .and_then(|device| get_usable_device(device, settings))
+        #[cfg(target_os = "linux")]
+        if let Some((_, device, config)) =
+            sound_server_input("default").and_then(|device| get_usable_device(device, settings))
+        {
+            device_map.insert("default".to_string(), (device, config));
+        }
+        if !device_map.contains_key("default")
+            && let Some((name, device, config)) = host
+                .default_input_device()
+                .and_then(|device| get_usable_device(device, settings))
         {
             device_map.insert(name, (device, config));
         }
 
         match host.input_devices() {
             Ok(devices) => {
-                for (name, device, config) in
-                    devices.filter_map(|device| get_usable_device(device, settings))
+                // The default is already listed: probing it again only reopens it.
+                let listed = device_map.keys().cloned().collect::<Vec<_>>();
+                for (name, device, config) in devices
+                    .filter(|device| !device.name().is_ok_and(|name| listed.contains(&name)))
+                    .filter_map(|device| get_usable_device(device, settings))
                 {
                     device_map.entry(name).or_insert((device, config));
                 }
@@ -1184,6 +2277,8 @@ impl MicrophoneFeed {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        remember_listed_inputs(device_map.keys().cloned().collect());
         device_map
     }
 
@@ -1195,6 +2290,16 @@ impl MicrophoneFeed {
         let configure = |device| {
             get_usable_device(device, settings).map(|(_, device, config)| (device, config))
         };
+        #[cfg(target_os = "linux")]
+        if let Some(device) = sound_server_input(label).and_then(configure) {
+            return Some(device);
+        }
+        // A software PCM's name is its ALSA name: open it directly rather
+        // than listing (and so opening) every device to find it.
+        #[cfg(target_os = "linux")]
+        if label != "default" && ALSA_SOFTWARE_INPUTS.contains(&label) {
+            return configure(alsa_device(label));
+        }
         if let Some(device) = configure_named_device(
             host.default_input_device(),
             label,
@@ -1213,6 +2318,40 @@ impl MicrophoneFeed {
         configure_named_device(devices, label, |device| device.name().ok(), configure)
     }
 
+    #[cfg(target_os = "linux")]
+    fn linux_microphone(
+        label: &str,
+        settings: Option<&MicrophoneDeviceSettings>,
+        identity: &std::sync::OnceLock<String>,
+    ) -> Option<(Device, SupportedStreamConfig)> {
+        if label == "default" {
+            // CPAL retains the capture PCM from format probing until stream construction takes it.
+            let input = Self::device_with_settings(label, settings);
+            if input.is_some()
+                && let Some(card_id) = owned_alsa_default_card_id()
+            {
+                let _ = identity.set(card_id);
+            }
+            return input;
+        }
+        if !ALSA_SOFTWARE_INPUTS.contains(&label)
+            && let Some(cards) = alsa_cards()
+                .into_iter()
+                .filter(|(_, name)| name == label)
+                .map(|(index, _)| alsa_card_id(index))
+                .collect::<Option<Vec<_>>>()
+            && let Some(device) = cards.into_iter().find_map(|card_id| {
+                let (_, device, config) =
+                    get_usable_device(direct_alsa_device(&card_id), settings)?;
+                let _ = identity.set(card_id);
+                Some((device, config))
+            })
+        {
+            return Some(device);
+        }
+        Self::device_with_settings(label, settings)
+    }
+
     fn spawn_input_stream(params: StreamSpawnParams) -> (StreamReadyFuture, SyncSender<()>) {
         let StreamSpawnParams {
             #[cfg(any(target_os = "linux", windows))]
@@ -1221,12 +2360,22 @@ impl MicrophoneFeed {
             pulse_input_role,
             #[cfg(target_os = "linux")]
             system_stream_cancel,
+            #[cfg(target_os = "linux")]
+            system_capture_gate,
+            #[cfg(target_os = "linux")]
+            system_capture_route,
+            #[cfg(target_os = "linux")]
+            system_audio_staging,
+            #[cfg(target_os = "linux")]
+            route_watch,
             id,
             label,
             settings,
             setup_cancel,
             setup_slots,
             previous_input,
+            #[cfg(target_os = "linux")]
+            direct_alsa_reopen,
             actor_ref,
             error_sender,
             dropped_message_count,
@@ -1262,17 +2411,82 @@ impl MicrophoneFeed {
                     health: health.clone(),
                     expected: false,
                 };
+                #[cfg(target_os = "linux")]
+                let _closed = health.closed.clone().drop_guard();
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
-                let Some((device, config)) = Self::device_with_settings(&label, settings.as_ref())
-                else {
+                #[cfg(target_os = "linux")]
+                let label = match (pulse_input_role
+                    == crate::sources::screen_capture::PulseInputRole::Microphone)
+                    .then(|| crate::sources::screen_capture::microphone_input_device(&label))
+                    .flatten()
+                {
+                    Some(device) => {
+                        info!(
+                            "🎤 ALSA '{label}' opens the sound card directly; recording it through the sound server's '{device}' input"
+                        );
+                        device
+                    }
+                    None => label,
+                };
+                #[cfg(target_os = "linux")]
+                let input = if let Some(reopen) = &direct_alsa_reopen {
+                    let cancelled = || setup_cancel.is_cancelled() || ready_tx.is_canceled();
+                    reopen_direct_alsa(
+                        &reopen.card_id,
+                        || reopen.close(cancelled),
+                        |card_id| reopen.default_pcm || alsa_card_present(card_id),
+                        cancelled,
+                        |card_id| {
+                            if reopen.default_pcm {
+                                let input = Self::linux_microphone(
+                                    &label,
+                                    settings.as_ref(),
+                                    &health.alsa_card_id,
+                                )?;
+                                match health.alsa_card_id.get() {
+                                    Some(replacement) if replacement != card_id => {
+                                        info!(
+                                            previous_card = %card_id,
+                                            card = %replacement,
+                                            "ALSA default now uses another card; following it"
+                                        );
+                                    }
+                                    None => debug!(
+                                        previous_card = %card_id,
+                                        "ALSA default reopened without a confirmed exclusive card"
+                                    ),
+                                    _ => {}
+                                }
+                                return Some(input);
+                            }
+                            let (_, device, config) =
+                                get_usable_device(direct_alsa_device(card_id), settings.as_ref())?;
+                            let _ = health.alsa_card_id.set(reopen.card_id.clone());
+                            Some((device, config))
+                        },
+                    )
+                } else if pulse_input_role
+                    == crate::sources::screen_capture::PulseInputRole::Microphone
+                {
+                    Self::linux_microphone(&label, settings.as_ref(), &health.alsa_card_id)
+                } else {
+                    Self::device_with_settings(&label, settings.as_ref())
+                };
+                #[cfg(not(target_os = "linux"))]
+                let input = Self::device_with_settings(&label, settings.as_ref());
+                let Some((device, config)) = input else {
                     let _ = ready_tx.send(Err(SetInputError::DeviceNotFound));
                     return;
                 };
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                let previous_input = previous_input.filter(|_| direct_alsa_reopen.is_none());
+                #[cfg(target_os = "linux")]
+                drop(direct_alsa_reopen);
                 let sample_format = config.sample_format();
                 let (stream_config, buffer_size_frames) =
                     stream_config_with_latency(&config, Some(&label));
@@ -1307,23 +2521,12 @@ impl MicrophoneFeed {
                     cap_timestamp::Timestamps::now(),
                 );
 
-                let latency_info = estimate_input_latency(
+                #[cfg(target_os = "macos")]
+                let input_delay = estimate_input_latency(
                     callback_sample_rate,
                     buffer_size_frames.unwrap_or(1024),
                     Some(&label),
-                );
-                let capture_latency = Duration::from_secs_f64(
-                    latency_info
-                        .device_latency_secs
-                        .clamp(0.0, MAX_CAPTURE_LATENCY_COMPENSATION_SECS),
-                );
-                if !capture_latency.is_zero() {
-                    info!(
-                        "🎤 Compensating capture timestamps by {:.1}ms input pipeline latency (transport: {:?})",
-                        capture_latency.as_secs_f64() * 1000.0,
-                        latency_info.transport
-                    );
-                }
+                ).device_latency_secs;
 
                 #[cfg(target_os = "linux")]
                 let input_route = match crate::sources::screen_capture::PulseInputRoute::prepare(
@@ -1344,6 +2547,54 @@ impl MicrophoneFeed {
                 let route_required = input_route.is_some();
                 #[cfg(target_os = "linux")]
                 let routed_at = Arc::new(std::sync::OnceLock::<cap_timestamp::Timestamps>::new());
+                #[cfg(target_os = "linux")]
+                enum PreparedLinuxInput {
+                    Route(crate::sources::screen_capture::PulseInputRoute),
+                    Direct(crate::sources::screen_capture::PendingSystemAudioOutput),
+                    Open,
+                }
+                #[cfg(target_os = "linux")]
+                let prepared_input = {
+                    use crate::sources::screen_capture::{
+                        PendingSystemAudioOutput, SystemAudioStartupAttach,
+                        system_audio_startup_attach,
+                    };
+                    let direct_through_pulse = input_route.is_none()
+                        && pulse_input_role
+                            == crate::sources::screen_capture::PulseInputRole::SystemAudio
+                        && crate::sources::screen_capture::input_runs_through_pulse(&label);
+                    match (
+                        system_audio_startup_attach(
+                            pulse_input_role,
+                            input_route.is_some(),
+                            direct_through_pulse,
+                        ),
+                        input_route,
+                    ) {
+                        (Some(SystemAudioStartupAttach::WatchDirectOutput), _) => {
+                            match PendingSystemAudioOutput::snapshot() {
+                                Ok(pending) => PreparedLinuxInput::Direct(pending),
+                                Err(error) => {
+                                    let _ = ready_tx.send(Err(SetInputError::BuildStream(format!(
+                                        "Could not inspect the Linux system-audio input: {error}"
+                                    ))));
+                                    return;
+                                }
+                            }
+                        }
+                        (_, Some(route)) => PreparedLinuxInput::Route(route),
+                        (_, None) => PreparedLinuxInput::Open,
+                    }
+                };
+                #[cfg(target_os = "linux")]
+                if !matches!(prepared_input, PreparedLinuxInput::Open) {
+                    sample_rate_estimator.gate.fixed_pulse_rate = true;
+                }
+                // Only a watched stream holds its samples: nothing would
+                // release them on an input the route watch never follows.
+                #[cfg(target_os = "linux")]
+                let system_audio_staging = system_audio_staging
+                    .filter(|_| !matches!(prepared_input, PreparedLinuxInput::Open));
 
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
@@ -1362,8 +2613,26 @@ impl MicrophoneFeed {
                         let routed_at = routed_at.clone();
                         #[cfg(target_os = "linux")]
                         let system_stream_cancel = system_stream_cancel.clone();
+                        #[cfg(target_os = "linux")]
+                        let system_capture_gate = system_capture_gate.clone();
+                        #[cfg(target_os = "linux")]
+                        let system_audio_staging = system_audio_staging.clone();
+                        #[cfg(target_os = "linux")]
+                        let mut pending_capture = VecDeque::new();
+                        #[cfg(target_os = "linux")]
+                        let dropped_message_count = dropped_message_count.clone();
                         let mut callback_count = 0u64;
+                        let mut enqueue_failures = EnqueueFailureLog::default();
+                        #[cfg(target_os = "linux")]
+                        let mut delivery_clock = sample_rate_estimator
+                            .gate
+                            .fixed_pulse_rate
+                            .then(SteadyDeliveryClock::default);
+                        #[cfg(target_os = "linux")]
+                        let mut delivery_epoch = 0;
                         move |data, info| {
+                            #[cfg(windows)]
+                            register_microphone_callback_thread();
                             #[cfg(target_os = "linux")]
                             if system_stream_cancel.is_cancelled() {
                                 return;
@@ -1376,8 +2645,9 @@ impl MicrophoneFeed {
                                 callback_channels,
                             );
                             let input_timestamp = info.timestamp();
+                            let capture = first_sample_time(input_timestamp, cfg!(target_os = "macos"));
                             let effective_sample_rate =
-                                sample_rate_estimator.sample_rate_for(input_timestamp, frame_count);
+                                sample_rate_estimator.sample_rate_for(capture, frame_count);
 
                             if callback_count == 0 {
                                 #[cfg(target_os = "linux")]
@@ -1392,21 +2662,71 @@ impl MicrophoneFeed {
                             }
                             callback_count += 1;
 
-                            let timestamp = Timestamp::from_cpal(input_timestamp.capture);
+                            #[cfg(target_os = "macos")]
+                            let timestamp = core_audio_capture_time(Timestamp::from_cpal(capture), input_delay);
+                            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                            let timestamp = Timestamp::from_cpal(capture);
                             #[cfg(target_os = "linux")]
-                            // Linux Timestamp::from_cpal uses receipt time, so the route gate
-                            // separately accounts for ALSA buffers without changing A/V compensation.
+                            let capture_delay = input_timestamp.callback.duration_since(&capture);
+                            #[cfg(target_os = "linux")]
                             if !audio_follows_confirmed_route(
                                 callback_received,
-                                input_timestamp.callback.duration_since(&input_timestamp.capture),
+                                capture_delay,
                                 route_required,
                                 routed_at.get().copied(),
                             ) {
                                 return;
                             }
+                            #[cfg(target_os = "linux")]
+                            let capture_gate = system_capture_gate.lock().unwrap().clone();
+                            #[cfg(target_os = "linux")]
+                            if !capture_gate.open.load(Ordering::Acquire) {
+                                pending_samples.clear();
+                                pending_capture.clear();
+                                return;
+                            }
+                            #[cfg(target_os = "linux")]
+                            let capture_epoch = capture_gate.epoch.load(Ordering::Acquire);
+                            #[cfg(target_os = "linux")]
+                            if !capture_gate.open.load(Ordering::Acquire)
+                                || capture_gate.epoch.load(Ordering::Acquire) != capture_epoch
+                            {
+                                pending_samples.clear();
+                                pending_capture.clear();
+                                return;
+                            }
+                            #[cfg(target_os = "linux")]
+                            if !sample_follows_route_resume(
+                                &capture_gate.resume,
+                                callback_received,
+                                capture_delay,
+                            ) {
+                                return;
+                            }
+                            #[cfg(target_os = "linux")]
+                            let captured_at = capture_delay
+                                .and_then(|delay| callback_received.checked_sub(delay))
+                                .unwrap_or(callback_received);
+                            #[cfg(not(target_os = "linux"))]
+                            let captured_at = Instant::now();
+                            #[cfg(target_os = "linux")]
+                            let timestamp = match delivery_clock.as_mut() {
+                                Some(clock) => {
+                                    if capture_epoch != delivery_epoch {
+                                        *clock = SteadyDeliveryClock::default();
+                                        delivery_epoch = capture_epoch;
+                                    }
+                                    clock.timestamp(
+                                        callback_received,
+                                        frame_count,
+                                        effective_sample_rate.sample_rate,
+                                    )
+                                }
+                                None => alsa_capture_time(callback_received, capture_delay),
+                            };
                             #[cfg(windows)]
                             let timestamp = capture_clock.timestamp(
-                                timestamp,
+                                Timestamp::from_cpal(capture),
                                 Instant::now(),
                                 Duration::from_secs_f64(
                                     frame_count as f64
@@ -1420,20 +2740,41 @@ impl MicrophoneFeed {
                                 sample_rate: effective_sample_rate.sample_rate,
                                 channels: callback_channels,
                                 info: info.clone(),
-                                timestamp: timestamp - capture_latency,
+                                timestamp,
+                                #[cfg(target_os = "linux")]
+                                capture_epoch,
+                            };
+
+                            let mut forward = |captured_at: Instant, samples: MicrophoneSamples| {
+                                #[cfg(target_os = "linux")]
+                                if let Some(staging) = &system_audio_staging {
+                                    let _ = staging.lock().unwrap().push(captured_at, samples);
+                                    return;
+                                }
+                                #[cfg(not(target_os = "linux"))]
+                                let _ = captured_at;
+                                enqueue_microphone_samples(
+                                    &actor_ref,
+                                    &dropped_message_count,
+                                    &mut enqueue_failures,
+                                    samples,
+                                );
                             };
 
                             if !effective_sample_rate.settled {
                                 pending_samples.push_back(samples);
+                                #[cfg(target_os = "linux")]
+                                pending_capture.push_back(captured_at);
                                 if pending_samples.len() >= SAMPLE_RATE_ESTIMATE_MAX_PENDING {
                                     let sample_rate = sample_rate_estimator.force_current();
                                     prepare_pending_samples(&mut pending_samples, sample_rate);
                                     while let Some(pending) = pending_samples.pop_front() {
-                                        enqueue_microphone_samples(
-                                            &actor_ref,
-                                            &dropped_message_count,
-                                            pending,
-                                        );
+                                        #[cfg(target_os = "linux")]
+                                        let pending_at =
+                                            pending_capture.pop_front().unwrap_or(captured_at);
+                                        #[cfg(not(target_os = "linux"))]
+                                        let pending_at = captured_at;
+                                        forward(pending_at, pending);
                                     }
                                 }
                                 return;
@@ -1444,18 +2785,14 @@ impl MicrophoneFeed {
                                 effective_sample_rate.sample_rate,
                             );
                             while let Some(pending) = pending_samples.pop_front() {
-                                enqueue_microphone_samples(
-                                    &actor_ref,
-                                    &dropped_message_count,
-                                    pending,
-                                );
+                                #[cfg(target_os = "linux")]
+                                let pending_at = pending_capture.pop_front().unwrap_or(captured_at);
+                                #[cfg(not(target_os = "linux"))]
+                                let pending_at = captured_at;
+                                forward(pending_at, pending);
                             }
 
-                            enqueue_microphone_samples(
-                                &actor_ref,
-                                &dropped_message_count,
-                                samples,
-                            );
+                            forward(captured_at, samples);
                         }
                     },
                     microphone_stream_error_handler(error_sender, {
@@ -1463,8 +2800,10 @@ impl MicrophoneFeed {
                         let actor = actor_ref.clone();
                         #[cfg(target_os = "linux")]
                         let cancel = system_stream_cancel.clone();
-                        move || {
-                            #[cfg(any(target_os = "linux", windows))]
+                        move |_error: &StreamError| {
+                            #[cfg(windows)]
+                            record_stream_error(&health, _error);
+                            #[cfg(target_os = "linux")]
                             health.failed.store(true, Ordering::Release);
                             #[cfg(target_os = "linux")]
                             if pulse_input_role == crate::sources::screen_capture::PulseInputRole::SystemAudio
@@ -1492,13 +2831,67 @@ impl MicrophoneFeed {
                 }
 
                 #[cfg(target_os = "linux")]
-                if let Some(route) = input_route
-                    && let Err(error) = route.apply(&input_callback_observed, &system_stream_cancel)
                 {
-                    let _ = ready_tx.send(Err(SetInputError::BuildStream(format!(
-                        "Could not confirm the Linux audio input route: {error}"
-                    ))));
-                    return;
+                    use crate::sources::screen_capture::SystemAudioStartupAttach;
+                    let source_output = match prepared_input {
+                        PreparedLinuxInput::Route(route) => {
+                            match route.apply(&input_callback_observed, &system_stream_cancel) {
+                                Ok(source_output)
+                                    if crate::sources::screen_capture::system_audio_startup_attach(
+                                        pulse_input_role,
+                                        true,
+                                        false,
+                                    ) == Some(SystemAudioStartupAttach::FollowPreparedRoute) =>
+                                {
+                                    Some(source_output)
+                                }
+                                Ok(_) => None,
+                                Err(error) => {
+                                    let _ =
+                                        ready_tx.send(Err(SetInputError::BuildStream(format!(
+                                            "Could not confirm the Linux audio input route: {error}"
+                                        ))));
+                                    return;
+                                }
+                            }
+                        }
+                        PreparedLinuxInput::Direct(pending) => {
+                            match pending
+                                .started_output(&input_callback_observed, &system_stream_cancel)
+                            {
+                                Ok(source_output) => Some(source_output),
+                                Err(error) => {
+                                    let _ =
+                                        ready_tx.send(Err(SetInputError::BuildStream(format!(
+                                            "Could not confirm the Linux system-audio input: {error}"
+                                        ))));
+                                    return;
+                                }
+                            }
+                        }
+                        PreparedLinuxInput::Open => None,
+                    };
+                    if let Some(source_output) = source_output {
+                        *system_capture_route.lock().unwrap() =
+                            Some(crate::sources::screen_capture::SystemAudioCaptureRoute {
+                                stream_id: id,
+                                source_output,
+                            });
+                        if let Some(staging) = system_audio_staging.clone() {
+                            staging.lock().unwrap().note_attached(Instant::now());
+                            // The startup observer waits for a released sample.
+                            // Lock is what used to start these checks, and it
+                            // runs only after that wait, so the watcher has to
+                            // be running before the stream reports ready. A
+                            // named monitor never builds a PulseInputRoute.
+                            route_watch.ensure_started(
+                                actor_ref.clone(),
+                                staging,
+                                system_capture_route.clone(),
+                                dropped_message_count.clone(),
+                            );
+                        }
+                    }
                 }
 
                 #[cfg(target_os = "linux")]
@@ -1658,13 +3051,36 @@ const WIRELESS_TARGET_LATENCY_MS: u32 = 80;
 const WIRELESS_MIN_LATENCY_MS: u32 = 50;
 const WIRELESS_MAX_LATENCY_MS: u32 = 200;
 
-// The cpal capture timestamp (mHostTime / QPC) marks when samples left the
-// audio HAL, not when the sound reached the microphone. The gap between the
-// two is the input pipeline latency (device latency + safety offset + stream
-// latency), which otherwise lands in the recording as the mic track running
-// late relative to video. Buffer latency is deliberately excluded: the
-// callback timestamp already refers to the first frame of the buffer.
-const MAX_CAPTURE_LATENCY_COMPENSATION_SECS: f64 = 0.5;
+// CPAL a8c4b41 puts AUHAL's first-frame host time in callback, then
+// subtracts a guessed extra buffer for capture. WASAPI uses the packet's
+// QPC timestamp directly and ALSA already subtracts its queue depth.
+fn first_sample_time(
+    timestamp: cpal::InputStreamTimestamp,
+    core_audio: bool,
+) -> cpal::StreamInstant {
+    if core_audio {
+        timestamp.callback
+    } else {
+        timestamp.capture
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn core_audio_capture_time(host: Timestamp, device_delay_secs: f64) -> Timestamp {
+    let delay = Duration::try_from_secs_f64(device_delay_secs)
+        .unwrap_or_default()
+        .min(Duration::from_millis(500));
+    host - delay
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn alsa_capture_time(received: Instant, delay: Option<Duration>) -> Timestamp {
+    let captured = delay
+        .filter(|delay| *delay <= Duration::from_millis(500))
+        .and_then(|delay| received.checked_sub(delay))
+        .unwrap_or(received);
+    Timestamp::Instant(captured)
+}
 
 fn stream_config_with_latency(
     config: &SupportedStreamConfig,
@@ -1741,12 +3157,49 @@ fn latency_ms_to_frames(sample_rate: u32, milliseconds: u32) -> u32 {
     frames.max(1) as u32
 }
 
+#[cfg(target_os = "linux")]
+struct SystemAudioHold {
+    staging: Arc<
+        std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+    >,
+    route: Arc<std::sync::Mutex<Option<crate::sources::screen_capture::SystemAudioCaptureRoute>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemAudioHold {
+    fn flush_confirmed(
+        &self,
+        expected: Option<crate::sources::screen_capture::SystemAudioCaptureRoute>,
+        is_monitor: impl FnOnce(u32) -> bool,
+    ) -> Vec<MicrophoneSamples> {
+        use crate::sources::screen_capture::SystemAudioRouteCheck;
+
+        let check_started = Instant::now();
+        let on_monitor = expected.is_some_and(|route| is_monitor(route.source_output));
+        // A blocking route query can finish after the capture task timed out.
+        let current = self.route.lock().unwrap();
+        if *current != expected {
+            return Vec::new();
+        }
+        let check = if on_monitor {
+            SystemAudioRouteCheck::OnMonitor { check_started }
+        } else {
+            SystemAudioRouteCheck::NotOnMonitor {
+                observed_at: Instant::now(),
+            }
+        };
+        self.staging.lock().unwrap().observe(check)
+    }
+}
+
 #[derive(Reply)]
 pub struct MicrophoneFeedLock {
     #[cfg(windows)]
     generation: u64,
     #[cfg(target_os = "linux")]
     source_health: RecordingSourceHealth,
+    #[cfg(target_os = "linux")]
+    system_audio_hold: Option<Arc<SystemAudioHold>>,
     actor: ActorRef<MicrophoneFeed>,
     config: SupportedStreamConfig,
     audio_info: AudioInfo,
@@ -1820,6 +3273,37 @@ impl MicrophoneFeedLock {
     #[cfg(target_os = "linux")]
     pub(crate) fn source_health(&self) -> RecordingSourceHealth {
         self.source_health.clone()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_system_audio_hold(&self) -> bool {
+        self.system_audio_hold.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retire_system_audio_route(&self) {
+        if let Some(hold) = &self.system_audio_hold {
+            *hold.route.lock().unwrap() = None;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn flush_confirmed_system_audio(&self) {
+        let Some(hold) = self.system_audio_hold.clone() else {
+            return;
+        };
+        let expected = *hold.route.lock().unwrap();
+        let released = tokio::task::spawn_blocking(move || {
+            hold.flush_confirmed(
+                expected,
+                crate::sources::screen_capture::system_audio_output_is_monitor,
+            )
+        })
+        .await
+        .unwrap_or_default();
+        for sample in released {
+            let _ = self.actor.tell(sample).await;
+        }
     }
 
     pub fn config(&self) -> &SupportedStreamConfig {
@@ -1950,6 +3434,8 @@ struct ReconnectSystemInput {
 struct SystemReconnectFailed {
     id: u32,
     generation: u64,
+    /// The rebuild found nothing to open (see [`rebuild_found_no_device`]).
+    device_gone: bool,
 }
 
 struct InputConnectFailed {
@@ -1982,12 +3468,27 @@ struct StreamSpawnParams {
     pulse_input_role: crate::sources::screen_capture::PulseInputRole,
     #[cfg(target_os = "linux")]
     system_stream_cancel: tokio_util::sync::CancellationToken,
+    #[cfg(target_os = "linux")]
+    system_capture_gate: Arc<std::sync::Mutex<Arc<SystemCaptureGate>>>,
+    #[cfg(target_os = "linux")]
+    system_capture_route:
+        Arc<std::sync::Mutex<Option<crate::sources::screen_capture::SystemAudioCaptureRoute>>>,
+    #[cfg(target_os = "linux")]
+    system_audio_staging: Option<
+        Arc<
+            std::sync::Mutex<crate::sources::screen_capture::SystemAudioStaging<MicrophoneSamples>>,
+        >,
+    >,
+    #[cfg(target_os = "linux")]
+    route_watch: Arc<SystemAudioRouteWatch>,
     id: u32,
     label: String,
     settings: Option<MicrophoneDeviceSettings>,
     setup_cancel: tokio_util::sync::CancellationToken,
     setup_slots: Arc<tokio::sync::Semaphore>,
     previous_input: Option<SyncSender<()>>,
+    #[cfg(target_os = "linux")]
+    direct_alsa_reopen: Option<DirectAlsaReopen>,
     actor_ref: ActorRef<MicrophoneFeed>,
     error_sender: flume::Sender<StreamError>,
     dropped_message_count: Arc<AtomicU64>,
@@ -2039,6 +3540,14 @@ impl MicrophoneFeed {
 
         match &mut self.state {
             State::Open(state) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.alsa_reconnect = None;
+                }
+                #[cfg(target_os = "linux")]
+                let direct_alsa_reopen = state.attached.as_ref().and_then(|attached| {
+                    DirectAlsaReopen::for_attachment(&self.stream_health, attached, &msg.label)
+                });
                 let id = self.input_id_counter;
                 self.input_id_counter += 1;
 
@@ -2073,12 +3582,22 @@ impl MicrophoneFeed {
                     pulse_input_role: self.pulse_input_role,
                     #[cfg(target_os = "linux")]
                     system_stream_cancel: self.system_stream_cancel.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_capture_gate: self.system_capture_gate.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_capture_route: self.system_capture_route.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_audio_staging: self.system_audio_staging.clone(),
+                    #[cfg(target_os = "linux")]
+                    route_watch: self.route_watch.clone(),
                     id,
                     label: label.clone(),
                     settings: msg.settings,
                     setup_cancel: setup_cancel.clone(),
                     setup_slots: self.setup_slots.clone(),
                     previous_input: None,
+                    #[cfg(target_os = "linux")]
+                    direct_alsa_reopen,
                     actor_ref: actor_ref.clone(),
                     error_sender: self.error_sender.clone(),
                     dropped_message_count: self.dropped_message_count.clone(),
@@ -2174,6 +3693,18 @@ impl MicrophoneFeed {
 
                 let label = msg.label.clone();
 
+                #[cfg(target_os = "linux")]
+                if let Some(pending) = &self.alsa_reconnect {
+                    return Ok(pending
+                        .ready
+                        .clone()
+                        .map(|result| result.map(|(config, _)| config))
+                        .boxed());
+                }
+
+                #[cfg(target_os = "linux")]
+                let direct_alsa_reopen =
+                    DirectAlsaReopen::for_attachment(&self.stream_health, inner, &label);
                 let new_id = self.input_id_counter;
                 self.input_id_counter += 1;
 
@@ -2200,6 +3731,11 @@ impl MicrophoneFeed {
                 let actor_ref = actor_ref.clone();
                 #[cfg(windows)]
                 let windows_health = health.clone();
+                let setup_cancel = tokio_util::sync::CancellationToken::new();
+                #[cfg(target_os = "linux")]
+                let alsa_cancel = direct_alsa_reopen
+                    .as_ref()
+                    .map(|_| setup_cancel.clone().drop_guard());
                 let (ready_future, done_tx) = Self::spawn_input_stream(StreamSpawnParams {
                     #[cfg(any(target_os = "linux", windows))]
                     health,
@@ -2207,12 +3743,22 @@ impl MicrophoneFeed {
                     pulse_input_role: self.pulse_input_role,
                     #[cfg(target_os = "linux")]
                     system_stream_cancel: self.system_stream_cancel.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_capture_gate: self.system_capture_gate.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_capture_route: self.system_capture_route.clone(),
+                    #[cfg(target_os = "linux")]
+                    system_audio_staging: self.system_audio_staging.clone(),
+                    #[cfg(target_os = "linux")]
+                    route_watch: self.route_watch.clone(),
                     id: new_id,
                     label: label.clone(),
                     settings: msg.settings,
-                    setup_cancel: tokio_util::sync::CancellationToken::new(),
+                    setup_cancel,
                     setup_slots: self.setup_slots.clone(),
                     previous_input: Some(inner.done_tx.clone()),
+                    #[cfg(target_os = "linux")]
+                    direct_alsa_reopen,
                     actor_ref: actor_ref.clone(),
                     error_sender: self.error_sender.clone(),
                     dropped_message_count: self.dropped_message_count.clone(),
@@ -2226,13 +3772,29 @@ impl MicrophoneFeed {
                 } else {
                     ready_future
                 };
+                // Asked once per rebuild, so the recording's health and the
+                // failed-rebuild report below agree while devices change.
+                #[cfg(target_os = "linux")]
+                let present = {
+                    let label = label.clone();
+                    let answer = Arc::new(std::sync::OnceLock::new());
+                    move || *answer.get_or_init(|| Self::is_connected(&label))
+                };
                 #[cfg(target_os = "linux")]
                 let ready_future = if let Some(health) = &self.recording_health {
-                    health.observe_ready(generation, new_id, ready_future)
+                    health.observe_ready(generation, new_id, ready_future, present.clone())
                 } else {
                     ready_future
                 };
                 let ready = ready_future.shared();
+                #[cfg(target_os = "linux")]
+                if let Some(cancel) = alsa_cancel {
+                    self.alsa_reconnect = Some(AlsaReconnect {
+                        id: new_id,
+                        ready: ready.clone(),
+                        _cancel: cancel,
+                    });
+                }
                 #[cfg(windows)]
                 {
                     self.accept_windows_reconnect(
@@ -2267,6 +3829,8 @@ impl MicrophoneFeed {
                     let actor = actor_ref;
                     let done_tx = done_tx.clone();
                     let label = label.clone();
+                    #[cfg(target_os = "linux")]
+                    let present = present.clone();
                     async move {
                         match ready.await {
                             Ok((config, buffer_size_frames)) => {
@@ -2298,6 +3862,7 @@ impl MicrophoneFeed {
                                     .tell(SystemReconnectFailed {
                                         id: new_id,
                                         generation,
+                                        device_gone: rebuild_lost_device(&_error, present),
                                     })
                                     .await;
                             }
@@ -2338,10 +3903,28 @@ impl Message<RemoveInput> for MicrophoneFeed {
             self.selection_generation = self.selection_generation.wrapping_add(1);
             self.recording_reconnect = None;
         }
+        #[cfg(target_os = "linux")]
+        if self.pulse_input_role == crate::sources::screen_capture::PulseInputRole::SystemAudio {
+            self.route_watch.stop();
+            self.system_stream_cancel.cancel();
+            if let Some(staging) = &self.system_audio_staging {
+                staging.lock().unwrap().clear();
+            }
+        }
         state.connecting = None;
 
-        if let Some(AttachedState { done_tx, .. }) = state.attached.take() {
-            let _ = done_tx.send(());
+        if let Some(attached) = state.attached.take() {
+            #[cfg(target_os = "linux")]
+            if self
+                .stream_health
+                .get(&attached.id)
+                .is_some_and(|health| health.alsa_card_id.get().is_some())
+            {
+                let _ = self.stream_health.remove(&attached.id);
+                drop(attached.done_tx);
+                return Ok(());
+            }
+            let _ = attached.done_tx.send(());
         }
 
         Ok(())
@@ -2553,6 +4136,18 @@ impl Message<WindowsReconnectFailed> for MicrophoneFeed {
                 subscription.fail_reconnect(msg.id, msg.error.clone());
             }
         }
+        if let State::Locked { inner, .. } = &self.state
+            && self
+                .stream_health
+                .get(&inner.id)
+                .is_some_and(|health| health.device_lost.load(Ordering::Acquire))
+            && self
+                .recording_reconnect
+                .as_ref()
+                .is_some_and(|pending| pending.generation == msg.generation && pending.id == msg.id)
+        {
+            self.recording_reconnect = None;
+        }
     }
 }
 
@@ -2664,6 +4259,23 @@ impl Message<Lock> for MicrophoneFeed {
             state.handle_input_connected(data);
         }
 
+        // A preview stream that already failed would fail the recording when
+        // it attaches. Refusing it here lets the caller open a fresh stream.
+        #[cfg(windows)]
+        if let Some(attached) = &state.attached
+            && self
+                .stream_health
+                .get(&attached.id)
+                .is_some_and(|health| health.failed.load(Ordering::Acquire))
+        {
+            if let Some(failed) = state.attached.take() {
+                let _ = self.stream_health.remove(&failed.id);
+            }
+            return Err(LockFeedError::InitializeFailed(SetInputError::BuildStream(
+                "Microphone stream already failed".into(),
+            )));
+        }
+
         let Some(attached) = state.attached.take() else {
             return Err(LockFeedError::NoInput);
         };
@@ -2679,17 +4291,30 @@ impl Message<Lock> for MicrophoneFeed {
         }
         let generation = self.lock_generation;
         #[cfg(target_os = "linux")]
-        let source_health = RecordingSourceHealth::new(
-            generation,
-            self.stream_health
-                .get(&attached.id)
-                .cloned()
-                .unwrap_or_else(|| Arc::new(StreamHealth::new(attached.id))),
-        );
-        #[cfg(target_os = "linux")]
-        {
+        let (source_health, system_audio_hold) = {
+            let capture_gate = Arc::new(SystemCaptureGate::open());
+            *self.system_capture_gate.lock().unwrap() = capture_gate.clone();
+            let source_health = RecordingSourceHealth::with_capture_gate(
+                generation,
+                self.stream_health
+                    .get(&attached.id)
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(StreamHealth::new(attached.id))),
+                capture_gate,
+            );
             self.recording_health = Some(source_health.clone());
-        }
+            self.route_watch.set_health(Some(source_health.clone()));
+            let system_audio_hold = self.system_audio_staging.clone().map(|staging| {
+                Arc::new(SystemAudioHold {
+                    staging,
+                    route: self.system_capture_route.clone(),
+                })
+            });
+            if system_audio_hold.is_some() {
+                self.start_system_audio_route_watch(ctx.actor_ref());
+            }
+            (source_health, system_audio_hold)
+        };
         let token = Arc::new(());
         let token_weak = Arc::downgrade(&token);
 
@@ -2719,6 +4344,8 @@ impl Message<Lock> for MicrophoneFeed {
             generation,
             #[cfg(target_os = "linux")]
             source_health,
+            #[cfg(target_os = "linux")]
+            system_audio_hold,
             audio_info,
             actor: ctx.actor_ref(),
             config,
@@ -2882,6 +4509,14 @@ impl MicrophoneFeed {
             return;
         }
         #[cfg(target_os = "linux")]
+        if self
+            .alsa_reconnect
+            .as_ref()
+            .is_some_and(|pending| pending.id == msg.id)
+        {
+            self.alsa_reconnect = None;
+        }
+        #[cfg(target_os = "linux")]
         if self.pulse_input_role == crate::sources::screen_capture::PulseInputRole::SystemAudio {
             let current = !self.system_stream_cancel.is_cancelled()
                 && matches!(&self.state, State::Locked { inner, token }
@@ -3025,12 +4660,23 @@ impl Message<SystemReconnectFailed> for MicrophoneFeed {
     type Reply = ();
 
     async fn handle(&mut self, msg: SystemReconnectFailed, _: &mut Context<Self, Self::Reply>) {
+        if self
+            .alsa_reconnect
+            .as_ref()
+            .is_some_and(|pending| pending.id == msg.id)
+        {
+            self.alsa_reconnect = None;
+        }
         if let Some(recording) = &self.recording_health {
-            recording.fail_reconnect(
-                msg.generation,
-                msg.id,
-                "Requested audio stream rebuild failed".into(),
-            );
+            if msg.device_gone {
+                recording.lose_reconnect(msg.generation, msg.id);
+            } else {
+                recording.fail_reconnect(
+                    msg.generation,
+                    msg.id,
+                    "Requested audio stream rebuild failed".into(),
+                );
+            }
         }
         if self
             .system_reconnect
@@ -3059,7 +4705,16 @@ impl Message<Unlock> for MicrophoneFeed {
         #[cfg(target_os = "linux")]
         if self.pulse_input_role == crate::sources::screen_capture::PulseInputRole::SystemAudio {
             self.system_stream_cancel.cancel();
+            self.route_watch.stop();
             self.system_reconnect = None;
+            *self.system_capture_gate.lock().unwrap() = Arc::new(SystemCaptureGate::open());
+            if let Some(staging) = &self.system_audio_staging {
+                staging.lock().unwrap().clear();
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.alsa_reconnect = None;
         }
         replace_with_or_abort(&mut self.state, |state| {
             if let State::Locked { inner, .. } = state {
@@ -3088,7 +4743,7 @@ pub mod synthetic {
     /// cpal has no public constructor for `InputCallbackInfo`, and a
     /// synthetic device has no device callback. Consumers time samples from
     /// `MicrophoneSamples::timestamp`; this info reads as stream instant 0.
-    fn zero_callback_info() -> InputCallbackInfo {
+    pub(super) fn zero_callback_info() -> InputCallbackInfo {
         // SAFETY: `InputCallbackInfo` (cpal pinned by git rev) holds two
         // `StreamInstant { secs: i64, nanos: u32 }` values and nothing else,
         // so the all-zero bit pattern is a valid value (instant 0) whatever
@@ -3151,11 +4806,24 @@ pub mod synthetic {
             }
         }
 
+        pub async fn lock_wireless(&self) -> anyhow::Result<MicrophoneFeedLock> {
+            let mut lock = self.lock().await?;
+            lock.audio_info = lock.audio_info.with_wireless_transport(true);
+            Ok(lock)
+        }
+
         pub async fn lock(&self) -> anyhow::Result<MicrophoneFeedLock> {
             self.feed
                 .ask(Lock)
                 .await
                 .map_err(|error| anyhow::anyhow!("synthetic microphone lock: {error}"))
+        }
+
+        /// Stops the feed actor, the way a feed whose device process died
+        /// stops answering.
+        pub async fn kill(&self) {
+            self.feed.kill();
+            self.feed.wait_for_shutdown().await;
         }
 
         /// Takes the device away the way the app does when it disappears or
@@ -3178,6 +4846,8 @@ pub mod synthetic {
                     channels: self.channels,
                     info: zero_callback_info(),
                     timestamp,
+                    #[cfg(target_os = "linux")]
+                    capture_epoch: 0,
                 })
                 .await;
         }
@@ -3202,6 +4872,8 @@ pub mod synthetic {
                     channels,
                     info: zero_callback_info(),
                     timestamp,
+                    #[cfg(target_os = "linux")]
+                    capture_epoch: 0,
                 })
                 .await;
         }
@@ -3220,6 +4892,8 @@ pub mod synthetic {
                         channels: self.channels,
                         info: zero_callback_info(),
                         timestamp,
+                        #[cfg(target_os = "linux")]
+                        capture_epoch: 0,
                     })
                     .try_send(),
             )
@@ -3235,6 +4909,177 @@ pub mod synthetic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireless_capture_clocks_do_not_subtract_the_same_delay_twice() {
+        let base = cap_timestamp::Timestamps::now();
+        let origin = synthetic::zero_callback_info().timestamp().callback;
+        let mut clock = crate::sources::capture_clock::CaptureClock::new(base);
+        for rate in [8_000, 16_000, 24_000, 32_000, 44_100, 48_000] {
+            for delay_ms in [0, 35, 85, 120, 210, 320] {
+                let delay = Duration::from_millis(delay_ms);
+                let mut estimator = CallbackSampleRateEstimator::new(rate);
+                let mut elapsed = Duration::from_secs(1);
+                for packet in 0..80 {
+                    let frames = (rate as usize / 100) * [1, 2, 4, 8][packet % 4];
+                    let period = Duration::from_secs_f64(frames as f64 / f64::from(rate));
+                    let host = origin.add(elapsed + delay).unwrap();
+                    let core_audio = cpal::InputStreamTimestamp {
+                        callback: host,
+                        capture: host.sub(period).unwrap(),
+                    };
+                    let first = first_sample_time(core_audio, true);
+                    let estimate = estimator.sample_rate_for(first, frames);
+                    assert_eq!(estimate.sample_rate, rate);
+                    let at = base.instant() + first.duration_since(&origin).unwrap();
+                    let mac = core_audio_capture_time(Timestamp::Instant(at), delay.as_secs_f64());
+
+                    let jitter = Duration::from_millis((packet * 7 % 13) as u64);
+                    let arrival = elapsed + delay + period + jitter;
+                    let packet_time = cpal::InputStreamTimestamp {
+                        callback: origin.add(arrival).unwrap(),
+                        capture: origin.add(elapsed).unwrap(),
+                    };
+                    let first = first_sample_time(packet_time, false);
+                    let received = base.instant() + arrival;
+                    let alsa =
+                        alsa_capture_time(received, packet_time.callback.duration_since(&first));
+                    let qpc =
+                        Timestamp::Instant(base.instant() + first.duration_since(&origin).unwrap());
+                    let wasapi = clock.timestamp(qpc, received, period);
+                    for actual in [mac, alsa, wasapi] {
+                        assert_eq!(actual.checked_duration_since(base), Some(elapsed));
+                    }
+                    elapsed += period;
+                }
+                assert!(estimator.settled);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_capture_delays_do_not_move_audio_outside_the_capture_window() {
+        let base = cap_timestamp::Timestamps::now();
+        for delay in [None, Some(Duration::from_secs(20))] {
+            assert_eq!(
+                alsa_capture_time(base.instant(), delay).checked_duration_since(base),
+                Some(Duration::ZERO)
+            );
+        }
+        for delay in [f64::NAN, f64::INFINITY, -1.0] {
+            assert_eq!(
+                core_audio_capture_time(Timestamp::Instant(base.instant()), delay)
+                    .checked_duration_since(base),
+                Some(Duration::ZERO)
+            );
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct EnqueueFailureWarnings(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl EnqueueFailureWarnings {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EnqueueFailureWarnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Message(bool);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 =
+                            format!("{value:?}").contains("Failed to enqueue microphone samples");
+                    }
+                }
+            }
+            let mut message = Message(false);
+            event.record(&mut message);
+            if message.0 && *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn count_enqueue_failure_warnings()
+    -> (EnqueueFailureWarnings, tracing::subscriber::DefaultGuard) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let warnings = EnqueueFailureWarnings::default();
+        let guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+        (warnings, guard)
+    }
+
+    #[tokio::test]
+    async fn a_stalled_feed_logs_its_first_dropped_buffer_rather_than_every_one() {
+        let (warnings, _subscriber) = count_enqueue_failure_warnings();
+        let (error_tx, _error_rx) = flume::unbounded();
+        let feed = MicrophoneFeed::spawn(MicrophoneFeed::new(error_tx));
+        let _ = feed
+            .tell(crate::feeds::Stall(Duration::from_secs(30)))
+            .try_send();
+
+        const BUFFERS: u64 = 400;
+        let dropped = AtomicU64::new(0);
+        let mut failure_log = EnqueueFailureLog::default();
+        for _ in 0..BUFFERS {
+            enqueue_microphone_samples(
+                &feed,
+                &dropped,
+                &mut failure_log,
+                MicrophoneSamples {
+                    stream_id: 1,
+                    data: vec![0; 480 * 4],
+                    format: SampleFormat::F32,
+                    sample_rate: 48_000,
+                    channels: 1,
+                    info: synthetic::zero_callback_info(),
+                    timestamp: Timestamp::Instant(Instant::now()),
+                    #[cfg(target_os = "linux")]
+                    capture_epoch: 0,
+                },
+            );
+        }
+
+        let dropped = dropped.load(Ordering::Relaxed);
+        assert!(
+            dropped > BUFFERS / 2,
+            "a stalled feed must refuse buffers once its mailbox is full, refused {dropped} of {BUFFERS}"
+        );
+        assert_eq!(
+            warnings.count(),
+            1,
+            "{dropped} refused buffers must log once, not once each"
+        );
+    }
+
+    #[test]
+    fn enqueue_failures_are_summarised_once_per_interval() {
+        let (warnings, _subscriber) = count_enqueue_failure_warnings();
+        let mut failure_log = EnqueueFailureLog::default();
+        let start = Instant::now();
+
+        failure_log.record("full", start);
+        for millis in 1..100 {
+            failure_log.record("full", start + Duration::from_millis(millis * 10));
+        }
+        assert_eq!(warnings.count(), 1);
+        assert_eq!(failure_log.unlogged, 99);
+
+        failure_log.record("full", start + ENQUEUE_FAILURE_LOG_INTERVAL);
+        assert_eq!(warnings.count(), 2);
+        assert_eq!(failure_log.unlogged, 0);
+    }
 
     #[tokio::test]
     async fn dropping_microphone_readiness_cancels_queued_native_work() {
@@ -3629,7 +5474,7 @@ mod tests {
     #[test]
     fn repeated_stream_errors_are_coalesced_while_a_notification_is_pending() {
         let (sender, receiver) = flume::unbounded();
-        let mut report = microphone_stream_error_handler(sender, || {});
+        let mut report = microphone_stream_error_handler(sender, |_| {});
         for _ in 0..1024 {
             report(StreamError::DeviceNotAvailable);
         }
@@ -3639,7 +5484,7 @@ mod tests {
     #[test]
     fn stream_error_consumers_can_receive_a_later_recovery_attempt() {
         let (sender, receiver) = flume::bounded(1);
-        let mut report = microphone_stream_error_handler(sender, || {});
+        let mut report = microphone_stream_error_handler(sender, |_| {});
         report(StreamError::DeviceNotAvailable);
         assert!(receiver.try_recv().is_ok());
         report(StreamError::DeviceNotAvailable);
@@ -3649,11 +5494,60 @@ mod tests {
     #[test]
     fn stream_error_callback_never_waits_for_a_receiver() {
         let (sender, receiver) = flume::bounded(0);
-        let mut report = microphone_stream_error_handler(sender, || {});
+        let mut report = microphone_stream_error_handler(sender, |_| {});
         report(StreamError::DeviceNotAvailable);
         assert!(receiver.is_empty());
         drop(receiver);
         report(StreamError::DeviceNotAvailable);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_audio_stop_flush_requires_the_same_confirmed_monitor() {
+        use crate::sources::screen_capture::{SystemAudioCaptureRoute, SystemAudioStaging};
+
+        let route = SystemAudioCaptureRoute {
+            stream_id: 7,
+            source_output: 12,
+        };
+        let replacement = SystemAudioCaptureRoute {
+            stream_id: 8,
+            ..route
+        };
+        let sample_at = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(sample_at.checked_sub(Duration::from_millis(10)).unwrap());
+        let sample = MicrophoneSamples {
+            stream_id: route.stream_id,
+            data: vec![1; 480 * 4],
+            format: SampleFormat::F32,
+            sample_rate: 48_000,
+            channels: 1,
+            info: synthetic::zero_callback_info(),
+            timestamp: Timestamp::Instant(sample_at),
+            capture_epoch: 0,
+        };
+        assert!(staging.push(sample_at, sample.clone()));
+        let hold = SystemAudioHold {
+            staging: Arc::new(std::sync::Mutex::new(staging)),
+            route: Arc::new(std::sync::Mutex::new(Some(route))),
+        };
+        for changed in [None, Some(replacement)] {
+            *hold.route.lock().unwrap() = Some(route);
+            let released = hold.flush_confirmed(Some(route), |output| {
+                assert_eq!(output, route.source_output);
+                *hold.route.lock().unwrap() = changed;
+                true
+            });
+            assert!(released.is_empty());
+        }
+        *hold.route.lock().unwrap() = Some(route);
+        let released = hold.flush_confirmed(Some(route), |_| true);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].data, sample.data);
+        assert!(hold.staging.lock().unwrap().push(Instant::now(), sample));
+        assert!(hold.flush_confirmed(Some(route), |_| false).is_empty());
+        assert!(hold.flush_confirmed(Some(route), |_| true).is_empty());
     }
 
     #[cfg(target_os = "linux")]
@@ -3769,6 +5663,36 @@ mod tests {
         let (mut feed, _token, _) = system_recovery_fixture();
         feed.pulse_input_role = crate::sources::screen_capture::PulseInputRole::Microphone;
         assert!(feed.take_system_error_reconnect(7).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn lost_system_audio_device_records_silence_and_is_reported_at_stop() {
+        let (mut feed, _token, _config) = system_recovery_fixture();
+        let health = RecordingSourceHealth::new(11, Arc::new(StreamHealth::new(7)));
+        feed.recording_health = Some(health.clone());
+        let actor = MicrophoneFeed::spawn(feed);
+        let ready = actor
+            .ask(ReconnectSystemInput {
+                id: 7,
+                generation: 11,
+            })
+            .await
+            .unwrap();
+        let error = ready.await.expect_err("missing monitor must not reopen");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while health.stop_error().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("reconnect error {error} was not reported at Stop"));
+        assert!(
+            health.terminal_error().is_none(),
+            "a device that is gone records silence instead of failing the take"
+        );
+        actor.kill();
+        actor.wait_for_stop().await;
     }
 
     #[cfg(target_os = "linux")]
@@ -3992,7 +5916,7 @@ mod tests {
         let (sender, _receiver) = flume::bounded(1);
         let calls = Arc::new(AtomicU64::new(0));
         let observed = calls.clone();
-        let mut handler = microphone_stream_error_handler(sender, move || {
+        let mut handler = microphone_stream_error_handler(sender, move |_| {
             observed.fetch_add(1, Ordering::Relaxed);
         });
         for _ in 0..1024 {
@@ -4154,6 +6078,102 @@ mod tests {
     #[test]
     fn sample_rate_observation_ignores_distant_nonstandard_rate() {
         assert_eq!(estimate_rate(48_000, 550, Duration::from_millis(10)), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_system_audio_keeps_44100_hz_on_recorded_capture_clock() {
+        let callbacks = [
+            (0_u64, 1_753),
+            (39_744_155, 1_764),
+            (79_741_372, 1_764),
+            (184_702_916, 1_764),
+            (228_491_099, 1_764),
+            (308_470_744, 1_764),
+            (378_109_401, 1_764),
+            (424_985_836, 1_764),
+            (471_856_379, 1_764),
+            (518_722_108, 1_764),
+            (566_270_997, 1_764),
+            (613_252_336, 1_764),
+            (659_366_464, 1_764),
+            (706_268_270, 1_764),
+            (753_541_837, 1_764),
+            (800_545_819, 1_764),
+            (846_908_195, 1_764),
+            (893_797_947, 1_764),
+            (940_690_062, 1_764),
+            (987_939_490, 1_764),
+            (1_034_511_905, 1_764),
+            (1_114_164_397, 1_686),
+            (1_194_367_304, 1_844),
+            (1_277_397_363, 1_764),
+        ];
+        let mut observation = SampleRateObservation::new(44_100);
+        let mut adaptive = RateChangeGate::new(44_100);
+        let mut pulse = RateChangeGate::new(44_100);
+        pulse.fixed_pulse_rate = true;
+        let mut decisions = Vec::new();
+        for (index, pair) in callbacks.windows(2).enumerate() {
+            let elapsed = Duration::from_nanos(pair[1].0.saturating_sub(pair[0].0));
+            let Some(inferred) = observation.push(pair[0].1, elapsed) else {
+                continue;
+            };
+            observation.reset();
+            decisions.push((index + 1, inferred));
+            assert_eq!(pulse.observe(inferred), 44_100);
+            adaptive.observe(inferred);
+        }
+        assert_eq!(decisions, [(4, 32_000), (10, 32_000), (23, 32_000)]);
+        assert_eq!(adaptive.current_rate, 32_000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_input_keeps_negotiated_rate_when_callbacks_catch_up_in_bursts() {
+        for (frames, inferred_rate, tail) in [(441, 22_050, 1_800), (1_753, 32_000, 2_696)] {
+            let mut gate = RateChangeGate::new(44_100);
+            gate.fixed_pulse_rate = true;
+            let mut observation = SampleRateObservation::new(44_100);
+            let delayed = Duration::from_secs_f64(frames as f64 / f64::from(inferred_rate));
+            let total = Duration::from_secs_f64((frames * 4 + tail) as f64 / 44_100.0);
+            let catch_up = total.saturating_sub(delayed * 4);
+            assert!(catch_up < SAMPLE_RATE_ESTIMATE_MIN_DELTA);
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                for _ in 0..3 {
+                    assert_eq!(observation.push(frames, delayed), None);
+                }
+                let inferred = observation.push(frames, delayed).unwrap();
+                assert_eq!(inferred, inferred_rate);
+                assert_eq!(gate.observe(inferred), 44_100);
+                observation.reset();
+                assert_eq!(observation.push(tail, catch_up), None);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_input_uses_the_rate_of_each_new_stream() {
+        for rate in [44_100, 22_050, 32_000, 48_000] {
+            let mut gate = RateChangeGate::new(rate);
+            gate.fixed_pulse_rate = true;
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                assert_eq!(gate.observe(96_000), rate);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_alsa_still_follows_real_rate_changes() {
+        let mut gate = RateChangeGate::new(44_100);
+        for rate in [22_050, 32_000, 48_000, 44_100] {
+            for _ in 0..SAMPLE_RATE_CHANGE_AGREEMENTS {
+                gate.observe(rate);
+            }
+            assert_eq!(gate.current_rate, rate);
+        }
     }
 
     #[test]
@@ -4467,7 +6487,7 @@ mod required_recording_health_tests {
         let stream = Arc::new(StreamHealth::new(7));
         let health = RecordingSourceHealth::new(3, stream.clone());
         let (tx, _rx) = flume::bounded(1);
-        let mut callback = microphone_stream_error_handler(tx, move || {
+        let mut callback = microphone_stream_error_handler(tx, move |_| {
             stream.failed.store(true, Ordering::Release);
         });
         callback(StreamError::DeviceNotAvailable);
@@ -4500,14 +6520,210 @@ mod required_recording_health_tests {
                 Err(SetInputError::DeviceNotFound)
             }
             .boxed(),
+            || true,
         );
         assert!(health.terminal_error().is_none());
         tx.send(()).unwrap();
         assert!(ready.await.is_err());
-        assert!(health.terminal_error().unwrap().contains("DeviceNotFound"));
+        // Nothing to open is not terminal: the recording goes on, and Stop
+        // reports the microphone unless a later rebuild replaces it.
+        assert!(health.terminal_error().is_none());
+        assert!(health.stop_error().is_some());
         health.commit_reconnect(1, 1);
         health.accepted_frame(1);
         assert!(health.stop_error().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_unplugged_microphone_is_retried_until_it_returns() {
+        let stream = Arc::new(StreamHealth::new(0));
+        let health = RecordingSourceHealth::new(1, stream.clone());
+        stream.failed.store(true, Ordering::Release);
+        for (id, error) in [
+            (1, SetInputError::DeviceNotFound),
+            (
+                2,
+                SetInputError::BuildStream(
+                    "A backend-specific error has occurred: ALSA function 'snd_pcm_hw_params' failed with error 'No such file or directory (2)'".into(),
+                ),
+            ),
+        ] {
+            health.begin_reconnect(1, Arc::new(StreamHealth::new(id)));
+            let ready = health.observe_ready(1, id, async move { Err(error) }.boxed(), || true);
+            assert!(ready.await.is_err());
+            assert!(health.terminal_error().is_none(), "attempt {id}");
+            assert!(health.stop_error().is_some(), "attempt {id}");
+        }
+        // The device is back: the next rebuild replaces the lost stream.
+        health.begin_reconnect(1, Arc::new(StreamHealth::new(3)));
+        health.commit_reconnect(1, 3);
+        health.accepted_frame(3);
+        assert!(health.terminal_error().is_none());
+        assert!(health.stop_error().is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_says_how_long_the_microphone_was_missing() {
+        let stream = Arc::new(StreamHealth::new(0));
+        let health = RecordingSourceHealth::new(1, stream.clone());
+        health.accepted_frame(0);
+        stream.failed.store(true, Ordering::Release);
+        health.begin_reconnect(1, Arc::new(StreamHealth::new(1)));
+        let ready = health.observe_ready(
+            1,
+            1,
+            async { Err(SetInputError::DeviceNotFound) }.boxed(),
+            || true,
+        );
+        assert!(ready.await.is_err());
+        assert!(health.missing_report().is_none());
+        let error = health.stop_error().unwrap();
+        assert!(
+            error.contains("was missing for") && error.contains("did not come back"),
+            "{error}"
+        );
+        // Back: Stop is clean, and the time it was missing is reported.
+        health.begin_reconnect(1, Arc::new(StreamHealth::new(2)));
+        health.commit_reconnect(1, 2);
+        health.accepted_frame(2);
+        assert!(health.stop_error().is_none());
+        assert!(health.missing_report().unwrap().contains("was missing for"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_rebuild_with_the_microphone_gone_spares_the_recording() {
+        // The pulse plugin reports a server with no source left as an I/O
+        // error: whether the microphone is still there decides.
+        let eio = || {
+            SetInputError::BuildStream(
+                "A backend-specific error has occurred: ALSA function 'snd_pcm_hw_params' failed with error 'I/O error (5)'".into(),
+            )
+        };
+        for (present, terminal) in [(false, false), (true, true)] {
+            let stream = Arc::new(StreamHealth::new(0));
+            let health = RecordingSourceHealth::new(1, stream.clone());
+            stream.failed.store(true, Ordering::Release);
+            health.begin_reconnect(1, Arc::new(StreamHealth::new(1)));
+            let error = eio();
+            let ready =
+                health.observe_ready(1, 1, async move { Err(error) }.boxed(), move || present);
+            assert!(ready.await.is_err());
+            assert_eq!(
+                health.terminal_error().is_some(),
+                terminal,
+                "present {present}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_device_that_is_gone_spares_the_recording() {
+        for error in [
+            SetInputError::BuildStreamCrashed,
+            SetInputError::SetupCancelled,
+            SetInputError::SetupTimedOut,
+            SetInputError::PlayStream("Device or resource busy".into()),
+            SetInputError::BuildStream("Invalid argument".into()),
+            SetInputError::BuildStream(
+                "A backend-specific error has occurred: ALSA function 'snd_pcm_hw_params' failed with error 'Invalid argument (22)'".into(),
+            ),
+            SetInputError::BuildStream(
+                "The requested stream configuration is not supported by the device.".into(),
+            ),
+        ] {
+            assert!(!super::rebuild_found_no_device(&error), "{error}");
+        }
+        for error in [
+            SetInputError::DeviceNotFound,
+            SetInputError::BuildStream(
+                "A backend-specific error has occurred: ALSA function 'snd_pcm_hw_params' failed with error 'No such file or directory (2)'".into(),
+            ),
+            SetInputError::BuildStream(
+                "The requested device is no longer available. For example, it has been unplugged.".into(),
+            ),
+        ] {
+            assert!(super::rebuild_found_no_device(&error), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_failing_for_another_reason_still_fails_the_recording() {
+        let stream = Arc::new(StreamHealth::new(0));
+        let health = RecordingSourceHealth::new(1, stream.clone());
+        stream.failed.store(true, Ordering::Release);
+        health.begin_reconnect(1, Arc::new(StreamHealth::new(1)));
+        let ready = health.observe_ready(
+            1,
+            1,
+            async { Err(SetInputError::BuildStream("Invalid argument".into())) }.boxed(),
+            || true,
+        );
+        assert!(ready.await.is_err());
+        assert!(
+            health
+                .terminal_error()
+                .unwrap()
+                .contains("Invalid argument")
+        );
+    }
+
+    #[test]
+    fn system_audio_reconnect_failure_stays_quiet_until_the_grace_ends() {
+        let health = RecordingSourceHealth::new(1, Arc::new(StreamHealth::new(7)));
+        health.defer_loss(Duration::from_millis(40));
+        health.begin_reconnect(1, Arc::new(StreamHealth::new(8)));
+        health.fail_reconnect(1, 8, "DeviceNotFound".into());
+        assert!(health.terminal_error().is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(health.terminal_error().unwrap().contains("DeviceNotFound"));
+    }
+
+    #[test]
+    fn system_audio_moved_onto_a_microphone_is_dropped_until_the_grace_ends() {
+        let health = RecordingSourceHealth::new(1, Arc::new(StreamHealth::new(7)));
+        health.note_system_audio_route_loss(7, Duration::from_millis(40));
+        assert!(!health.reconnectable_frame(7));
+        assert!(!health.frame_is_current(7));
+        assert!(!health.capture_epoch_current(0));
+        assert!(health.terminal_error().is_none());
+        health.note_system_audio_route_loss(9, Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            health
+                .terminal_error()
+                .unwrap()
+                .contains("left the output monitor")
+        );
+        health.restore_system_audio_capture(7);
+        assert!(health.terminal_error().is_some());
+        assert!(!health.reconnectable_frame(7));
+    }
+
+    #[test]
+    fn system_audio_reattach_clears_the_route_loss_before_the_grace_ends() {
+        let health = RecordingSourceHealth::new(1, Arc::new(StreamHealth::new(7)));
+        health.block_system_audio_capture(7);
+        health.note_system_audio_route_loss(7, Duration::from_millis(40));
+        assert!(!health.reconnectable_frame(7));
+        health.restore_system_audio_capture(7);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(health.terminal_error().is_none());
+        assert!(health.reconnectable_frame(7));
+        health.block_system_audio_capture(8);
+        assert!(health.reconnectable_frame(7));
+    }
+
+    #[test]
+    fn system_audio_reconnect_during_the_grace_clears_the_loss() {
+        let health = RecordingSourceHealth::new(1, Arc::new(StreamHealth::new(7)));
+        health.defer_loss(Duration::from_millis(40));
+        let replacement = Arc::new(StreamHealth::new(8));
+        health.begin_reconnect(1, replacement.clone());
+        health.fail_reconnect(1, 8, "DeviceNotFound".into());
+        health.commit_reconnect(1, 8);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(health.terminal_error().is_none());
+        assert!(health.reconnectable_frame(8));
     }
 
     #[test]
@@ -4551,7 +6767,7 @@ mod required_recording_health_tests {
         let stream = Arc::new(StreamHealth::new(7));
         let health = RecordingSourceHealth::new(3, stream.clone());
         let (tx, _rx) = flume::bounded(1);
-        let mut callback = microphone_stream_error_handler(tx, move || {
+        let mut callback = microphone_stream_error_handler(tx, move |_| {
             stream.failed.store(true, Ordering::Release);
         });
         callback(StreamError::DeviceNotAvailable);
@@ -4834,6 +7050,45 @@ mod recording_subscription_tests {
     }
 
     #[tokio::test]
+    async fn lock_refuses_a_failed_preview_stream_and_keeps_a_lost_one() {
+        let (feed, token, native) = fixture();
+        feed.stream_health[&7].failed.store(true, Ordering::Release);
+        drop(token);
+        let actor = MicrophoneFeed::spawn(feed);
+        assert!(matches!(
+            actor.ask(Lock).await,
+            Err(kameo::error::SendError::HandlerError(
+                LockFeedError::InitializeFailed(SetInputError::BuildStream(_))
+            ))
+        ));
+        assert!(matches!(
+            native.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        assert!(matches!(
+            actor.ask(Lock).await,
+            Err(kameo::error::SendError::HandlerError(
+                LockFeedError::NoInput
+            ))
+        ));
+        actor.kill();
+        actor.wait_for_stop().await;
+
+        let (feed, token, native) = fixture();
+        feed.stream_health[&7]
+            .device_lost
+            .store(true, Ordering::Release);
+        drop(token);
+        let actor = MicrophoneFeed::spawn(feed);
+        let lock = actor.ask(Lock).await.unwrap();
+        assert_eq!(lock.device_name(), "requested");
+        assert!(matches!(native.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(lock);
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test]
     async fn accepted_rebuild_survives_detach_and_unlock_for_shared_preview() {
         let (mut feed, token, _native) = fixture();
         let subscription =
@@ -5073,6 +7328,103 @@ mod recording_subscription_tests {
         }
     }
 
+    #[tokio::test]
+    async fn removed_device_keeps_the_recording_and_retries_while_other_errors_fail_it() {
+        for (error, survives) in [
+            (StreamError::DeviceNotAvailable, true),
+            (
+                StreamError::BackendSpecific {
+                    err: cpal::BackendSpecificError {
+                        description: "backend".into(),
+                    },
+                },
+                false,
+            ),
+        ] {
+            let (feed, token, _native) = fixture();
+            let health = feed.stream_health.get(&7).unwrap().clone();
+            let actor = MicrophoneFeed::spawn(feed);
+            let config = config();
+            let lock = Arc::new(MicrophoneFeedLock {
+                generation: 3,
+                actor: actor.clone(),
+                audio_info: AudioInfo::from_stream_config_with_buffer(&config, None),
+                config,
+                buffer_size_frames: None,
+                drop_tx: None,
+                device_name: "requested".into(),
+                recording_muted: Arc::new(AtomicBool::new(false)),
+                _token: token,
+            });
+            let temp = tempfile::tempdir().unwrap();
+            let pipeline = OutputPipeline::builder(temp.path().join("unused.ogg"))
+                .with_audio_source::<crate::sources::Microphone>(lock.clone())
+                .build::<SinkMuxer>(())
+                .await
+                .unwrap();
+            record_stream_error(&health, &error);
+            if survives {
+                tokio::time::sleep(Duration::from_millis(2600)).await;
+                let (_, id, pending, _, subscriptions, counter) =
+                    actor.ask(Snapshot).await.unwrap();
+                assert_eq!((id, pending, subscriptions), (7, None, 1));
+                assert!(counter > 8, "a reopen of the missing device was attempted");
+            }
+            let stopped = tokio::time::timeout(Duration::from_secs(2), pipeline.stop())
+                .await
+                .unwrap();
+            assert_eq!(stopped.is_ok(), survives);
+            drop(lock);
+            actor.kill();
+            actor.wait_for_stop().await;
+        }
+    }
+
+    #[test]
+    fn removed_device_replacement_commits_after_failed_attempts() {
+        let lost = Arc::new(StreamHealth::new(7));
+        let subscription =
+            RecordingSubscription::new(3, tokio_util::sync::CancellationToken::new());
+        subscription.state.lock().unwrap().current = Some(lost.clone());
+        record_stream_error(&lost, &StreamError::DeviceNotAvailable);
+        assert!(subscription.device_lost());
+        let missing = Arc::new(StreamHealth::new(8));
+        subscription.begin_reconnect(missing.clone());
+        drop(StreamExitHealth {
+            health: missing,
+            expected: false,
+        });
+        assert!(subscription.error().is_none());
+        subscription.fail_reconnect(8, "DeviceNotFound".into());
+        assert!(subscription.error().is_none());
+        subscription.begin_reconnect(Arc::new(StreamHealth::new(9)));
+        subscription.commit_reconnect(9);
+        assert!(subscription.accepts_frame(9));
+        assert!(!subscription.device_lost());
+        assert!(subscription.retire().is_none());
+
+        let subscription =
+            RecordingSubscription::new(3, tokio_util::sync::CancellationToken::new());
+        subscription.state.lock().unwrap().current = Some(lost);
+        let broken = Arc::new(StreamHealth::new(10));
+        subscription.begin_reconnect(broken.clone());
+        record_stream_error(&broken, &StreamError::DeviceNotAvailable);
+        subscription.commit_reconnect(10);
+        assert!(subscription.error().is_none() && subscription.device_lost());
+        let failing = Arc::new(StreamHealth::new(11));
+        subscription.begin_reconnect(failing.clone());
+        record_stream_error(
+            &failing,
+            &StreamError::BackendSpecific {
+                err: cpal::BackendSpecificError {
+                    description: "backend".into(),
+                },
+            },
+        );
+        subscription.commit_reconnect(11);
+        assert!(subscription.error().is_some());
+    }
+
     #[test]
     fn unexpected_native_exit_is_sticky_only_for_current_live_subscription() {
         let health = Arc::new(StreamHealth::new(7));
@@ -5100,5 +7452,656 @@ mod recording_subscription_tests {
             expected: true,
         });
         assert!(!expected.failed.load(Ordering::Acquire));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn microphone_callback_thread_registers_with_mmcss() {
+        let registered = std::thread::spawn(|| {
+            [
+                register_microphone_callback_thread(),
+                register_microphone_callback_thread(),
+            ]
+        })
+        .join()
+        .unwrap();
+        assert_eq!(registered, [true, true]);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod steady_delivery_clock_tests {
+    use super::SteadyDeliveryClock;
+    use cap_timestamp::Timestamp;
+    use std::time::{Duration, Instant};
+
+    const RATE: u32 = 44_100;
+    const FRAMES: usize = 1_102;
+
+    fn period() -> Duration {
+        Duration::from_secs_f64(FRAMES as f64 / f64::from(RATE))
+    }
+
+    fn apart(a: Instant, b: Instant) -> Duration {
+        a.saturating_duration_since(b)
+            .max(b.saturating_duration_since(a))
+    }
+
+    fn instant(timestamp: Timestamp) -> Instant {
+        match timestamp {
+            Timestamp::Instant(instant) => instant,
+            other => panic!("expected an Instant timestamp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn variable_packet_sizes_advance_by_the_preceding_packet() {
+        let mut clock = SteadyDeliveryClock::default();
+        let start = Instant::now();
+        let mut elapsed = Duration::ZERO;
+        for millis in [10, 80, 20, 40, 10, 70, 10] {
+            let length = Duration::from_millis(millis);
+            let received = start + elapsed + length;
+            let frames = millis as usize * 48;
+            let stamped = instant(clock.timestamp(received, frames, 48_000));
+            assert_eq!(stamped, start + elapsed + Duration::from_millis(10));
+            elapsed += length;
+        }
+    }
+
+    #[test]
+    fn steady_delivery_keeps_the_arrival_times() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        for buffer in 1..=200u32 {
+            let received = start + period() * buffer;
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            assert!(apart(stamped, received) < Duration::from_micros(50));
+        }
+    }
+
+    #[test]
+    fn a_burst_of_late_callbacks_keeps_its_audio_in_place() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut stamps = Vec::new();
+        for buffer in 1..=60u32 {
+            let on_time = start + period() * buffer;
+            // Buffers 20 to 22 arrive together, 75 ms after the first was due.
+            let received = if (20..=22).contains(&buffer) {
+                start + period() * 20 + Duration::from_millis(75)
+            } else {
+                on_time
+            };
+            stamps.push(instant(clock.timestamp(received, FRAMES, RATE)));
+        }
+        for pair in stamps.windows(2) {
+            let step = pair[1].saturating_duration_since(pair[0]);
+            assert!(step.abs_diff(period()) < Duration::from_micros(50));
+        }
+    }
+
+    #[test]
+    fn a_stall_longer_than_the_recent_arrivals_still_marks_its_loss() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        // Nothing arrives for a second, and that second of audio is gone.
+        let loss = Duration::from_secs(1);
+        for buffer in 1..=400u32 {
+            let received =
+                start + period() * buffer + if buffer > 50 { loss } else { Duration::ZERO };
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            let off = apart(received, stamped);
+            assert!(off < Duration::from_millis(1), "buffer {buffer}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn audio_the_server_held_is_counted_when_a_stall_drops_it() {
+        // As measured on PipeWire 1.0.5: latency settles at 155 ms, then a
+        // 1 s stall drops the 155 ms the server held as well, and latency
+        // builds up again over 10 s. Each buffer's capture time is known.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let stall_at = Duration::from_secs(40);
+        let stall = Duration::from_secs(1);
+        let held = Duration::from_millis(155);
+        let mut worst_after = Duration::ZERO;
+        for buffer in 1..=3_200u32 {
+            let mut captured = period() * buffer;
+            let latency_ms = if captured < stall_at {
+                (20.0 * captured.as_secs_f64()).min(155.0)
+            } else {
+                // Frames from the stall and the held audio before it are gone.
+                captured += stall + held;
+                let since = (captured - stall_at - stall).as_secs_f64();
+                (15.5 * since).min(155.0)
+            };
+            let received = start + captured + Duration::from_secs_f64(latency_ms / 1000.0);
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            if captured > stall_at + stall + Duration::from_secs(20) {
+                // Stamps line up with the capture times again.
+                worst_after = worst_after.max(apart(stamped, start + captured));
+            }
+        }
+        assert!(worst_after < Duration::from_millis(15), "{worst_after:?}");
+    }
+
+    #[test]
+    fn repeated_short_losses_are_caught_up() {
+        // From 40 s on, 100 ms of audio is lost every second: no single loss
+        // stands out, but the stamps must keep their place against the
+        // capture times instead of running ever earlier.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut lost = Duration::ZERO;
+        let mut before_losses = None;
+        let mut worst = Duration::ZERO;
+        for buffer in 1..=6_000u32 {
+            let captured = period() * buffer + lost;
+            let received = start + captured + Duration::from_millis(20);
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            let off = apart(stamped, start + captured);
+            if captured < Duration::from_secs(40) {
+                before_losses = Some(off);
+            } else {
+                worst = worst.max(off.abs_diff(before_losses.unwrap()));
+                if buffer % 40 == 0 {
+                    lost += Duration::from_millis(100);
+                }
+            }
+        }
+        // At most the loss threshold plus the loss that crossed it.
+        assert!(worst < Duration::from_millis(300), "{worst:?}");
+    }
+
+    #[test]
+    fn a_stall_that_lost_frames_is_marked_where_it_happened() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let loss = Duration::from_millis(300);
+        for buffer in 1..=400u32 {
+            let received =
+                start + period() * buffer + if buffer > 50 { loss } else { Duration::ZERO };
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            let off = apart(received, stamped);
+            assert!(off < Duration::from_millis(1), "buffer {buffer}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_loss_is_marked_within_half_a_second() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let loss = Duration::from_millis(200);
+        for buffer in 1..=400u32 {
+            let received =
+                start + period() * buffer + if buffer > 50 { loss } else { Duration::ZERO };
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            let off = apart(received, stamped);
+            if !(51..=72).contains(&buffer) {
+                assert!(off < Duration::from_millis(1), "buffer {buffer}: {off:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_short_losses_as_the_stream_starts_are_caught_up() {
+        // 100 ms lost every second from the start: the losses must not be
+        // taken for latency when the stream settles.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut lost = Duration::ZERO;
+        let mut worst = Duration::ZERO;
+        for buffer in 1..=3_200u32 {
+            let captured = period() * buffer + lost;
+            let received = start + captured + Duration::from_millis(20);
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            if buffer > 40 {
+                worst = worst.max(apart(stamped, start + captured));
+            }
+            if buffer % 40 == 0 && buffer <= 1_600 {
+                lost += Duration::from_millis(100);
+            }
+        }
+        assert!(worst < Duration::from_millis(300), "{worst:?}");
+    }
+
+    #[test]
+    fn a_big_quantum_delivering_in_bursts_is_not_lost_audio() {
+        // As measured with PipeWire's quantum forced to 8192: each burst
+        // brings about 170 ms of buffers at once, some up to 200 ms apart.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut stamps = Vec::new();
+        for buffer in 1..=4_800u32 {
+            let due = period() * buffer;
+            let burst = (due.as_millis() / 171) as u32;
+            let late = if burst % 7 == 0 { 28 } else { 0 };
+            let received = start
+                + Duration::from_millis(u64::from((burst + 1) * 171 + late))
+                + Duration::from_millis(80);
+            stamps.push(instant(clock.timestamp(received, FRAMES, RATE)));
+        }
+        // No stamp jumps ahead by more than a drift step (silence is only
+        // inserted past 70 ms), the anchor settles at most a buffer earlier
+        // as bursts land off the buffer grid, and nothing creeps.
+        for (index, pair) in stamps.windows(2).enumerate().skip(40) {
+            let step = pair[1].saturating_duration_since(pair[0]);
+            assert!(
+                step < period() + SteadyDeliveryClock::MAX_DRIFT_STEP + Duration::from_micros(50)
+                    && step + Duration::from_millis(30) > period(),
+                "buffer {index}: {step:?}"
+            );
+        }
+        let offset = |index: usize| apart(stamps[index], start + period() * (index as u32 + 1));
+        assert!(offset(4_799).abs_diff(offset(1_600)) < Duration::from_millis(10));
+    }
+
+    #[test]
+    fn latency_that_grows_past_300_ms_and_stays_is_not_lost_audio() {
+        // A mic whose latency builds to 450 ms over its first 20 s, then
+        // holds: none of it is loss.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut stamps = Vec::new();
+        for buffer in 1..=6_000u32 {
+            let due = period() * buffer;
+            let latency_ms = (22.5 * due.as_secs_f64()).min(450.0);
+            let received = start + due + Duration::from_secs_f64(latency_ms / 1000.0);
+            stamps.push(instant(clock.timestamp(received, FRAMES, RATE)));
+        }
+        for (index, pair) in stamps.windows(2).enumerate() {
+            let step = pair[1].saturating_duration_since(pair[0]);
+            assert!(
+                step.abs_diff(period()) < Duration::from_micros(50),
+                "buffer {index}: {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_device_clock_is_followed_once_the_stream_settles() {
+        // As measured on a PipeWire 1.0.5 guest: arrivals settle 155 ms
+        // behind, then the card's clock runs 90 ppm fast for half an hour.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut settled_off = None;
+        let mut last_off = Duration::ZERO;
+        for buffer in 1..=72_000u32 {
+            let due = period().mul_f64(1.0 - 0.000_09) * buffer;
+            let latency = Duration::from_secs_f64((20.0 * due.as_secs_f64()).min(155.0) / 1000.0);
+            let received = start + due + latency;
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            last_off = apart(received, stamped);
+            if due >= Duration::from_secs(34) {
+                settled_off.get_or_insert(last_off);
+            }
+        }
+        let settled_off = settled_off.unwrap();
+        assert!(
+            last_off.abs_diff(settled_off) < Duration::from_millis(5),
+            "{last_off:?} vs {settled_off:?}"
+        );
+    }
+
+    #[test]
+    fn a_slow_device_clock_is_followed_once_the_stream_settles() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        // 0.1% slow: each buffer arrives a little later than its frames say.
+        let mut settled_off = None;
+        let mut last_off = Duration::ZERO;
+        for buffer in 1..=4_000u32 {
+            let received = start + period().mul_f64(1.001) * buffer;
+            let stamped = instant(clock.timestamp(received, FRAMES, RATE));
+            last_off = apart(received, stamped);
+            if received.saturating_duration_since(start) >= Duration::from_secs(34) {
+                settled_off.get_or_insert(last_off);
+            }
+        }
+        // The drift no longer adds up once followed: 100 s in, the stamps
+        // trail the arrivals by what they did when the stream settled.
+        let settled_off = settled_off.unwrap();
+        assert!(
+            last_off.abs_diff(settled_off) < Duration::from_millis(5),
+            "{last_off:?} vs {settled_off:?}"
+        );
+    }
+
+    #[test]
+    fn latency_that_builds_as_the_card_wakes_is_not_lost_audio() {
+        // As measured on PipeWire 1.0.5: every frame arrives, but arrivals
+        // fall behind to 200 ms over 10 s, settle at 155 ms by 14 s and stay
+        // there; every sixth buffer comes 20 ms late on top.
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let mut stamps = Vec::new();
+        for buffer in 1..=4_000u32 {
+            let due = period() * buffer;
+            let secs = due.as_secs_f64();
+            let latency_ms = if secs < 10.0 {
+                20.0 * secs
+            } else if secs < 14.0 {
+                200.0 - 45.0 * (secs - 10.0) / 4.0
+            } else {
+                155.0
+            };
+            let burst = if buffer % 6 == 0 { 20.0 } else { 0.0 };
+            let received = start + due + Duration::from_secs_f64((latency_ms + burst) / 1000.0);
+            stamps.push(instant(clock.timestamp(received, FRAMES, RATE)));
+        }
+        for (index, pair) in stamps.windows(2).enumerate() {
+            let step = pair[1].saturating_duration_since(pair[0]);
+            assert!(
+                step.abs_diff(period()) < Duration::from_micros(50),
+                "buffer {index}: {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_rate_starts_a_new_timeline() {
+        let start = Instant::now();
+        let mut clock = SteadyDeliveryClock::default();
+        let _ = clock.timestamp(start, FRAMES, RATE);
+        let later = start + Duration::from_secs(5);
+        assert_eq!(instant(clock.timestamp(later, 960, 48_000)), later);
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+mod direct_alsa_reopen_tests {
+    use super::*;
+
+    struct HasInput;
+
+    impl Message<HasInput> for MicrophoneFeed {
+        type Reply = (bool, bool);
+
+        async fn handle(&mut self, _: HasInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+            let attached = self.state.try_as_open().unwrap().attached.is_some();
+            (attached, self.stream_health.contains_key(&1))
+        }
+    }
+
+    fn attached_feed(
+        done_tx: SyncSender<()>,
+        label: &str,
+        card_id: Option<&str>,
+    ) -> MicrophoneFeed {
+        let (errors, _receiver) = flume::unbounded();
+        let mut feed = MicrophoneFeed::new(errors);
+        let health = Arc::new(StreamHealth::new(1));
+        if let Some(card_id) = card_id {
+            health.alsa_card_id.set(card_id.into()).unwrap();
+        }
+        let _ = feed.stream_health.insert(1, health);
+        feed.state.try_as_open().unwrap().attached = Some(AttachedState {
+            id: 1,
+            label: label.into(),
+            config: SupportedStreamConfig::new(
+                1,
+                cpal::SampleRate(48_000),
+                cpal::SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            ),
+            buffer_size_frames: None,
+            done_tx,
+        });
+        feed
+    }
+
+    #[test]
+    fn only_same_label_with_a_saved_card_reopens_directly() {
+        for (active, requested, card_id, direct) in [
+            ("Loopback", "Loopback", Some("MicA"), true),
+            ("Loopback", "Another card", Some("MicA"), false),
+            ("pulse", "pulse", None, false),
+            ("Loopback", "Loopback", None, false),
+        ] {
+            let (done_tx, _done_rx) = mpsc::sync_channel(0);
+            let mut feed = attached_feed(done_tx, active, card_id);
+            let attached = feed.state.try_as_open().unwrap().attached.as_ref().unwrap();
+            assert_eq!(
+                DirectAlsaReopen::for_attachment(&feed.stream_health, attached, requested)
+                    .is_some(),
+                direct
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_does_not_wait_for_an_already_stopping_worker() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            drop(done_rx);
+        });
+        done_tx.send(()).unwrap();
+        let actor = MicrophoneFeed::spawn(attached_feed(done_tx, "Loopback", Some("MicA")));
+        let removed =
+            tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput)).await;
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        removed.unwrap().unwrap();
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_before_the_worker_waits_still_closes_the_input() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let staged_sender = done_tx.clone();
+        let mut feed = attached_feed(done_tx, "Loopback", Some("MicA"));
+        feed.state.try_as_open().unwrap().connecting = Some(ConnectingState {
+            id: 2,
+            _cancel_setup: None,
+            ready: futures::future::pending()
+                .map(move |result| {
+                    drop(staged_sender);
+                    result
+                })
+                .boxed(),
+        });
+        let actor = MicrophoneFeed::spawn(feed);
+        tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test]
+    async fn normal_deselect_stops_direct_and_software_streams() {
+        for (label, card_id, want) in [
+            (
+                "Loopback",
+                Some("MicA"),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+            ),
+            ("pulse", None, Ok(())),
+        ] {
+            let (done_tx, done_rx) = mpsc::sync_channel(0);
+            let worker = std::thread::spawn(move || done_rx.recv_timeout(Duration::from_secs(2)));
+            let actor = MicrophoneFeed::spawn(attached_feed(done_tx, label, card_id));
+            actor.ask(RemoveInput).await.unwrap();
+            assert_eq!(worker.join().unwrap(), want);
+            actor.kill();
+            actor.wait_for_stop().await;
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_a_close_wait_and_prevents_the_next_open() {
+        let (stop, _receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicA".into(),
+            default_pcm: false,
+            previous: Arc::new(StreamHealth::new(1)),
+            stop,
+        };
+        let cancelled = std::cell::Cell::new(false);
+        assert!(!reopen.close(|| cancelled.replace(true)));
+        assert!(!reopen.previous.closed.is_cancelled());
+
+        let open_calls = std::cell::Cell::new(0);
+        assert_eq!(
+            reopen_direct_alsa(
+                &reopen.card_id,
+                || true,
+                |_| true,
+                || open_calls.get() != 0,
+                |_| {
+                    open_calls.set(open_calls.get() + 1);
+                    None::<()>
+                },
+            ),
+            None,
+        );
+        assert_eq!(open_calls.get(), 1);
+    }
+
+    #[test]
+    fn retries_are_limited_to_four_spaced_probes() {
+        let mut attempts = Vec::new();
+        let result = reopen_direct_alsa(
+            "MicA",
+            || true,
+            |_| true,
+            || false,
+            |_| {
+                attempts.push(Instant::now());
+                None::<()>
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(attempts.len(), 4);
+        for pair in attempts.windows(2) {
+            assert!(pair[1].saturating_duration_since(pair[0]) >= Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn releases_exclusive_input_before_opening_the_same_card() {
+        let previous = Arc::new(StreamHealth::new(1));
+        let (stop, receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicB".into(),
+            default_pcm: false,
+            previous: previous.clone(),
+            stop,
+        };
+        let open = |id: &str| match id {
+            "MicA" => Some("MicA"),
+            "MicB" if previous.closed.is_cancelled() => Some("MicB"),
+            _ => None,
+        };
+        assert_eq!(open("MicB"), None);
+        assert_eq!(open("MicA"), Some("MicA"));
+
+        std::thread::scope(|scope| {
+            let released = previous.clone();
+            scope.spawn(move || {
+                receive.recv_timeout(Duration::from_secs(2)).unwrap();
+                released.closed.cancel();
+            });
+            assert_eq!(
+                reopen_direct_alsa(
+                    &reopen.card_id,
+                    || reopen.close(|| false),
+                    |_| true,
+                    || false,
+                    open,
+                ),
+                Some("MicB"),
+            );
+        });
+    }
+
+    #[test]
+    fn a_missing_card_never_opens_its_namesake() {
+        let result = reopen_direct_alsa(
+            "MicB",
+            || true,
+            |id| {
+                assert_eq!(id, "MicB");
+                false
+            },
+            || false,
+            |_| panic!("a missing card must not be opened"),
+        );
+        assert_eq!(result, None::<()>);
+    }
+
+    #[test]
+    fn alsa_capture_owner_must_be_the_setup_worker_and_unambiguous() {
+        let proc = tempfile::tempdir().unwrap();
+        let root = proc.path();
+        let card = root.join("card10");
+        let capture = card.join("pcm0c/sub0");
+        let playback = card.join("pcm0p/sub0");
+        let other_capture = root.join("card7/pcm0c/sub0");
+        for dir in [&capture, &playback, &other_capture] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(capture.join("status"), "state: OPEN\nowner_pid   : 41\n").unwrap();
+        std::fs::write(
+            playback.join("status"),
+            "state: RUNNING\nowner_pid   : 42\n",
+        )
+        .unwrap();
+        assert_eq!(single_owned_alsa_capture(&card, 42), None);
+        assert_eq!(single_owned_alsa_capture(&card, 41), Some(()));
+
+        let duplicate = card.join("pcm0c/sub1");
+        std::fs::create_dir_all(&duplicate).unwrap();
+        assert_eq!(single_owned_alsa_capture(&card, 41), None);
+        std::fs::write(duplicate.join("status"), "state: OPEN\nowner_pid   : 41\n").unwrap();
+        assert_eq!(single_owned_alsa_capture(&card, 41), None);
+    }
+
+    #[test]
+    fn alsa_card_id_resolves_only_to_an_unambiguous_index() {
+        let sys = tempfile::tempdir().unwrap();
+        let a = sys.path().join("card10");
+        let b = sys.path().join("card7");
+        for card in [&a, &b] {
+            std::fs::create_dir_all(card).unwrap();
+        }
+        std::fs::write(a.join("id"), "MicA\n").unwrap();
+        std::fs::write(b.join("id"), "MicB\n").unwrap();
+        assert_eq!(alsa_card_index_by_id(sys.path(), "MicA"), Some(10));
+        assert_eq!(alsa_card_index_by_id(sys.path(), "Missing"), None);
+
+        std::fs::write(b.join("id"), "MicA\n").unwrap();
+        assert_eq!(alsa_card_index_by_id(sys.path(), "MicA"), None);
+    }
+
+    #[test]
+    fn a_stuck_close_returns_without_an_open() {
+        let previous = Arc::new(StreamHealth::new(1));
+        let (stop, _receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicB".into(),
+            default_pcm: false,
+            previous,
+            stop,
+        };
+        let start = Instant::now();
+        let result = reopen_direct_alsa(
+            &reopen.card_id,
+            || reopen.close(|| false),
+            |_| true,
+            || false,
+            |_| panic!("the old input still owns the card"),
+        );
+        assert_eq!(result, None::<()>);
+        assert!(start.elapsed() >= Duration::from_millis(500));
     }
 }

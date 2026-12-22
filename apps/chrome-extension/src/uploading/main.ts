@@ -1,5 +1,6 @@
 import { recoverRecordingSpoolSession } from "@cap/recorder-core";
 import { isRecordingStatusBroadcast } from "../shared/messages";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	type FailedRecording,
@@ -319,6 +320,9 @@ const renderRetryFailure = (message: string) => {
 };
 
 const renderStatus = (status: RecordingStatus) => {
+	if (urlVideoId && (!("videoId" in status) || status.videoId !== urlVideoId)) {
+		return;
+	}
 	if (retryPendingFreshStatus) {
 		// The stale pre-retry error keeps echoing from session storage and the
 		// status polls until the retry publishes its first status; anything
@@ -418,6 +422,8 @@ const downloadRecording = async () => {
 	}
 };
 
+enablePrimaryAction();
+retryButton.setAttribute("aria-keyshortcuts", "Enter");
 retryButton.addEventListener("click", () => void retryUpload());
 downloadButton.addEventListener("click", () => void downloadRecording());
 

@@ -11,8 +11,10 @@ mod display;
 mod frame;
 mod image;
 mod keyboard;
+pub mod keycaps;
 mod mask;
 mod notch;
+mod shape;
 mod text;
 
 use std::sync::OnceLock;
@@ -62,6 +64,11 @@ pub fn new_font_system() -> glyphon::FontSystem {
             db.set_sans_serif_family("DejaVu Sans");
             db.set_serif_family("DejaVu Serif");
             db.set_monospace_family("DejaVu Sans Mono");
+        }
+        // The key-press and caption typefaces ship with the renderer, so
+        // they read the same in an export from any platform.
+        for font in keycaps::OVERLAY_FONTS {
+            db.load_font_data(font.to_vec());
         }
         let template = (font_system.locale().to_string(), db);
         init_phase.finish("returned");
@@ -139,6 +146,7 @@ pub use image::*;
 pub use keyboard::*;
 pub use mask::*;
 pub use notch::*;
+pub use shape::*;
 pub use text::*;
 
 #[cfg(test)]

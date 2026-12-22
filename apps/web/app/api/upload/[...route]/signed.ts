@@ -2,24 +2,38 @@ import { inspect } from "node:util";
 
 import { db, updateIfDefined } from "@cap/database";
 import * as Db from "@cap/database/schema";
+import { userIsPro } from "@cap/utils";
 import { Storage } from "@cap/web-backend";
+import { isGoogleDriveStorageFull } from "@cap/web-backend/src/Storage/GoogleDrive";
 import { isInternalRecordingKey } from "@cap/web-backend/src/Storage/recording-output";
 import { Video } from "@cap/web-domain";
-import { zValidator } from "@hono/zod-validator";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Hono } from "hono";
 import { z } from "zod";
-
+import { markFreePlanUploadOpen } from "@/lib/free-plan-measure";
+import {
+	isNonMediaRawUploadKey,
+	nonMediaUploadMessage,
+} from "@/lib/media-processing-policy";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { isFromDesktopSemver, UPLOAD_PROGRESS_VERSION } from "@/utils/desktop";
 import { stringOrNumberOptional } from "@/utils/zod";
+import { zValidator } from "@/utils/zod-validator";
 import { withAuth } from "../../utils";
-import { parseVideoIdOrFileKey } from "../utils";
+import {
+	hasDotSegment,
+	isSignedUploadKey,
+	parseVideoIdOrFileKey,
+} from "../utils";
 
 const decodeVideo = (video: typeof Db.videos.$inferSelect) =>
 	decodeStorageVideo(video);
+
+// Released desktop and CLI builds send no Content-Type, or send it twice, on
+// these PUTs, so a signature covering it would reject their uploads.
+const releasedClientPutSigning = { unsignedContentType: true } as const;
 
 function contentTypeForSubpath(subpath: string): string {
 	if (subpath.endsWith(".json")) return "application/json";
@@ -32,6 +46,31 @@ function contentTypeForSubpath(subpath: string): string {
 	if (subpath.endsWith(".m3u8")) return "application/x-mpegURL";
 	return "application/octet-stream";
 }
+
+const SCREENSHOT_IMAGE_KEY = /\/screenshot\/screen-capture\.(png|jpe?g)$/;
+
+const screenshotUploadCacheControl = (
+	video: { isScreenshot: boolean },
+	fileKey: string,
+) =>
+	video.isScreenshot && SCREENSHOT_IMAGE_KEY.test(fileKey)
+		? "no-cache"
+		: undefined;
+
+const SIGNED_UPLOAD_EXPIRES_SECONDS = 1800 + 60;
+
+// A full Drive will not take more bytes until its owner frees space, so clients
+// must stop instead of retrying. Desktop clients key off `code`.
+const googleDriveStorageFull = {
+	error:
+		"Your Google Drive is full. Free up space in Google Drive, then try the upload again.",
+	code: "google_drive_storage_full",
+} as const;
+
+const isFreePlanPlayableKey = (fileKey: string) =>
+	fileKey.endsWith("/result.mp4") ||
+	fileKey.includes("/raw-upload.") ||
+	fileKey.endsWith(".m3u8");
 
 export const app = new Hono().use(withAuth);
 
@@ -60,6 +99,14 @@ app.post(
 	async (c) => {
 		const user = c.get("user");
 		const { videoId, subpaths } = c.req.valid("json");
+		if (
+			subpaths.some((subpath) => {
+				const fileKey = `${user.id}/${videoId}/${subpath}`;
+				return isNonMediaRawUploadKey(fileKey) || !isSignedUploadKey(fileKey);
+			})
+		) {
+			return c.json({ error: nonMediaUploadMessage }, 400);
+		}
 
 		try {
 			const [video] = await db()
@@ -81,6 +128,7 @@ app.post(
 							.createUploadTarget(fileKey, {
 								contentType: contentTypeForSubpath(subpath),
 								method: "put",
+								...releasedClientPutSigning,
 							})
 							.pipe(Effect.map((upload) => [subpath, upload] as const));
 					}),
@@ -94,8 +142,26 @@ app.post(
 				return { uploads, urls };
 			}).pipe(runPromise);
 
+			if (
+				!video.isScreenshot &&
+				!userIsPro(user) &&
+				subpaths.some((subpath) =>
+					isFreePlanPlayableKey(`${user.id}/${videoId}/${subpath}`),
+				)
+			)
+				await markFreePlanUploadOpen(
+					video.id,
+					SIGNED_UPLOAD_EXPIRES_SECONDS,
+				).catch((error) =>
+					console.error("Could not mark the upload for measurement:", error),
+				);
+
 			return c.json(batch);
 		} catch (error) {
+			if (isGoogleDriveStorageFull(error)) {
+				console.warn("Batch signed URL refused: Google Drive storage is full");
+				return c.json(googleDriveStorageFull, 403);
+			}
 			console.error(
 				"Batch signed URL generation failed:",
 				inspect(error, { depth: null }),
@@ -131,8 +197,14 @@ app.post(
 			c.req.valid("json");
 
 		const fileKey = parseVideoIdOrFileKey(user.id, body);
+		if (hasDotSegment(fileKey)) {
+			return c.json({ error: "Invalid file path" }, 400);
+		}
 		if (isInternalRecordingKey(fileKey)) {
 			return c.json({ error: "Recording snapshots are immutable" }, 403);
+		}
+		if (isNonMediaRawUploadKey(fileKey) || !isSignedUploadKey(fileKey)) {
+			return c.json({ error: nonMediaUploadMessage }, 400);
 		}
 		const videoIdFromKey = fileKey.split("/")[1];
 		const videoIdToUse = "videoId" in body ? body.videoId : videoIdFromKey;
@@ -176,14 +248,30 @@ app.post(
 						: "",
 				};
 
+				const cacheControl = screenshotUploadCacheControl(video, fileKey);
+
 				return yield* bucket.createUploadTarget(fileKey, {
+					...(cacheControl ? { cacheControl } : {}),
 					contentType,
 					fields: Fields,
 					method,
+					...releasedClientPutSigning,
 				});
 			}).pipe(runPromise);
 
 			console.log("Presigned URL created successfully");
+
+			if (
+				!video.isScreenshot &&
+				!userIsPro(user) &&
+				isFreePlanPlayableKey(fileKey)
+			)
+				await markFreePlanUploadOpen(
+					video.id,
+					SIGNED_UPLOAD_EXPIRES_SECONDS,
+				).catch((error) =>
+					console.error("Could not mark the upload for measurement:", error),
+				);
 
 			if (videoIdToUse) {
 				const videoId = Video.VideoId.make(videoIdToUse);
@@ -230,6 +318,10 @@ app.post(
 				},
 			});
 		} catch (s3Error) {
+			if (isGoogleDriveStorageFull(s3Error)) {
+				console.warn("Signed upload URL refused: Google Drive storage is full");
+				return c.json(googleDriveStorageFull, 403);
+			}
 			console.error(
 				"Signed upload URL generation failed:",
 				inspect(s3Error, { depth: null }),
