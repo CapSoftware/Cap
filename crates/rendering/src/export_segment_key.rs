@@ -830,7 +830,7 @@ fn hash_evaluated_frame(
         if let Some(captions_data) = &project.captions {
             let mut val = serde_json::to_value(&captions_data.settings)?;
             if let Some(obj) = val.as_object_mut() {
-                obj.remove("exportWithSubtitles");
+                remove_keys(obj, &["exportWithSubtitles"]);
             }
             hash_json_value(hasher, &val);
         }
@@ -861,9 +861,7 @@ fn hash_evaluated_frame(
         if let Some(keyboard_data) = &project.keyboard {
             let mut val = serde_json::to_value(&keyboard_data.settings)?;
             if let Some(obj) = val.as_object_mut() {
-                obj.remove("keySounds");
-                obj.remove("keySoundType");
-                obj.remove("keySoundVolume");
+                remove_keys(obj, &["keySounds", "keySoundType", "keySoundVolume"]);
             }
             hash_json_value(hasher, &val);
         }
@@ -891,6 +889,10 @@ fn hash_evaluated_frame(
     Ok(())
 }
 
+pub fn remove_keys(map: &mut serde_json::Map<String, serde_json::Value>, keys: &[&str]) {
+    map.retain(|key, _| !keys.contains(&key.as_str()));
+}
+
 fn hash_resolved_style_project(
     hasher: &mut Sha256,
     project: &ProjectConfiguration,
@@ -899,9 +901,7 @@ fn hash_resolved_style_project(
     hash_json_serialized(hasher, &project.camera)?;
     let mut cursor_val = serde_json::to_value(&project.cursor)?;
     if let Some(obj) = cursor_val.as_object_mut() {
-        obj.remove("clickSounds");
-        obj.remove("clickSoundType");
-        obj.remove("clickSoundVolume");
+        remove_keys(obj, &["clickSounds", "clickSoundType", "clickSoundVolume"]);
     }
     hash_json_value(hasher, &cursor_val);
     Ok(())

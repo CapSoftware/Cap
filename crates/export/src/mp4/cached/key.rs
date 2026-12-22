@@ -17,7 +17,7 @@ use cap_rendering::{
     AudioLevels, ProjectRecordingsMeta, ProjectUniforms, RenderOptions,
     export_segment_key::{
         EvaluatedSegmentInputs, SegmentKeyClipInput, SegmentKeyContext, evaluate_segments,
-        hash_json_value, hash_text_fonts,
+        hash_json_value, hash_text_fonts, remove_keys,
     },
 };
 use sha2::{Digest, Sha256};
@@ -455,48 +455,45 @@ fn scrub_project_config_for_video_key(
         return Ok(value);
     };
 
-    root.remove("audio");
-    root.remove("markers");
-    root.remove("captions");
-    root.remove("keyboard");
+    remove_keys(root, &["audio", "markers", "captions", "keyboard"]);
 
     if let Some(cursor) = root.get_mut("cursor").and_then(|v| v.as_object_mut()) {
-        cursor.remove("clickSounds");
-        cursor.remove("clickSoundType");
-        cursor.remove("clickSoundVolume");
+        remove_keys(
+            cursor,
+            &["clickSounds", "clickSoundType", "clickSoundVolume"],
+        );
     }
 
     if let Some(clips) = root.get_mut("clips").and_then(|v| v.as_array_mut()) {
         for clip in clips {
             if let Some(obj) = clip.as_object_mut() {
-                obj.remove("offsetsAutoCalculated");
+                remove_keys(obj, &["offsetsAutoCalculated"]);
                 if let Some(offsets) = obj.get_mut("offsets").and_then(|v| v.as_object_mut()) {
-                    offsets.remove("mic");
-                    offsets.remove("system_audio");
-                    offsets.remove("camera");
+                    remove_keys(offsets, &["mic", "system_audio", "camera"]);
                 }
             }
         }
     }
 
     if let Some(timeline) = root.get_mut("timeline").and_then(|v| v.as_object_mut()) {
-        for key in [
-            "segments",
-            "transitions",
-            "zoomSegments",
-            "sceneSegments",
-            "maskSegments",
-            "textSegments",
-            "captionSegments",
-            "keyboardSegments",
-            "audioSegments",
-            "styleSegments",
-            "imageSegments",
-            "shapeSegments",
-            "camera3dSegments",
-        ] {
-            timeline.remove(key);
-        }
+        remove_keys(
+            timeline,
+            &[
+                "segments",
+                "transitions",
+                "zoomSegments",
+                "sceneSegments",
+                "maskSegments",
+                "textSegments",
+                "captionSegments",
+                "keyboardSegments",
+                "audioSegments",
+                "styleSegments",
+                "imageSegments",
+                "shapeSegments",
+                "camera3dSegments",
+            ],
+        );
     }
 
     Ok(value)
@@ -510,18 +507,14 @@ fn scrub_recording_meta_for_video_key(
     let Some(root) = value.as_object_mut() else {
         return Ok(value);
     };
-    root.remove("pretty_name");
-    root.remove("sharing");
-    root.remove("upload");
+    remove_keys(root, &["pretty_name", "sharing", "upload"]);
 
     if !include_audio_meta {
-        root.remove("audio");
+        remove_keys(root, &["audio"]);
         if let Some(segments) = root.get_mut("segments").and_then(|v| v.as_array_mut()) {
             for segment in segments {
                 if let Some(obj) = segment.as_object_mut() {
-                    obj.remove("mic");
-                    obj.remove("system_audio");
-                    obj.remove("audio");
+                    remove_keys(obj, &["mic", "system_audio", "audio"]);
                 }
             }
         }

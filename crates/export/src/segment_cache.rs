@@ -193,8 +193,23 @@ impl SegmentCache {
                     inner
                 })
         };
-        *inner.lock_used_bytes() = scan_directory_bytes(&inner.directory);
+        let mut used_bytes = inner.lock_used_bytes();
+        *used_bytes = scan_directory_bytes(&inner.directory);
+        drop(used_bytes);
         Ok(Self { inner, owner: None })
+    }
+
+    pub fn is_open(directory: &Path) -> bool {
+        let key = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+        OPEN_CACHES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .is_some_and(|cache| cache.strong_count() > 0)
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        *self.inner.lock_used_bytes()
     }
 
     pub fn set_budget(&self, budget_bytes: u64) {
@@ -1394,6 +1409,11 @@ mod tests {
         assert_eq!(kept.packets, seg.packets);
 
         fs::write(cache.video_path(&[1; 32]), vec![0; entry_size as usize]).unwrap();
+        cache.put_video_segment(&[1; 32], &seg).unwrap();
+        assert!(cache.get_video_segment(&[2; 32], 2).is_some());
+        assert_eq!(cache.used_bytes(), budget);
+
+        fs::write(cache.video_path(&[1; 32]), vec![0; entry_size as usize]).unwrap();
         cache.put_video_segment(&[1; 32], &larger).unwrap();
         let rewritten = cache.get_video_segment(&[1; 32], 2).unwrap();
         assert_eq!(rewritten.packets, larger.packets);
@@ -1459,7 +1479,9 @@ mod tests {
         let kept_path = kept.video_path(&[1; 32]);
         drop((cache, kept, deleted));
 
+        assert!(!SegmentCache::is_open(dir.path()));
         let cache = SegmentCache::open_untrimmed(dir.path().to_path_buf()).unwrap();
+        assert!(SegmentCache::is_open(dir.path()));
         cache.remove_recording("/recordings/deleted.cap").unwrap();
         cache.set_budget(seg.stored_bytes());
         assert!(kept_path.exists());
