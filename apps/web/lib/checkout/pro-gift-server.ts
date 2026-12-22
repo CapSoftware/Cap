@@ -18,13 +18,21 @@ import {
 } from "@/lib/checkout/plans";
 import {
 	isProGift,
+	isProGiftOffer,
 	PRO_GIFT_LENGTH,
 	PRO_GIFT_TYPE,
 	type ProGiftView,
 	type SentProGift,
 	type SentProGifts,
 } from "@/lib/checkout/pro-gift";
-import { checkoutStripe } from "@/lib/checkout/stripe";
+import {
+	createWithPromotion,
+	findPromotionCodeId,
+} from "@/lib/checkout/promotion";
+import {
+	type CheckoutSessionParams,
+	checkoutStripe,
+} from "@/lib/checkout/stripe";
 import { trackServerEvent } from "@/lib/server-analytics";
 
 const LIVE_STATUSES = new Set(["active", "trialing", "past_due"]);
@@ -180,15 +188,18 @@ export async function createProGiftSession({
 	quantity,
 	currency,
 	buyer,
+	promo,
 }: {
 	plan: CheckoutPlan;
 	quantity: number;
 	currency: string;
 	buyer: Buyer | null;
+	promo?: string;
 }) {
-	const [price, customer] = await Promise.all([
+	const [price, customer, offerId] = await Promise.all([
 		giftPrice(plan, [currency]),
 		buyer ? ensureStripeCustomerId(buyer) : null,
+		isProGiftOffer(promo) ? findPromotionCodeId(promo) : null,
 	]);
 	const webUrl = serverEnv().WEB_URL;
 	const length = PRO_GIFT_LENGTH[plan];
@@ -198,7 +209,7 @@ export async function createProGiftSession({
 		quantity: String(quantity),
 	};
 
-	return checkoutStripe().checkout.sessions.create({
+	const params: CheckoutSessionParams = {
 		mode: "payment",
 		line_items: [
 			{
@@ -229,7 +240,15 @@ export async function createProGiftSession({
 			description: `Cap Pro gift, ${length}`,
 			metadata: { ...metadata, giftKey: randomBytes(24).toString("hex") },
 		},
-	});
+	};
+	return createWithPromotion(offerId, (promotionCodeId) =>
+		checkoutStripe().checkout.sessions.create({
+			...params,
+			...(promotionCodeId
+				? { discounts: [{ promotion_code: promotionCodeId }] }
+				: {}),
+		}),
+	);
 }
 
 async function viewGift(

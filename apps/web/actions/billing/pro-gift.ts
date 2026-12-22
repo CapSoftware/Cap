@@ -25,6 +25,7 @@ const visitorCurrency = (requestHeaders: Headers) =>
 export async function startProGiftCheckout(input: {
 	plan: string;
 	quantity: number;
+	promo?: string;
 }): Promise<ProGiftCheckoutResult> {
 	const quantity = parseProGiftQuantity(input.quantity);
 	if (!proGiftsEnabled() || !isCheckoutPlan(input.plan) || !quantity) {
@@ -48,14 +49,16 @@ export async function startProGiftCheckout(input: {
 			quantity,
 			currency: visitorCurrency(requestHeaders),
 			buyer: user,
+			promo: input.promo,
 		});
 		if (!session.url) return { ok: false, reason: "unavailable" };
+		const discounted = (session.total_details?.amount_discount ?? 0) > 0;
 		trackServerEvent(
 			user ? user.id : `guest-${randomUUID()}`,
 			"pro_gift_checkout_started",
-			{ plan: input.plan, quantity },
+			{ plan: input.plan, quantity, discounted },
 		);
-		return { ok: true, url: session.url };
+		return { ok: true, url: session.url, discounted };
 	} catch (error) {
 		console.error("Failed to start a Cap Pro gift checkout:", error);
 		return { ok: false, reason: "unavailable" };

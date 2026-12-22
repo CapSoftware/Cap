@@ -5,8 +5,14 @@ import NumberFlow from "@number-flow/react";
 import { useMutation } from "@tanstack/react-query";
 import { useCurrency } from "hooks/useCurrency";
 import { Gift } from "lucide-react";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	Suspense,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import { startProGiftCheckout } from "@/actions/billing/pro-gift";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
@@ -28,9 +34,16 @@ import { homepageCopy } from "@/data/homepage-copy";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
 import { isYearlyOnlyPromotion } from "@/lib/checkout/plans";
-import { MAX_PRO_GIFTS } from "@/lib/checkout/pro-gift";
+import {
+	isProGiftOffer,
+	MAX_PRO_GIFTS,
+	PRO_GIFT_OFFER,
+} from "@/lib/checkout/pro-gift";
 import { Segmented, Stepper } from "./controls";
 import { PlanCard, type PlanToggle } from "./PlanCard";
+import { type PricingLink, PricingParams } from "./PricingParams";
+import { amountFormat, amountText, TotalWithCode } from "./TotalWithCode";
+import { useGiftOfferLive } from "./useGiftOfferLive";
 
 const copy = homepageCopy.pricing.pro;
 
@@ -53,16 +66,6 @@ const CAP_FRIDAY_FRAME_SHADOW =
 const CAP_FRIDAY_CTA =
 	"inline-flex h-[48px] w-full items-center justify-center rounded-[12px] bg-[#141012] px-6 text-[16px] font-medium text-[#F5F1EA] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_2px_rgba(20,16,18,0.4),0_14px_28px_-12px_rgba(255,77,141,0.65)] transition-[background-color,transform,box-shadow] duration-200 hover:bg-[#261C22] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_2px_4px_rgba(20,16,18,0.4),0_18px_34px_-12px_rgba(255,77,141,0.8)] active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#141012] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:opacity-60";
 
-const PromoParam = ({
-	onChange,
-}: {
-	onChange: (promo: string | null) => void;
-}) => {
-	const promo = useSearchParams().get("promo");
-	useLayoutEffect(() => onChange(promo), [promo, onChange]);
-	return null;
-};
-
 export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const stripeCtx = useStripeContext();
 	const user = useCurrentUser();
@@ -71,16 +74,19 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const [annual, setAnnual] = useState(false);
 	const [gift, setGift] = useState(false);
 	const [promo, setPromo] = useState<string | null>(null);
+	const [giftCode, setGiftCode] = useState(false);
 	const offerEnded = useEnded();
 	const inAppCheckout = useInAppCheckout();
 
 	const capFriday = isYearlyOnlyPromotion(promo) && !offerEnded;
 	const discounted = capFriday && annual && !gift;
+	const giftOfferLive = useGiftOfferLive();
+	const giftDiscounted = gift && giftCode && giftOfferLive;
 	const theme = capFriday ? CAP_FRIDAY_THEME : MODE_THEME.instant;
 
-	const card = useRef({ collapsed, onToggle });
+	const card = useRef({ collapsed, onToggle, gift });
 	useLayoutEffect(() => {
-		card.current = { collapsed, onToggle };
+		card.current = { collapsed, onToggle, gift };
 	});
 	const scrollWhenOpen = useRef(false);
 
@@ -103,18 +109,25 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 		document.getElementById(PRICING_OFFER_ANCHOR)?.scrollIntoView();
 	}, [collapsed]);
 
-	const perUser = discounted
-		? PRICE.perMonth
-		: annual
-			? gift
-				? PRICING.pro.yearlyTotal
-				: copy.pricing.annual
-			: copy.pricing.monthly;
-	const total = discounted
-		? PRICE.now * users
-		: annual
-			? PRICING.pro.yearlyTotal * users
-			: copy.pricing.monthly * users;
+	const giftList = annual ? PRICING.pro.yearlyTotal : copy.pricing.monthly;
+	const giftPrice = giftDiscounted
+		? (giftList * (100 - PRO_GIFT_OFFER.percentOff)) / 100
+		: giftList;
+
+	const perUser = gift
+		? giftPrice
+		: discounted
+			? PRICE.perMonth
+			: annual
+				? copy.pricing.annual
+				: copy.pricing.monthly;
+	const total = gift
+		? giftPrice * users
+		: discounted
+			? PRICE.now * users
+			: annual
+				? PRICING.pro.yearlyTotal * users
+				: copy.pricing.monthly * users;
 	const checkoutPromo = discounted ? { promo: CODE } : {};
 
 	const guestCheckout = useMutation({
@@ -204,8 +217,18 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 			const result = await startProGiftCheckout({
 				plan: annual ? "yearly" : "monthly",
 				quantity: users,
+				...(giftDiscounted ? { promo: PRO_GIFT_OFFER.code } : {}),
 			});
+			// The buyer left gift mode while this was loading.
+			if (!card.current.gift) return;
 			if (result.ok) {
+				if (giftDiscounted && !result.discounted) {
+					setGiftCode(false);
+					toast.error(
+						`${PRO_GIFT_OFFER.code} couldn't be applied. You can still check out at the regular price.`,
+					);
+					return;
+				}
 				window.location.href = result.url;
 				return;
 			}
@@ -220,12 +243,35 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 		},
 	});
 
-	const toggleGift = () => {
-		if (!gift) {
-			setAnnual(true);
-			setUsers((prev) => Math.min(prev, MAX_PRO_GIFTS));
+	const openGift = useCallback(() => {
+		setAnnual(true);
+		setUsers((prev) => Math.min(prev, MAX_PRO_GIFTS));
+		setGift(true);
+	}, []);
+
+	const followLink = useCallback(
+		(link: PricingLink) => {
+			setPromo(link.promo);
+			setGiftCode(isProGiftOffer(link.promo));
+			if (link.gift) {
+				openGift();
+				return;
+			}
+			// Gifts open on a year. Plans someone picked for themselves stay put.
+			if (!card.current.gift) return;
+			setGift(false);
+			setAnnual(false);
+		},
+		[openGift],
+	);
+
+	const applyGiftCode = (code: string) => {
+		if (!isProGiftOffer(code)) {
+			toast.error("That code doesn't work on gifts.");
+			return false;
 		}
-		setGift((on) => !on);
+		setGiftCode(true);
+		return true;
 	};
 
 	const loading =
@@ -237,7 +283,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 	return (
 		<>
 			<Suspense fallback={null}>
-				<PromoParam onChange={setPromo} />
+				<PricingParams onChange={followLink} />
 			</Suspense>
 			<PlanCard
 				id={PRICING_OFFER_ANCHOR}
@@ -245,7 +291,11 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				tag={capFriday ? "Cap Friday, 50% off" : "Most popular"}
 				theme={theme}
 				frameShadow={capFriday ? CAP_FRIDAY_FRAME_SHADOW : undefined}
-				summary={`${symbol}${discounted ? PRICE.perMonth : copy.pricing.monthly} per user, per month`}
+				summary={
+					gift
+						? `${symbol}${amountText(giftPrice)} per gift, one time`
+						: `${symbol}${discounted ? PRICE.perMonth : copy.pricing.monthly} per user, per month`
+				}
 				collapsed={collapsed}
 				onToggle={onToggle}
 				featured
@@ -253,7 +303,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				price={
 					<>
 						{symbol}
-						<NumberFlow value={perUser} />
+						<NumberFlow value={perUser} format={amountFormat(perUser)} />
 					</>
 				}
 				cadence={
@@ -271,17 +321,19 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 					</span>
 				}
 				note={
-					gift
-						? annual
-							? "A year of Cap Pro. It never renews."
-							: "A month of Cap Pro. It never renews."
-						: discounted
-							? `Billed annually. ${CODE} applied.`
-							: capFriday
-								? "Cap Friday is 50% off annual billing."
-								: annual
-									? "Billed annually. Save 32% against monthly."
-									: `Or ${symbol}${copy.pricing.annual} a month, billed annually.`
+					giftDiscounted
+						? `${PRO_GIFT_OFFER.percentOff}% off with ${PRO_GIFT_OFFER.code}, was ${symbol}${giftList}.`
+						: gift
+							? annual
+								? "A year of Cap Pro. It never renews."
+								: "A month of Cap Pro. It never renews."
+							: discounted
+								? `Billed annually. ${CODE} applied.`
+								: capFriday
+									? "Cap Friday is 50% off annual billing."
+									: annual
+										? "Billed annually. Save 32% against monthly."
+										: `Or ${symbol}${copy.pricing.annual} a month, billed annually.`
 				}
 				controls={
 					<>
@@ -320,25 +372,44 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 							}
 							max={gift ? MAX_PRO_GIFTS : undefined}
 						/>
-						<p className="flex items-baseline justify-between text-[14px] text-[rgba(17,17,17,0.6)]">
-							<span>Total</span>
-							<span>
-								{discounted ? (
-									<>
-										<s className="mr-1.5 tabular-nums text-[rgba(17,17,17,0.38)]">
-											{symbol}
-											{PRICING.pro.yearlyTotal * users}
-										</s>
-										<span className="sr-only">now </span>
-									</>
-								) : null}
+						{gift ? (
+							<TotalWithCode
+								theme={theme}
+								code={PRO_GIFT_OFFER.code}
+								percentOff={PRO_GIFT_OFFER.percentOff}
+								applied={giftDiscounted}
+								available={giftOfferLive}
+								disabled={loading}
+								onSubmit={applyGiftCode}
+								onRemove={() => setGiftCode(false)}
+							>
 								<span className="font-medium tabular-nums text-[#111111]">
 									{symbol}
-									<NumberFlow value={total} />
+									<NumberFlow value={total} format={amountFormat(total)} />
 								</span>{" "}
-								{gift ? "one time" : annual ? "per year" : "per month"}
-							</span>
-						</p>
+								one time
+							</TotalWithCode>
+						) : (
+							<p className="flex items-baseline justify-between text-[14px] text-[rgba(17,17,17,0.6)]">
+								<span>Total</span>
+								<span>
+									{discounted ? (
+										<>
+											<s className="mr-1.5 tabular-nums text-[rgba(17,17,17,0.38)]">
+												{symbol}
+												{PRICING.pro.yearlyTotal * users}
+											</s>
+											<span className="sr-only">now </span>
+										</>
+									) : null}
+									<span className="font-medium tabular-nums text-[#111111]">
+										{symbol}
+										<NumberFlow value={total} />
+									</span>{" "}
+									{annual ? "per year" : "per month"}
+								</span>
+							</p>
+						)}
 					</>
 				}
 				cta={
@@ -372,7 +443,7 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 						</button>
 						<button
 							type="button"
-							onClick={toggleGift}
+							onClick={() => (gift ? setGift(false) : openGift())}
 							disabled={loading}
 							aria-pressed={gift}
 							aria-label="Give Cap Pro as a gift"
