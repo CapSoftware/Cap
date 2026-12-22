@@ -128,7 +128,24 @@ impl AACEncoder {
             }
         }
 
-        Self::init(input_config, output)
+        Self::init_with_codec(
+            "aac",
+            Self::ffmpeg_export_options(),
+            Self::OUTPUT_BITRATE,
+            Priming::Keep,
+            input_config,
+            output,
+        )
+    }
+
+    /// FFmpeg's encoder tries every stereo band both as left/right and as
+    /// mid/side to pick the cheaper one, which is most of its encode time on
+    /// the near-mono voice audio exports usually carry. At the export's
+    /// 320 kbps the saving is a few kbps, so exports code left/right directly.
+    fn ffmpeg_export_options() -> ffmpeg::Dictionary<'static> {
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("aac_ms", "0");
+        options
     }
 
     fn init_with_codec(
@@ -278,6 +295,136 @@ impl AudioEncoder for AACEncoder {
 mod tests {
     use super::*;
     use ffmpeg::ChannelLayout;
+
+    const BENCH_RATE: u32 = 48_000;
+
+    /// Interleaved 48 kHz stereo samples of any file FFmpeg can read.
+    fn decode_stereo(path: &std::path::Path) -> Vec<f32> {
+        let mut input = format::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let index = stream.index();
+        let mut decoder = context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .audio()
+            .unwrap();
+        let layout = if decoder.channel_layout().is_empty() {
+            ChannelLayout::default(decoder.channels() as i32)
+        } else {
+            decoder.channel_layout()
+        };
+        let mut resampler = ffmpeg::software::resampler(
+            (decoder.format(), layout, decoder.rate()),
+            (Sample::F32(Type::Packed), ChannelLayout::STEREO, BENCH_RATE),
+        )
+        .unwrap();
+        let mut samples = Vec::new();
+        let (mut decoded, mut resampled) = (frame::Audio::empty(), frame::Audio::empty());
+        let mut drain = |decoder: &mut ffmpeg::decoder::Audio, samples: &mut Vec<f32>| {
+            while decoder.receive_frame(&mut decoded).is_ok() {
+                decoded.set_channel_layout(layout);
+                resampler.run(&decoded, &mut resampled).unwrap();
+                // Interleaved stereo: `plane` would count samples per channel.
+                let bytes = &resampled.data(0)[..resampled.samples() * 2 * 4];
+                samples.extend(
+                    bytes
+                        .chunks_exact(4)
+                        .map(|sample| f32::from_ne_bytes(sample.try_into().unwrap())),
+                );
+            }
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() == index {
+                decoder.send_packet(&packet).unwrap();
+                drain(&mut decoder, &mut samples);
+            }
+        }
+        decoder.send_eof().unwrap();
+        drain(&mut decoder, &mut samples);
+        samples
+    }
+
+    /// Signal-to-noise ratio of `decoded` against `source`, at the alignment
+    /// that matches best (the encoder's priming shifts the decoded audio).
+    fn snr_db(source: &[f32], decoded: &[f32]) -> f64 {
+        let snr = |offset: usize| {
+            let len = source.len().min(decoded.len().saturating_sub(offset));
+            let (mut signal, mut noise) = (0f64, 0f64);
+            for (a, b) in source[..len].iter().zip(&decoded[offset..offset + len]) {
+                signal += f64::from(*a) * f64::from(*a);
+                noise += (f64::from(*b) - f64::from(*a)).powi(2);
+            }
+            10. * (signal / noise.max(f64::MIN_POSITIVE)).log10()
+        };
+        (0..4096).step_by(2).map(snr).fold(f64::MIN, f64::max)
+    }
+
+    /// `CAP_AAC_BENCH_WAV=voice.wav cargo test -p cap-enc-ffmpeg --release benchmark_export_aac -- --ignored --nocapture`
+    ///
+    /// Encodes the file with FFmpeg's AAC at the export bitrate, with and
+    /// without the mid/side search the export turns off.
+    #[test]
+    #[ignore = "benchmark: encodes the audio named by CAP_AAC_BENCH_WAV"]
+    fn benchmark_export_aac() {
+        ffmpeg::init().unwrap();
+        let source =
+            std::env::var("CAP_AAC_BENCH_WAV").expect("CAP_AAC_BENCH_WAV must name an audio file");
+        let samples = decode_stereo(std::path::Path::new(&source));
+        let seconds = samples.len() as f64 / 2. / f64::from(BENCH_RATE);
+        let directory = tempfile::tempdir().unwrap();
+
+        println!("| encoder options | encode | realtime | bitrate | SNR |");
+        println!("| --- | ---: | ---: | ---: | ---: |");
+        for (name, options) in [
+            (
+                "FFmpeg defaults (mid/side search)",
+                ffmpeg::Dictionary::new(),
+            ),
+            ("export (aac_ms=0)", AACEncoder::ffmpeg_export_options()),
+        ] {
+            let path = directory.path().join("bench.mp4");
+            let mut output = format::output(&path).unwrap();
+            let mut encoder = AACEncoder::init_with_codec(
+                "aac",
+                options,
+                AACEncoder::OUTPUT_BITRATE,
+                Priming::Keep,
+                AudioInfo::new_raw(Sample::F32(Type::Packed), BENCH_RATE, 2),
+                &mut output,
+            )
+            .unwrap();
+            output.write_header().unwrap();
+
+            let started = std::time::Instant::now();
+            for (index, chunk) in samples.chunks(1024 * 2).enumerate() {
+                let mut audio = frame::Audio::new(
+                    Sample::F32(Type::Packed),
+                    chunk.len() / 2,
+                    ChannelLayout::STEREO,
+                );
+                audio.set_rate(BENCH_RATE);
+                audio.set_pts(Some(index as i64 * 1024));
+                for (bytes, sample) in audio.data_mut(0).chunks_exact_mut(4).zip(chunk) {
+                    bytes.copy_from_slice(&sample.to_ne_bytes());
+                }
+                encoder
+                    .send_frame(audio, Duration::MAX, &mut output)
+                    .unwrap();
+            }
+            encoder.flush(&mut output).unwrap();
+            let elapsed = started.elapsed().as_secs_f64();
+            output.write_trailer().unwrap();
+            drop(output);
+
+            let bytes = std::fs::metadata(&path).unwrap().len() as f64;
+            let snr = snr_db(&samples, &decode_stereo(&path));
+            println!(
+                "| {name} | {elapsed:.2} s | {:.0}x | {:.0} kbps | {snr:.2} dB |",
+                seconds / elapsed,
+                bytes * 8. / seconds / 1000.,
+            );
+        }
+    }
 
     #[test]
     fn sample_rate_selection_preserves_supported_rates_and_clamps_outliers() {
