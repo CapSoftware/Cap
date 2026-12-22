@@ -37,6 +37,11 @@ impl ExporterBase {
                 .iter()
                 .any(|segment| segment.decoders.has_camera()),
         );
+        let preroll = if needs_preroll {
+            crate::mp4::turbo::preroll_frames(fps, frame_number)
+        } else {
+            0
+        };
         let render = cap_rendering::render_video_to_channel(
             &self.render_constants,
             &self.project_config,
@@ -57,12 +62,7 @@ impl ExporterBase {
             resolution_base,
             &self.recordings,
             Some(FrameWindows::new(
-                std::iter::once(
-                    frame_number
-                        - crate::mp4::turbo::preroll_frames(fps, frame_number, needs_preroll)
-                        ..frame_number + 1,
-                )
-                .collect(),
+                std::iter::once(frame_number - preroll..frame_number + 1).collect(),
             )),
             true,
         );

@@ -43,10 +43,7 @@ pub(crate) fn needs_camera_blur_preroll(project: &ProjectConfiguration, has_came
 /// Frames a later chunk renders and discards before its first frame, so
 /// state carried from frame to frame (the camera blur's mask smoothing)
 /// matches a standard export's at the seam.
-pub(crate) fn preroll_frames(fps: u32, start: u32, needs_preroll: bool) -> u32 {
-    if !needs_preroll {
-        return 0;
-    }
+pub(crate) fn preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
 }
 
@@ -981,7 +978,11 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
             let _ = index;
             None
         };
-        let preroll = preroll_frames(fps, frames.start, needs_preroll);
+        let preroll = if needs_preroll {
+            preroll_frames(fps, frames.start)
+        } else {
+            0
+        };
         let rendered = frames.start - preroll..frames.end;
         let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
@@ -1212,12 +1213,10 @@ mod tests {
 
     #[test]
     fn preroll_covers_mask_smoothing_without_reaching_before_the_timeline() {
-        assert_eq!(preroll_frames(60, 1000, true), 30);
-        assert_eq!(preroll_frames(15, 1000, true), 16);
-        assert_eq!(preroll_frames(30, 10, true), 10);
-        assert_eq!(preroll_frames(30, 0, true), 0);
-        assert_eq!(preroll_frames(60, 1000, false), 0);
-        assert_eq!(preroll_frames(15, 1000, false), 0);
+        assert_eq!(preroll_frames(60, 1000), 30);
+        assert_eq!(preroll_frames(15, 1000), 16);
+        assert_eq!(preroll_frames(30, 10), 10);
+        assert_eq!(preroll_frames(30, 0), 0);
     }
 
     #[test]
