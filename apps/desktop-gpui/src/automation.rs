@@ -2,7 +2,7 @@ pub mod meeting;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::Duration;
 
 use cap_automation::{
@@ -963,7 +963,7 @@ impl AutomationHost for GpuiAutomationHost {
                 project_path.clone(),
                 organization_id.map(str::to_string),
                 |_| {},
-                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
             )
             .await?
             {
@@ -1258,6 +1258,10 @@ async fn render(
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
+    let mut foreground = crate::editor_export_ahead::ForegroundExport::begin();
+    foreground
+        .wait_for_preparation(&AtomicBool::new(false))
+        .await?;
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
         let folder = chosen_folder(dir)?;

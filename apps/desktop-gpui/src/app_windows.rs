@@ -9939,7 +9939,9 @@ async fn drive_auto_playback(
     };
     // Let the first frame land and the decoders warm before the stopwatch
     // starts, the way a human would.
-    if std::env::var("CAP_GPUI_AUTO_PLAYBACK_AFTER_AHEAD_START").is_ok_and(|value| value == "1") {
+    let after_ahead_start =
+        std::env::var("CAP_GPUI_AUTO_PLAYBACK_AFTER_AHEAD_START").is_ok_and(|value| value == "1");
+    if after_ahead_start {
         let timeout = std::time::Duration::from_secs(30);
         let running = wait_for_export_ahead(handle, timeout, cx, |view| {
             view.export_ahead_running().then_some(())
@@ -9950,7 +9952,6 @@ async fn drive_auto_playback(
             return;
         }
         tracing::info!("auto playback observed export-ahead active");
-        sleep(cx, 300).await;
     } else {
         sleep(cx, 1500).await;
     }
@@ -10067,13 +10068,18 @@ async fn drive_auto_playback(
             return;
         }
         sleep(cx, 200).await;
-        if handle
+        let playing = handle
             .update(cx, |view, window, cx| {
+                if after_ahead_start && !view.export_ahead_running() {
+                    tracing::warn!("auto playback skipped: export-ahead already finished");
+                    return false;
+                }
                 tracing::info!(active = window.is_window_active(), "auto playback focus");
-                view.toggle_play(window, cx)
+                view.toggle_play(window, cx);
+                true
             })
-            .is_err()
-        {
+            .unwrap_or(false);
+        if !playing {
             return;
         }
         tracing::info!(secs, "auto playback: playing");
