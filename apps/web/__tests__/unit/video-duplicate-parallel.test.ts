@@ -38,6 +38,7 @@ import {
 	Fiber,
 	Layer,
 	Logger,
+	ManagedRuntime,
 	Option,
 	Schema,
 } from "effect";
@@ -993,16 +994,25 @@ describe("Videos.duplicate parallel S3 duplication", () => {
 		const { rows, databaseLayer } = makeInMemoryDatabaseLayer(
 			makeHlsVideo(videoId),
 		);
-		const fiber = Effect.runFork(
-			Effect.flatMap(Videos, (videos) => videos.duplicate(videoId)).pipe(
-				Effect.provide(buildVideosLayer(s3.endpoint, databaseLayer)),
-				Effect.provideService(CurrentUser, CURRENT_USER),
-				Effect.provide(Logger.remove(Logger.defaultLogger)),
-			),
+		// Disposing the layers closes the S3 sockets too, so they must outlive the
+		// fiber for the closed requests to prove that it aborted them.
+		const runtime = ManagedRuntime.make(
+			buildVideosLayer(s3.endpoint, databaseLayer),
 		);
-		await allStalled.promise;
-		const exit = await Effect.runPromise(Fiber.interrupt(fiber));
-		await Promise.all(aborted);
+		let exit: Exit.Exit<unknown, unknown>;
+		try {
+			const fiber = runtime.runFork(
+				Effect.flatMap(Videos, (videos) => videos.duplicate(videoId)).pipe(
+					Effect.provideService(CurrentUser, CURRENT_USER),
+					Effect.provide(Logger.remove(Logger.defaultLogger)),
+				),
+			);
+			await allStalled.promise;
+			exit = await runtime.runPromise(Fiber.interrupt(fiber));
+			await Promise.all(aborted);
+		} finally {
+			await runtime.dispose();
+		}
 
 		expect(Exit.isInterrupted(exit)).toBe(true);
 		expect(s3.counts.copy).toBe(fixtures.length);
