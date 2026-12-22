@@ -57,6 +57,11 @@ impl ClipRequest {
         secs < self.end && presented_by(secs, self.time, self.fps)
     }
 
+    /// Whether no sample after the one at `secs` can answer this request.
+    fn ends_at(self, secs: f64) -> bool {
+        !self.includes(secs) || matches_presentation_time(secs, self.time, self.fps)
+    }
+
     fn seek_time(self) -> f32 {
         self.time.min(self.end as f32).max(0.0)
     }
@@ -380,7 +385,9 @@ impl ClipSamples {
                         (f64::from(request.seek_time()) - secs) * f64::from(request.fps)
                             > FRAME_CACHE_SIZE as f64
                     }))
-            || (self.decoder_diverged && !self.frames_satisfy(request))
+            || (self.decoder_diverged
+                && !self.frames_satisfy(request)
+                && !self.readahead_satisfies(request))
         {
             self.begin_seek();
             decoder
@@ -476,11 +483,13 @@ impl ClipSamples {
             || self
                 .frames
                 .back()
-                .map(|sample| sample.secs)
-                .is_some_and(|last| {
-                    !request.includes(last)
-                        || matches_presentation_time(last, request.time, request.fps)
-                })
+                .is_some_and(|sample| request.ends_at(sample.secs))
+    }
+
+    fn readahead_satisfies(&self, request: ClipRequest) -> bool {
+        self.readahead
+            .iter()
+            .any(|sample| request.ends_at(sample.secs))
     }
 
     fn frames_bytes(&self) -> usize {
@@ -564,6 +573,9 @@ impl ClipSamples {
         }
         if self.eof || self.frames_satisfy(request) {
             return Ok(());
+        }
+        if self.decoder_diverged {
+            return Err("Clip read-ahead ended before the requested sample".to_string());
         }
 
         // The software codec can reset its time base to 0/1 after the first packet.
@@ -719,5 +731,70 @@ mod tests {
         assert!(shown.iter().any(|(_, source)| *source == 1));
         assert!(shown.iter().any(|(_, source)| *source == 2));
         assert_eq!(shown.last().unwrap().1, expected.len() - 1);
+    }
+
+    #[test]
+    fn a_discarded_sample_seeks_only_once_a_request_needs_it() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-one-tick-backward-pts.mp4");
+        let input = DecoderInput::Ordinary(fixture.clone());
+        let fps = 30;
+        let queued = 3;
+
+        let read_all = |discard_after_queue: bool| {
+            let mut decoder = cap_video_decode::FFmpegDecoder::new(fixture.clone(), None).unwrap();
+            let time_base = decoder.decoder().time_base();
+            let mut converter = FrameConverter::new();
+            let mut clips = ClipSamples::with_config(ClipReadaheadConfig {
+                max_frames: queued,
+                ..ClipReadaheadConfig::default()
+            });
+            // The fixture is evenly spaced from its fifth picture on.
+            (10..24u32)
+                .map(|index| {
+                    let frame = clips
+                        .read(
+                            "screen",
+                            &input,
+                            &mut decoder,
+                            &mut converter,
+                            None,
+                            ClipRequest {
+                                time: index as f32 / fps as f32,
+                                end: 10.0,
+                                fps,
+                                time_base,
+                            },
+                        )
+                        .unwrap_or_else(|error| panic!("frame {index}: {error}"));
+                    if discard_after_queue {
+                        match index {
+                            10 => {
+                                while clips.can_readahead() {
+                                    clips.readahead_one(
+                                        &mut decoder,
+                                        &mut converter,
+                                        time_base,
+                                        fps,
+                                    );
+                                }
+                                assert_eq!(clips.readahead_len(), queued);
+                                decoder.frames().next().unwrap().unwrap();
+                                clips.decoder_diverged = true;
+                            }
+                            11..=13 => {
+                                assert_eq!(clips.readahead_len(), 13 - index as usize);
+                                assert!(clips.decoder_diverged, "frame {index} did not seek");
+                            }
+                            14 => assert!(!clips.decoder_diverged, "the lost sample seeks"),
+                            _ => {}
+                        }
+                    }
+                    (frame.presentation_secs().unwrap(), y_rows(&frame))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(read_all(true) == read_all(false));
     }
 }
