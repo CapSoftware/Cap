@@ -90,6 +90,9 @@ impl ViewportQueue {
             }
         });
         wanted.retain(|path| paths.contains(path.as_path()));
+        if self.pending.is_empty() {
+            self.foreground_streak = 0;
+        }
     }
 
     pub(crate) fn can_dispatch(&self, limit: usize) -> bool {
@@ -466,6 +469,44 @@ mod viewport_queue_tests {
         assert!(!queue.can_dispatch(1));
         queue.enqueue(vec![removed.clone()]);
         assert_eq!(queue.next_batch(&[], 1), [removed]);
+    }
+
+    #[test]
+    fn pruning_the_last_pending_row_resets_priority_for_the_next_collection() {
+        let [removed, first, second, third, offscreen, visible] = [
+            "removed",
+            "first",
+            "second",
+            "third",
+            "offscreen",
+            "visible",
+        ]
+        .map(PathBuf::from);
+        let mut queue = ViewportQueue::default();
+        let mut thumbs = Thumbs::default();
+        let running = [first, second, third];
+        queue.enqueue(
+            std::iter::once(removed)
+                .chain(running.iter().cloned())
+                .collect(),
+        );
+        assert_eq!(queue.next_batch(&running, 3), running);
+        for path in &running {
+            assert!(thumbs.reserve_viewport(path));
+        }
+
+        queue.retain_collection(&mut thumbs, running.iter().map(PathBuf::as_path));
+        queue.enqueue(vec![offscreen, visible.clone()]);
+        assert!(!queue.can_dispatch(3));
+        for path in &running {
+            assert!(!thumbs.reserve_viewport(path));
+        }
+
+        queue.complete(1);
+        assert_eq!(
+            queue.next_batch(std::slice::from_ref(&visible), 3),
+            [visible]
+        );
     }
 
     #[test]
