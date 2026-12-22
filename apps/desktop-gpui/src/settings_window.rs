@@ -575,6 +575,23 @@ impl RecordingRow {
             .as_deref()
             .filter(|_| self.thumbnail_stale)
     }
+
+    fn pending_size(&self) -> Option<&Path> {
+        self.size_bytes.is_none().then_some(&self.item.path)
+    }
+}
+
+/// The size a refreshed row keeps: the previous measurement, unless the
+/// recording changed since it was taken. A new thumbnail or thumbnail
+/// version is the scan's signal that the bundle was edited, so its old size
+/// no longer describes it and the row is measured again.
+fn kept_recording_size(previous: Option<&RecordingRow>, item: &RecordingItem) -> Option<u64> {
+    previous
+        .filter(|row| {
+            row.item.thumbnail == item.thumbnail
+                && row.item.thumbnail_version == item.thumbnail_version
+        })
+        .and_then(|row| row.size_bytes)
 }
 
 /// Everything the page owns. The Solid route keeps this in a `createQuery` plus
@@ -643,6 +660,20 @@ impl Recordings {
             &self.visible_rows().indices,
             RecordingRow::pending_thumbnail,
         )
+    }
+
+    /// Visible rows with no size yet, the way `pending_thumbnails` queues
+    /// only rows still missing a thumbnail: a search keystroke, tab switch
+    /// or Load more must not re-walk bundles already measured.
+    fn pending_sizes(&self) -> Vec<PathBuf> {
+        pending_thumbnail_decodes(
+            self.items.as_deref().unwrap_or_default(),
+            &self.visible_rows().indices,
+            RecordingRow::pending_size,
+        )
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect()
     }
 }
 
@@ -1363,12 +1394,10 @@ impl SettingsWindow {
     }
 
     fn measure_visible_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let indices = self.recordings.visible_rows().indices;
-        let rows = self.recordings.items.as_deref().unwrap_or_default();
-        let paths: Vec<_> = indices
-            .into_iter()
-            .map(|i| rows[i].item.path.clone())
-            .collect();
+        let paths = self.recordings.pending_sizes();
+        if paths.is_empty() {
+            return;
+        }
         self.recordings.sizes = Some(cx.spawn_in(window, async move |this, cx| {
             let sizes = cx
                 .background_executor()
@@ -1484,7 +1513,7 @@ impl SettingsWindow {
                         || row.thumbnail_stale
                         || row.thumbnail.is_none()
                 });
-                let size_bytes = previous.as_ref().and_then(|row| row.size_bytes);
+                let size_bytes = kept_recording_size(previous.as_ref(), &item);
                 let thumbnail = previous.and_then(|row| row.thumbnail);
                 RecordingRow {
                     item,
@@ -6860,6 +6889,52 @@ mod tests {
         assert!(
             pending_thumbnail_decodes(&rows, &[30], RecordingRow::pending_thumbnail).is_empty()
         );
+    }
+
+    #[test]
+    fn only_unmeasured_visible_rows_are_queued_for_a_size() {
+        let mut rows: Vec<RecordingRow> =
+            (0..50).map(|index| recording_row(index, true)).collect();
+        for row in &mut rows[..20] {
+            row.size_bytes = Some(1024);
+        }
+        let visible = visible_rows(rows.iter().map(|_| true), false, RECORDINGS_PAGE_SIZE);
+        let pending: Vec<PathBuf> =
+            pending_thumbnail_decodes(&rows, &visible.indices, RecordingRow::pending_size)
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect();
+        assert!(pending.is_empty());
+
+        let more = visible_rows(
+            rows.iter().map(|_| true),
+            false,
+            load_more_count(RECORDINGS_PAGE_SIZE, 50),
+        );
+        let pending: Vec<PathBuf> =
+            pending_thumbnail_decodes(&rows, &more.indices, RecordingRow::pending_size)
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect();
+        assert_eq!(
+            pending,
+            (20..40)
+                .map(|index| rows[index].item.path.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_changed_recording_drops_its_kept_size() {
+        let mut previous = recording_row(0, true);
+        previous.size_bytes = Some(1024);
+        let unchanged = previous.item.clone();
+        assert_eq!(kept_recording_size(Some(&previous), &unchanged), Some(1024));
+
+        let mut edited = unchanged.clone();
+        edited.thumbnail_version = Some(2);
+        assert_eq!(kept_recording_size(Some(&previous), &edited), None);
+        assert_eq!(kept_recording_size(None, &unchanged), None);
     }
 
     #[test]
