@@ -388,7 +388,7 @@ impl SegmentCache {
     }
 
     pub(crate) fn delete_video_segment(&self, key: &CacheKey) {
-        let _ = fs::remove_file(self.video_path(key));
+        self.discard(&self.video_path(key), &mut self.inner.lock_used_bytes());
     }
 
     pub(crate) fn put_video_segment(
@@ -418,19 +418,13 @@ impl SegmentCache {
         key: &CacheKey,
         expected_frame_count: u32,
     ) -> Option<CachedVideoSegment> {
-        let path = self.video_path(key);
-        let (frame_count, payload) =
-            self.read_and_verify(&path, KIND_VIDEO, key, Some(expected_frame_count))?;
-        match decode_video_payload(frame_count, &payload) {
-            Some(segment) => {
-                self.note_touched(self.entry_id(key));
-                Some(segment)
-            }
-            None => {
-                let _ = fs::remove_file(&path);
-                None
-            }
-        }
+        self.load_entry(
+            &self.video_path(key),
+            KIND_VIDEO,
+            key,
+            Some(expected_frame_count),
+            decode_video_payload,
+        )
     }
 
     pub(crate) fn verify_video_segment(
@@ -439,29 +433,23 @@ impl SegmentCache {
         expected_frame_count: u32,
         keep_packets: bool,
     ) -> Option<(VerifiedVideoMeta, Option<CachedVideoSegment>)> {
-        let path = self.video_path(key);
-        let (frame_count, _file_bytes, payload) =
-            self.read_and_verify_with_size(&path, KIND_VIDEO, key, Some(expected_frame_count))?;
-        if keep_packets {
-            let Some(segment) = decode_video_payload(frame_count, &payload) else {
-                let _ = fs::remove_file(&path);
-                return None;
-            };
-            let first_packet = segment.packets.first()?.data.clone();
-            let meta = VerifiedVideoMeta {
-                extradata: segment.extradata.clone(),
-                first_packet,
-            };
-            self.note_touched(self.entry_id(key));
-            Some((meta, Some(segment)))
-        } else {
-            let Some(meta) = verify_video_payload_only(frame_count, &payload) else {
-                let _ = fs::remove_file(&path);
-                return None;
-            };
-            self.note_touched(self.entry_id(key));
-            Some((meta, None))
-        }
+        self.load_entry(
+            &self.video_path(key),
+            KIND_VIDEO,
+            key,
+            Some(expected_frame_count),
+            |frame_count, payload| {
+                if !keep_packets {
+                    return Some((verify_video_payload_only(frame_count, payload)?, None));
+                }
+                let segment = decode_video_payload(frame_count, payload)?;
+                let meta = VerifiedVideoMeta {
+                    extradata: segment.extradata.clone(),
+                    first_packet: segment.packets.first()?.data.clone(),
+                };
+                Some((meta, Some(segment)))
+            },
+        )
     }
 
     pub(crate) fn put_audio_track(
@@ -502,18 +490,13 @@ impl SegmentCache {
     }
 
     pub(crate) fn get_audio_track(&self, key: &CacheKey) -> Option<CachedAudioTrack> {
-        let path = self.audio_path(key);
-        let (packet_count, payload) = self.read_and_verify(&path, KIND_AUDIO, key, None)?;
-        match decode_audio_payload(packet_count, &payload) {
-            Some(track) => {
-                self.note_touched(self.entry_id(key));
-                Some(track)
-            }
-            None => {
-                let _ = fs::remove_file(&path);
-                None
-            }
-        }
+        self.load_entry(
+            &self.audio_path(key),
+            KIND_AUDIO,
+            key,
+            None,
+            decode_audio_payload,
+        )
     }
 
     pub(crate) fn has_valid_audio_track(&self, key: &CacheKey) -> bool {
@@ -530,12 +513,11 @@ impl SegmentCache {
     ) -> io::Result<u64> {
         let _pin = self.pin([*key]);
         let mut used_bytes = self.inner.lock_used_bytes();
-        if let Some((_, stored, _)) =
-            self.read_and_verify_with_size(path, kind, key, Some(frame_count))
-        {
+        if let Ok((_, stored)) = read_entry(path, kind, key, Some(frame_count)) {
             self.note_touched(self.entry_id(key));
-            return Ok(stored);
+            return Ok((HEADER_LEN + stored.len()) as u64);
         }
+        self.discard(path, &mut used_bytes);
         if !self.make_room_for((HEADER_LEN + payload.len()) as u64, &mut used_bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::QuotaExceeded,
@@ -581,95 +563,34 @@ impl SegmentCache {
         }
     }
 
-    fn read_and_verify(
+    fn load_entry<T>(
         &self,
         path: &Path,
-        expected_kind: u8,
-        expected_key: &CacheKey,
+        kind: u8,
+        key: &CacheKey,
         expected_frame_count: Option<u32>,
-    ) -> Option<(u32, Vec<u8>)> {
-        let (frame_count, _, payload) = self.read_and_verify_with_size(
-            path,
-            expected_kind,
-            expected_key,
-            expected_frame_count,
-        )?;
-        Some((frame_count, payload))
+        decode: impl FnOnce(u32, &[u8]) -> Option<T>,
+    ) -> Option<T> {
+        match read_entry(path, kind, key, expected_frame_count) {
+            Ok((frame_count, payload)) => {
+                if let Some(entry) = decode(frame_count, &payload) {
+                    self.note_touched(self.entry_id(key));
+                    return Some(entry);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+            Err(_) => return None,
+        }
+        self.discard(path, &mut self.inner.lock_used_bytes());
+        None
     }
 
-    fn read_and_verify_with_size(
-        &self,
-        path: &Path,
-        expected_kind: u8,
-        expected_key: &CacheKey,
-        expected_frame_count: Option<u32>,
-    ) -> Option<(u32, u64, Vec<u8>)> {
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(_) => return None,
-        };
-        let metadata = match file.metadata() {
-            Ok(meta) if meta.is_file() => meta,
-            _ => {
-                let _ = fs::remove_file(path);
-                return None;
-            }
-        };
-        let file_len = metadata.len();
-        if file_len < HEADER_LEN as u64 {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let mut header = [0u8; HEADER_LEN];
-        if file.read_exact(&mut header).is_err() {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        if &header[0..8] != MAGIC_VERSION || header[8] != expected_kind {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let frame_count = u32::from_le_bytes(header[12..16].try_into().unwrap());
-        if let Some(expected) = expected_frame_count
-            && frame_count != expected
+    fn discard(&self, path: &Path, used_bytes: &mut u64) {
+        if let Ok(metadata) = fs::metadata(path)
+            && fs::remove_file(path).is_ok()
         {
-            let _ = fs::remove_file(path);
-            return None;
+            *used_bytes = used_bytes.saturating_sub(metadata.len());
         }
-        if &header[16..48] != expected_key {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let payload_len = u64::from_le_bytes(header[48..56].try_into().unwrap());
-        if HEADER_LEN as u64 + payload_len != file_len {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let Ok(payload_usize) = usize::try_from(payload_len) else {
-            let _ = fs::remove_file(path);
-            return None;
-        };
-        let mut payload = vec![0u8; payload_usize];
-        if file.read_exact(&mut payload).is_err() {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let mut extra = [0u8; 1];
-        if file.read(&mut extra).unwrap_or(1) != 0 {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&header[0..56]);
-        hasher.update(&payload);
-        let digest = hasher.finalize();
-        if digest.as_bytes() != &header[56..88] {
-            let _ = fs::remove_file(path);
-            return None;
-        }
-        touch_file_mtime(path, &file, &metadata);
-        Some((frame_count, file_len, payload))
     }
 
     fn note_touched(&self, entry_id: EntryId) {
@@ -798,6 +719,43 @@ impl SegmentCache {
         }
         Ok(total_bytes)
     }
+}
+
+fn read_entry(
+    path: &Path,
+    expected_kind: u8,
+    expected_key: &CacheKey,
+    expected_frame_count: Option<u32>,
+) -> io::Result<(u32, Vec<u8>)> {
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let payload_len = metadata
+        .len()
+        .checked_sub(HEADER_LEN as u64)
+        .and_then(|len| usize::try_from(len).ok())
+        .ok_or_else(invalid)?;
+    let mut header = [0u8; HEADER_LEN];
+    file.read_exact(&mut header)?;
+    let frame_count = u32::from_le_bytes(header[12..16].try_into().unwrap());
+    if &header[0..8] != MAGIC_VERSION
+        || header[8] != expected_kind
+        || expected_frame_count.is_some_and(|expected| frame_count != expected)
+        || &header[16..48] != expected_key
+        || header[48..56] != (payload_len as u64).to_le_bytes()
+    {
+        return Err(invalid());
+    }
+    let mut payload = vec![0u8; payload_len];
+    file.read_exact(&mut payload)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&header[0..56]);
+    hasher.update(&payload);
+    if hasher.finalize().as_bytes() != &header[56..88] {
+        return Err(invalid());
+    }
+    touch_file_mtime(path, &file, &metadata);
+    Ok((frame_count, payload))
 }
 
 fn scan_directory_bytes(dir: &Path) -> u64 {
@@ -1217,6 +1175,34 @@ mod tests {
         cache.put_video_segment(&key, &seg).unwrap();
         assert!(cache.get_video_segment(&key, 5).is_none());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn entries_written_again_after_being_dropped_are_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = SegmentCache::open(dir.path().to_path_buf(), 10 * 1024 * 1024).unwrap();
+        let key = [7u8; 32];
+        let seg = sample_video(4, 0xAB, 64);
+        let spoil = || {
+            let path = cache.video_path(&key);
+            let len = fs::metadata(&path).unwrap().len();
+            fs::write(path, vec![0; len as usize]).unwrap();
+        };
+        let drops: [&dyn Fn(); 4] = [
+            &|| cache.delete_video_segment(&key),
+            &|| assert!(cache.get_video_segment(&key, 5).is_none()),
+            &|| {
+                spoil();
+                assert!(cache.verify_video_segment(&key, 4, false).is_none());
+            },
+            &spoil,
+        ];
+        for drop_entry in drops {
+            cache.put_video_segment(&key, &seg).unwrap();
+            drop_entry();
+            cache.put_video_segment(&key, &seg).unwrap();
+            assert_eq!(cache.used_bytes(), seg.stored_bytes());
+        }
     }
 
     #[test]
