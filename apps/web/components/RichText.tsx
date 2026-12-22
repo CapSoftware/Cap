@@ -105,7 +105,7 @@ const renderPart = (part: RichTextPart): ReactNode => {
 					href={href}
 					target={isExternal ? "_blank" : undefined}
 					rel={isExternal ? "noreferrer" : undefined}
-					className="font-semibold text-blue-700 transition-colors hover:text-blue-800"
+					className="font-semibold text-blue-700 underline underline-offset-2 transition-colors hover:text-blue-800"
 				>
 					{children}
 				</a>
