@@ -535,8 +535,6 @@ mod tests {
             return;
         };
 
-        let warm_pipelines = for_device(&warm_device.device);
-
         let dir = tempfile::tempdir().unwrap();
         let wp1 = dir.path().join("wp1.png");
         let wp2 = dir.path().join("wp2.png");
@@ -573,7 +571,11 @@ mod tests {
         preview_project.background.padding = 10.0;
         let preview_project = Arc::new(preview_project);
 
-        {
+        // Tests that do not take the lock share DEVICE_CACHE and can evict this
+        // device while the preview renders, so only an undisturbed run counts.
+        let mut warmed = None;
+        for _ in 0..20 {
+            let pipelines = for_device(&warm_device.device);
             let cursor = CursorEvents::default();
             let mut zoom = ZoomTransformTimeline::new(
                 &[],
@@ -607,8 +609,12 @@ mod tests {
                 .render_immediate(seg, uniforms, &cursor, true, &mut editor_layers)
                 .await
                 .unwrap();
+            if Arc::ptr_eq(&pipelines, &for_device(&warm_device.device)) {
+                warmed = Some(pipelines.core_layers_warm());
+                break;
+            }
         }
-        assert!(warm_pipelines.core_layers_warm());
+        assert_eq!(warmed, Some(true));
 
         let mut project_wp2 = (*preview_project).clone();
         project_wp2.background.source = BackgroundSource::Wallpaper {
