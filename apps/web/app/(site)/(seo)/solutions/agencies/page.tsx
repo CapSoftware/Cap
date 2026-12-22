@@ -137,14 +137,13 @@ const agenciesSchema = [
 			{
 				"@type": "Offer",
 				name: "Cap Pro",
-				price: `${PRICING.pro.monthly}`,
+				price: `${PRICING.pro.annualPerMonth}`,
 				priceCurrency: "USD",
 				priceSpecification: {
 					"@type": "UnitPriceSpecification",
-					price: `${PRICING.pro.monthly}`,
+					price: `${PRICING.pro.annualPerMonth}`,
 					priceCurrency: "USD",
-					billingDuration: "P1M",
-					unitText: "per user per month",
+					unitText: "per user per month, billed annually",
 				},
 			},
 		],
