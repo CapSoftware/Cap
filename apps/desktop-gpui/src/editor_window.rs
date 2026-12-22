@@ -2559,13 +2559,17 @@ impl LookHoverIntent {
         !std::mem::replace(&mut self.scheduled, true)
     }
 
+    fn pending(&self) -> Option<Option<usize>> {
+        self.scheduled.then_some(self.target)
+    }
+
     fn flush(&mut self) -> Option<usize> {
         self.scheduled = false;
         self.target
     }
 
-    fn cancel(&mut self) {
-        self.target = None;
+    fn cancel(&mut self) -> bool {
+        self.target.take().is_some() && self.scheduled
     }
 }
 
@@ -10338,7 +10342,12 @@ impl EditorWindow {
     }
 
     fn queue_look_hover(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
-        if self.look_hover.update(index, hovered) {
+        let target = self.look_hover.target;
+        let schedule = self.look_hover.update(index, hovered);
+        if self.look_hover.target != target {
+            cx.notify();
+        }
+        if schedule {
             // A parked macOS frame pacer can run on_next_frame before the next vsync.
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LOOK_HOVER_BATCH).await;
@@ -10391,7 +10400,9 @@ impl EditorWindow {
 
     /// Puts the project back as it was before a look was previewed.
     pub(crate) fn end_look_preview(&mut self, cx: &mut Context<Self>) {
-        self.look_hover.cancel();
+        if self.look_hover.cancel() {
+            cx.notify();
+        }
         let Some((_, saved)) = self.look_preview.take() else {
             return;
         };
@@ -10480,6 +10491,12 @@ impl EditorWindow {
             .into_any_element()
     }
 
+    fn detailed_look(&self) -> Option<usize> {
+        self.look_hover
+            .pending()
+            .unwrap_or_else(|| self.look_preview.as_ref().map(|(index, _)| *index))
+    }
+
     /// Under the gallery: the hovered look (or the one the project wears),
     /// what it is for, and every setting it changes, so a look's effect is
     /// clear before it is applied. The video behind shows it live.
@@ -10487,9 +10504,8 @@ impl EditorWindow {
         let theme = self.theme;
         let editor = theme.editor;
         let look = self
-            .look_preview
-            .as_ref()
-            .and_then(|(index, _)| crate::looks::LOOKS.get(*index))
+            .detailed_look()
+            .and_then(|index| crate::looks::LOOKS.get(index))
             .or_else(|| {
                 current.and_then(|id| crate::looks::LOOKS.iter().find(|look| look.id == id))
             });
@@ -16747,6 +16763,73 @@ mod tests {
                     editor.clips.open,
                 )
             })
+        }
+
+        #[gpui::test]
+        fn look_details_follow_the_hover_before_the_preview_is_requested(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            editor.update(cx, |editor, _| {
+                editor.presets_menu = Some(PresetsMenu {
+                    origin: point(px(0.), px(0.)),
+                    store: Default::default(),
+                    submenu: None,
+                    scroll: gpui::ScrollHandle::new(),
+                    current_look: None,
+                });
+            });
+            let shown = |editor: &Entity<EditorWindow>, cx: &mut gpui::VisualTestContext| {
+                editor.read_with(cx, |editor, _| {
+                    let previewed = editor.look_preview.as_ref().map(|(index, _)| *index);
+                    (editor.detailed_look(), previewed)
+                })
+            };
+            let hover = |events: &[(usize, bool)], cx: &mut gpui::VisualTestContext| {
+                editor.update(cx, |editor, cx| {
+                    for &(index, hovered) in events {
+                        editor.queue_look_hover(index, hovered, cx);
+                    }
+                });
+                cx.run_until_parked();
+            };
+            let flush = |cx: &mut gpui::VisualTestContext| {
+                cx.executor().advance_clock(LOOK_HOVER_BATCH);
+                cx.run_until_parked();
+            };
+
+            hover(&[(1, true)], cx);
+            assert_eq!(shown(&editor, cx), (Some(1), None));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (Some(1), Some(1)));
+
+            hover(&[(2, true), (1, false)], cx);
+            assert_eq!(shown(&editor, cx), (Some(2), Some(1)));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (Some(2), Some(2)));
+
+            hover(&[(2, false)], cx);
+            assert_eq!(shown(&editor, cx), (None, Some(2)));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
+
+            hover(&[(3, true)], cx);
+            let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = notified.clone();
+            let observation =
+                editor.update(cx, |_, cx| cx.observe_self(move |_, _| seen.set(true)));
+            editor.update(cx, |editor, cx| editor.end_look_preview(cx));
+            cx.run_until_parked();
+            assert!(notified.get());
+            drop(observation);
+            assert_eq!(shown(&editor, cx), (None, None));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
+
+            hover(&[(4, true)], cx);
+            editor.update(cx, |editor, cx| editor.close_presets_menu(cx));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
         }
 
         fn switch(editor: &Entity<EditorWindow>, tab: PanelTab, cx: &mut gpui::VisualTestContext) {
