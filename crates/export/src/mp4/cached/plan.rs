@@ -255,8 +255,10 @@ impl CacheRoom {
         next_bytes: u64,
     ) -> SegmentCache {
         let (frames, bytes) = self.progress();
-        let outgrows = if frames + u64::from(next_frames) >= self.total_frames {
-            bytes.saturating_add(next_bytes) > self.budget
+        let frames = frames + u64::from(next_frames);
+        let bytes = bytes.saturating_add(next_bytes);
+        let outgrows = if frames >= self.total_frames {
+            bytes > self.budget
         } else {
             self.outgrows(frames, bytes)
         };

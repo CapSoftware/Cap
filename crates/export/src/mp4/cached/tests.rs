@@ -2449,7 +2449,8 @@ fn an_oversized_preparation_keeps_the_parts_of_other_recordings() {
         (room.is_full(), other.video_path(&[1; 32]).exists())
     };
     assert_eq!(prepare(600, 900_000, 60_000, 100_000), (true, true));
-    assert_eq!(prepare(600, 900_000, 30_000, 100_000), (false, false));
+    assert_eq!(prepare(600, 900_000, 30_000, 100_000), (true, true));
+    assert_eq!(prepare(600, 960_000, 30_000, 20_000), (false, false));
     assert_eq!(prepare(31, 15_000, 980_000, 5_000), (false, false));
     assert_eq!(prepare(32, 15_000, 980_000, 5_000), (true, true));
 }
