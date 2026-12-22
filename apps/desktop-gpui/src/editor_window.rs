@@ -15697,9 +15697,7 @@ impl Render for EditorWindow {
         self.prepare_frame_fields(window, cx);
         self.sync_crop_container(window);
         self.sidebar.release_retired_images(window);
-        for image in self.clips.take_retired_thumbnails() {
-            let _ = window.drop_image(image);
-        }
+        self.release_stale_clip_thumbnails(window);
         let theme = self.theme;
         // The timeline's own bounds are what `secsPerPixel` divides by, and
         // this window is resizable, so read them off the viewport rather than

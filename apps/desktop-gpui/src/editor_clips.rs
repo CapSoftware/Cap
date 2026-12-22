@@ -554,7 +554,18 @@ impl ClipsState {
         });
     }
 
-    pub(crate) fn take_retired_thumbnails(&mut self) -> Vec<Arc<RenderImage>> {
+    /// Stores a finished decode. Only a key still waiting takes it: a key
+    /// dropped while decoding belongs to no card, and when a dropped key comes
+    /// back and is decoded twice, the first result stays.
+    fn fill_thumbnail(&mut self, key: ThumbKey, entry: ClipThumb) {
+        if let Some(slot) = self.thumbs.get_mut(&key)
+            && matches!(slot, ClipThumb::Loading)
+        {
+            *slot = entry;
+        }
+    }
+
+    fn take_retired_thumbnails(&mut self) -> Vec<Arc<RenderImage>> {
         std::mem::take(&mut self.retired_thumbs)
     }
 
@@ -883,12 +894,7 @@ impl EditorWindow {
                         ClipThumb::Failed
                     }
                 };
-                // A key dropped while decoding belongs to no card any more.
-                if let Some(slot) = this.clips.thumbs.get_mut(&key)
-                    && let ClipThumb::Ready(old) = std::mem::replace(slot, entry)
-                {
-                    this.clips.retired_thumbs.push(old);
-                }
+                this.clips.fill_thumbnail(key, entry);
                 cx.notify();
             })
             .ok();
@@ -898,11 +904,23 @@ impl EditorWindow {
 
     // -- The sidebar ------------------------------------------------------------
 
+    /// Frees the thumbnails no clip has any more, whichever tab is open. Runs
+    /// at the top of each editor render, before any card paints, so a picture
+    /// dropped here was last painted in an earlier frame.
+    pub(crate) fn release_stale_clip_thumbnails(&mut self, window: &mut Window) {
+        if self.clips.thumbs.is_empty() {
+            return;
+        }
+        let live = self.clip_segments().iter().map(clip_thumb_key).collect();
+        self.clips.retain_thumbnails(&live);
+        for image in self.clips.take_retired_thumbnails() {
+            let _ = window.drop_image(image);
+        }
+    }
+
     /// The Clips tab's body, under the panel's switcher: the header row with
     /// the clip count and the Record and Import actions, then the cards.
     pub(crate) fn render_clips_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let live = self.clip_segments().iter().map(clip_thumb_key).collect();
-        self.clips.retain_thumbnails(&live);
         div()
             .size_full()
             .flex()
@@ -3914,22 +3932,25 @@ mod tests {
             }
         }
 
-        /// Trimming the second clip moves its start, so its card now asks for
-        /// a different key; the old picture has to leave with the next render.
+        /// A picture whose key no clip has, such as the one a trim left behind,
+        /// leaves with the next editor render, even with the Clips tab closed.
         #[gpui::test]
-        fn rendering_the_clips_retires_thumbnails_no_card_shows(cx: &mut gpui::TestAppContext) {
+        fn stale_clip_thumbnails_are_released_with_the_clips_tab_closed(
+            cx: &mut gpui::TestAppContext,
+        ) {
             let (editor, cx) = fixture(cx);
-            editor.update_in(cx, |editor, _, cx| {
+            editor.update_in(cx, |editor, window, _| {
                 three_clips(editor);
                 for key in [(0, 0), (0, 2000), (0, 4000), (0, 2500)] {
                     editor.clips.thumbs.insert(key, ready_thumb());
                 }
                 editor.clips.thumbs.insert((1, 0), ClipThumb::Failed);
-                let _ = editor.render_clips_panel(cx);
+                assert!(!editor.clips.open);
+                editor.release_stale_clip_thumbnails(window);
                 let mut kept: Vec<_> = editor.clips.thumbs.keys().copied().collect();
                 kept.sort_unstable();
                 assert_eq!(kept, [(0, 0), (0, 2000), (0, 4000)]);
-                assert_eq!(editor.clips.take_retired_thumbnails().len(), 1);
+                assert!(editor.clips.retired_thumbs.is_empty());
             });
         }
     }
@@ -3954,6 +3975,30 @@ mod tests {
 
         assert_eq!(clips.thumbs.keys().copied().collect::<Vec<_>>(), [(0, 0)]);
         assert_eq!(clips.take_retired_thumbnails().len(), 2);
+        assert!(clips.take_retired_thumbnails().is_empty());
+    }
+
+    #[test]
+    fn only_a_waiting_key_takes_a_finished_decode() {
+        let mut clips = ClipsState::default();
+        clips.fill_thumbnail((0, 0), ready_thumb());
+        assert!(clips.thumbs.is_empty());
+
+        clips.thumbs.insert((0, 0), ClipThumb::Loading);
+        let first = ready_thumb();
+        let ClipThumb::Ready(shown) = &first else {
+            unreachable!()
+        };
+        let shown = shown.clone();
+        clips.fill_thumbnail((0, 0), first);
+
+        // A second decode of the same key, finishing later either way.
+        clips.fill_thumbnail((0, 0), ClipThumb::Failed);
+        clips.fill_thumbnail((0, 0), ready_thumb());
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Ready(image)) if Arc::ptr_eq(image, &shown)
+        ));
         assert!(clips.take_retired_thumbnails().is_empty());
     }
 
