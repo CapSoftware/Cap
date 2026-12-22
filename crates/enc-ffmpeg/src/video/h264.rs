@@ -103,16 +103,6 @@ struct ValidatedVideoToolboxHwInput {
     encoder_options: Dictionary<'static>,
 }
 
-#[cfg(target_os = "macos")]
-struct OpenedVideoToolboxHwInput {
-    codec: Codec,
-    encoder: encoder::Video,
-    hw_frames: VideoToolboxHwFrames,
-    output_width: u32,
-    output_height: u32,
-    session: VideoToolboxHwInputSession,
-}
-
 /// Frames a hardware encoder still held when it failed while handing over
 /// to the software encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,7 +611,7 @@ impl H264EncoderBuilder {
     }
 
     #[cfg(target_os = "macos")]
-    fn open_videotoolbox_hw_input(&self) -> Result<OpenedVideoToolboxHwInput, H264EncoderError> {
+    pub fn build_videotoolbox_hw_input_detached(self) -> Result<H264Encoder, H264EncoderError> {
         let input_config = self.input_config;
         let ValidatedVideoToolboxHwInput {
             output_width,
@@ -673,47 +663,6 @@ impl H264EncoderBuilder {
             encoder.open_as_with(codec, encoder_options)?
         };
 
-        Ok(OpenedVideoToolboxHwInput {
-            codec,
-            encoder,
-            hw_frames,
-            output_width,
-            output_height,
-            session,
-        })
-    }
-
-    /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
-    /// NV12 CVPixelBuffers directly (`AV_PIX_FMT_VIDEOTOOLBOX`), skipping the
-    /// per-frame CPU plane copy a software-input encoder requires. Frames are
-    /// queued through [`H264Encoder::wrap_videotoolbox_pixel_buffer`].
-    ///
-    /// Fails (so the caller can fall back to the software-input path) when
-    /// the input is not NV12, scaling is requested, the target frame rate
-    /// exceeds VideoToolbox's estimated capability, or the hardware contexts
-    /// cannot be created.
-    #[cfg(target_os = "macos")]
-    pub fn build_videotoolbox_hw_input(
-        self,
-        output: &mut format::context::Output,
-    ) -> Result<H264Encoder, H264EncoderError> {
-        let input_config = self.input_config;
-        let software_fallback = Box::new(self.clone());
-        let OpenedVideoToolboxHwInput {
-            codec,
-            encoder,
-            hw_frames,
-            output_width,
-            output_height,
-            session,
-        } = self.open_videotoolbox_hw_input()?;
-
-        let mut output_stream = output.add_stream(codec)?;
-        let stream_index = output_stream.index();
-        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
-        output_stream.set_rate(input_config.frame_rate);
-        output_stream.set_parameters(&encoder);
-
         info!(
             width = output_width,
             height = output_height,
@@ -722,41 +671,6 @@ impl H264EncoderBuilder {
             ?session,
             "Selected hardware H264 encoder with zero-copy VideoToolbox input"
         );
-
-        Ok(H264Encoder {
-            base: EncoderBase::new(stream_index),
-            encoder,
-            converter: None,
-            output_format: ffmpeg::format::Pixel::VIDEOTOOLBOX,
-            output_width,
-            output_height,
-            input_format: input_config.pixel_format,
-            input_width: input_config.width,
-            input_height: input_config.height,
-            converted_frame_pool: None,
-            hw_upload: HwUpload::default(),
-            videotoolbox_hw: Some(Arc::new(hw_frames)),
-            software_fallback: Some(software_fallback),
-            #[cfg(test)]
-            injected_failure: None,
-            #[cfg(test)]
-            handover_drain_failure: None,
-            hardware_session: None,
-            past_ceiling_hardware: session == VideoToolboxHwInputSession::NonRealtime,
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn build_videotoolbox_hw_input_detached(self) -> Result<H264Encoder, H264EncoderError> {
-        let input_config = self.input_config;
-        let OpenedVideoToolboxHwInput {
-            encoder,
-            hw_frames,
-            output_width,
-            output_height,
-            session,
-            ..
-        } = self.open_videotoolbox_hw_input()?;
 
         Ok(H264Encoder {
             base: EncoderBase::new(0),
@@ -779,6 +693,34 @@ impl H264EncoderBuilder {
             hardware_session: None,
             past_ceiling_hardware: session == VideoToolboxHwInputSession::NonRealtime,
         })
+    }
+
+    /// Builds an `h264_videotoolbox` encoder that consumes IOSurface-backed
+    /// NV12 CVPixelBuffers directly (`AV_PIX_FMT_VIDEOTOOLBOX`), skipping the
+    /// per-frame CPU plane copy a software-input encoder requires. Frames are
+    /// queued through [`H264Encoder::wrap_videotoolbox_pixel_buffer`].
+    ///
+    /// Fails (so the caller can fall back to the software-input path) when
+    /// the input is not NV12, scaling is requested, the target frame rate
+    /// exceeds VideoToolbox's estimated capability, or the hardware contexts
+    /// cannot be created.
+    #[cfg(target_os = "macos")]
+    pub fn build_videotoolbox_hw_input(
+        self,
+        output: &mut format::context::Output,
+    ) -> Result<H264Encoder, H264EncoderError> {
+        let frame_rate = self.input_config.frame_rate;
+        let software_fallback = Box::new(self.clone());
+        let mut encoder = self.build_videotoolbox_hw_input_detached()?;
+
+        let mut output_stream = output.add_stream(encoder::find_by_name("h264_videotoolbox"))?;
+        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
+        output_stream.set_rate(frame_rate);
+        output_stream.set_parameters(&encoder.encoder);
+
+        encoder.base = EncoderBase::new(output_stream.index());
+        encoder.software_fallback = Some(software_fallback);
+        Ok(encoder)
     }
 
     #[cfg(target_os = "macos")]
