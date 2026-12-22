@@ -159,6 +159,20 @@ pub enum CliExportSettings {
     Mov(cap_export::mov::MovExportSettings),
 }
 
+fn open_segment_cache(directory: &Path) -> Option<SegmentCache> {
+    SegmentCache::open(
+        directory.to_path_buf(),
+        DEFAULT_CLI_SEGMENT_CACHE_BUDGET_BYTES,
+    )
+    .inspect_err(|error| {
+        eprintln!(
+            "Warning: exporting without the segment cache in {}: {error}",
+            directory.display()
+        );
+    })
+    .ok()
+}
+
 impl CliExportSettings {
     async fn prepare(self, builder: ExporterBuilder) -> Result<PreparedExport, String> {
         self.prepare_with_cache(builder, None).await
@@ -171,12 +185,10 @@ impl CliExportSettings {
     ) -> Result<PreparedExport, String> {
         match self {
             Self::Mp4(settings) => {
-                if let Some(dir) = cache_dir {
-                    let cache = SegmentCache::open(
-                        dir.to_path_buf(),
-                        DEFAULT_CLI_SEGMENT_CACHE_BUDGET_BYTES,
-                    )
-                    .map_err(|error| format!("Failed to open segment cache: {error}"))?;
+                let cache = cache_dir
+                    .filter(|_| !settings.optimize_filesize)
+                    .and_then(open_segment_cache);
+                if let Some(cache) = cache {
                     builder
                         .prepare_for_mp4_cached(Arc::new(AtomicBool::new(false)))
                         .await
