@@ -60,6 +60,7 @@ pub struct AudioFileDecoder<'a> {
     compressed_bytes: u64,
     target_channels: u16,
     used: bool,
+    is_cancelled: &'a (dyn Fn() -> bool + Sync),
 }
 
 impl<'a> AudioFileDecoder<'a> {
@@ -108,7 +109,16 @@ impl<'a> AudioFileDecoder<'a> {
             compressed_bytes: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
             target_channels,
             used: false,
+            is_cancelled: &|| false,
         })
+    }
+
+    /// Makes decoding fail as soon as `is_cancelled` returns true.
+    pub fn with_cancellation(self, is_cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            is_cancelled,
+            ..self
+        }
     }
 
     fn open_codec(
@@ -135,7 +145,7 @@ impl<'a> AudioFileDecoder<'a> {
     }
 
     fn decode_from_start(&mut self, range: Option<Range<usize>>) -> Result<AudioData, String> {
-        *self = Self::open(self.path)?;
+        *self = Self::open(self.path)?.with_cancellation(self.is_cancelled);
         self.decode(range, false)
     }
 
@@ -199,6 +209,9 @@ impl<'a> AudioFileDecoder<'a> {
         'packets: for (stream, packet) in self.input_ctx.packets() {
             if complete {
                 break;
+            }
+            if (self.is_cancelled)() {
+                return Err("Decoding was cancelled".to_string());
             }
             if stream.index() != self.index {
                 continue;
@@ -776,7 +789,10 @@ impl Drop for MemoryInput<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     #[test]
     fn decodes_audio_held_in_memory_like_the_same_file() {
@@ -1113,6 +1129,22 @@ mod tests {
             let data = decoder.decode_range(start..start + 256).unwrap();
             assert_eq!(data.samples(), &[0.25; 256]);
         }
+    }
+
+    #[test]
+    fn a_cancelled_decoder_stops_between_packets() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.wav");
+        let rate = AudioData::SAMPLE_RATE as usize;
+        write_pcm_wav(&path, AudioData::SAMPLE_RATE, rate * 6, &[8192]);
+        let checks = AtomicUsize::new(0);
+        let is_cancelled = || checks.fetch_add(1, Ordering::Relaxed) >= 3;
+        let mut decoder = AudioFileDecoder::open(&path)
+            .unwrap()
+            .with_cancellation(&is_cancelled);
+        assert!(decoder.decode_range(0..rate * 6).is_err());
+        assert_eq!(checks.load(Ordering::Relaxed), 4);
     }
 
     fn encode_tone(path: &Path, codec: &str, options: &[&str]) -> bool {

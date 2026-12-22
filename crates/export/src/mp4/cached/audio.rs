@@ -5,7 +5,7 @@ use std::{
 
 use cap_editor::{
     AudioRenderer, AudioSegment, InputSounds, MusicTracks, SegmentMedia, get_audio_segments,
-    load_music_tracks_uncached,
+    load_music_tracks_unless_cancelled,
 };
 use cap_enc_ffmpeg::{
     PacketQueue, PacketSink,
@@ -138,20 +138,21 @@ pub(super) async fn load_export_audio(
     project: &ProjectConfiguration,
     project_path: &Path,
     has_input_sounds: bool,
-) -> LoadedAudio {
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<LoadedAudio> {
     let segments = get_audio_segments(segments).await;
-    let music = load_music_tracks_uncached(project, project_path);
+    let music = load_music_tracks_unless_cancelled(project, project_path, is_cancelled)?;
     let has_audio = encode_audio_for_export(
         false,
         !segments.is_empty() && !project.audio.mute,
         !music.is_empty(),
         has_input_sounds,
     );
-    LoadedAudio {
+    Some(LoadedAudio {
         segments,
         music,
         has_audio,
-    }
+    })
 }
 
 fn worker_stopped_error(worker: &mut ExportAudioWorker) -> Mp4PipelineError {
@@ -197,8 +198,10 @@ pub(super) async fn encode_audio_detached_to_cache(
         &base.project_config,
         &base.project_path,
         input_sounds.is_some(),
+        &|| is_cancelled(&stop, user_cancellation.as_ref()),
     )
-    .await;
+    .await
+    .ok_or(CachedExportError::Cancelled)?;
 
     let project = base.project_config.clone();
     let total_frames = plan.total_frames;

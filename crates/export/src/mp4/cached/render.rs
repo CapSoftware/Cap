@@ -11,7 +11,7 @@ use std::{
 
 use cap_editor::SegmentMedia;
 use cap_enc_ffmpeg::{PacketSink, h264::H264Encoder};
-use cap_rendering::RenderSegment;
+use cap_rendering::{RenderSegment, RenderingError};
 use tracing::warn;
 
 use super::{
@@ -450,13 +450,20 @@ pub(super) async fn render_and_encode_missing_run(
     ));
 
     let (encode_res, render_res) = tokio::join!(encode_task, render_task);
+    if matches!(
+        render_res,
+        Err(RenderingError::FrameDecodeFailed { .. } | RenderingError::FrameUndecodable { .. })
+    ) && !is_cancelled(&stop, user_cancellation.as_ref())
+    {
+        return Err(CachedExportError::Unsupported);
+    }
     let (completed, mismatch) =
         encode_res.map_err(|e| CachedExportError::Fallback(e.to_string()))??;
     if is_cancelled(&stop, user_cancellation.as_ref()) {
         return Err(CachedExportError::Cancelled);
     }
     if let Err(err) = render_res {
-        if matches!(&err, cap_rendering::RenderingError::ImageLoadError(msg) if msg == STOPPED) {
+        if matches!(&err, RenderingError::ImageLoadError(msg) if msg == STOPPED) {
             return Err(CachedExportError::Cancelled);
         }
         return Err(CachedExportError::Fallback(err.to_string()));

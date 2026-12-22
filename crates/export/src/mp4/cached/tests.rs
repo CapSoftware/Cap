@@ -2722,12 +2722,57 @@ async fn audio_that_cannot_be_loaded_adds_no_track() {
     assert!(!cap_editor::music_track_ranges(&project).is_empty());
 
     let has_audio = async |sounds| {
-        load_export_audio(&[], &project, dir.path(), sounds)
+        load_export_audio(&[], &project, dir.path(), sounds, &|| false)
             .await
+            .unwrap()
             .has_audio
     };
     assert!(!has_audio(false).await);
     assert!(has_audio(true).await);
+    assert!(
+        load_export_audio(&[], &project, dir.path(), true, &|| true)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn a_recording_without_a_readable_picture_is_never_prepared() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.cap");
+    create_two_clip_project(&project, 2, 15);
+    let display = project.join("content/segments/segment-0/display.mp4");
+    let mut bytes = fs::read(&display).unwrap();
+    let atom = |name: &[u8]| bytes.windows(4).position(|part| part == name).unwrap();
+    let (pictures, index) = (atom(b"mdat") + 4, atom(b"moov") - 4);
+    assert!(pictures < index);
+    bytes[pictures..index].fill(0);
+    fs::write(&display, bytes).unwrap();
+
+    let settings = Mp4ExportSettings {
+        fps: 15,
+        resolution_base: XY::new(320, 180),
+        compression: ExportCompression::Web,
+        custom_bpp: None,
+        force_ffmpeg_decoder: true,
+        optimize_filesize: false,
+    };
+    let base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(base_two_clip_config(2.0))
+            .with_force_ffmpeg_decoder(true)
+            .without_output()
+            .build_for_mp4(Default::default()),
+    )
+    .await
+    .unwrap();
+    let options = CachedExportOptions {
+        cache: SegmentCache::open(dir.path().join("cache"), 64 * 1024 * 1024).unwrap(),
+        turbo: true,
+    };
+    let outcome = settings.prepare_segments(base, options, |_| true).await;
+    assert_eq!(outcome, Ok(PrepareOutcome::Unsupported));
 }
 
 #[test]

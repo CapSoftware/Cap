@@ -164,6 +164,21 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     let unused_audio = streaming_audio
         .as_mut()
         .and_then(|audio| audio.take_unused_sources(&base.project_config));
+    let loaded_audio = match cached_audio {
+        Some(_) => None,
+        None => Some(
+            load_export_audio(
+                &base.segments,
+                &base.project_config,
+                &base.project_path,
+                input_sounds.is_some(),
+                &|| is_cancelled(&stop, user_cancellation.as_ref()),
+            )
+            .await
+            .ok_or(CachedExportError::Cancelled)?,
+        ),
+    };
+
     let validation_failure = unused_audio.as_ref().map(|_| Arc::new(Notify::new()));
     let audio_validation = unused_audio.map(|validation| {
         let abort = stop.clone();
@@ -182,19 +197,6 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         });
         (task, abort, failure)
     });
-
-    let loaded_audio = match cached_audio {
-        Some(_) => None,
-        None => Some(
-            load_export_audio(
-                &base.segments,
-                &base.project_config,
-                &base.project_path,
-                input_sounds.is_some(),
-            )
-            .await,
-        ),
-    };
 
     let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
     let video_info = export_video_info(plan.output_size, settings.fps);

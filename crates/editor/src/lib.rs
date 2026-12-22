@@ -71,7 +71,7 @@ pub use preparing_preview::{
 pub use preview_speed::{PreviewSpeed, PreviewSpeedHandle};
 pub use segments::{
     audio_segment_from_decoded, get_audio_segments, load_music_tracks, load_music_tracks_uncached,
-    music_track_ranges,
+    load_music_tracks_unless_cancelled, music_track_ranges,
 };
 pub use telemetry::{
     PlaybackFrameSource, PlaybackRenderOutputFormat, PlaybackSkipReason, PlaybackTelemetry,
