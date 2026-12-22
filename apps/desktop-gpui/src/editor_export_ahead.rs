@@ -1002,23 +1002,17 @@ pub(crate) fn install_window_input_listeners(
     editor: gpui::WeakEntity<EditorWindow>,
     window: &mut Window,
 ) {
-    let down = editor.clone();
-    window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| {
-        if phase == gpui::DispatchPhase::Capture {
-            let _ = down.update(cx, |this, _| {
-                this.note_export_ahead_interaction(InteractionKind::Pointer);
-            });
-        }
-    });
-    let up = editor.clone();
-    window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
-        if phase == gpui::DispatchPhase::Capture {
-            let _ = up.update(cx, |this, _| {
-                this.note_export_ahead_interaction(InteractionKind::Pointer);
-            });
-        }
-    });
-    window.on_mouse_event(move |_: &gpui::ScrollWheelEvent, phase, _, cx| {
+    note_pointer_events::<gpui::MouseDownEvent>(editor.clone(), window);
+    note_pointer_events::<gpui::MouseUpEvent>(editor.clone(), window);
+    note_pointer_events::<gpui::ScrollWheelEvent>(editor.clone(), window);
+    note_pointer_events::<gpui::PinchEvent>(editor, window);
+}
+
+fn note_pointer_events<Event: gpui::MouseEvent>(
+    editor: gpui::WeakEntity<EditorWindow>,
+    window: &mut Window,
+) {
+    window.on_mouse_event(move |_: &Event, phase, _, cx| {
         if phase == gpui::DispatchPhase::Capture {
             let _ = editor.update(cx, |this, _| {
                 this.note_export_ahead_interaction(InteractionKind::Pointer);
