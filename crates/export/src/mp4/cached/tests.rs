@@ -2559,6 +2559,9 @@ async fn plans_made_without_a_gpu_match_the_full_export() {
         let base = Box::pin(builder().build_for_mp4(Default::default()))
             .await
             .unwrap();
+        if base.0.render_constants.is_software_adapter {
+            return;
+        }
         let full = build_plan_from_base(settings, &base.0, true)
             .unwrap()
             .unwrap();

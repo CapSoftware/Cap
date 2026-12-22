@@ -166,7 +166,10 @@ impl SegmentCache {
         let key = fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
         if let Some(inner) = open_caches.get(&key).and_then(Weak::upgrade) {
             inner.budget_bytes.store(budget_bytes, Ordering::Relaxed);
-            *inner.lock_used_bytes() = scan_directory_bytes(&directory);
+            {
+                let mut used_bytes = inner.lock_used_bytes();
+                *used_bytes = scan_directory_bytes(&directory);
+            }
             return Ok(Self { inner, owner: None });
         }
         let used_bytes = scan_directory_bytes(&directory);
