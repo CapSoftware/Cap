@@ -2422,6 +2422,27 @@ struct MissingRunParams<'a> {
     user_cancellation: Option<Arc<AtomicBool>>,
 }
 
+fn missing_run_window_and_preroll(
+    plan: &ExportCachePlan,
+    run_segs: Range<usize>,
+    fps: u32,
+) -> (cap_rendering::FrameWindows, u32) {
+    let run_start_frame = plan.segments[run_segs.start].start_frame;
+    let run_end_frame = plan.segments[run_segs.end - 1].end_frame;
+    let any_camera_blur = plan.segments[run_segs].iter().any(|s| s.has_camera_blur);
+    let preroll = if any_camera_blur {
+        turbo::preroll_frames(fps, run_start_frame)
+    } else if run_start_frame > 0 {
+        1
+    } else {
+        0
+    };
+    let window = cap_rendering::FrameWindows::new(
+        std::iter::once((run_start_frame - preroll)..run_end_frame).collect(),
+    );
+    (window, preroll)
+}
+
 async fn render_and_encode_missing_run(
     params: MissingRunParams<'_>,
     mut on_frame_rendered: impl FnMut() -> bool + Send + 'static,
@@ -2439,20 +2460,7 @@ async fn render_and_encode_missing_run(
         user_cancellation,
     } = params;
     let run_start_frame = plan.segments[run_segs.start].start_frame;
-    let run_end_frame = plan.segments[run_segs.end - 1].end_frame;
-    let any_camera_blur = plan.segments[run_segs.clone()]
-        .iter()
-        .any(|s| s.has_camera_blur);
-    let preroll = if any_camera_blur {
-        turbo::preroll_frames(settings.fps, run_start_frame)
-    } else if run_start_frame > 0 {
-        1
-    } else {
-        0
-    };
-    let window = cap_rendering::FrameWindows::new(
-        std::iter::once((run_start_frame - preroll)..run_end_frame).collect(),
-    );
+    let (window, preroll) = missing_run_window_and_preroll(plan, run_segs.clone(), settings.fps);
     let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
 
     let mut video_info = VideoInfo::from_raw(
@@ -5069,131 +5077,7 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(32);
-
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project.cap");
-        create_two_clip_project(&project, 3, 10);
-        let mut config = base_two_clip_config(3.0);
-        let settings = Mp4ExportSettings {
-            fps: 10,
-            resolution_base: XY::new(160, 120),
-            compression: ExportCompression::Web,
-            custom_bpp: None,
-            force_ffmpeg_decoder: true,
-            optimize_filesize: false,
-        };
-        let base = Box::pin(
-            ExporterBase::builder(project.clone())
-                .with_config(config.clone())
-                .with_force_ffmpeg_decoder(true)
-                .with_output_path(dir.path().join("out.mp4"))
-                .build(),
-        )
-        .await
-        .unwrap();
-
-        type SeenEntry = (usize, String, ProjectConfiguration, Vec<[u8; 32]>);
-        let mut seen: HashMap<CacheKey, SeenEntry> = HashMap::new();
-        let mut rng = XorShift64::new(0x00C0_FFEE_5EED_CAFE);
-        let mut total_segments_checked = 0usize;
-        let mut equal_key_verifications = 0usize;
-
-        let check_state = |config: &ProjectConfiguration,
-                           plan: &ExportCachePlan,
-                           frame_hashes: &[[u8; 32]],
-                           seen: &mut HashMap<CacheKey, SeenEntry>,
-                           total_segments_checked: &mut usize,
-                           equal_key_verifications: &mut usize,
-                           edit_idx: usize,
-                           edit_name: &str| {
-            for (seg_idx, seg) in plan.segments.iter().enumerate() {
-                *total_segments_checked += 1;
-                let end = (seg.end_frame as usize).min(frame_hashes.len());
-                let start = (seg.start_frame as usize).min(end);
-                let seg_hashes = frame_hashes[start..end].to_vec();
-                if let Some((prev_edit, prev_name, prev_cfg, prev_hashes)) = seen.get(&seg.key) {
-                    *equal_key_verifications += 1;
-                    if prev_hashes != &seg_hashes {
-                        let diff_frames: Vec<usize> = prev_hashes
-                            .iter()
-                            .zip(&seg_hashes)
-                            .enumerate()
-                            .filter_map(|(i, (a, b))| (a != b).then_some(start + i))
-                            .collect();
-                        return Some((
-                            edit_idx,
-                            edit_name.to_string(),
-                            *prev_edit,
-                            prev_name.clone(),
-                            seg_idx,
-                            seg.start_frame,
-                            seg.end_frame,
-                            diff_frames,
-                            prev_cfg.clone(),
-                            config.clone(),
-                        ));
-                    }
-                } else {
-                    seen.insert(
-                        seg.key,
-                        (edit_idx, edit_name.to_string(), config.clone(), seg_hashes),
-                    );
-                }
-            }
-            None
-        };
-
-        let init_plan = plan_for_config(&base, &config, settings);
-        let init_hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
-        assert!(
-            check_state(
-                &config,
-                &init_plan,
-                &init_hashes,
-                &mut seen,
-                &mut total_segments_checked,
-                &mut equal_key_verifications,
-                0,
-                "initial",
-            )
-            .is_none()
-        );
-
-        for edit_idx in 1..=edits {
-            let category = if edit_idx <= 32 {
-                edit_idx - 1
-            } else {
-                rng.range_usize(32)
-            };
-            let edit_name = apply_random_edit(&mut config, &project, &mut rng, category);
-            let plan = plan_for_config(&base, &config, settings);
-            let hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
-            if let Some((e, en, pe, pen, seg_idx, sf, ef, diff_frames, _prev_cfg, _curr_cfg)) =
-                check_state(
-                    &config,
-                    &plan,
-                    &hashes,
-                    &mut seen,
-                    &mut total_segments_checked,
-                    &mut equal_key_verifications,
-                    edit_idx,
-                    edit_name,
-                )
-            {
-                panic!(
-                    "SOUNDNESS VIOLATION at edit {e} ({en}) vs prev edit {pe} ({pen}) seg {seg_idx} frames {sf}..{ef} diff={diff_frames:?}"
-                );
-            }
-        }
-
-        assert!(
-            equal_key_verifications > 0,
-            "expected equal-key pairs to be verified during fuzzing"
-        );
-        eprintln!(
-            "SOUNDNESS FUZZ OK: edits={edits}, segments_checked={total_segments_checked}, equal_key_verifications={equal_key_verifications}, unique_keys={}, mismatches=0",
-            seen.len()
-        );
+        run_soundness_fuzz(XY::new(160, 120), edits, 0x00C0_FFEE_5EED_CAFE, "small").await;
     }
 
     #[cfg(target_os = "macos")]
@@ -5744,5 +5628,526 @@ mod tests {
             }
             fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
         }
+    }
+
+    fn hash_export_frame(frame: &ExportFrame) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&frame.width.to_le_bytes());
+        hasher.update(&frame.height.to_le_bytes());
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        match &frame.payload {
+            ExportFramePayload::Cpu(bytes) => {
+                let stride = frame.y_stride as usize;
+                for row in 0..height {
+                    let start = row * stride;
+                    hasher.update(&bytes[start..start + width]);
+                }
+                let uv_offset = stride * height;
+                for row in 0..(height / 2) {
+                    let start = uv_offset + row * stride;
+                    hasher.update(&bytes[start..start + width]);
+                }
+                *hasher.finalize().as_bytes()
+            }
+            #[cfg(target_os = "macos")]
+            ExportFramePayload::Surface(surface) => surface
+                .with_locked_planes(|y_plane, y_stride, uv_plane, uv_stride| {
+                    for row in 0..height {
+                        let start = row * y_stride;
+                        hasher.update(&y_plane[start..start + width]);
+                    }
+                    for row in 0..(height / 2) {
+                        let start = row * uv_stride;
+                        hasher.update(&uv_plane[start..start + width]);
+                    }
+                    *hasher.finalize().as_bytes()
+                })
+                .expect("lock export NV12 surface planes"),
+        }
+    }
+
+    async fn render_export_channel_hashes(
+        base: &ExporterBase,
+        config: &ProjectConfiguration,
+        settings: Mp4ExportSettings,
+        window: Option<cap_rendering::FrameWindows>,
+        preroll: u32,
+    ) -> Vec<[u8; 32]> {
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
+        let consumer = tokio::task::spawn_blocking(move || {
+            let mut hashes = Vec::new();
+            for frame in frame_rx {
+                let Some(local_idx) = frame.frame_number.checked_sub(preroll) else {
+                    continue;
+                };
+                let idx = local_idx as usize;
+                if hashes.len() <= idx {
+                    hashes.resize(idx + 1, [0u8; 32]);
+                }
+                hashes[idx] = hash_export_frame(&frame);
+            }
+            hashes
+        });
+        Box::pin(export_render_to_channel(
+            &base.render_constants,
+            config,
+            frame_tx,
+            &base.recording_meta,
+            &base.studio_meta,
+            render_segments_from_media(&base.segments),
+            settings.fps,
+            settings.resolution_base,
+            &base.recordings,
+            window,
+            None,
+            None,
+            |_| true,
+            None,
+        ))
+        .await
+        .unwrap();
+        consumer.await.unwrap()
+    }
+
+    async fn run_soundness_fuzz(resolution_base: XY<u32>, edits: usize, seed: u64, label: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let mut config = base_two_clip_config(3.0);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base,
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(config.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        type SeenEntry = (usize, String, ProjectConfiguration, Vec<[u8; 32]>);
+        let mut seen: HashMap<CacheKey, SeenEntry> = HashMap::new();
+        let mut rng = XorShift64::new(seed);
+        let mut total_segments_checked = 0usize;
+        let mut equal_key_verifications = 0usize;
+
+        let check_state = |config: &ProjectConfiguration,
+                           plan: &ExportCachePlan,
+                           frame_hashes: &[[u8; 32]],
+                           seen: &mut HashMap<CacheKey, SeenEntry>,
+                           total_segments_checked: &mut usize,
+                           equal_key_verifications: &mut usize,
+                           edit_idx: usize,
+                           edit_name: &str| {
+            for (seg_idx, seg) in plan.segments.iter().enumerate() {
+                *total_segments_checked += 1;
+                let end = (seg.end_frame as usize).min(frame_hashes.len());
+                let start = (seg.start_frame as usize).min(end);
+                let seg_hashes = frame_hashes[start..end].to_vec();
+                if let Some((prev_edit, prev_name, prev_cfg, prev_hashes)) = seen.get(&seg.key) {
+                    *equal_key_verifications += 1;
+                    if prev_hashes != &seg_hashes {
+                        let diff_frames: Vec<usize> = prev_hashes
+                            .iter()
+                            .zip(&seg_hashes)
+                            .enumerate()
+                            .filter_map(|(i, (a, b))| (a != b).then_some(start + i))
+                            .collect();
+                        return Some((
+                            edit_idx,
+                            edit_name.to_string(),
+                            *prev_edit,
+                            prev_name.clone(),
+                            seg_idx,
+                            seg.start_frame,
+                            seg.end_frame,
+                            diff_frames,
+                            prev_cfg.clone(),
+                            config.clone(),
+                        ));
+                    }
+                } else {
+                    seen.insert(
+                        seg.key,
+                        (edit_idx, edit_name.to_string(), config.clone(), seg_hashes),
+                    );
+                }
+            }
+            None
+        };
+
+        let init_plan = plan_for_config(&base, &config, settings);
+        let init_hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
+        assert!(
+            check_state(
+                &config,
+                &init_plan,
+                &init_hashes,
+                &mut seen,
+                &mut total_segments_checked,
+                &mut equal_key_verifications,
+                0,
+                "initial",
+            )
+            .is_none()
+        );
+
+        let mut prev_config = config.clone();
+        for edit_idx in 1..=edits {
+            if edit_idx % 9 == 0 {
+                config = prev_config.clone();
+                let plan = plan_for_config(&base, &config, settings);
+                let hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
+                if let Some(m) = check_state(
+                    &config,
+                    &plan,
+                    &hashes,
+                    &mut seen,
+                    &mut total_segments_checked,
+                    &mut equal_key_verifications,
+                    edit_idx,
+                    "revert",
+                ) {
+                    panic!(
+                        "SOUNDNESS MISMATCH ({label}) at edit {} ({}) vs edit {} ({}): seg {} [{}..{}) diff_frames={:?}",
+                        m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7
+                    );
+                }
+                continue;
+            }
+            prev_config = config.clone();
+            let category = if edit_idx <= 32 {
+                edit_idx - 1
+            } else {
+                rng.range_usize(32)
+            };
+            let edit_name = apply_random_edit(&mut config, &project, &mut rng, category);
+            let plan = plan_for_config(&base, &config, settings);
+            let hashes = Box::pin(render_all_nv12_hashes(&base, &config, settings)).await;
+            if let Some(m) = check_state(
+                &config,
+                &plan,
+                &hashes,
+                &mut seen,
+                &mut total_segments_checked,
+                &mut equal_key_verifications,
+                edit_idx,
+                edit_name,
+            ) {
+                panic!(
+                    "SOUNDNESS MISMATCH ({label}) at edit {} ({}) vs edit {} ({}): seg {} [{}..{}) diff_frames={:?}\nprev_cfg={:?}\ncurr_cfg={:?}",
+                    m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8, m.9
+                );
+            }
+        }
+
+        eprintln!(
+            "FUZZ RESULT ({label} {}x{}): edits={edits}, segments_checked={total_segments_checked}, equal_key_verifications={equal_key_verifications}, unique_keys={}, mismatches=0",
+            resolution_base.x,
+            resolution_base.y,
+            seen.len()
+        );
+        assert!(
+            equal_key_verifications > 0,
+            "fuzz test must exercise equal-key verifications"
+        );
+    }
+
+    #[tokio::test]
+    async fn soundness_fuzz_720p_equal_key_implies_bit_identical_nv12() {
+        let edits: usize = std::env::var("CAP_CACHE_FUZZ_720P_EDITS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(6);
+        run_soundness_fuzz(XY::new(1280, 720), edits, 0x0072_0BAD_F00D_1234, "720p").await;
+    }
+
+    #[tokio::test]
+    async fn middle_start_missing_run_matches_full_render_bit_for_bit() {
+        let count: usize = std::env::var("CAP_CACHE_MIDDLE_START_CONFIGS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project.cap");
+        create_two_clip_project(&project, 3, 10);
+        let settings = Mp4ExportSettings {
+            fps: 10,
+            resolution_base: XY::new(320, 240),
+            compression: ExportCompression::Web,
+            custom_bpp: None,
+            force_ffmpeg_decoder: true,
+            optimize_filesize: false,
+        };
+        let base_cfg = base_two_clip_config(3.0);
+        let base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(base_cfg.clone())
+                .with_force_ffmpeg_decoder(true)
+                .with_output_path(dir.path().join("out.mp4"))
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        let mut rng = XorShift64::new(0x004D_1DD1_E57A_7001);
+        let mut total_frames_verified = 0usize;
+
+        for idx in 0..count {
+            let mut config = base_two_clip_config(3.0);
+            let label: String = match idx {
+                0 => {
+                    config.screen_motion_blur = 0.85;
+                    config.cursor.motion_blur = 0.85;
+                    config.timeline.as_mut().unwrap().zoom_segments = vec![make_zoom_segment(
+                        1.4,
+                        3.8,
+                        2.2,
+                        ZoomMode::Manual { x: 0.65, y: 0.35 },
+                    )];
+                    "motion_blur_and_zoom".to_string()
+                }
+                1 => {
+                    config.camera.background_blur.mode = cap_project::BackgroundBlurMode::Heavy;
+                    config.camera.hide = false;
+                    "camera_blur_heavy".to_string()
+                }
+                2 => {
+                    config.camera.background_blur.mode = cap_project::BackgroundBlurMode::Remove;
+                    config.camera.hide = false;
+                    "camera_blur_remove".to_string()
+                }
+                3 => {
+                    config.background.source = BackgroundSource::Gradient {
+                        from: [20, 40, 220],
+                        to: [240, 80, 140],
+                        angle: 60,
+                        noise_intensity: Some(35.0),
+                        noise_scale: Some(2.0),
+                        animated: Some(true),
+                        animation_speed: Some(1.5),
+                    };
+                    "animated_gradient_noise".to_string()
+                }
+                4 => {
+                    config.captions = Some(cap_project::CaptionsData {
+                        segments: Vec::new(),
+                        settings: CaptionSettings {
+                            enabled: true,
+                            active_word_highlight: true,
+                            fade_duration: 0.25,
+                            ..CaptionSettings::default()
+                        },
+                        source_timed: false,
+                    });
+                    config.timeline.as_mut().unwrap().caption_segments =
+                        vec![CaptionTrackSegment {
+                            id: "cap-mid".to_string(),
+                            start: 1.5,
+                            end: 4.2,
+                            text: "Middle start caption parity check".to_string(),
+                            words: vec![
+                                CaptionWord {
+                                    text: "Middle".to_string(),
+                                    start: 1.5,
+                                    end: 2.2,
+                                },
+                                CaptionWord {
+                                    text: "start".to_string(),
+                                    start: 2.2,
+                                    end: 2.9,
+                                },
+                                CaptionWord {
+                                    text: "caption".to_string(),
+                                    start: 2.9,
+                                    end: 3.5,
+                                },
+                                CaptionWord {
+                                    text: "parity".to_string(),
+                                    start: 3.5,
+                                    end: 4.2,
+                                },
+                            ],
+                            fade_duration_override: None,
+                            linger_duration_override: None,
+                            position_override: None,
+                            color_override: None,
+                            background_color_override: None,
+                            font_size_override: None,
+                        }];
+                    "captions_word_highlight".to_string()
+                }
+                5 => {
+                    config.keyboard = Some(KeyboardData {
+                        settings: KeyboardSettings {
+                            enabled: true,
+                            fade_duration: 0.2,
+                            ..KeyboardSettings::default()
+                        },
+                    });
+                    config.timeline.as_mut().unwrap().keyboard_segments = vec![
+                        KeyboardTrackSegment {
+                            id: "kb-1".to_string(),
+                            start: 1.6,
+                            end: 2.4,
+                            display_text: "⌘C".to_string(),
+                            keys: vec![KeyPressDisplay {
+                                key: "C".to_string(),
+                                time_offset: 0.0,
+                            }],
+                            fade_duration_override: None,
+                            position_override: None,
+                            color_override: None,
+                            background_color_override: None,
+                            font_size_override: None,
+                            uppercase_override: None,
+                        },
+                        KeyboardTrackSegment {
+                            id: "kb-2".to_string(),
+                            start: 2.35,
+                            end: 3.4,
+                            display_text: "⌘V".to_string(),
+                            keys: vec![KeyPressDisplay {
+                                key: "V".to_string(),
+                                time_offset: 0.0,
+                            }],
+                            fade_duration_override: None,
+                            position_override: None,
+                            color_override: None,
+                            background_color_override: None,
+                            font_size_override: None,
+                            uppercase_override: None,
+                        },
+                    ];
+                    "keyboard_handoff".to_string()
+                }
+                6 => {
+                    config.timeline.as_mut().unwrap().transitions = vec![ClipTransition {
+                        segment_index: 1,
+                        kind: ClipTransitionType::PushLeft,
+                        duration: 0.8,
+                    }];
+                    "clip_transition_push".to_string()
+                }
+                7 => {
+                    config.screen_motion_blur = 0.7;
+                    config.cursor.motion_blur = 0.7;
+                    config.camera.background_blur.mode = cap_project::BackgroundBlurMode::Light;
+                    config.background.source = BackgroundSource::Gradient {
+                        from: [15, 180, 120],
+                        to: [120, 40, 220],
+                        angle: 135,
+                        noise_intensity: Some(20.0),
+                        noise_scale: Some(1.5),
+                        animated: Some(true),
+                        animation_speed: Some(1.0),
+                    };
+                    config.timeline.as_mut().unwrap().transitions = vec![ClipTransition {
+                        segment_index: 1,
+                        kind: ClipTransitionType::CrossFade,
+                        duration: 0.6,
+                    }];
+                    config.timeline.as_mut().unwrap().zoom_segments =
+                        vec![make_zoom_segment(1.5, 3.5, 1.8, ZoomMode::Auto)];
+                    "combined_all_stateful".to_string()
+                }
+                8 => {
+                    config.background.source = BackgroundSource::AnimatedGradient {
+                        config: cap_project::AnimatedGradientConfig::default(),
+                    };
+                    "animated_gradient_shader".to_string()
+                }
+                _ => {
+                    let mut names = Vec::new();
+                    for _ in 0..4 {
+                        let cat = rng.range_usize(32);
+                        let n = apply_random_edit(&mut config, &project, &mut rng, cat);
+                        names.push(n);
+                    }
+                    if idx % 3 == 0 {
+                        config.screen_motion_blur = 0.6;
+                        config.cursor.motion_blur = 0.6;
+                    }
+                    if idx % 4 == 0 {
+                        config.camera.background_blur.mode = cap_project::BackgroundBlurMode::Light;
+                    }
+                    if idx % 5 == 0
+                        && config
+                            .timeline
+                            .as_ref()
+                            .is_some_and(|t| t.segments.len() >= 2)
+                    {
+                        config.timeline.as_mut().unwrap().transitions = vec![ClipTransition {
+                            segment_index: 1,
+                            kind: match idx % 4 {
+                                0 => ClipTransitionType::CrossFade,
+                                1 => ClipTransitionType::WipeLeft,
+                                2 => ClipTransitionType::Zoom,
+                                _ => ClipTransitionType::FadeThroughBlack,
+                            },
+                            duration: 0.6,
+                        }];
+                    }
+                    format!("rand_{idx}_{}", names.join("+"))
+                }
+            };
+
+            let plan = plan_for_config(&base, &config, settings);
+            assert!(
+                plan.segments.len() >= 2,
+                "config {idx} ({label}) produced <2 segments"
+            );
+            let seg_idx = (plan.segments.len() / 2).max(1);
+            let seg = &plan.segments[seg_idx];
+            let (window, preroll) =
+                missing_run_window_and_preroll(&plan, seg_idx..(seg_idx + 1), settings.fps);
+
+            let full_hashes = Box::pin(render_export_channel_hashes(
+                &base, &config, settings, None, 0,
+            ))
+            .await;
+            let middle_hashes = Box::pin(render_export_channel_hashes(
+                &base,
+                &config,
+                settings,
+                Some(window),
+                preroll,
+            ))
+            .await;
+
+            let expected_len = seg.frame_count() as usize;
+            assert_eq!(
+                middle_hashes.len(),
+                expected_len,
+                "config {idx} ({label}): middle run frame count mismatch"
+            );
+            let start = seg.start_frame as usize;
+            let end = seg.end_frame as usize;
+            let diff_frames: Vec<usize> = middle_hashes
+                .iter()
+                .zip(&full_hashes[start..end])
+                .enumerate()
+                .filter_map(|(i, (m, f))| (m != f).then_some(start + i))
+                .collect();
+            assert!(
+                diff_frames.is_empty(),
+                "MIDDLE-START MISMATCH on config {idx} ({label}), seg {seg_idx} [{start}..{end}), preroll={preroll}, has_camera_blur={}: diff_frames={diff_frames:?}",
+                seg.has_camera_blur
+            );
+            total_frames_verified += expected_len;
+        }
+
+        eprintln!(
+            "MIDDLE-START RESULT: configs={count}, middle_frames_verified={total_frames_verified}, mismatches=0"
+        );
     }
 }
