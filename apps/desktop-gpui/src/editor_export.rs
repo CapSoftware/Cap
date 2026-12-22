@@ -4981,7 +4981,7 @@ pub(crate) async fn run_export(
     progress_tx: flume::Sender<(u32, u32)>,
     cancel: Arc<AtomicBool>,
 ) -> Result<PathBuf, String> {
-    let _export_activity = cap_rendering::ExportActivity::begin();
+    let _user_activity = cap_rendering::UserActivity::begin();
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }

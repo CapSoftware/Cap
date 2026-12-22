@@ -3,19 +3,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static EXPORTS_RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// Held for as long as an export runs, so background work in the same
-/// process (hover analysis) can step aside instead of slowing the export,
-/// and macOS runs the export at full speed while another app is in front.
+/// process (hover analysis) can step aside instead of slowing the export.
 pub struct ExportActivity {
-    #[cfg(target_os = "macos")]
-    _app_nap: macos::AppNapDisabled,
+    _user_activity: UserActivity,
 }
 
 impl ExportActivity {
     pub fn begin() -> Self {
         EXPORTS_RUNNING.fetch_add(1, Ordering::AcqRel);
         Self {
-            #[cfg(target_os = "macos")]
-            _app_nap: macos::AppNapDisabled::new(),
+            _user_activity: UserActivity::begin(),
         }
     }
 
@@ -27,6 +24,22 @@ impl ExportActivity {
 impl Drop for ExportActivity {
     fn drop(&mut self) {
         EXPORTS_RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Held while the user waits for work, so macOS runs it at full speed and
+/// does not go to sleep while another app is in front.
+pub struct UserActivity {
+    #[cfg(target_os = "macos")]
+    _app_nap: macos::AppNapDisabled,
+}
+
+impl UserActivity {
+    pub fn begin() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            _app_nap: macos::AppNapDisabled::new(),
+        }
     }
 }
 
@@ -81,6 +94,11 @@ mod tests {
     #[test]
     fn running_while_any_export_is_held() {
         let before = ExportActivity::any_running();
+        let preparing = UserActivity::begin();
+        assert_eq!(ExportActivity::any_running(), before);
+        #[cfg(target_os = "macos")]
+        assert_eq!(app_nap_holds(), 1);
+        drop(preparing);
         let first = ExportActivity::begin();
         let second = ExportActivity::begin();
         assert!(ExportActivity::any_running());
