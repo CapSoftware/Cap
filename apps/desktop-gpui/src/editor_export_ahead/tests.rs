@@ -513,6 +513,7 @@ fn a_shortcut_that_runs_an_action_restarts_the_countdown(cx: &mut gpui::TestAppC
     let (editor, cx) = open_editor(cx);
     let before = editor.update_in(cx, |editor, window, cx| {
         editor.arm_export_ahead(window, cx);
+        unregister_waker(editor.export_ahead.editor_id);
         editor.export_ahead.policy.idle_deadline()
     });
     std::thread::sleep(Duration::from_millis(2));

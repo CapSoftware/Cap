@@ -164,6 +164,18 @@ pub fn save_prepared_audio_as<Keep: Send + 'static>(
                 .and_then(AudioExportFormat::from_extension)
                 .unwrap_or(AudioExportFormat::Mp3);
             let output = output.with_extension(format.extension());
+            let Ok(reserved) = cx.update(|_, cx| {
+                let mut foreground = crate::editor_export_ahead::ForegroundExport::begin();
+                gpui_tokio::Tokio::spawn(cx, async move {
+                    let waited = foreground
+                        .wait_for_preparation(&AtomicBool::new(false))
+                        .await;
+                    (foreground, waited)
+                })
+            }) else {
+                return;
+            };
+            let _foreground = reserved.await;
             let Ok(prepared) =
                 cx.update(|_, cx| cx.background_executor().spawn(async move { prepare() }))
             else {
