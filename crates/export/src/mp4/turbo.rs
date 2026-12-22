@@ -1,10 +1,12 @@
 //! Turbo export: the timeline is split into contiguous chunks that render and
 //! encode at the same time, each with its own decoders, render loop and
-//! encoder. On macOS (when not optimizing filesize), chunks use zero-copy
-//! hardware VideoToolbox sessions across available Apple Silicon media
-//! engines; otherwise (or on fallback) chunks run parallel libx264 encoders.
-//! Chunk 0 encodes straight into the output like a standard export; later
-//! chunks spool their packets to temporary files that are appended in order.
+//! libx264 encoder, so decode, GPU and every CPU core stay busy. Chunk 0
+//! encodes straight into the output like a standard export; later chunks
+//! spool their packets to temporary files that are appended in order.
+//!
+//! libx264 runs in constant quality capped at the export's bitrate. On Apple
+//! silicon the single hardware encoder is the standard export's ceiling,
+//! while libx264 across all cores is 2-3x faster at matching quality.
 
 use super::*;
 use crate::estimates::SampleTiming;
@@ -38,6 +40,9 @@ pub(crate) fn needs_camera_blur_preroll(project: &ProjectConfiguration, has_came
         })
 }
 
+/// Frames a later chunk renders and discards before its first frame, so
+/// state carried from frame to frame (the camera blur's mask smoothing)
+/// matches a standard export's at the seam.
 pub(crate) fn preroll_frames(fps: u32, start: u32, needs_preroll: bool) -> u32 {
     if !needs_preroll {
         return 0;
@@ -71,20 +76,6 @@ struct TurboPlan {
     threads: usize,
 }
 
-fn split_chunks(total_frames: u32, count: usize) -> Vec<Range<u32>> {
-    let length = total_frames / count as u32;
-    let remainder = total_frames % count as u32;
-    let mut start = 0;
-    (0..count as u32)
-        .map(|index| {
-            let end = start + length + u32::from(index < remainder);
-            let chunk = start..end;
-            start = end;
-            chunk
-        })
-        .collect()
-}
-
 fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> TurboPlan {
     let count = match requested {
         Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
@@ -92,73 +83,21 @@ fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> 
             .clamp(1, MAX_CHUNKS)
             .min((total_frames / (fps.max(1) * MIN_CHUNK_SECS)).max(1) as usize),
     };
+    let length = total_frames / count as u32;
+    let remainder = total_frames % count as u32;
+    let mut start = 0;
+    let chunks = (0..count as u32)
+        .map(|index| {
+            let end = start + length + u32::from(index < remainder);
+            let chunk = start..end;
+            start = end;
+            chunk
+        })
+        .collect();
     TurboPlan {
-        chunks: split_chunks(total_frames, count),
+        chunks,
         threads: (cores / count).max(1),
     }
-}
-
-#[cfg(target_os = "macos")]
-fn hardware_plan(
-    total_frames: u32,
-    fps: u32,
-    cores: usize,
-    engines: usize,
-    requested: Option<usize>,
-) -> TurboPlan {
-    let count = match requested {
-        Some(count) => count.clamp(1, MAX_CHUNKS).min(total_frames.max(1) as usize),
-        None => engines
-            .clamp(1, MAX_CHUNKS)
-            .min((total_frames / (fps.max(1) * MIN_CHUNK_SECS)).max(1) as usize),
-    };
-    TurboPlan {
-        chunks: split_chunks(total_frames, count),
-        // VideoToolbox ignores this; a fallback to libx264 encodes with it.
-        threads: (cores / count).max(1),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn videotoolbox_engine_count() -> usize {
-    cap_enc_ffmpeg::h264::apple_video_encoder_engine_count().min(MAX_CHUNKS)
-}
-
-#[cfg(target_os = "macos")]
-fn should_prefer_videotoolbox_hw(cores: usize, engines: usize) -> bool {
-    engines >= 1 && (cores < 12 || engines >= 4)
-}
-
-#[cfg(target_os = "macos")]
-fn uses_videotoolbox_hw_with_options(
-    settings: &Mp4ExportSettings,
-    is_software_adapter: bool,
-    output_size: (u32, u32),
-    cores: usize,
-    prefer_hardware: Option<bool>,
-) -> bool {
-    if settings.optimize_filesize
-        || is_software_adapter
-        || cap_rendering::zero_copy_export_disabled()
-    {
-        return false;
-    }
-    let allow_hw = prefer_hardware
-        .unwrap_or_else(|| should_prefer_videotoolbox_hw(cores, videotoolbox_engine_count()));
-    if !allow_hw {
-        return false;
-    }
-    let mut video_info = VideoInfo::from_raw(
-        RawVideoFormat::Nv12,
-        output_size.0,
-        output_size.1,
-        settings.fps,
-    );
-    video_info.time_base = ffmpeg::Rational::new(1, settings.fps as i32);
-    H264Encoder::builder(video_info)
-        .with_bpp(settings.effective_bpp())
-        .with_export_settings()
-        .can_use_videotoolbox_hw_input()
 }
 
 /// libx264 constant quality per bits per pixel and frame rate. Each preset's
@@ -259,19 +198,10 @@ struct EncoderSettings {
     optimize_filesize: bool,
     crf: u8,
     tuning: SoftwareEncoderTuning,
-    #[cfg(target_os = "macos")]
-    use_videotoolbox_hw: bool,
 }
 
 impl EncoderSettings {
-    #[cfg(target_os = "macos")]
-    fn hw_builder(&self) -> cap_enc_ffmpeg::h264::H264EncoderBuilder {
-        H264Encoder::builder(self.video_info)
-            .with_bpp(self.bpp)
-            .with_export_settings()
-    }
-
-    fn software_builder(&self) -> cap_enc_ffmpeg::h264::H264EncoderBuilder {
+    fn builder(&self) -> cap_enc_ffmpeg::h264::H264EncoderBuilder {
         let builder = H264Encoder::builder(self.video_info)
             .with_bpp(self.bpp)
             .with_export_settings()
@@ -283,25 +213,6 @@ impl EncoderSettings {
         } else {
             builder
         }
-    }
-
-    fn build_output(
-        &self,
-        output: &mut ffmpeg::format::context::Output,
-    ) -> Result<H264Encoder, cap_enc_ffmpeg::h264::H264EncoderError> {
-        #[cfg(target_os = "macos")]
-        if self.use_videotoolbox_hw {
-            return self.hw_builder().build_videotoolbox_hw_input(output);
-        }
-        self.software_builder().build(output)
-    }
-
-    fn build_detached(&self) -> Result<H264Encoder, cap_enc_ffmpeg::h264::H264EncoderError> {
-        #[cfg(target_os = "macos")]
-        if self.use_videotoolbox_hw {
-            return self.hw_builder().build_videotoolbox_hw_input_detached();
-        }
-        self.software_builder().build_software_detached()
     }
 }
 
@@ -496,59 +407,23 @@ fn read_spooled_packets(
     }
 }
 
-fn queue_export_frame<S: PacketSink + ?Sized>(
-    encoder: &mut H264Encoder,
-    input: &ExportFrame,
-    video_info: VideoInfo,
-    reusable_frame: &mut Option<ffmpeg::frame::Video>,
-    converted: &mut Option<ffmpeg::frame::Video>,
-    pts: i64,
-    sink: &mut S,
-) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    if encoder.is_videotoolbox_hw_input() {
-        let ExportFramePayload::Surface(surface) = &input.payload else {
-            return Err(
-                "Hardware VideoToolbox turbo chunk expected NV12 surface frame".to_string(),
-            );
-        };
-        let mut hw_frame =
-            unsafe { encoder.wrap_videotoolbox_pixel_buffer(surface.as_pixel_buffer_ptr()) }
-                .map_err(|error| error.to_string())?;
-        hw_frame.set_pts(Some(pts));
-        return encoder
-            .queue_frame_reusable(&mut hw_frame, converted, Duration::MAX, sink)
-            .map_err(|error| error.to_string());
-    }
-    let frame = reusable_frame.get_or_insert_with(|| {
-        ffmpeg::frame::Video::new(
-            ffmpeg::format::Pixel::NV12,
-            video_info.width,
-            video_info.height,
-        )
-    });
-    fill_input(input, frame, pts)?;
-    encoder
-        .queue_frame_reusable(frame, converted, Duration::MAX, sink)
-        .map_err(|error| error.to_string())
-}
-
 fn encode_chunk<F: FnMut(u32) -> bool>(
     frames: mpsc::Receiver<ExportFrame>,
     settings: EncoderSettings,
-    preopened_encoder: Option<H264Encoder>,
     progress: &Progress<F>,
     preroll: u32,
     fail_after: Option<u32>,
 ) -> Result<SpooledChunk, String> {
-    let mut encoder = match preopened_encoder {
-        Some(encoder) => encoder,
-        None => settings
-            .build_detached()
-            .map_err(|error| error.to_string())?,
-    };
+    let mut encoder = settings
+        .builder()
+        .build_software_detached()
+        .map_err(|error| error.to_string())?;
     let mut spool = Spool::new(settings.video_info.time_base).map_err(|error| error.to_string())?;
-    let mut frame = None;
+    let mut frame = ffmpeg::frame::Video::new(
+        ffmpeg::format::Pixel::NV12,
+        settings.video_info.width,
+        settings.video_info.height,
+    );
     let mut converted = None;
     for input in frames.iter() {
         if progress.stopped() {
@@ -560,15 +435,10 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
         if fail_after == Some(frame_number) {
             return Err("Injected turbo chunk failure".to_string());
         }
-        queue_export_frame(
-            &mut encoder,
-            &input,
-            settings.video_info,
-            &mut frame,
-            &mut converted,
-            i64::from(frame_number),
-            &mut spool,
-        )?;
+        fill_input(&input, &mut frame, i64::from(frame_number))?;
+        encoder
+            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut spool)
+            .map_err(|error| error.to_string())?;
     }
     if progress.stopped() {
         return Err(STOPPED.to_string());
@@ -709,7 +579,6 @@ struct StitchInput {
     path: PathBuf,
     settings: EncoderSettings,
     total_frames: u32,
-    initial_first_frame: Option<ExportFrame>,
     first_chunk: mpsc::Receiver<ExportFrame>,
     later_chunks: Vec<(u32, mpsc::Receiver<Result<SpooledChunk, String>>)>,
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
@@ -725,7 +594,6 @@ fn stitch<F: FnMut(u32) -> bool>(
         path,
         settings,
         total_frames,
-        initial_first_frame,
         first_chunk,
         later_chunks,
         audio,
@@ -742,53 +610,15 @@ fn stitch<F: FnMut(u32) -> bool>(
     };
     let failure = |error: String| Mp4PipelineError::Failure(error);
 
-    let first_frame = initial_first_frame.or_else(|| first_chunk.recv().ok());
+    let first_frame = first_chunk.recv().ok();
     stopped()?;
     let mut path = path;
     path.set_extension("mp4");
     let mut output = ffmpeg::format::output(&path).map_err(|error| failure(error.to_string()))?;
-    let mut encoder = {
-        #[cfg(target_os = "macos")]
-        if settings.use_videotoolbox_hw && later_chunks.is_empty() {
-            let has_surface = matches!(
-                first_frame.as_ref().map(|frame| &frame.payload),
-                Some(ExportFramePayload::Surface(_))
-            );
-            if has_surface {
-                match settings
-                    .hw_builder()
-                    .build_videotoolbox_hw_input(&mut output)
-                {
-                    Ok(encoder) => encoder,
-                    Err(error) => {
-                        info!(
-                            %error,
-                            "Single-chunk hardware VideoToolbox turbo unavailable, using libx264"
-                        );
-                        settings
-                            .software_builder()
-                            .build(&mut output)
-                            .map_err(|error| failure(error.to_string()))?
-                    }
-                }
-            } else {
-                settings
-                    .software_builder()
-                    .build(&mut output)
-                    .map_err(|error| failure(error.to_string()))?
-            }
-        } else {
-            settings
-                .build_output(&mut output)
-                .map_err(|error| failure(error.to_string()))?
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            settings
-                .build_output(&mut output)
-                .map_err(|error| failure(error.to_string()))?
-        }
-    };
+    let mut encoder = settings
+        .builder()
+        .build(&mut output)
+        .map_err(|error| failure(error.to_string()))?;
     if let Some(timing) = &sample_timing {
         encoder.set_packet_stats(timing.packet_stats());
     }
@@ -841,7 +671,11 @@ fn stitch<F: FnMut(u32) -> bool>(
         _ => None,
     };
 
-    let mut frame = None;
+    let mut frame = ffmpeg::frame::Video::new(
+        ffmpeg::format::Pixel::NV12,
+        settings.video_info.width,
+        settings.video_info.height,
+    );
     let mut converted = None;
     let mut sink = FirstPacketSink {
         output: &mut output,
@@ -862,16 +696,10 @@ fn stitch<F: FnMut(u32) -> bool>(
         if sampled && let Some(audio) = &mut audio_output {
             audio.worker.request(written, input.timeline_frame);
         }
-        queue_export_frame(
-            &mut encoder,
-            &input,
-            settings.video_info,
-            &mut frame,
-            &mut converted,
-            input.frame_number as i64,
-            &mut sink,
-        )
-        .map_err(failure)?;
+        fill_input(&input, &mut frame, input.frame_number as i64).map_err(failure)?;
+        encoder
+            .queue_frame_reusable(&mut frame, &mut converted, Duration::MAX, &mut sink)
+            .map_err(|error| failure(error.to_string()))?;
         if let Some(audio) = &mut audio_output {
             audio.write_through(written, &mut *sink.output)?;
         }
@@ -976,16 +804,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     options: TurboOptions,
     on_progress: Arc<Mutex<F>>,
 ) -> Result<PathBuf, TurboError> {
-    export_with_hardware_preference(settings, base, options, None, on_progress).await
-}
-
-pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send + 'static>(
-    settings: Mp4ExportSettings,
-    base: &mut ExporterBase,
-    options: TurboOptions,
-    prefer_hardware: Option<bool>,
-    on_progress: Arc<Mutex<F>>,
-) -> Result<PathBuf, TurboError> {
     let fps = settings.fps;
     let output_size = ProjectUniforms::get_output_size(
         &base.render_constants.options,
@@ -997,92 +815,27 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         .map(|cores| cores.get())
         .unwrap_or(4);
     let sample_windows = base.sample_windows.clone();
-    let requested_chunks = if sample_windows.is_some() {
-        Some(1)
-    } else {
-        options.chunks
-    };
+    let plan = plan(
+        total_frames,
+        fps,
+        cores,
+        if sample_windows.is_some() {
+            Some(1)
+        } else {
+            options.chunks
+        },
+    );
+    info!(
+        chunks = plan.chunks.len(),
+        threads = plan.threads,
+        total_frames,
+        "Exporting mp4 with turbo"
+    );
 
     let mut video_info =
         VideoInfo::from_raw(RawVideoFormat::Nv12, output_size.0, output_size.1, fps);
     video_info.time_base = ffmpeg::Rational::new(1, fps as i32);
     let bpp = settings.effective_bpp();
-
-    #[cfg(target_os = "macos")]
-    let (plan, use_videotoolbox_hw, mut preopened_detached) = {
-        let want_hw = uses_videotoolbox_hw_with_options(
-            &settings,
-            base.render_constants.is_software_adapter,
-            output_size,
-            cores,
-            prefer_hardware,
-        );
-        if want_hw {
-            let hw_plan = hardware_plan(
-                total_frames,
-                fps,
-                cores,
-                videotoolbox_engine_count(),
-                requested_chunks,
-            );
-            let detached_count = hw_plan.chunks.len().saturating_sub(1);
-            let mut opened = Vec::with_capacity(detached_count);
-            let mut open_error = None;
-            for _ in 0..detached_count {
-                match H264Encoder::builder(video_info)
-                    .with_bpp(bpp)
-                    .with_export_settings()
-                    .build_videotoolbox_hw_input_detached()
-                {
-                    Ok(encoder) => opened.push(Some(encoder)),
-                    Err(error) => {
-                        open_error = Some(error);
-                        break;
-                    }
-                }
-            }
-            if let Some(error) = open_error {
-                drop(opened);
-                info!(
-                    %error,
-                    "Hardware VideoToolbox turbo unavailable, falling back to libx264"
-                );
-                let sw_plan = plan(total_frames, fps, cores, requested_chunks);
-                let empty = (1..sw_plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
-                (sw_plan, false, empty)
-            } else {
-                (hw_plan, true, opened)
-            }
-        } else {
-            let sw_plan = plan(total_frames, fps, cores, requested_chunks);
-            let empty = (1..sw_plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
-            (sw_plan, false, empty)
-        }
-    };
-    #[cfg(not(target_os = "macos"))]
-    let (plan, mut preopened_detached) = {
-        let _ = prefer_hardware;
-        let sw_plan = plan(total_frames, fps, cores, requested_chunks);
-        let empty = (1..sw_plan.chunks.len()).map(|_| None).collect::<Vec<_>>();
-        (sw_plan, empty)
-    };
-
-    #[cfg(target_os = "macos")]
-    info!(
-        chunks = plan.chunks.len(),
-        threads = plan.threads,
-        total_frames,
-        hardware_videotoolbox = use_videotoolbox_hw,
-        "Exporting mp4 with turbo"
-    );
-    #[cfg(not(target_os = "macos"))]
-    info!(
-        chunks = plan.chunks.len(),
-        threads = plan.threads,
-        total_frames,
-        "Exporting mp4 with turbo"
-    );
-
     let encoder_settings = EncoderSettings {
         video_info,
         bpp,
@@ -1092,8 +845,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
             threads: plan.threads,
             capped_crf: (!settings.optimize_filesize).then(|| constant_quality(bpp, fps)),
         },
-        #[cfg(target_os = "macos")]
-        use_videotoolbox_hw,
     };
 
     let mut extra_segments = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
@@ -1222,35 +973,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
             .iter()
             .any(|segment| segment.decoders.has_camera()),
     );
-    #[cfg(target_os = "macos")]
-    let (initial_first_frame, first_chunk, encoder_settings) = {
-        let mut encoder_settings = encoder_settings;
-        if encoder_settings.use_videotoolbox_hw {
-            let first_frame = tokio::task::spawn_blocking(move || {
-                let first = first_chunk.recv().ok();
-                (first, first_chunk)
-            })
-            .await
-            .map_err(|error| TurboError::Failed(error.to_string()))?;
-            let (first, returned_rx) = first_frame;
-            if !matches!(
-                first.as_ref().map(|frame| &frame.payload),
-                Some(ExportFramePayload::Surface(_))
-            ) {
-                info!(
-                    "First turbo frame is CPU-backed instead of IOSurface; switching all chunks to libx264"
-                );
-                preopened_detached.clear();
-                encoder_settings.use_videotoolbox_hw = false;
-            }
-            (first, returned_rx, encoder_settings)
-        } else {
-            (None, first_chunk, encoder_settings)
-        }
-    };
-    #[cfg(not(target_os = "macos"))]
-    let initial_first_frame = None;
-    let mut preopened = preopened_detached.drain(..);
     for (index, (frames, segments)) in plan.chunks.iter().skip(1).zip(&extra_segments).enumerate() {
         #[cfg(feature = "test-hooks")]
         let fail_after = (base.turbo_chunk_failure == Some(index + 1)).then_some(2);
@@ -1264,7 +986,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let worker_progress = progress.clone();
-        let preopened_encoder = preopened.next().flatten();
         encoders.push(
             std::thread::Builder::new()
                 .name("turbo-encode".to_string())
@@ -1272,7 +993,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
                     let result = encode_chunk(
                         frame_rx,
                         encoder_settings,
-                        preopened_encoder,
                         &worker_progress,
                         preroll,
                         fail_after,
@@ -1309,7 +1029,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
         path: encoder_output_path,
         settings: encoder_settings,
         total_frames,
-        initial_first_frame,
         first_chunk,
         later_chunks,
         audio,
@@ -1420,16 +1139,6 @@ mod tests {
     }
 
     #[test]
-    fn preroll_covers_mask_smoothing_without_reaching_before_the_timeline() {
-        assert_eq!(preroll_frames(60, 1000, true), 30);
-        assert_eq!(preroll_frames(15, 1000, true), 16);
-        assert_eq!(preroll_frames(30, 10, true), 10);
-        assert_eq!(preroll_frames(30, 0, true), 0);
-        assert_eq!(preroll_frames(60, 1000, false), 0);
-        assert_eq!(preroll_frames(15, 1000, false), 0);
-    }
-
-    #[test]
     fn camera_blur_preroll_requires_visible_camera_with_active_blur() {
         use cap_project::{
             BackgroundBlurMode, Camera, StyleOverrides, StyleSegment, TimelineConfiguration,
@@ -1501,29 +1210,14 @@ mod tests {
         assert!(needs_camera_blur_preroll(&project, true));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn apple_video_encoder_node_matching_and_hardware_plan() {
-        assert!(videotoolbox_engine_count() <= MAX_CHUNKS);
-
-        assert_eq!(hardware_plan(60 * 12, 60, 10, 1, None).chunks.len(), 1);
-        assert_eq!(hardware_plan(60 * 12, 60, 10, 1, None).threads, 10);
-        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, None).threads, 5);
-        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, None).chunks.len(), 2);
-        assert_eq!(hardware_plan(60 * 16, 60, 10, 4, None).chunks.len(), 4);
-        assert_eq!(hardware_plan(60 * 7, 60, 10, 2, None).chunks.len(), 1);
-        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, Some(3)).chunks.len(), 3);
-        assert_eq!(
-            hardware_plan(60 * 12, 60, 10, 2, Some(4)).chunks,
-            vec![0..180, 180..360, 360..540, 540..720]
-        );
-
-        assert!(!should_prefer_videotoolbox_hw(6, 0));
-        assert!(should_prefer_videotoolbox_hw(8, 1));
-        assert!(should_prefer_videotoolbox_hw(10, 1));
-        assert!(!should_prefer_videotoolbox_hw(12, 1));
-        assert!(!should_prefer_videotoolbox_hw(18, 2));
-        assert!(should_prefer_videotoolbox_hw(24, 4));
+    fn preroll_covers_mask_smoothing_without_reaching_before_the_timeline() {
+        assert_eq!(preroll_frames(60, 1000, true), 30);
+        assert_eq!(preroll_frames(15, 1000, true), 16);
+        assert_eq!(preroll_frames(30, 10, true), 10);
+        assert_eq!(preroll_frames(30, 0, true), 0);
+        assert_eq!(preroll_frames(60, 1000, false), 0);
+        assert_eq!(preroll_frames(15, 1000, false), 0);
     }
 
     #[test]

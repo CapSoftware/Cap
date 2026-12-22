@@ -467,8 +467,8 @@ fn sample_plan(settings: ExportSettings) -> SamplePlan {
     }
 }
 
-/// The turbo encoder may run libx264 (including on hardware fallback), so every
-/// turbo sample spans a GOP the way an optimized one does.
+/// The turbo encoder is libx264 whether or not the file size is optimized,
+/// so every turbo sample spans a GOP the way an optimized one does.
 fn turbo_sample_plan(settings: ExportSettings) -> SamplePlan {
     let keyframe_interval = keyframe_interval_frames(settings);
     SamplePlan {
