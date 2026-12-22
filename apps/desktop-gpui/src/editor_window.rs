@@ -129,12 +129,21 @@ pub const EDITOR_PREVIEW_FPS: u32 = 60;
 const PLAYHEAD_WATCHDOG_STALL: Duration = Duration::from_millis(35);
 const PLAYHEAD_WATCHDOG_TICK: Duration = Duration::from_millis(16);
 
-fn playhead_watchdog_step(last_sample_elapsed: Option<Duration>) -> (bool, Duration) {
+fn playhead_watchdog_deadline(speed: cap_editor::PreviewSpeed) -> Duration {
+    if speed < cap_editor::PreviewSpeed::NORMAL {
+        PLAYHEAD_WATCHDOG_TICK
+    } else {
+        PLAYHEAD_WATCHDOG_STALL
+    }
+}
+
+fn playhead_watchdog_step(
+    last_sample_elapsed: Option<Duration>,
+    stall: Duration,
+) -> (bool, Duration) {
     match last_sample_elapsed {
-        None => (false, PLAYHEAD_WATCHDOG_STALL),
-        Some(elapsed) if elapsed < PLAYHEAD_WATCHDOG_STALL => {
-            (false, PLAYHEAD_WATCHDOG_STALL.saturating_sub(elapsed))
-        }
+        None => (false, stall),
+        Some(elapsed) if elapsed < stall => (false, stall.saturating_sub(elapsed)),
         Some(_) => (true, PLAYHEAD_WATCHDOG_TICK),
     }
 }
@@ -4679,12 +4688,11 @@ impl EditorWindow {
             .stats
             .as_ref()
             .map(|stats| (Instant::now(), stats.snapshot()));
-        // Engine events already repaint the playhead. Wait for roughly two missed
-        // frames before switching to display-rate updates during a stall.
+        // Slow playback samples alone can leave the interpolated playhead at 30 Hz.
         self.playback_tick += 1;
         let generation = self.playback_tick;
+        let mut delay = playhead_watchdog_deadline(self.preview_speed);
         cx.spawn(async move |this, cx| {
-            let mut delay = PLAYHEAD_WATCHDOG_STALL;
             loop {
                 cx.background_executor().timer(delay).await;
                 let next = this
@@ -4695,7 +4703,8 @@ impl EditorWindow {
                         let elapsed = this
                             .playhead_epoch_live
                             .then(|| this.last_playhead_redraw.elapsed());
-                        let (redraw, next) = playhead_watchdog_step(elapsed);
+                        let deadline = playhead_watchdog_deadline(this.preview_speed);
+                        let (redraw, next) = playhead_watchdog_step(elapsed, deadline);
                         if redraw {
                             this.invalidate_playhead_layer(cx);
                             this.invalidate_transport_clock(cx);
@@ -16489,12 +16498,49 @@ mod tests {
     #[test]
     fn playhead_watchdog_waits_during_healthy_playback_and_ticks_while_stalled() {
         let ms = Duration::from_millis;
-        assert_eq!(playhead_watchdog_step(None), (false, ms(35)));
-        assert_eq!(playhead_watchdog_step(Some(ms(16))), (false, ms(19)));
-        assert_eq!(playhead_watchdog_step(Some(ms(34))), (false, ms(1)));
-        assert_eq!(playhead_watchdog_step(Some(ms(35))), (true, ms(16)));
-        assert_eq!(playhead_watchdog_step(Some(ms(80))), (true, ms(16)));
-        assert_eq!(playhead_watchdog_step(Some(ms(2))), (false, ms(33)));
+        let deadline = playhead_watchdog_deadline(cap_editor::PreviewSpeed::NORMAL);
+        assert_eq!(playhead_watchdog_step(None, deadline), (false, ms(35)));
+        assert_eq!(
+            playhead_watchdog_step(Some(ms(16)), deadline),
+            (false, ms(19))
+        );
+        assert_eq!(
+            playhead_watchdog_step(Some(ms(34)), deadline),
+            (false, ms(1))
+        );
+        assert_eq!(
+            playhead_watchdog_step(Some(ms(35)), deadline),
+            (true, ms(16))
+        );
+        assert_eq!(
+            playhead_watchdog_step(Some(ms(80)), deadline),
+            (true, ms(16))
+        );
+        assert_eq!(
+            playhead_watchdog_step(Some(ms(2)), deadline),
+            (false, ms(33))
+        );
+    }
+
+    #[test]
+    fn playhead_watchdog_redraws_between_half_speed_samples() {
+        let speed = cap_editor::PreviewSpeed::from_f64(0.5).unwrap();
+        let deadline = playhead_watchdog_deadline(speed);
+        let sample_period =
+            Duration::from_secs_f64(1. / (f64::from(EDITOR_PREVIEW_FPS) * speed.as_f64()));
+        let mut wake = deadline;
+        for frame in 0..12 {
+            let sample = sample_period * frame;
+            let next_sample = sample + sample_period;
+            let mut redrew = false;
+            while wake < next_sample {
+                let (redraw, delay) =
+                    playhead_watchdog_step(Some(wake.saturating_sub(sample)), deadline);
+                redrew |= redraw;
+                wake += delay;
+            }
+            assert!(redrew, "no watchdog redraw between samples at {sample:?}");
+        }
     }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
