@@ -3,14 +3,15 @@ use cap_media_info::AudioInfo;
 use cap_timestamp::{MasterClock, SourceClockOutcome, SourceClockState, Timestamp, Timestamps};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
+use std::time::Instant;
 use std::{
     collections::VecDeque,
-    future::{Future, pending},
-    ops::ControlFlow,
-    pin::pin,
-    sync::{Arc, OnceLock},
-    task::{Context, Poll, Waker},
-    time::{Duration, Instant},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Waker},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -146,7 +147,6 @@ impl AudioMixerBuilder {
         Ok(AudioMixer {
             sources: self.sources,
             samples_out: 0,
-            pending_output: None,
             last_tick: None,
             abuffers: graph.abuffers,
             abuffersink: graph.abuffersink,
@@ -164,10 +164,8 @@ impl AudioMixerBuilder {
             health_tx: self.health_tx,
             fail_on_filter_error: self.required_stop.is_some() || self.first_unsent.is_some(),
             required_stop: self.required_stop,
-            stop: None,
             first_unsent: self.first_unsent,
-            input_drain_deadline: None,
-            output_drain_deadline: None,
+            drain_deadline: None,
             finishing: false,
             input_waker: std::task::Waker::noop().clone(),
         })
@@ -177,7 +175,7 @@ impl AudioMixerBuilder {
         mut self,
         output: mpsc::Sender<AudioFrame>,
         ready_tx: oneshot::Sender<anyhow::Result<()>>,
-        stop: CancellationToken,
+        stop_flag: Arc<AtomicBool>,
     ) -> anyhow::Result<()> {
         let start = Timestamps::now();
 
@@ -198,18 +196,10 @@ impl AudioMixerBuilder {
             }
         };
         let _ = ready_tx.send(Ok(()));
-        mixer.stop = Some(stop.clone());
-        mixer.input_waker = Waker::from(Arc::new(ThreadUnpark(std::thread::current())));
-        let required_stop = mixer.required_stop.clone();
-        let mut idle_stop = pin!(wait_for_mixer_stop(Some(&stop), required_stop.as_ref()));
-        let idle_waker = mixer.input_waker.clone();
-        let mut idle_context = Context::from_waker(&idle_waker);
+        mixer.input_waker = std::task::Waker::from(Arc::new(ThreadUnpark(std::thread::current())));
 
         loop {
-            if mixer
-                .stop
-                .as_ref()
-                .is_some_and(CancellationToken::is_cancelled)
+            if stop_flag.load(Ordering::Relaxed)
                 || mixer
                     .required_stop
                     .as_ref()
@@ -227,9 +217,7 @@ impl AudioMixerBuilder {
                 break;
             }
 
-            if idle_stop.as_mut().poll(&mut idle_context).is_pending() {
-                std::thread::park_timeout(mixer.idle_wait());
-            }
+            std::thread::park_timeout(mixer.idle_wait());
         }
         for source in &mixer.sources {
             if source.late_samples_dropped > 0 {
@@ -247,7 +235,6 @@ impl AudioMixerBuilder {
 pub struct AudioMixer {
     sources: Vec<MixerSource>,
     samples_out: usize,
-    pending_output: Option<AudioFrame>,
     output: mpsc::Sender<AudioFrame>,
     last_tick: Option<Timestamp>,
     abuffers: Vec<ffmpeg::filter::Context>,
@@ -265,10 +252,8 @@ pub struct AudioMixer {
     health_tx: Option<HealthSender>,
     fail_on_filter_error: bool,
     required_stop: Option<CancellationToken>,
-    stop: Option<CancellationToken>,
     first_unsent: Option<Arc<OnceLock<Timestamp>>>,
-    input_drain_deadline: Option<Instant>,
-    output_drain_deadline: Option<Instant>,
+    drain_deadline: Option<Instant>,
     finishing: bool,
     input_waker: std::task::Waker,
 }
@@ -559,7 +544,7 @@ impl AudioMixer {
         start_timestamp + Duration::from_nanos(clamped)
     }
 
-    fn buffer_sources(&mut self, now: Timestamp) -> anyhow::Result<bool> {
+    fn buffer_sources(&mut self, now: Timestamp) -> anyhow::Result<()> {
         let mut format_change: Option<(usize, AudioInfo, AudioInfo)> = None;
         let clock_anchor = self.master_clock.timestamps().instant();
         let waker = self.input_waker.clone();
@@ -569,7 +554,7 @@ impl AudioMixer {
 
             loop {
                 if self
-                    .input_drain_deadline
+                    .drain_deadline
                     .is_some_and(|deadline| Instant::now() >= deadline)
                 {
                     source.rx.close();
@@ -665,19 +650,6 @@ impl AudioMixer {
         }
 
         if let Some((index, old_info, new_info)) = format_change {
-            if self.output_drain_deadline.is_some() {
-                // Rebuilding rebases the new graph on delivered samples.
-                if let ControlFlow::Break(keep_running) = self.deliver_pending_output() {
-                    return Ok(keep_running);
-                }
-                if let Some(start_timestamp) = self.start_timestamp
-                    && !self.drain_ready_output(start_timestamp, |sink, frame| {
-                        sink.sink().frame(frame)
-                    })?
-                {
-                    return Ok(false);
-                }
-            }
             self.handle_source_format_change(index, old_info, new_info)?;
         }
 
@@ -704,7 +676,7 @@ impl AudioMixer {
             }
         }
 
-        Ok(true)
+        Ok(())
     }
 
     fn tick(&mut self, _start: Timestamps, now: Timestamp) -> anyhow::Result<bool> {
@@ -725,19 +697,16 @@ impl AudioMixer {
         if let Some(stop) = &self.required_stop {
             stop.cancel();
         }
-        let now = Instant::now();
-        self.input_drain_deadline = Some(now + STARTUP_GRACE);
-        self.output_drain_deadline = Some(now + MIXER_STOP_TIMEOUT);
+        self.drain_deadline = Some(Instant::now() + STARTUP_GRACE);
         loop {
-            if !self.buffer_sources(mixer_now())? {
-                return Ok(());
-            }
+            self.buffer_sources(mixer_now())?;
             if self.sources.iter().all(|source| source.ended) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         self.finishing = true;
+        self.drain_deadline = Some(Instant::now() + STARTUP_GRACE);
         if !self.tick(self.timestamps, mixer_now())? {
             return Ok(());
         }
@@ -751,17 +720,12 @@ impl AudioMixer {
     fn tick_with_output(
         &mut self,
         now: Timestamp,
-        read: impl FnMut(
+        mut read: impl FnMut(
             &mut ffmpeg::filter::Context,
             &mut ffmpeg::frame::Audio,
         ) -> Result<(), ffmpeg::Error>,
     ) -> anyhow::Result<bool> {
-        if let ControlFlow::Break(keep_running) = self.deliver_pending_output() {
-            return Ok(keep_running);
-        }
-        if !self.buffer_sources(now)? {
-            return Ok(false);
-        }
+        self.buffer_sources(now)?;
 
         let Some(start_timestamp) = self.start_timestamp else {
             return Ok(true);
@@ -877,21 +841,6 @@ impl AudioMixer {
             }
         }
 
-        if !self.drain_ready_output(start_timestamp, read)? {
-            return Ok(false);
-        }
-        self.last_tick = Some(now);
-        Ok(true)
-    }
-
-    fn drain_ready_output(
-        &mut self,
-        start_timestamp: Timestamp,
-        mut read: impl FnMut(
-            &mut ffmpeg::filter::Context,
-            &mut ffmpeg::frame::Audio,
-        ) -> Result<(), ffmpeg::Error>,
-    ) -> anyhow::Result<bool> {
         let mut filtered = ffmpeg::frame::Audio::empty();
         loop {
             match read(&mut self.abuffersink, &mut filtered) {
@@ -917,53 +866,49 @@ impl AudioMixer {
 
             let output_timestamp = self.sample_based_output_timestamp(start_timestamp);
 
-            let frame = AudioFrame::new(filtered, output_timestamp);
-            if let ControlFlow::Break(keep_running) = self.deliver_output(frame) {
-                return Ok(keep_running);
+            let frame_samples = filtered.samples();
+            let mut frame = AudioFrame::new(filtered, output_timestamp);
+            let mut waited = false;
+
+            loop {
+                match self.output.try_send(frame) {
+                    Ok(()) => break,
+                    Err(err) if err.is_full() => {
+                        // At stop, a consumer that stopped draining costs the
+                        // audio not yet delivered, never the recording.
+                        if self
+                            .drain_deadline
+                            .is_some_and(|deadline| Instant::now() >= deadline)
+                        {
+                            if let Some(first_unsent) = &self.first_unsent {
+                                let _ = first_unsent.set(output_timestamp);
+                            }
+                            warn!(
+                                "Audio mixer output did not drain before the stop deadline; dropping the rest"
+                            );
+                            return Ok(false);
+                        }
+                        frame = err.into_inner();
+                        wait_for_output_capacity(&mut self.output, self.drain_deadline);
+                        waited = true;
+                    }
+                    Err(_) => return Ok(false),
+                }
             }
+
+            // Waiting for capacity can consume an input's wake, which shares
+            // this thread's park token.
+            if waited {
+                std::thread::current().unpark();
+            }
+
+            self.samples_out += frame_samples;
             filtered = ffmpeg::frame::Audio::empty();
         }
 
+        self.last_tick = Some(now);
+
         Ok(true)
-    }
-
-    fn deliver_pending_output(&mut self) -> ControlFlow<bool> {
-        match self.pending_output.take() {
-            Some(frame) => self.deliver_output(frame),
-            None => ControlFlow::Continue(()),
-        }
-    }
-
-    fn deliver_output(&mut self, frame: AudioFrame) -> ControlFlow<bool> {
-        let timestamp = frame.timestamp;
-        let samples = frame.samples();
-        match send_mixer_output(
-            &mut self.output,
-            frame,
-            self.output_drain_deadline,
-            self.stop.as_ref(),
-            self.required_stop.as_ref(),
-            park_mixer_output,
-        ) {
-            MixerOutput::Sent => {
-                self.samples_out += samples;
-                ControlFlow::Continue(())
-            }
-            MixerOutput::StopRequested(frame) => {
-                self.pending_output = Some(frame);
-                ControlFlow::Break(true)
-            }
-            MixerOutput::Disconnected => ControlFlow::Break(false),
-            MixerOutput::DrainExpired => {
-                if let Some(first_unsent) = &self.first_unsent {
-                    let _ = first_unsent.set(timestamp);
-                }
-                warn!(
-                    "Audio mixer output did not drain before the stop deadline; dropping the rest"
-                );
-                ControlFlow::Break(false)
-            }
-        }
     }
 
     pub fn builder() -> AudioMixerBuilder {
@@ -1213,72 +1158,19 @@ fn idle_wait_for(timeouts: impl IntoIterator<Item = Duration>) -> Duration {
         .clamp(MIN_IDLE_WAIT, MAX_IDLE_WAIT)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum MixerOutput<T> {
-    Sent,
-    StopRequested(T),
-    Disconnected,
-    DrainExpired,
-}
-
-fn park_mixer_output(remaining: Option<Duration>) {
-    match remaining {
-        Some(remaining) => std::thread::park_timeout(remaining),
-        None => std::thread::park(),
-    }
-}
-
-fn send_mixer_output<T>(
-    output: &mut mpsc::Sender<T>,
-    frame: T,
-    drain_deadline: Option<Instant>,
-    stop: Option<&CancellationToken>,
-    required_stop: Option<&CancellationToken>,
-    mut park: impl FnMut(Option<Duration>),
-) -> MixerOutput<T> {
-    let frame = match output.try_send(frame) {
-        Ok(()) => return MixerOutput::Sent,
-        Err(error) if error.is_full() => error.into_inner(),
-        Err(_) => return MixerOutput::Disconnected,
-    };
+fn wait_for_output_capacity(output: &mut mpsc::Sender<AudioFrame>, deadline: Option<Instant>) {
     let waker = Waker::from(Arc::new(ThreadUnpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let mut stop = pin!(wait_for_mixer_stop(stop, required_stop));
-    loop {
-        match output.poll_ready(&mut cx) {
-            Poll::Ready(Ok(())) => {
-                return match output.start_send(frame) {
-                    Ok(()) => MixerOutput::Sent,
-                    Err(_) => MixerOutput::Disconnected,
-                };
+    if output
+        .poll_ready(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        match deadline {
+            Some(deadline) => {
+                std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()))
             }
-            Poll::Ready(Err(_)) => return MixerOutput::Disconnected,
-            Poll::Pending => {}
-        }
-
-        if drain_deadline.is_none() && stop.as_mut().poll(&mut cx).is_ready() {
-            return MixerOutput::StopRequested(frame);
-        }
-        let remaining =
-            drain_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if remaining.is_some_and(|remaining| remaining.is_zero()) {
-            return MixerOutput::DrainExpired;
-        }
-        park(remaining);
-    }
-}
-
-async fn wait_for_mixer_stop(
-    stop: Option<&CancellationToken>,
-    required_stop: Option<&CancellationToken>,
-) {
-    async fn wait(token: Option<&CancellationToken>) {
-        match token {
-            Some(token) => token.cancelled().await,
-            None => pending().await,
+            None => std::thread::park(),
         }
     }
-    let _ = futures::future::select(pin!(wait(stop)), pin!(wait(required_stop))).await;
 }
 
 struct ThreadUnpark(std::thread::Thread);
@@ -1912,7 +1804,7 @@ mod test {
             for source in &mut sources {
                 source.try_send(mixer_frame(now)).unwrap();
             }
-            mixer.output_drain_deadline = Some(Instant::now());
+            mixer.drain_deadline = Some(Instant::now());
             assert_eq!(mixer.tick(mixer.timestamps, now).unwrap(), !full);
             assert_eq!(dropped.get().is_some(), full);
         }
@@ -2045,14 +1937,14 @@ mod test {
     }
 
     #[test]
-    fn required_mixer_stop_token_precedes_fallback_stop_and_input_close() {
+    fn required_mixer_stop_token_precedes_async_stop_flag_and_input_close() {
         let (mut mixer, sources, _output) = mixer_fixture(MixerMode::Required);
         let now = Timestamp::Instant(mixer.timestamps.instant());
         mixer.required_stop.as_ref().unwrap().cancel();
         drop(sources);
         assert!(mixer.tick(mixer.timestamps, now).unwrap());
         let stop = CancellationToken::new();
-        let fallback_stop = CancellationToken::new();
+        let stop_flag = Arc::new(AtomicBool::new(false));
         let mut builder = AudioMixerBuilder::new().with_required_inputs(stop.clone());
         for _ in 0..2 {
             let (sender, receiver) = mpsc::channel(4);
@@ -2062,18 +1954,18 @@ mod test {
         let (output, _receiver) = mpsc::channel(4);
         let (ready, _ready_rx) = oneshot::channel();
         stop.cancel();
-        let fallback = fallback_stop.clone();
+        let flag = stop_flag.clone();
         let (complete, completed) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let _ = complete.send(builder.run(output, ready, fallback));
+            let _ = complete.send(builder.run(output, ready, flag));
         });
         let result = completed.recv_timeout(Duration::from_secs(1));
         if result.is_err() {
-            fallback_stop.cancel();
+            stop_flag.store(true, Ordering::Release);
         }
         worker.join().unwrap();
         result.unwrap().unwrap();
-        assert!(!fallback_stop.is_cancelled());
+        assert!(!stop_flag.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2286,211 +2178,94 @@ mod test {
     mod output_wake {
         use super::*;
 
-        #[test]
-        fn releasing_capacity_wakes_the_mixer_and_preserves_output_order() {
-            let (mut output, mut receiver) = mpsc::channel(0);
-            output.try_send(10).unwrap();
-            let (parked, waiting) = std::sync::mpsc::channel();
+        fn tick_against_full_output() -> (
+            mpsc::Receiver<AudioFrame>,
+            std::sync::mpsc::Receiver<(bool, Duration)>,
+        ) {
+            let (full, filled) = std::sync::mpsc::channel();
             let (completed, result) = std::sync::mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                let mut first_park = Some(parked);
-                let outcome = send_mixer_output(&mut output, 20, None, None, None, |remaining| {
-                    assert!(remaining.is_none());
-                    if let Some(parked) = first_park.take() {
-                        parked.send(()).unwrap();
-                    }
-                    park_mixer_output(remaining);
-                });
-                completed.send(outcome).unwrap();
+            std::thread::spawn(move || {
+                let (mut mixer, mut sources, output) = mixer_fixture(MixerMode::Instant);
+                let now = Timestamp::Instant(mixer.timestamps.instant());
+                while mixer.output.try_send(mixer_frame(now)).is_ok() {}
+                for source in &mut sources {
+                    source.try_send(mixer_frame(now)).unwrap();
+                }
+                full.send(output).unwrap();
+                let running = mixer.tick(mixer.timestamps, now).unwrap();
+                let parked = Instant::now();
+                std::thread::park_timeout(Duration::from_secs(5));
+                completed.send((running, parked.elapsed())).unwrap();
             });
-            waiting.recv_timeout(Duration::from_secs(1)).unwrap();
-            assert_eq!(receiver.try_next().unwrap(), Some(10));
-            assert_eq!(
-                result.recv_timeout(Duration::from_secs(1)).unwrap(),
-                MixerOutput::Sent
-            );
-            assert_eq!(receiver.try_next().unwrap(), Some(20));
-            worker.join().unwrap();
+            let output = filled.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(result.try_recv().is_err());
+            (output, result)
         }
 
         #[test]
-        fn cancellation_wakes_the_mixer_and_hands_off_the_pending_frame() {
-            let (mut output, receiver) = mpsc::channel(0);
-            output.try_send(10).unwrap();
-            let stop = CancellationToken::new();
-            let worker_stop = stop.clone();
-            let (parked, waiting) = std::sync::mpsc::channel();
-            let (completed, result) = std::sync::mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                let mut first_park = Some(parked);
-                let outcome = send_mixer_output(
-                    &mut output,
-                    20,
-                    None,
-                    Some(&worker_stop),
-                    None,
-                    |remaining| {
-                        assert!(remaining.is_none());
-                        if let Some(parked) = first_park.take() {
-                            parked.send(()).unwrap();
-                        }
-                        park_mixer_output(remaining);
-                    },
-                );
-                completed.send(outcome).unwrap();
-            });
-            waiting.recv_timeout(Duration::from_secs(1)).unwrap();
-            stop.cancel();
-            assert_eq!(
-                result.recv_timeout(Duration::from_secs(1)).unwrap(),
-                MixerOutput::StopRequested(20)
-            );
-            drop(receiver);
-            worker.join().unwrap();
+        fn freed_capacity_resumes_a_blocked_mixer_without_losing_its_input_wake() {
+            let (mut output, result) = tick_against_full_output();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (running, next_park) = loop {
+                let _ = output.try_next();
+                if let Ok(outcome) = result.recv_timeout(Duration::from_millis(1)) {
+                    break outcome;
+                }
+                assert!(Instant::now() < deadline, "the mixer never resumed");
+            };
+            assert!(running);
+            assert!(next_park < Duration::from_secs(1));
         }
 
         #[test]
-        fn disconnect_wakes_a_mixer_waiting_for_capacity() {
-            let (mut output, receiver) = mpsc::channel(0);
-            output.try_send(10).unwrap();
-            let (parked, waiting) = std::sync::mpsc::channel();
-            let (completed, result) = std::sync::mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                let mut first_park = Some(parked);
-                let outcome = send_mixer_output(&mut output, 20, None, None, None, |remaining| {
-                    assert!(remaining.is_none());
-                    if let Some(parked) = first_park.take() {
-                        parked.send(()).unwrap();
-                    }
-                    park_mixer_output(remaining);
-                });
-                completed.send(outcome).unwrap();
-            });
-            waiting.recv_timeout(Duration::from_secs(1)).unwrap();
-            drop(receiver);
-            assert_eq!(
-                result.recv_timeout(Duration::from_secs(1)).unwrap(),
-                MixerOutput::Disconnected
-            );
-            worker.join().unwrap();
+        fn a_dropped_receiver_releases_a_blocked_mixer() {
+            let (output, result) = tick_against_full_output();
+            drop(output);
+            let (running, _) = result.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(!running);
         }
 
         #[test]
-        fn expired_drain_does_not_send_pending_frame_or_park() {
-            let (mut output, mut receiver) = mpsc::channel(0);
-            output.try_send(10).unwrap();
-            assert_eq!(
-                send_mixer_output(
-                    &mut output,
-                    20,
-                    Some(Instant::now()),
-                    None,
-                    None,
-                    |_| panic!("expired drain must not park"),
-                ),
-                MixerOutput::DrainExpired
-            );
-            assert_eq!(receiver.try_next().unwrap(), Some(10));
-            assert!(receiver.try_next().is_err());
-        }
-
-        #[test]
-        fn a_pending_output_frame_is_delivered_first_during_finish() {
-            let (mut mixer, sources, mut output) = mixer_fixture(MixerMode::Instant);
-            let now = Timestamp::Instant(mixer.timestamps.instant());
-            let stop = CancellationToken::new();
-            stop.cancel();
-            mixer.stop = Some(stop);
-            while mixer.output.try_send(mixer_frame(now)).is_ok() {}
-            let expected = mixer_frame(now).samples();
-            assert_eq!(
-                mixer.deliver_output(mixer_frame(now)),
-                ControlFlow::Break(true)
-            );
-            assert_eq!(mixer.samples_out, 0);
-            assert!(mixer.pending_output.is_some());
-            while matches!(output.try_next(), Ok(Some(_))) {}
-            drop(sources);
-            mixer.finish().unwrap();
-            assert!(mixer.pending_output.is_none());
-            assert_eq!(mixer.samples_out, expected);
-            assert_eq!(output.try_next().unwrap().unwrap().samples(), expected);
-            assert!(mixer.first_unsent.as_ref().unwrap().get().is_none());
-        }
-
-        #[test]
-        fn finish_delivers_old_graph_before_rebuilding_for_new_input_format() {
-            let (output, mut receiver) = mpsc::channel(32);
-            let mut builder = AudioMixerBuilder::new();
-            let (mut input, frames) = mpsc::channel(4);
+        fn a_frame_blocked_at_stop_outlasts_a_slow_source_teardown() {
+            const PACKETS: usize = 10;
+            let timestamps = Timestamps::now();
+            let start = Timestamp::Instant(timestamps.instant());
+            let (mut input, frames) = mpsc::channel(PACKETS);
+            let mut builder = AudioMixerBuilder::new().with_timestamps(timestamps);
             builder.add_source(SOURCE_INFO, frames);
-            let mut mixer = builder.build(output).unwrap();
-            let start = Timestamp::Instant(mixer.timestamps.instant());
-            mixer.start_timestamp = Some(start);
-
-            let old_samples = 64;
-            for _ in 0..2 {
-                mixer.abuffers[0]
-                    .source()
-                    .add(&SOURCE_INFO.wrap_frame(&[255; 64]))
-                    .unwrap();
+            let samples = mixer_frame(start).samples();
+            for index in 0..PACKETS {
+                let at = start + samples_duration(index * samples, SOURCE_INFO.sample_rate);
+                input.try_send(mixer_frame(at)).unwrap();
             }
-            let mut held = ffmpeg::frame::Audio::empty();
-            mixer.abuffersink.sink().frame(&mut held).unwrap();
-            assert_eq!(held.samples(), old_samples);
-            mixer.pending_output = Some(AudioFrame::new(held, start));
+            let (mut output, mut receiver) = mpsc::channel(0);
+            output.try_send(mixer_frame(start)).unwrap();
+            let (ready, _ready_rx) = oneshot::channel();
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let flag = stop_flag.clone();
+            let worker = std::thread::spawn(move || builder.run(output, ready, flag));
 
-            let mut switched = SOURCE_INFO;
-            switched.sample_rate = 24_000;
-            input
-                .try_send(AudioFrame::new(
-                    switched.wrap_frame(&[128; 128]),
-                    start + samples_duration(2 * old_samples, SAMPLE_RATE),
-                ))
-                .unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            stop_flag.store(true, Ordering::Relaxed);
             drop(input);
+            std::thread::sleep(MIXER_STOP_TIMEOUT + Duration::from_millis(200));
 
-            mixer.finish().unwrap();
-
-            for index in 0..2 {
-                let frame = receiver.try_next().unwrap().unwrap();
-                assert_eq!(frame.samples(), old_samples);
-                assert_eq!(
-                    frame.timestamp.duration_since(mixer.timestamps),
-                    samples_duration(index * old_samples, SAMPLE_RATE),
-                );
-                assert!(f32::from_ne_bytes(frame.data(0)[..4].try_into().unwrap()) > 0.1);
-            }
-            assert_eq!(mixer.sources[0].info.sample_rate, switched.sample_rate);
-        }
-
-        #[test]
-        fn expired_mixer_output_records_first_undelivered_timestamp() {
-            let (mut mixer, mut sources, _output) = mixer_fixture(MixerMode::Instant);
-            let now = Timestamp::Instant(mixer.timestamps.instant());
-            while mixer.output.try_send(mixer_frame(now)).is_ok() {}
-            for source in &mut sources {
-                source.try_send(mixer_frame(now)).unwrap();
-            }
-            mixer.output_drain_deadline = Some(Instant::now());
-            assert!(!mixer.tick(mixer.timestamps, now).unwrap());
             assert_eq!(
-                mixer
-                    .first_unsent
-                    .as_ref()
-                    .unwrap()
-                    .get()
-                    .unwrap()
-                    .duration_since(mixer.timestamps),
-                Duration::ZERO
+                receiver.try_next().unwrap().unwrap().samples(),
+                samples,
+                "the frame queued before the mixer started"
             );
-            assert_eq!(mixer.samples_out, 0);
+            let mixed: usize = futures::executor::block_on_stream(receiver)
+                .map(|frame| frame.samples())
+                .sum();
+            worker.join().unwrap().unwrap();
+            assert!(mixed >= PACKETS * samples, "mixed {mixed} samples");
         }
     }
 
     mod input_wake {
         use super::*;
-        use std::sync::atomic::Ordering;
 
         struct CountingWaker(std::sync::atomic::AtomicUsize);
 

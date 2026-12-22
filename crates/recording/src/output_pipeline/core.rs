@@ -4950,17 +4950,16 @@ impl PreparedAudioSources {
                     None
                 };
 
-                if was_cancelled && !mixed_audio {
-                    for source in &mut self.erased_audio_sources {
-                        (source.finish_capture_fn)(source.inner.as_mut()).await;
-                    }
-                }
-
+                let mut source_error = None;
                 let mixed_sources_stopped = was_cancelled && mixed_audio;
-                let stop_mixed_sources = async {
-                    if !mixed_sources_stopped {
-                        return None;
-                    }
+                if mixed_sources_stopped {
+                    // The mixer finishes once every input has ended (or at its
+                    // own drain deadline), so its sources stop first, together:
+                    // a source still capturing while another tears down would
+                    // feed audio from after Stop into the drain.
+                    // A device whose teardown hangs must not hang the
+                    // recording: past the deadline the drain keeps what the
+                    // mixer has, and dropping the sources ends their capture.
                     let stopped = tokio::time::timeout(
                         MIXER_STOP_TIMEOUT,
                         stop_audio_sources_together(
@@ -4970,147 +4969,145 @@ impl PreparedAudioSources {
                         ),
                     )
                     .await;
-                    let source_error = if let Ok(error) = stopped {
-                        error
+                    if let Ok(error) = stopped {
+                        source_error = error;
                     } else {
                         capture_exit
                             .source_stop_failed
                             .store(true, Ordering::Release);
+                        source_error = Some(anyhow!("Mixed audio sources did not stop within the stop deadline"));
                         warn!("Mixed audio sources did not stop within the stop deadline");
                         // Dropping a source with its cleanup scope would run
                         // the stop that just hung again, as scope cleanup.
                         for source in &mut self.erased_audio_sources {
                             source.cleanup_scope = None;
                         }
-                        Some(anyhow!("Mixed audio sources did not stop within the stop deadline"))
-                    };
+                    }
                     self.erased_audio_sources.clear();
-                    source_error
-                };
+                }
 
-                let drain_output = async {
-                    let mut expired_frame = None;
-                    if was_cancelled && !audio_degraded {
-                        let drain_start = std::time::Instant::now();
-                        let drain_deadline = tokio::time::Instant::now() + MIXER_STOP_TIMEOUT;
-                        let max_drain_frames = 500u64;
-                        let mut drained = 0u64;
-                        let mut skipped = 0u64;
-                        let mut degraded_during_drain = false;
+                if was_cancelled && !mixed_audio {
+                    for source in &mut self.erased_audio_sources {
+                        (source.finish_capture_fn)(source.inner.as_mut()).await;
+                    }
+                }
 
-                        let drain_to_cutoff = instant_audio_stop && mixed_audio;
-                        while drained < max_drain_frames || drain_to_cutoff {
-                            let next = if mixed_audio {
-                                if let Some(frame) = held_for_conversion.take() {
-                                    Some(frame)
-                                } else {
-                                    match tokio::time::timeout_at(drain_deadline, self.audio_rx.next()).await {
-                                        Ok(frame) => frame,
-                                        Err(_) => {
-                                            if instant_audio_stop {
-                                                let _ = audio_error.get_or_insert_with(|| anyhow!("Mixed audio output did not close before the drain deadline"));
-                                            }
-                                            warn!(drained, "Mixed audio output did not close before the drain deadline; keeping the audio drained so far");
-                                            break;
-                                        }
-                                    }
-                                }
-                                .and_then(|frame| clip_to_capture_time(frame, timestamps, cancelled_at))
+                let mut expired_frame = None;
+                if was_cancelled && !audio_degraded {
+                    let drain_start = std::time::Instant::now();
+                    let drain_deadline = tokio::time::Instant::now() + MIXER_STOP_TIMEOUT;
+                    let max_drain_frames = 500u64;
+                    let mut drained = 0u64;
+                    let mut skipped = 0u64;
+                    let mut degraded_during_drain = false;
+
+                    let drain_to_cutoff = instant_audio_stop && mixed_audio;
+                    while drained < max_drain_frames || drain_to_cutoff {
+                        let next = if mixed_audio {
+                            if let Some(frame) = held_for_conversion.take() {
+                                Some(frame)
                             } else {
-                                let next = held_for_conversion.take()
-                                    .or_else(|| self.audio_rx.try_next().ok().flatten());
-                                #[cfg(windows)]
-                                let next =
-                                    next.and_then(|frame| clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps));
-                                next
-                            };
-                            if drain_to_cutoff
-                                && let Some(frame) = &next
-                                && tokio::time::Instant::now() >= drain_deadline
-                            {
-                                expired_frame = Some(frame.timestamp);
-                                break;
-                            }
-                            match next {
-                                Some(frame) => match process_audio_frame(
-                                    AudioFrameProcessContext {
-                                        audio_info: &audio_info,
-                                        sample_rate,
-                                        master_clock: &master_clock,
-                                        muxer: &muxer,
-                                        health_tx: &health_tx,
-                                        shared_pause: &shared_pause,
-                                        capture_time_pause,
-                                        video_start_gate: video_start_gate.as_ref(),
-                                        start_gate: &start_gate.gate,
-                                        allow_audio_degradation,
-                                        origin: FrameProcessOrigin::Drain,
-                                        observed_at: Instant::now(),
-                                        timestamps,
-                                        anchor: audio_anchor,
-                                    },
-                                    AudioFrameProcessState {
-                                        timestamp_generator: &mut timestamp_generator,
-                                        gap_tracker: &mut gap_tracker,
-                                        gate_applied: &mut gate_applied,
-                                        held_before_start: &mut start_gate.held,
-                                        start_admitted: &mut start_gate.admitted,
-                                        first_tx: &mut first_tx,
-                                        frame_count: &mut frame_count,
-                                        dropped_during_pause: &mut dropped_during_pause,
-                                    },
-                                    frame,
-                                )
-                                .await
-                                {
-                                    Ok(AudioFrameOutcome::Sent) => drained += 1,
-                                    Ok(AudioFrameOutcome::DroppedPaused)
-                                    | Ok(AudioFrameOutcome::DropFrame) => {}
-                                    Ok(AudioFrameOutcome::AudioDegraded) => {
-                                        degraded_during_drain = true;
+                                match tokio::time::timeout_at(drain_deadline, self.audio_rx.next()).await {
+                                    Ok(frame) => frame,
+                                    Err(_) => {
+                                        if instant_audio_stop {
+                                            let _ = audio_error.get_or_insert_with(|| anyhow!("Mixed audio output did not close before the drain deadline"));
+                                        }
+                                        warn!(drained, "Mixed audio output did not close before the drain deadline; keeping the audio drained so far");
                                         break;
                                     }
-                                    Err(error) => {
-                                        if let Some(scope) = &required_scope {
-                                            scope.fail_required(format!(
-                                                "Required audio drain failed: {error:#}"
-                                            ));
-                                            let _ = audio_error.get_or_insert(error);
-                                            break;
-                                        }
-                                        warn!(
-                                            "mux-audio drain: error processing frame, skipping: {error:#}"
-                                        );
-                                        if instant_audio_stop {
-                                            let _ = audio_error.get_or_insert(error);
-                                        }
-                                        skipped += 1;
-                                    }
-                                },
-                                None => break,
+                                }
                             }
+                            .and_then(|frame| clip_to_capture_time(frame, timestamps, cancelled_at))
+                        } else {
+                            let next = held_for_conversion.take()
+                                .or_else(|| self.audio_rx.try_next().ok().flatten());
+                            #[cfg(windows)]
+                            let next =
+                                next.and_then(|frame| clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps));
+                            next
+                        };
+                        if drain_to_cutoff
+                            && let Some(frame) = &next
+                            && tokio::time::Instant::now() >= drain_deadline
+                        {
+                            expired_frame = Some(frame.timestamp);
+                            break;
                         }
-
-                        if drained > 0 || skipped > 0 || degraded_during_drain {
-                            info!(
-                                drained,
-                                skipped,
-                                degraded = degraded_during_drain,
-                                elapsed_ms = drain_start.elapsed().as_millis() as u64,
-                                "mux-audio drain complete"
-                            );
-                        }
-
-                        if degraded_during_drain {
-                            audio_degraded = true;
+                        match next {
+                            Some(frame) => match process_audio_frame(
+                                AudioFrameProcessContext {
+                                    audio_info: &audio_info,
+                                    sample_rate,
+                                    master_clock: &master_clock,
+                                    muxer: &muxer,
+                                    health_tx: &health_tx,
+                                    shared_pause: &shared_pause,
+                                    capture_time_pause,
+                                    video_start_gate: video_start_gate.as_ref(),
+                                    start_gate: &start_gate.gate,
+                                    allow_audio_degradation,
+                                    origin: FrameProcessOrigin::Drain,
+                                    observed_at: Instant::now(),
+                                    timestamps,
+                                    anchor: audio_anchor,
+                                },
+                                AudioFrameProcessState {
+                                    timestamp_generator: &mut timestamp_generator,
+                                    gap_tracker: &mut gap_tracker,
+                                    gate_applied: &mut gate_applied,
+                                    held_before_start: &mut start_gate.held,
+                                    start_admitted: &mut start_gate.admitted,
+                                    first_tx: &mut first_tx,
+                                    frame_count: &mut frame_count,
+                                    dropped_during_pause: &mut dropped_during_pause,
+                                },
+                                frame,
+                            )
+                            .await
+                            {
+                                Ok(AudioFrameOutcome::Sent) => drained += 1,
+                                Ok(AudioFrameOutcome::DroppedPaused)
+                                | Ok(AudioFrameOutcome::DropFrame) => {}
+                                Ok(AudioFrameOutcome::AudioDegraded) => {
+                                    degraded_during_drain = true;
+                                    break;
+                                }
+                                Err(error) => {
+                                    if let Some(scope) = &required_scope {
+                                        scope.fail_required(format!(
+                                            "Required audio drain failed: {error:#}"
+                                        ));
+                                        let _ = audio_error.get_or_insert(error);
+                                        break;
+                                    }
+                                    warn!(
+                                        "mux-audio drain: error processing frame, skipping: {error:#}"
+                                    );
+                                    if instant_audio_stop {
+                                        let _ = audio_error.get_or_insert(error);
+                                    }
+                                    skipped += 1;
+                                }
+                            },
+                            None => break,
                         }
                     }
 
-                    expired_frame
-                };
-                // A full mixer queue cannot wait for device teardown before being drained.
-                let (mut source_error, expired_frame) =
-                    tokio::join!(biased; stop_mixed_sources, drain_output);
+                    if drained > 0 || skipped > 0 || degraded_during_drain {
+                        info!(
+                            drained,
+                            skipped,
+                            degraded = degraded_during_drain,
+                            elapsed_ms = drain_start.elapsed().as_millis() as u64,
+                            "mux-audio drain complete"
+                        );
+                    }
+
+                    if degraded_during_drain {
+                        audio_degraded = true;
+                    }
+                }
 
                 // A full mixer output can close before cancellation is observed. Its EOF
                 // alone cannot distinguish a clean finish from an abandoned pre-Stop frame.
@@ -5780,6 +5777,7 @@ async fn setup_audio_sources(
         if required_scope.is_some() {
             audio_mixer = audio_mixer.with_required_inputs(stop_token.clone());
         }
+        let stop_flag = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         for audio_source_setup in audio_sources {
@@ -5796,11 +5794,11 @@ async fn setup_audio_sources(
                 Some(audio_mixer.track_instant_audio_stop(setup_ctx.instant_content.clone()));
         }
         setup_ctx.tasks().spawn_thread("audio-mixer", {
-            let mixer_stop = stop_token.child_token();
+            let stop_flag = stop_flag.clone();
             move || {
                 #[cfg(windows)]
                 let _mmcss = cap_mediafoundation_utils::MmcssAudioHandle::register_audio();
-                let result = audio_mixer.run(audio_tx, ready_tx, mixer_stop);
+                let result = audio_mixer.run(audio_tx, ready_tx, stop_flag);
                 if let Some(scope) = required_scope {
                     if let Err(error) = &result {
                         scope.fail_required(format!("Required audio mixer failed: {error:#}"));
@@ -5813,6 +5811,14 @@ async fn setup_audio_sources(
                 }
             }
         });
+
+        setup_ctx.tasks().spawn(
+            "audio-mixer-stop",
+            stop_token.child_token().cancelled_owned().map(move |_| {
+                stop_flag.store(true, atomic::Ordering::Relaxed);
+                Ok(())
+            }),
+        );
 
         ready_rx
             .await
@@ -10503,98 +10509,6 @@ mod tests {
                     .to_string()
                     .contains("Audio muxer stopped accepting frames"),
                 "error should contain audio failure reason"
-            );
-        }
-
-        #[tokio::test]
-        async fn mixed_output_drains_while_a_source_stops() {
-            struct TailSource {
-                output: mpsc::Sender<AudioFrame>,
-                tail: Option<AudioFrame>,
-            }
-
-            impl AudioSource for TailSource {
-                type Config = ();
-
-                fn setup(
-                    _: (),
-                    output: mpsc::Sender<AudioFrame>,
-                    _: &mut SetupCtx,
-                ) -> impl Future<Output = anyhow::Result<Self>> + Send + 'static {
-                    future::ready(Ok(Self { output, tail: None }))
-                }
-
-                fn audio_info(&self) -> AudioInfo {
-                    AudioMixer::INFO
-                }
-
-                async fn stop(&mut self) -> anyhow::Result<()> {
-                    if let Some(frame) = self.tail.take() {
-                        self.output.send(frame).await?;
-                    }
-                    Ok(())
-                }
-            }
-
-            let timestamps = Timestamps::now();
-            let stop = CancellationToken::new();
-            let (health, _events) = new_health_channel();
-            let mut context = SetupCtx::new(
-                health,
-                MasterClock::new(timestamps, AudioMixer::INFO.rate() as u32),
-                stop.clone(),
-                PipelineStopSignal::default(),
-            );
-            let (mut output, receiver) = mpsc::channel(0);
-            let make_frame = || {
-                AudioFrame::new(
-                    AudioMixer::INFO.empty_frame(48),
-                    Timestamp::Instant(timestamps.instant()),
-                )
-            };
-            output.try_send(make_frame()).unwrap();
-            let blocked_tail = make_frame();
-            let blocked_tail = output.try_send(blocked_tail).unwrap_err().into_inner();
-            let sources = vec![
-                ErasedAudioSource::new(TailSource {
-                    output: output.clone(),
-                    tail: None,
-                }),
-                ErasedAudioSource::new(TailSource {
-                    output,
-                    tail: Some(blocked_tail),
-                }),
-            ];
-            stop.cancel();
-            PreparedAudioSources {
-                audio_info: AudioMixer::INFO,
-                audio_rx: receiver,
-                erased_audio_sources: sources,
-                has_wireless_source: false,
-            }
-            .configure(
-                &mut context,
-                Arc::new(Mutex::new(FailingAudioMuxer {
-                    fail_after_frame: u64::MAX,
-                    sent_frames: 0,
-                })),
-                stop,
-                timestamps,
-                None,
-                SharedWallClockPause::new(Arc::new(AtomicBool::new(false))),
-                false,
-                None,
-                None,
-                Arc::new(OnceLock::new()),
-                AudioAnchor::FirstFrame,
-            );
-            let (_, task) = context.tasks.0.pop().unwrap();
-            task.await.unwrap().unwrap();
-            assert!(
-                !context
-                    .capture_exit
-                    .source_stop_failed
-                    .load(Ordering::Acquire)
             );
         }
 
