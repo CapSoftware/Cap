@@ -2448,17 +2448,22 @@ fn nothing_is_written_without_space_beside_the_output() {
         thumbnail_jpeg: Vec::new(),
         packets: track.packets.clone(),
     };
-    let store_video = |spare_bytes| {
-        let room = CacheRoom::new(&cache, &plan, &[], spare_bytes, SETTLED_FRAMES);
+    let store_video = |index: usize, hits: &[bool], spare_bytes| {
+        let room = CacheRoom::new(&cache, &plan, hits, spare_bytes, SETTLED_FRAMES);
         let room = Arc::new(room);
         let (tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None);
-        tx.send(([1; 32], segment.clone())).unwrap();
+        for entry in &plan.segments[..=index] {
+            tx.send((entry.key, segment.clone())).unwrap();
+        }
         drop(tx);
         writer.join().unwrap();
-        (room.is_full(), cache.video_path(&[1; 32]).exists())
+        let path = cache.video_path(&plan.segments[index].key);
+        (room.is_full(), path.exists())
     };
-    assert_eq!(store_video(segment.stored_bytes() - 1), (true, false));
-    assert_eq!(store_video(segment.stored_bytes()), (false, true));
+    let bytes = segment.stored_bytes();
+    assert_eq!(store_video(0, &[], bytes - 1), (true, false));
+    assert_eq!(store_video(0, &[], bytes), (false, true));
+    assert_eq!(store_video(1, &[true, false], bytes), (false, true));
 }
 
 #[tokio::test]

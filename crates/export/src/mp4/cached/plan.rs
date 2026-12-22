@@ -134,6 +134,7 @@ pub(super) fn verify_hit_segments(
 const SEGMENTS_BEFORE_PROJECTING_SIZE: u64 = 30;
 
 pub(super) struct CacheRoom {
+    hit_keys: HashSet<CacheKey>,
     budget: u64,
     total_frames: u64,
     settled_frames: u64,
@@ -174,11 +175,14 @@ impl CacheRoom {
     ) -> Self {
         let mut frames = 0u64;
         let mut bytes = 0u64;
+        let mut hit_keys = HashSet::new();
         for (segment, _) in plan.segments.iter().zip(hits).filter(|&(_, hit)| *hit) {
+            hit_keys.insert(segment.key);
             frames += u64::from(segment.frame_count());
             bytes += fs::metadata(cache.video_path(&segment.key)).map_or(0, |m| m.len());
         }
         let room = Self {
+            hit_keys,
             budget: cache.budget_bytes().min(bytes.saturating_add(spare_bytes)),
             total_frames: u64::from(plan.total_frames),
             settled_frames,
@@ -220,6 +224,10 @@ impl CacheRoom {
         if self.has_space_for(track.stored_bytes()) {
             let _ = cache.put_audio_track(key, track);
         }
+    }
+
+    pub(super) fn already_holds(&self, key: &CacheKey) -> bool {
+        self.hit_keys.contains(key)
     }
 
     pub(super) fn has_space_for(&self, bytes: u64) -> bool {
