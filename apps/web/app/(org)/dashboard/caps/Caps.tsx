@@ -39,6 +39,7 @@ import {
 	PageSizeSelect,
 } from "./components/CapListHeader";
 import { CapPagination } from "./components/CapPagination";
+import { isCapInSelection } from "./components/cap-delete-target";
 import { DragHint } from "./components/DragHint";
 import { EmptyCapState } from "./components/EmptyCapState";
 import type { FolderDataType } from "./components/Folder";
@@ -410,7 +411,7 @@ export const Caps = ({
 												cap={video}
 												analytics={videoAnalytics ?? 0}
 												onDelete={() => {
-													if (selectedCaps.length > 0) {
+													if (isCapInSelection(selectedCaps, video.id)) {
 														deleteCaps(selectedCaps);
 													} else {
 														deleteCap(video.id);
