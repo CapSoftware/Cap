@@ -1042,7 +1042,7 @@ impl EditorWindow {
             || export_in_progress();
         let recording_active = crate::session::RecordingSession::recording_in_flight(cx)
             || crate::meetings::Meetings::holds_microphone(cx)
-            || self.is_export_ahead_voiceover_recording();
+            || Self::any_voiceover_recording();
         let import_running = crate::import::imports_in_flight(cx)
             || self.clips.is_importing()
             || self.audio_import_pending.is_some();

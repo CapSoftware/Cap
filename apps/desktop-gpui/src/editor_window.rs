@@ -4427,10 +4427,6 @@ impl EditorWindow {
                 .is_some_and(|export| export.bpp_dragging)
     }
 
-    pub(crate) fn is_export_ahead_voiceover_recording(&self) -> bool {
-        self.voiceover_capture_active()
-    }
-
     /// Every way an editor window goes away takes its engine first: closing,
     /// reloading after an import, and the editor's own Delete.
     pub fn take_instance(&mut self) -> Option<Arc<EditorInstance>> {
