@@ -257,6 +257,8 @@ export const ProCard = ({ collapsed, onToggle }: PlanToggle) => {
 				openGift();
 				return;
 			}
+			// Gifts open on a year. Plans someone picked for themselves stay put.
+			if (!card.current.gift) return;
 			setGift(false);
 			setAnnual(false);
 		},
