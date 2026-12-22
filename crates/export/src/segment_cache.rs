@@ -153,15 +153,18 @@ fn packets_len(packets: &[CachedPacket]) -> usize {
 }
 
 impl CachedVideoSegment {
-    fn stored_bytes(&self) -> u64 {
+    pub(crate) fn stored_bytes(&self) -> u64 {
         let metadata = HEADER_LEN + 12 + self.extradata.len() + self.thumbnail_jpeg.len();
         (metadata + packets_len(&self.packets)) as u64
     }
 }
 
 impl CachedAudioTrack {
-    pub(crate) fn packet_bytes(&self) -> u64 {
-        packets_len(&self.packets) as u64
+    pub(crate) fn stored_bytes(&self) -> u64 {
+        let track = self.params.as_ref().map_or(0, |params| {
+            42 + params.codec_name.len() + params.extradata.len() + packets_len(&self.packets)
+        });
+        (HEADER_LEN + 1 + track) as u64
     }
 }
 
@@ -475,7 +478,7 @@ impl SegmentCache {
         key: &CacheKey,
         track: &CachedAudioTrack,
     ) -> io::Result<u64> {
-        let mut payload = Vec::with_capacity(64 + packets_len(&track.packets));
+        let mut payload = Vec::with_capacity(track.stored_bytes() as usize - HEADER_LEN);
         match &track.params {
             None => {
                 payload.push(0);

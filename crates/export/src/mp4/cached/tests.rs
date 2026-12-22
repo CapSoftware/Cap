@@ -36,6 +36,8 @@ use crate::{
     },
     segment_cache::{CacheKey, CachedAudioTrack, CachedPacket, CachedVideoSegment, SegmentCache},
 };
+use cap_editor::MusicTracks;
+use cap_enc_ffmpeg::aac::AacStreamParams;
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, StudioRecordingMeta, XY};
 use cap_rendering::{
     FrameSubstitution, HoverChanges, Nv12RenderedFrame, ProjectRecordingsMeta, RenderOptions,
@@ -2411,7 +2413,16 @@ fn nothing_is_written_without_space_beside_the_output() {
     let cache = SegmentCache::open(dir.path().to_path_buf(), 1_000_000).unwrap();
     let plan = small_plan(vec![0..2, 2..4]);
     let track = CachedAudioTrack {
-        params: None,
+        params: Some(AacStreamParams {
+            codec_name: "aac".to_string(),
+            sample_rate: 48_000,
+            channels: 2,
+            frame_size: 1024,
+            initial_padding: 1024,
+            bit_rate: 320_000,
+            time_base: ffmpeg::Rational(1, 48_000),
+            extradata: vec![1; 5],
+        }),
         packets: vec![CachedPacket {
             pts: 0,
             dts: 0,
@@ -2426,8 +2437,28 @@ fn nothing_is_written_without_space_beside_the_output() {
         (room.is_full(), cache.audio_path(&plan.audio_key).exists())
     };
     assert_eq!(store_audio(0), (true, false));
-    assert_eq!(store_audio(100), (false, false));
-    assert_eq!(store_audio(1_000), (false, true));
+    assert_eq!(store_audio(track.stored_bytes() - 1), (false, false));
+    assert_eq!(store_audio(track.stored_bytes()), (false, true));
+    let written = fs::metadata(cache.audio_path(&plan.audio_key)).unwrap();
+    assert_eq!(written.len(), track.stored_bytes());
+
+    let segment = CachedVideoSegment {
+        frame_count: 1,
+        extradata: Vec::new(),
+        thumbnail_jpeg: Vec::new(),
+        packets: track.packets.clone(),
+    };
+    let store_video = |spare_bytes| {
+        let room = CacheRoom::new(&cache, &plan, &[], spare_bytes, SETTLED_FRAMES);
+        let room = Arc::new(room);
+        let (tx, writer) = spawn_cache_writer(cache.clone(), Arc::clone(&room), None);
+        tx.send(([1; 32], segment.clone())).unwrap();
+        drop(tx);
+        writer.join().unwrap();
+        (room.is_full(), cache.video_path(&[1; 32]).exists())
+    };
+    assert_eq!(store_video(segment.stored_bytes() - 1), (true, false));
+    assert_eq!(store_video(segment.stored_bytes()), (false, true));
 }
 
 #[tokio::test]
@@ -2775,9 +2806,12 @@ async fn audio_that_cannot_be_loaded_adds_no_track() {
     assert!(!cap_editor::music_track_ranges(&project).is_empty());
 
     let mut plan = small_plan(Vec::new());
-    assert!(!plan.has_all_music(&project, &Default::default()));
+    assert!(!plan.loaded_music_matches_key(&project, &Default::default()));
+    let loaded = MusicTracks::from([("missing-music.mp3".to_string(), Default::default())]);
+    assert!(plan.loaded_music_matches_key(&project, &loaded));
     plan.missing_music.insert("missing-music.mp3".to_string());
-    assert!(plan.has_all_music(&project, &Default::default()));
+    assert!(plan.loaded_music_matches_key(&project, &Default::default()));
+    assert!(!plan.loaded_music_matches_key(&project, &loaded));
 
     let has_audio = async |sounds| {
         load_export_audio(&[], &project, dir.path(), sounds, &|| false)

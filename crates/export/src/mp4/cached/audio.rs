@@ -207,7 +207,7 @@ pub(super) async fn encode_audio_detached_to_cache(
     .await
     .ok_or(CachedExportError::Cancelled)?;
 
-    let has_all_music = plan.has_all_music(&base.project_config, &music);
+    let music_matches_key = plan.loaded_music_matches_key(&base.project_config, &music);
     let project = base.project_config.clone();
     let total_frames = plan.total_frames;
     let audio_key = plan.audio_key;
@@ -233,7 +233,7 @@ pub(super) async fn encode_audio_detached_to_cache(
                 params: None,
                 packets: Vec::new(),
             };
-            if has_all_music {
+            if music_matches_key {
                 room.store_audio(&cache, &audio_key, &track);
             }
             return Ok(track);
@@ -306,7 +306,7 @@ pub(super) async fn encode_audio_detached_to_cache(
             params: Some(params),
             packets: recorded,
         };
-        if has_all_music {
+        if music_matches_key {
             room.store_audio(&cache, &audio_key, &track);
         }
         Ok(track)

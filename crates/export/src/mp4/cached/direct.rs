@@ -183,9 +183,9 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
         ),
     };
 
-    let has_all_music = loaded_audio
+    let music_matches_key = loaded_audio
         .as_ref()
-        .is_none_or(|audio| plan.has_all_music(&base.project_config, &audio.music));
+        .is_none_or(|audio| plan.loaded_music_matches_key(&base.project_config, &audio.music));
 
     let validation_failure = unused_audio.as_ref().map(|_| Arc::new(Notify::new()));
     let audio_validation = unused_audio.map(|validation| {
@@ -543,7 +543,7 @@ pub(super) async fn direct_mux_and_tee<F: FnMut(u32) -> bool + Send + 'static>(
     }
 
     if let Some((Some(track), key)) = recorded_audio
-        && has_all_music
+        && music_matches_key
     {
         room.store_audio(cache, &key, &track);
     }

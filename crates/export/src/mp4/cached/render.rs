@@ -94,7 +94,8 @@ pub(super) fn spawn_cache_writer(
         .name("segment-cache-writer".to_string())
         .spawn(move || {
             for (key, seg) in rx {
-                if room.is_full() {
+                if !room.has_space_for(seg.stored_bytes()) {
+                    room.mark_full();
                     continue;
                 }
                 match cache.put_video_segment(&key, &seg) {

@@ -55,16 +55,15 @@ impl ExportCachePlan {
         self.encoder_mode.bitrate() as u64 / 8 * u64::from(frames) / u64::from(fps.max(1))
     }
 
-    /// The audio key covers music files that are missing, but not files that
-    /// exist and could not be read this time.
-    pub(super) fn has_all_music(
+    /// The audio key records which music files were missing when it was made.
+    pub(super) fn loaded_music_matches_key(
         &self,
         project: &ProjectConfiguration,
         loaded: &MusicTracks,
     ) -> bool {
         music_track_ranges(project)
             .into_keys()
-            .all(|path| loaded.contains_key(path) || self.missing_music.contains(path))
+            .all(|path| loaded.contains_key(path) != self.missing_music.contains(path))
     }
 }
 
@@ -218,10 +217,13 @@ impl CacheRoom {
         key: &CacheKey,
         track: &CachedAudioTrack,
     ) {
-        let bytes = self.bytes.load(Ordering::Relaxed) + track.packet_bytes();
-        if !self.is_full() && bytes <= self.budget {
+        if self.has_space_for(track.stored_bytes()) {
             let _ = cache.put_audio_track(key, track);
         }
+    }
+
+    pub(super) fn has_space_for(&self, bytes: u64) -> bool {
+        !self.is_full() && self.bytes.load(Ordering::Relaxed).saturating_add(bytes) <= self.budget
     }
 
     pub(super) fn mark_full(&self) {
