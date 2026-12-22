@@ -102,6 +102,7 @@ fn plan(total_frames: u32, fps: u32, cores: usize, requested: Option<usize>) -> 
 fn hardware_plan(
     total_frames: u32,
     fps: u32,
+    cores: usize,
     engines: usize,
     requested: Option<usize>,
 ) -> TurboPlan {
@@ -113,7 +114,8 @@ fn hardware_plan(
     };
     TurboPlan {
         chunks: split_chunks(total_frames, count),
-        threads: 1,
+        // VideoToolbox ignores this; a fallback to libx264 encodes with it.
+        threads: (cores / count).max(1),
     }
 }
 
@@ -1019,6 +1021,7 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
             let hw_plan = hardware_plan(
                 total_frames,
                 fps,
+                cores,
                 videotoolbox_engine_count(),
                 requested_chunks,
             );
@@ -1239,7 +1242,6 @@ pub(crate) async fn export_with_hardware_preference<F: FnMut(u32) -> bool + Send
                 );
                 preopened_detached.clear();
                 encoder_settings.use_videotoolbox_hw = false;
-                encoder_settings.tuning.threads = (cores / plan.chunks.len().max(1)).max(1);
             }
             (first, returned_rx, encoder_settings)
         } else {
@@ -1504,13 +1506,15 @@ mod tests {
     fn apple_video_encoder_node_matching_and_hardware_plan() {
         assert!(videotoolbox_engine_count() <= MAX_CHUNKS);
 
-        assert_eq!(hardware_plan(60 * 12, 60, 1, None).chunks.len(), 1);
-        assert_eq!(hardware_plan(60 * 12, 60, 2, None).chunks.len(), 2);
-        assert_eq!(hardware_plan(60 * 16, 60, 4, None).chunks.len(), 4);
-        assert_eq!(hardware_plan(60 * 7, 60, 2, None).chunks.len(), 1);
-        assert_eq!(hardware_plan(60 * 12, 60, 2, Some(3)).chunks.len(), 3);
+        assert_eq!(hardware_plan(60 * 12, 60, 10, 1, None).chunks.len(), 1);
+        assert_eq!(hardware_plan(60 * 12, 60, 10, 1, None).threads, 10);
+        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, None).threads, 5);
+        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, None).chunks.len(), 2);
+        assert_eq!(hardware_plan(60 * 16, 60, 10, 4, None).chunks.len(), 4);
+        assert_eq!(hardware_plan(60 * 7, 60, 10, 2, None).chunks.len(), 1);
+        assert_eq!(hardware_plan(60 * 12, 60, 10, 2, Some(3)).chunks.len(), 3);
         assert_eq!(
-            hardware_plan(60 * 12, 60, 2, Some(4)).chunks,
+            hardware_plan(60 * 12, 60, 10, 2, Some(4)).chunks,
             vec![0..180, 180..360, 360..540, 540..720]
         );
 
