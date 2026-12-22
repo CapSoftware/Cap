@@ -1105,8 +1105,8 @@ fn compositor_thread(
                         None => continue,
                     },
                     _ = stale => Event::Stale,
-                    result = camera => Event::Camera(result),
                     result = screen => Event::Screen(result),
+                    result = camera => Event::Camera(result),
                 }
             };
             let output = match event {
@@ -1151,7 +1151,10 @@ fn compositor_thread(
                     else {
                         continue;
                     };
-                    output
+                    match video_tx.try_send(output) {
+                        Err(error) if error.is_disconnected() => break,
+                        _ => continue,
+                    }
                 }
                 Event::Screen(Some(screen)) => match &mut drawn {
                     DrawnCamera::Live { receiver, .. } => {
@@ -1467,8 +1470,7 @@ struct LastScreen {
     frame: FFmpegVideoFrame,
     /// The pixels the camera covers in `frame`, or empty when it has no camera.
     under_camera: Vec<u8>,
-    captured_at: Instant,
-    drawn_at: Instant,
+    redraw_due: Instant,
 }
 
 struct Compositor {
@@ -1503,9 +1505,12 @@ impl Compositor {
         self.last_screen = frame.duplicate().map(|frame| LastScreen {
             frame,
             under_camera,
-            captured_at,
-            drawn_at: captured_at,
+            redraw_due: captured_at + self.frame_interval() * 2,
         });
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs(1) / self.info.fps().max(1)
     }
 
     /// The last screen frame with a newer camera frame on it, once the screen
@@ -1517,11 +1522,12 @@ impl Compositor {
         camera_generation: u64,
         camera_at: Instant,
     ) -> anyhow::Result<Option<FFmpegVideoFrame>> {
-        let interval = Duration::from_secs(1) / self.info.fps().max(1);
-        let Some(last) = self.last_screen.take_if(|last| {
-            camera_at.saturating_duration_since(last.captured_at) >= interval * 2
-                && camera_at.saturating_duration_since(last.drawn_at) >= interval * 3 / 4
-        }) else {
+        let interval = self.frame_interval();
+        // A quarter interval early still counts, so camera jitter skips no frame.
+        let Some(last) = self
+            .last_screen
+            .take_if(|last| camera_at + interval / 4 >= last.redraw_due)
+        else {
             return Ok(None);
         };
         let mut screen = FFmpegVideoFrame {
@@ -1539,7 +1545,7 @@ impl Compositor {
         }
         let output = self.compose(screen, camera, camera_generation)?;
         if let Some(redrawn) = self.last_screen.as_mut() {
-            redrawn.captured_at = last.captured_at;
+            redrawn.redraw_due = (last.redraw_due + interval).max(camera_at);
         }
         Ok(Some(output))
     }
@@ -3741,6 +3747,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_faster_camera_redraws_a_still_screen_at_the_recording_rate() {
+        ffmpeg::init().unwrap();
+        let start = Instant::now();
+        for camera_fps in [24u32, 30, 50, 60, 120] {
+            let mut compositor = Compositor::new(
+                VideoInfo::from_raw_ffmpeg(Pixel::RGBA, 4, 4, 30),
+                presentation(2, 2),
+            );
+            let mut frame = camera_frame();
+            frame.timestamp = Timestamp::Instant(start);
+            compositor.compose(frame, &camera_frame(), 0).unwrap();
+            let redrawn = (1..=camera_fps * 4)
+                .filter(|index| {
+                    let at = start + Duration::from_secs(1) * *index / camera_fps;
+                    compositor
+                        .redraw_still_screen(&camera_frame(), u64::from(*index), at)
+                        .unwrap()
+                        .is_some()
+                })
+                .count() as u32;
+            let expected = camera_fps.min(30) * 4;
+            assert!(
+                (expected - 3..=expected).contains(&redrawn),
+                "{camera_fps} fps camera: {redrawn} redraws in 4 s, expected about {expected}"
+            );
+        }
+    }
+
+    /// The camera keeps arriving while the encoder is behind: a redraw is
+    /// dropped instead of waiting, so the next screen frame is not held up.
+    #[tokio::test]
+    async fn a_redraw_never_waits_for_a_full_output() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        let mut screen = camera_frame();
+        screen.timestamp = Timestamp::Instant(
+            Instant::now()
+                .checked_sub(Duration::from_millis(500))
+                .unwrap(),
+        );
+        worker.screen.send(screen).await.unwrap();
+        let started = Instant::now();
+        for index in 0..20 {
+            let mut camera = colored_camera(BLUE);
+            camera.timestamp = Timestamp::Instant(started + Duration::from_millis(40) * index);
+            worker
+                .camera
+                .send_timeout(camera, Duration::from_secs(1))
+                .unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_millis(500));
+        worker.stop.cancel();
+        assert!(worker.done.await.unwrap().is_ok());
     }
 
     #[tokio::test]
