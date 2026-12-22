@@ -252,18 +252,26 @@ pub(super) fn power_supply_source(root: &Path) -> PowerSource {
 
 #[cfg(any(test, all(not(target_os = "macos"), not(windows))))]
 fn combined_battery_percent(batteries: &[PathBuf]) -> Option<u8> {
-    let read = |battery: &Path, name: &str| read_sysfs(battery, name).parse::<u32>().ok();
-    let percent = |battery: &PathBuf| Some(u64::from(read(battery, "capacity")?.min(100)));
+    let read = |battery: &Path, name: &str| {
+        let value = read_sysfs(battery, name).parse::<u32>().ok()?;
+        Some(u128::from(value))
+    };
+    let percent = |battery: &PathBuf| Some(read(battery, "capacity")?.min(100));
     let weighted = |unit: &str| {
         let (mut stored, mut size) = (0, 0);
         for battery in batteries {
             let full = read(battery, &format!("{unit}_full")).filter(|full| *full > 0)?;
-            let full = u64::from(full);
-            stored += match read(battery, &format!("{unit}_now")) {
-                Some(now) => u64::from(now).min(full) * 100,
-                None => percent(battery)? * full,
+            let voltage = if unit == "energy" || batteries.len() == 1 {
+                1
+            } else {
+                read(battery, "voltage_min_design").filter(|voltage| *voltage > 0)?
             };
-            size += full;
+            stored += voltage
+                * match read(battery, &format!("{unit}_now")) {
+                    Some(now) => now.min(full) * 100,
+                    None => percent(battery)? * full,
+                };
+            size += voltage * full;
         }
         stored.checked_div(size)
     };

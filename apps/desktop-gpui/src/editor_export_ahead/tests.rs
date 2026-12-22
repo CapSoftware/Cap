@@ -953,7 +953,7 @@ fn two_batteries_report_their_combined_charge() {
     );
     assert_eq!(
         source("charge_full", ["3000000", "1000000"]),
-        on_battery(65)
+        on_battery(20)
     );
     assert_eq!(source("energy_full", ["10000000", "0"]), on_battery(20));
     assert_eq!(source("energy_full", ["10000000", ""]), on_battery(20));
@@ -979,6 +979,22 @@ fn every_battery_counts_towards_the_charge() {
     assert_eq!(
         source(&[("present", "0")]),
         PowerSource::Battery { percent: Some(80) }
+    );
+
+    let pack = |now, full, voltage| {
+        battery(&[
+            ("charge_now", now),
+            ("charge_full", full),
+            ("voltage_min_design", voltage),
+        ])
+    };
+    let packs = [
+        pack("4000000", "4000000", "5000000"),
+        pack("0", "3000000", "15000000"),
+    ];
+    assert_eq!(
+        platform::power_supply_source(sysfs(&[&packs[0], &packs[1]]).path()),
+        PowerSource::Battery { percent: Some(30) }
     );
 }
 
