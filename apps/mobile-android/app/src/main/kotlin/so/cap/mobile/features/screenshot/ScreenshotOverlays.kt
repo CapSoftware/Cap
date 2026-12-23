@@ -1,0 +1,577 @@
+package so.cap.mobile.features.screenshot
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import so.cap.kit.Annotation
+import so.cap.kit.AnnotationType
+import so.cap.kit.BoxHandle
+import so.cap.kit.end
+import so.cap.kit.handle
+import so.cap.kit.linear
+import so.cap.kit.middle
+import so.cap.kit.start
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapTheme
+
+@Composable
+fun SelectionOverlay(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
+    Canvas(Modifier.fillMaxSize()) {
+        val guides = model.guides
+        guides.x?.let {
+            val x = viewport.toStage(it, 0.0).x
+            drawLine(Guide, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+        }
+        guides.y?.let {
+            val y = viewport.toStage(0.0, it).y
+            drawLine(Guide, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+        }
+        val mark = model.selectedAnnotation ?: return@Canvas
+        if (model.editingText != null) return@Canvas
+        if (mark.type.linear) {
+            drawHandle(viewport.toStage(mark.start))
+            drawHandle(viewport.toStage(mark.end))
+            val span = (viewport.toStage(mark.start) - viewport.toStage(mark.end)).getDistance()
+            if (span > 72.dp.toPx()) drawHandle(viewport.toStage(mark.middle), small = true)
+            return@Canvas
+        }
+        if (mark.outlined) {
+            val corners = BoxHandle.CORNERS.map { viewport.toStage(mark.handle(it)) }
+            for (index in corners.indices) {
+                drawLine(
+                    Color.White.copy(alpha = 0.9f),
+                    corners[index],
+                    corners[(index + 1) % corners.size],
+                    1.5.dp.toPx(),
+                )
+                drawLine(
+                    Guide,
+                    corners[index],
+                    corners[(index + 1) % corners.size],
+                    1.dp.toPx(),
+                )
+            }
+        }
+        for (handle in model.handles(mark)) drawHandle(viewport.toStage(mark.handle(handle)))
+    }
+}
+
+private val Annotation.outlined: Boolean
+    get() =
+        type == AnnotationType.TEXT ||
+            type == AnnotationType.DRAW ||
+            type == AnnotationType.HIGHLIGHT ||
+            type == AnnotationType.MASK ||
+            type == AnnotationType.SPOTLIGHT
+
+private fun DrawScope.drawHandle(at: Offset, small: Boolean = false) {
+    val radius = (if (small) 5.dp else 7.dp).toPx()
+    drawCircle(Color.Black.copy(alpha = 0.18f), radius + 2.dp.toPx(), at + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, radius, at)
+    drawCircle(Guide, radius - 1.dp.toPx(), at, style = Stroke(1.5.dp.toPx()))
+}
+
+/** The space a mark takes on the stage, turned or not. */
+private fun ScreenshotViewport.space(mark: Annotation): Rect {
+    val box = mark.bounds
+    val corners =
+        if (mark.type.linear) listOf(mark.start, mark.middle, mark.end)
+        else BoxHandle.CORNERS.map { mark.handle(it) }
+    val points = corners.map { toStage(it) }
+    val ink = if (box.width == 0.0 && box.height == 0.0) 0f else (mark.strokeWidth * scale).toFloat()
+    return Rect(
+            points.minOf { it.x },
+            points.minOf { it.y },
+            points.maxOf { it.x },
+            points.maxOf { it.y },
+        )
+        .inflate(ink / 2)
+}
+
+@Composable
+fun MarkBubble(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
+    val mark = model.selectedAnnotation
+    var last by remember { mutableStateOf<Annotation?>(null) }
+    if (mark != null) last = mark
+    val shown = mark != null && !model.busy && model.editingText == null
+    AnimatedVisibility(
+        shown,
+        Modifier.layout { measurable, constraints ->
+            val bubble = measurable.measure(Constraints())
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                val held = last ?: return@layout
+                val space = viewport.space(held)
+                val gap = 16.dp.roundToPx()
+                val edge = 8.dp.roundToPx()
+                val above = space.top.roundToInt() - gap - bubble.height
+                val below = space.bottom.roundToInt() + gap
+                val y =
+                    if (above >= edge) above
+                    else if (below + bubble.height <= constraints.maxHeight - edge) below
+                    else space.center.y.roundToInt() - bubble.height / 2
+                val x = space.center.x.roundToInt() - bubble.width / 2
+                bubble.place(
+                    x.coerceIn(edge, max(edge, constraints.maxWidth - edge - bubble.width)),
+                    y.coerceIn(edge, max(edge, constraints.maxHeight - edge - bubble.height)),
+                )
+            }
+        },
+        enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), initialScale = 0.8f),
+        exit = fadeOut(CapMotion.fade()),
+    ) {
+        val name = last?.kind?.let { stringResource(it.label).lowercase() }.orEmpty()
+        Row(
+            Modifier.background(CapTheme.colors.tray, CircleShape).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CapIconButton(
+                CapIcons.Copy,
+                stringResource(R.string.screenshot_duplicate, name),
+                { last?.let { model.duplicate(it.id) } },
+                Modifier.testTag("screenshot-duplicate"),
+                tint = Color.White,
+            )
+            CapIconButton(
+                CapIcons.Delete,
+                stringResource(R.string.screenshot_delete_annotation, name),
+                { last?.let { model.delete(it.id) } },
+                Modifier.testTag("screenshot-delete"),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+// Appears only when the finger slows down to place something, so quick marks stay unobstructed.
+@Composable
+fun BoxScope.Loupe(
+    hand: Hand,
+    model: ScreenshotEditorModel,
+    viewport: ScreenshotViewport,
+    draw: DrawScope.() -> Unit,
+) {
+    val wanted = hand.at != null && hand.steady && model.aiming
+    val shown by animateFloatAsState(if (wanted) 1f else 0f, CapMotion.snappy(), label = "loupe")
+    var last by remember { mutableStateOf(Offset.Zero) }
+    hand.at?.let { last = it }
+    if (shown == 0f) return
+    val diameter = 124.dp
+    val stage = CapTheme.colors.viewer
+    Canvas(
+        Modifier.align(Alignment.TopStart)
+            .offset {
+                val half = diameter.toPx() / 2
+                val lift = 104.dp.toPx()
+                val room = viewport.stage
+                val aside = last.y - lift - half < 0f
+                val x =
+                    if (!aside) last.x
+                    else if (last.x > room.width / 2) last.x - lift else last.x + lift
+                val y = if (aside) last.y else last.y - lift
+                IntOffset(
+                    (x.coerceIn(half, max(half, room.width - half)) - half).roundToInt(),
+                    (y.coerceIn(half, max(half, room.height - half)) - half).roundToInt(),
+                )
+            }
+            .size(diameter)
+            .graphicsLayer {
+                alpha = shown
+                scaleX = 0.6f + 0.4f * shown
+                scaleY = scaleX
+                transformOrigin = TransformOrigin(0.5f, 1f)
+                shape = CircleShape
+                clip = true
+                shadowElevation = 8.dp.toPx()
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+    ) {
+        drawRect(stage)
+        translate(center.x - last.x, center.y - last.y) { scale(LOUPE_ZOOM, last) { draw() } }
+        val arm = 5.dp.toPx()
+        drawCircle(Color.Black.copy(alpha = 0.4f), arm, center, style = Stroke(3.dp.toPx()))
+        drawCircle(Color.White, arm, center, style = Stroke(1.5.dp.toPx()))
+        drawCircle(
+            Color.White,
+            size.minDimension / 2 - 1.dp.toPx(),
+            center,
+            style = Stroke(2.dp.toPx()),
+        )
+    }
+}
+
+// Typed where it will be, at the size it will be. The field is laid out in picture pixels and
+// scaled like the picture, so nothing moves when typing ends.
+@Composable
+fun WordsField(model: ScreenshotEditorModel, mark: Annotation, viewport: ScreenshotViewport) {
+    val focus = remember { FocusRequester() }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var value by
+        remember(mark.id) {
+            val text = mark.text.orEmpty()
+            mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+        }
+    val ink = Color(mark.strokeColor.argb)
+    val label = stringResource(R.string.screenshot_text_field)
+    // Only the cursor and the selection handles read this. The words are sized in picture pixels.
+    val density = (model.unit * CARET).toFloat()
+    LaunchedEffect(mark.id) { focus.requestFocus() }
+    CompositionLocalProvider(
+        LocalDensity provides Density(density),
+        LocalTextSelectionColors provides TextSelectionColors(ink, ink.copy(alpha = 0.3f)),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = {
+                value = it
+                model.type(it.text)
+            },
+            textStyle = wordsStyle(mark, density).copy(color = ink),
+            cursorBrush = SolidColor(ink),
+            onTextLayout = { layout = it },
+            modifier =
+                Modifier.layout { measurable, constraints ->
+                        val field =
+                            measurable.measure(Constraints(maxWidth = wordsWidth(model.project)))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            field.placeWithLayer(0, 0) {
+                                val held = model.selectedAnnotation ?: mark
+                                val centre = viewport.toStage(held.bounds.centre)
+                                val scale = viewport.scale
+                                translationX = centre.x - field.width / 2f
+                                translationY = centre.y - field.height / 2f
+                                scaleX = scale
+                                scaleY = scale
+                                rotationZ = held.rotation.toFloat()
+                                transformOrigin = TransformOrigin.Center
+                            }
+                        }
+                    }
+                    .focusRequester(focus)
+                    .testTag("screenshot-text-field")
+                    .semantics { contentDescription = label }
+                    .drawBehind {
+                        val drawn = layout ?: return@drawBehind
+                        val rim = max(1f, (fontSize(mark) * TEXT_RIM).toFloat())
+                        drawText(
+                            drawn,
+                            rimColour(mark.strokeColor),
+                            drawStyle =
+                                Stroke(rim * 2, join = StrokeJoin.Round, cap = StrokeCap.Round),
+                        )
+                    },
+        )
+    }
+}
+
+@Composable
+fun CropOverlay(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
+    val lines by animateFloatAsState(if (model.busy) 1f else 0f, CapMotion.fade(), label = "grid")
+    val shade = CapTheme.colors.viewer.copy(alpha = 0.72f)
+    Canvas(
+        Modifier.fillMaxSize().graphicsLayer {
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    ) {
+        val rect = model.project.visible
+        val from = viewport.toStage(rect.x, rect.y)
+        val to = viewport.toStage(rect.right, rect.bottom)
+        val area = Rect(from, to)
+        drawRect(shade, Offset.Zero, Size(size.width, max(0f, area.top)))
+        drawRect(
+            shade,
+            Offset(0f, area.bottom),
+            Size(size.width, max(0f, size.height - area.bottom)),
+        )
+        drawRect(shade, Offset(0f, area.top), Size(max(0f, area.left), area.height))
+        drawRect(
+            shade,
+            Offset(area.right, area.top),
+            Size(max(0f, size.width - area.right), area.height),
+        )
+        val white = Color.White
+        for (part in 1..2) {
+            val x = area.left + area.width * part / 3
+            val y = area.top + area.height * part / 3
+            val faint = white.copy(alpha = 0.5f * lines)
+            drawLine(faint, Offset(x, area.top), Offset(x, area.bottom), 1.dp.toPx())
+            drawLine(faint, Offset(area.left, y), Offset(area.right, y), 1.dp.toPx())
+        }
+        drawRect(
+            white.copy(alpha = 0.8f),
+            area.topLeft,
+            area.size,
+            style = Stroke(1.dp.toPx()),
+        )
+        val thick = 4.dp.toPx()
+        val out = area.inflate(thick / 2)
+        val arm = minOf(22.dp.toPx(), area.width / 3, area.height / 3)
+        fun bar(a: Offset, b: Offset) = drawLine(white, a, b, thick, StrokeCap.Round)
+        for (handle in BoxHandle.CORNERS) {
+            val at =
+                Offset(
+                    if (handle.x < 0) out.left else out.right,
+                    if (handle.y < 0) out.top else out.bottom,
+                )
+            bar(at, Offset(at.x - handle.x * arm, at.y))
+            bar(at, Offset(at.x, at.y - handle.y * arm))
+        }
+        val half = arm / 2
+        if (area.width > arm * 5) {
+            bar(Offset(area.center.x - half, out.top), Offset(area.center.x + half, out.top))
+            bar(Offset(area.center.x - half, out.bottom), Offset(area.center.x + half, out.bottom))
+        }
+        if (area.height > arm * 5) {
+            bar(Offset(out.left, area.center.y - half), Offset(out.left, area.center.y + half))
+            bar(Offset(out.right, area.center.y - half), Offset(out.right, area.center.y + half))
+        }
+    }
+}
+
+// The picture and every mark on it, for people who can't see or can't point. They take no touches.
+@Composable
+fun MarkNodes(
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
+    viewport: ScreenshotViewport,
+    content: Rect,
+    hidden: Boolean,
+) {
+    val marks by remember(hidden) {
+        derivedStateOf { if (hidden) emptyList() else model.project.annotations }
+    }
+    val kind = model.taste.kind(model.tool)
+    val name = kind?.let { stringResource(it.label).lowercase() }
+    val add = name?.let { stringResource(R.string.screenshot_add_middle, it) }
+    val described =
+        pluralStringResource(
+            R.plurals.screenshot_described,
+            marks.size,
+            images.width,
+            images.height,
+            marks.size,
+        )
+    Layout(
+        content = {
+            Box(
+                Modifier.testTag("screenshot-canvas").semantics {
+                    contentDescription = described
+                    if (add != null)
+                        customActions =
+                            listOf(
+                                CustomAccessibilityAction(add) {
+                                    model.addInMiddle()
+                                    true
+                                }
+                            )
+                }
+            )
+            for (mark in marks) key(mark.id) { MarkNode(model, mark) }
+        }
+    ) { measurables, constraints ->
+        val scale = viewport.scale
+        val least = 24.dp.toPx()
+        val sizes =
+            listOf(content.size) +
+                marks.map { mark ->
+                    val box = mark.bounds
+                    val turned = hypot(box.width, box.height).toFloat()
+                    if (mark.rotation == 0.0) Size(box.width.toFloat(), box.height.toFloat())
+                    else Size(turned, turned)
+                }
+        val placeables =
+            measurables.mapIndexed { index, measurable ->
+                val size = sizes[index]
+                measurable.measure(
+                    Constraints.fixed(
+                        max(least, size.width * scale).roundToInt().coerceAtMost(LARGEST),
+                        max(least, size.height * scale).roundToInt().coerceAtMost(LARGEST),
+                    )
+                )
+            }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                if (index == 0) {
+                    val at = viewport.toStage(content.left.toDouble(), content.top.toDouble())
+                    placeable.place(at.x.roundToInt(), at.y.roundToInt())
+                } else {
+                    val centre = viewport.toStage(marks[index - 1].bounds.centre)
+                    placeable.place(
+                        (centre.x - placeable.width / 2f).roundToInt(),
+                        (centre.y - placeable.height / 2f).roundToInt(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation) {
+    val name = stringResource(mark.kind.label)
+    val lower = name.lowercase()
+    val described =
+        when (mark.type) {
+            AnnotationType.TEXT -> stringResource(R.string.screenshot_mark_text, mark.text.orEmpty())
+            AnnotationType.STEP ->
+                stringResource(R.string.screenshot_mark_step, model.project.step(mark.id))
+            else -> name
+        }
+    val step = model.unit * NUDGE
+    val actions =
+        listOf(
+            stringResource(R.string.screenshot_action_edit).takeIf {
+                mark.type == AnnotationType.TEXT
+            } to { model.edit(mark.id) },
+            stringResource(R.string.screenshot_action_left) to { model.nudge(mark.id, -step, 0.0) },
+            stringResource(R.string.screenshot_action_right) to { model.nudge(mark.id, step, 0.0) },
+            stringResource(R.string.screenshot_action_up) to { model.nudge(mark.id, 0.0, -step) },
+            stringResource(R.string.screenshot_action_down) to { model.nudge(mark.id, 0.0, step) },
+            stringResource(R.string.screenshot_action_bigger) to { model.grow(mark.id, 1.25) },
+            stringResource(R.string.screenshot_action_smaller) to { model.grow(mark.id, 0.8) },
+            stringResource(R.string.screenshot_duplicate, lower) to { model.duplicate(mark.id) },
+            stringResource(R.string.screenshot_delete_annotation, lower) to
+                {
+                    model.delete(mark.id)
+                },
+        )
+    Box(
+        Modifier.semantics {
+            contentDescription = described
+            selected = model.selected == mark.id
+            onClick {
+                model.select(mark.id)
+                true
+            }
+            customActions =
+                actions.mapNotNull { (label, act) ->
+                    label?.let {
+                        CustomAccessibilityAction(it) {
+                            act()
+                            true
+                        }
+                    }
+                }
+        }
+    )
+}
+
+// A long page is far taller than the screen, so its edge carries a grip to run along it.
+@Composable
+fun BoxScope.PictureRail(viewport: ScreenshotViewport) {
+    val long by remember { derivedStateOf { viewport.portion in 0f..0.5f && viewport.hidden > 0f } }
+    if (!long) return
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    fun length(): Float =
+        with(density) { max(48.dp.toPx(), viewport.stage.height * viewport.portion) }
+    Box(
+        Modifier.align(Alignment.TopEnd)
+            .offset {
+                IntOffset(
+                    0,
+                    (viewport.scrolled * (viewport.stage.height - length())).roundToInt(),
+                )
+            }
+            .size(width = 28.dp, height = with(density) { length().toDp() })
+            .draggable(
+                rememberDraggableState { moved ->
+                    val room = viewport.stage.height - length()
+                    if (room > 0f)
+                        scope.launch { viewport.scrollTo(viewport.scrolled + moved / room) }
+                },
+                Orientation.Vertical,
+            )
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterEnd)
+                .padding(end = 4.dp, top = 6.dp, bottom = 6.dp)
+                .width(5.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f), CircleShape)
+                .padding(1.dp)
+                .background(Color.White.copy(alpha = 0.85f), CircleShape)
+        )
+    }
+}
+
+private val Guide = Color(0xFF4785FF)
+private const val LOUPE_ZOOM = 2f
+private const val CARET = 1.3
+private const val NUDGE = 12.0
+private const val LARGEST = 20_000

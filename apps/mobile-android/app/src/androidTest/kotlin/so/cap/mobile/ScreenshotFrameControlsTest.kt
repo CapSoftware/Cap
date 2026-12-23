@@ -5,10 +5,12 @@ import android.graphics.Color
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -35,9 +37,11 @@ import so.cap.kit.Rgb
 import so.cap.kit.ScreenInsets
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.ScreenshotRect
+import so.cap.kit.Studio
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
+import so.cap.mobile.features.screenshot.ScreenshotOutput
 import so.cap.mobile.features.screenshot.renderScreenshot
 
 @RunWith(AndroidJUnit4::class)
@@ -64,10 +68,14 @@ class ScreenshotFrameControlsTest {
     private val images = ScreenshotImages.of(createBitmap(400, 800).apply { eraseColor(Color.RED) })
     private val uncertain =
         capture.copy(insets = checkNotNull(capture.insets).copy(statusBarMayBeAbsent = true))
-    private var output: ScreenshotProject? = null
 
     private fun showingFrame(project: ScreenshotProject, test: (ScreenshotEditorModel) -> Unit) {
-        val model = ScreenshotEditorModel(project, {}, { 0.0 to 0.0 })
+        val model = ScreenshotEditorModel(
+                project,
+                images.map,
+                onChange = {},
+                measureText = { _, _ -> 0.0 to 0.0 },
+            )
         ActivityScenario.launch<GalleryActivity>(Intent(app, GalleryActivity::class.java)).use {
             scenario ->
             scenario.onActivity {
@@ -76,15 +84,17 @@ class ScreenshotFrameControlsTest {
                         model,
                         images,
                         onClose = {},
-                        onDone = { output = model.project },
+                        output = ScreenshotOutput({}, {}, {}, {}),
                     )
                 }
             }
-            compose.onNodeWithTag("screenshot-tool-style").performScrollTo().performClick()
-            compose.onNodeWithText("Device frame").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-tool-frame").performScrollTo().performClick()
             test(model)
         }
     }
+
+    private fun setting(name: String) =
+        compose.onNode(hasText(name) and hasAnyAncestor(hasTestTag("screenshot-settings")))
 
     private fun barPixel(): Int {
         val image = compose.onNodeWithTag("screenshot-canvas").captureToImage().asAndroidBitmap()
@@ -92,71 +102,93 @@ class ScreenshotFrameControlsTest {
     }
 
     @Test
-    fun anUncertainBarPreviewsWithoutEditingUntilApplied() =
+    fun aLookFramesThePictureInOneTapAndUndoTakesItAway() =
+        showingFrame(capture) { model ->
+            compose.onNodeWithTag("screenshot-look-plain").assertIsSelected()
+            compose.onNodeWithTag("screenshot-look-ink").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-look-ink").assertIsSelected()
+
+            compose.runOnIdle {
+                assertEquals(Studio.INK_WALLPAPER, model.project.background.source)
+                assertTrue(model.project.background.padding > 0.0)
+            }
+            compose.onNodeWithTag("screenshot-undo").performClick()
+            compose.onNodeWithTag("screenshot-look-plain").assertIsSelected()
+        }
+
+    @Test
+    fun aBackgroundChosenForABarePictureLeavesRoomToSeeIt() =
+        showingFrame(capture) { model ->
+            setting("Background").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Background 3 of", substring = true).performClick()
+
+            compose.runOnIdle {
+                assertNotEquals(BackgroundSource.None, model.project.background.source)
+                assertTrue(model.project.background.padding > 0.0)
+            }
+            Espresso.pressBack()
+            compose.onNodeWithTag("screenshot-look-plain").assertIsDisplayed()
+        }
+
+    @Test
+    fun anUncertainBarPreviewsWithoutEditingUntilKept() =
         showingFrame(uncertain) { model ->
-            val clean = compose.onNodeWithText("Clean status bar")
+            setting("Status bar").performScrollTo().performClick()
+            val clean = compose.onNodeWithTag("screenshot-status-bar-1")
             val apply = compose.onNodeWithTag("apply-status-bar")
             apply.assertDoesNotExist()
             val original = barPixel()
             assertEquals(Color.RED, original)
-            clean.performScrollTo().assertIsOff().performClick()
-            apply.assertExists()
+            clean.assertIsNotSelected().performClick()
+            apply.assertIsDisplayed()
             val preview = barPixel()
             assertTrue(Color.blue(preview) > Color.red(preview))
-            compose.runOnIdle {
-                assertEquals(uncertain, model.project)
-                assertFalse(model.canUndo)
-            }
-            compose.onNodeWithText("Cancel").performScrollTo().performClick()
+            compose.runOnIdle { assertFalse(model.canUndo) }
+            compose.onNodeWithText("Cancel").performClick()
             apply.assertDoesNotExist()
-            clean.assertIsOff()
+            clean.assertIsNotSelected()
             assertEquals(original, barPixel())
             clean.performClick()
             apply.assertExists()
             Espresso.pressBack()
             apply.assertDoesNotExist()
-            clean.assertIsOff()
+            clean.assertIsNotSelected()
             assertEquals(original, barPixel())
             compose.runOnIdle { assertFalse(model.canUndo) }
             clean.performClick()
-            apply.performScrollTo().performClick()
-            clean.assertIsOn()
+            apply.performClick()
+            clean.assertIsSelected()
             assertEquals(Color.rgb(20, 40, 200), barPixel())
-            compose.onNodeWithContentDescription("Undo").performClick()
-            clean.assertIsOff()
+            compose.onNodeWithContentDescription("Undo frame").performClick()
+            clean.assertIsNotSelected()
             compose.runOnIdle { assertFalse(model.canUndo) }
-            compose.onNodeWithContentDescription("Redo").performClick()
-            clean.assertIsOn()
+            compose.onNodeWithContentDescription("Redo frame").performClick()
+            clean.assertIsSelected()
             apply.assertDoesNotExist()
         }
 
     @Test
-    fun aSavedEnabledBarOpensAndTurnsOffWithoutConfirmation() {
+    fun aSavedCleanBarOpensAndTurnsOffWithoutConfirmation() {
         val background = uncertain.background
         val enabled = background.copy(device = background.device.copy(cleanStatusBar = true))
         showingFrame(uncertain.copy(background = enabled)) {
+            setting("Status bar").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-status-bar-1").assertIsSelected()
+            compose.onNodeWithTag("screenshot-status-bar-0").performClick().assertIsSelected()
             compose.onNodeWithTag("apply-status-bar").assertDoesNotExist()
-            compose.onNodeWithText("Clean status bar").performScrollTo().assertIsOn().performClick()
-            compose.onNodeWithTag("apply-status-bar").assertDoesNotExist()
-            compose.onNodeWithText("Clean status bar").assertIsOff()
         }
     }
 
     @Test
-    fun theSelectedFrameAndCleanBarReachThePreviewAndRenderer() =
-        showingFrame(capture) {
-            compose.onNodeWithText("None").assertIsSelected()
-            compose.onNodeWithText("Phone").performScrollTo().performClick().assertIsSelected()
-            compose.onNodeWithTag("screenshot-finish").performScrollTo().performClick()
-            compose.onNodeWithText("Light").performClick()
-            compose.onNodeWithText("Light").assertIsDisplayed()
-            compose.onNodeWithText("Camera hole").performScrollTo().assertIsOn().performClick()
-            val clean = compose.onNodeWithText("Clean status bar")
-            clean.performScrollTo().assertIsOff().performClick().assertIsOn()
-            compose.onNodeWithContentDescription("Undo").performClick()
-            clean.assertIsOff()
-            compose.onNodeWithContentDescription("Redo").performClick()
-            clean.assertIsOn()
+    fun thePhoneAndCleanBarReachThePreviewAndTheFile() =
+        showingFrame(capture) { model ->
+            setting("Phone").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-frame-0").assertIsSelected()
+            compose.onNodeWithTag("screenshot-frame-2").performClick().assertIsSelected()
+            compose.onNodeWithTag("screenshot-hole-1").performClick().assertIsSelected()
+            setting("Status bar").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-status-bar-1").performClick().assertIsSelected()
+
             val preview =
                 compose
                     .onNodeWithTag("screenshot-canvas")
@@ -164,8 +196,8 @@ class ScreenshotFrameControlsTest {
                     .fetchSemanticsNode()
                     .boundsInRoot
             assertEquals(432f / 832f, preview.width / preview.height, 0.01f)
-            compose.onNodeWithTag("screenshot-done").performClick()
-            val bitmap = renderScreenshot(app, checkNotNull(output), images)
+            val project = compose.runOnIdle { model.project }
+            val bitmap = renderScreenshot(app, project, images)
             assertEquals(432 to 832, bitmap.width to bitmap.height)
             assertEquals(Color.rgb(20, 40, 200), bitmap[216, 32])
             assertEquals(Color.RED, bitmap[216, 416])
@@ -173,25 +205,26 @@ class ScreenshotFrameControlsTest {
         }
 
     @Test
-    fun importsCanHaveAFrameButNeverOfferCleaning() =
-        showingFrame(capture.copy(insets = null, barColor = null)) {
-            compose.onNodeWithText("Clean status bar").assertDoesNotExist()
-            compose.onNodeWithText("Phone").performScrollTo().performClick().assertIsSelected()
-            compose.onNodeWithText("Clean status bar").assertDoesNotExist()
-            compose.onNodeWithTag("screenshot-done").performClick()
-            val exported = checkNotNull(output)
+    fun importsCanHaveAPhoneButNeverOfferACleanBar() =
+        showingFrame(capture.copy(insets = null, barColor = null)) { model ->
+            setting("Status bar").assertDoesNotExist()
+            setting("Phone").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-frame-1").performClick().assertIsSelected()
+            setting("Status bar").assertDoesNotExist()
+            val exported = compose.runOnIdle { model.project }
             assertNull(exported.insets)
             assertEquals(Color.RED, renderScreenshot(app, exported, images)[160, 32])
         }
 
     @Test
     fun aCropBelowTheTopHasNoStatusBarOrCameraHole() =
-        showingFrame(capture.cropping(ScreenshotRect(0.0, 64.0, 400.0, 700.0))) {
-            compose.onNodeWithText("Phone").performScrollTo().performClick()
-            compose.onNodeWithText("Camera hole").assertDoesNotExist()
-            compose.onNodeWithText("Clean status bar").assertDoesNotExist()
-            compose.onNodeWithTag("screenshot-done").performClick()
-            val bitmap = renderScreenshot(app, checkNotNull(output), images)
+        showingFrame(capture.cropping(ScreenshotRect(0.0, 64.0, 400.0, 700.0))) { model ->
+            setting("Status bar").assertDoesNotExist()
+            setting("Phone").performScrollTo().performClick()
+            compose.onNodeWithTag("screenshot-frame-1").performClick()
+            compose.onNodeWithTag("screenshot-hole-0").assertDoesNotExist()
+            val project = compose.runOnIdle { model.project }
+            val bitmap = renderScreenshot(app, project, images)
             assertEquals(432 to 732, bitmap.width to bitmap.height)
             assertEquals(Color.RED, bitmap[216, 32])
         }

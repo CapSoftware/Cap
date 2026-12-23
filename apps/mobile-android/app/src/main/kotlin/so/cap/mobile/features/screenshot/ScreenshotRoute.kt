@@ -1,22 +1,20 @@
 package so.cap.mobile.features.screenshot
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ContentResolver
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,13 +27,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.core.content.FileProvider
+import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotProject
@@ -46,15 +51,23 @@ import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.features.studio.EditorAction
-import so.cap.mobile.features.studio.EditorLoad
-import so.cap.mobile.features.studio.EditorMessage
-import so.cap.mobile.features.studio.EditorOpening
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.features.studio.exportTextMeasurer
 
-private class Opened(val project: ScreenshotProject, val images: ScreenshotImages)
+private sealed interface Opening {
+    data object Reading : Opening
 
-private class Rendered(val file: File, val width: Int, val height: Int)
+    data object Missing : Opening
+
+    class Ready(
+        val project: ScreenshotProject,
+        val images: ScreenshotImages,
+        val taste: ScreenshotTaste,
+    ) : Opening
+}
 
 @Composable
 fun ScreenshotRoute(
@@ -64,39 +77,77 @@ fun ScreenshotRoute(
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
-    val opened by
-        produceState<EditorLoad<Opened>>(EditorLoad.Loading, id) {
-            val found =
+    val context = LocalContext.current
+    val preferences = remember(context) { ScreenshotPreferences(context) }
+    val opening by
+        produceState<Opening>(Opening.Reading, id) {
+            value =
                 withContext(Dispatchers.IO) {
-                    val project = projects.load(id) ?: return@withContext null
-                    val source =
-                        BitmapFactory.decodeFile(projects.source(id).path)
-                            ?: return@withContext null
-                    Opened(project, ScreenshotImages.of(source))
+                    val project = projects.load(id) ?: return@withContext Opening.Missing
+                    val images =
+                        ScreenshotImages.open(projects.source(id))
+                            ?: return@withContext Opening.Missing
+                    project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
+                    Opening.Ready(project, images, preferences.taste)
                 }
-            value = if (found == null) EditorLoad.Missing else EditorLoad.Ready(found)
         }
-    val state = opened
-    if (state !is EditorLoad.Ready) {
-        val missing = state == EditorLoad.Missing
-        EditorOpening(
-            stringResource(R.string.screenshot_title),
-            stringResource(
-                if (missing) R.string.screenshot_missing else R.string.screenshot_loading
-            ),
-            missing,
-            onClose,
-        )
-        return
+    when (val found = opening) {
+        Opening.Reading ->
+            CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) }
+        Opening.Missing -> MissingScreenshot(onClose)
+        is Opening.Ready ->
+            ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
     }
-    val loaded = state.item
+}
 
-    ScreenshotSession(loaded, projects, uploads, toasts, onClose)
+@Composable
+private fun MissingScreenshot(onClose: () -> Unit) = CapMediaTheme {
+    Column(
+        Modifier.fillMaxSize()
+            .background(CapTheme.colors.viewer)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(24.dp),
+        Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+        Alignment.CenterHorizontally,
+    ) {
+        Text(
+            stringResource(R.string.screenshot_missing),
+            color = CapTheme.colors.onCanvas,
+            style = CapType.reading,
+        )
+        CapButton(stringResource(R.string.screenshot_close), onClose)
+    }
+}
+
+// The same picture is written once, however many times it is copied, shared and saved.
+private class ScreenshotFiles(
+    private val context: Context,
+    private val projects: ScreenshotProjects,
+    private val images: ScreenshotImages,
+    private val scope: CoroutineScope,
+) {
+    private var made: Triple<ScreenshotProject, ImageFormat, Deferred<File>>? = null
+
+    fun file(project: ScreenshotProject, format: ImageFormat): Deferred<File> {
+        made?.let { (madeOf, madeAs, file) ->
+            if (madeOf == project && madeAs == format && !file.isCancelled) return file
+        }
+        val file =
+            scope.async(Dispatchers.IO) {
+                val export =
+                    ScreenshotExport(context, project, images, projects.source(project.id))
+                val kind = if (export.fitsJpeg) format else ImageFormat.PNG
+                projects.export(project.id, kind.file).also { export.write(it, kind) }
+            }
+        made = Triple(project, format, file)
+        return file
+    }
 }
 
 @Composable
 private fun ScreenshotSession(
-    opened: Opened,
+    opened: Opening.Ready,
+    preferences: ScreenshotPreferences,
     projects: ScreenshotProjects,
     uploads: UploadCenter,
     toasts: ToastCenter,
@@ -105,141 +156,88 @@ private fun ScreenshotSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val text = rememberTextMeasurer()
+    fun failed(message: Int) =
+        toasts.show(resources.getString(message), R.drawable.ic_warning, Toast.Style.Error)
     val model = remember {
+        val text = exportTextMeasurer(context)
         ScreenshotEditorModel(
             opened.project,
-            { next ->
-                projects.saveLater(next) {
-                    toasts.show(
-                        resources.getString(R.string.studio_save_failed),
-                        R.drawable.ic_warning,
-                        Toast.Style.Error,
-                    )
-                }
-            },
-            { textSize(text, it) },
+            opened.images.map,
+            opened.taste,
+            onChange = { projects.saveLater(it) { failed(R.string.studio_save_failed) } },
+            onTaste = { preferences.taste = it },
+            measureText = { mark, project -> wordsSize(text, mark, project) },
         )
     }
-    var rendering by remember { mutableStateOf(false) }
-    var rendered by remember { mutableStateOf<Rendered?>(null) }
-    var showOutput by remember { mutableStateOf(false) }
-    val prepare: () -> Unit = {
-        if (!rendering) {
-            rendering = true
-            rendered = null
-            showOutput = true
-            scope.launch {
-                val project = model.project
-                val file = projects.export(project.id)
-                val result =
-                    withContext(Dispatchers.Default) {
-                        val bitmap = renderScreenshot(context, project, opened.images)
-                        try {
-                            file.outputStream().use {
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                            }
-                            Rendered(file, bitmap.width, bitmap.height)
-                        } catch (_: IOException) {
-                            null
-                        }
-                    }
-                rendering = false
-                if (showOutput) rendered = result
+    val files = remember {
+        ScreenshotFiles(
+            context,
+            projects,
+            opened.images,
+            CoroutineScope(
+                scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)
+            ),
+        )
+    }
+    var waiting by remember { mutableStateOf(false) }
+    fun send(use: suspend (File) -> Unit) {
+        if (waiting) return
+        model.finishText()
+        scope.launch {
+            val slow = launch {
+                delay(PATIENCE_MILLIS)
+                waiting = true
             }
+            val file =
+                try {
+                    files.file(model.project, model.taste.format).await()
+                } catch (_: IOException) {
+                    null
+                } finally {
+                    slow.cancel()
+                    waiting = false
+                }
+            if (file == null) failed(R.string.screenshot_export_failed) else use(file)
         }
     }
-    val current = rendered
     ScreenshotEditorScreen(
-        model = model,
-        images = opened.images,
-        onClose = onClose,
-        onDone = prepare,
-        sharePanel =
-            if (!showOutput) null
-            else {
-                {
-                    when {
-                        rendering ->
-                            Column(
-                                Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                CircularProgressIndicator(color = CapTheme.colors.link)
-                                EditorMessage(stringResource(R.string.screenshot_preparing))
-                            }
-                        current == null ->
-                            Column(Modifier.fillMaxWidth()) {
-                                EditorMessage(stringResource(R.string.screenshot_export_failed))
-                                EditorAction(
-                                    stringResource(R.string.editor_retry),
-                                    prepare,
-                                    Modifier.fillMaxWidth(),
-                                    background = CapTheme.colors.action,
-                                )
-                                EditorAction(
-                                    stringResource(R.string.screenshot_back_to_editor),
-                                    { showOutput = false },
-                                    Modifier.fillMaxWidth(),
-                                    foreground = CapTheme.colors.link,
-                                )
-                            }
-                        else -> {
-                            val uri =
-                                FileProvider.getUriForFile(
-                                    context,
-                                    context.packageName + ".files",
-                                    current.file,
-                                )
-                            ScreenshotShareContent(
-                                width = current.width,
-                                height = current.height,
-                                onCopy = { copy(context, uri, toasts) },
-                                onShare = { share(context, uri) },
-                                onSave = {
-                                    scope.launch {
-                                        val saved =
-                                            withContext(Dispatchers.IO) {
-                                                saveToPictures(context, current.file)
-                                            }
-                                        if (saved) {
-                                            toasts.show(
-                                                resources.getString(R.string.screenshot_saved)
-                                            )
-                                        } else {
-                                            toasts.show(
-                                                resources.getString(
-                                                    R.string.screenshot_save_failed
-                                                ),
-                                                R.drawable.ic_warning,
-                                                Toast.Style.Error,
-                                            )
-                                        }
-                                    }
-                                },
-                                onUpload = {
-                                    uploads.enqueue(
-                                        uri,
-                                        UploadSource.Files,
-                                        null,
-                                        copyShareLink = true,
-                                    )
-                                    toasts.show(
-                                        resources.getString(R.string.screenshot_uploading),
-                                        R.drawable.ic_arrow_upward,
-                                    )
-                                    showOutput = false
-                                    rendered = null
-                                },
-                            )
-                        }
-                    }
-                }
-            },
-        onKeepEditing = {
-            showOutput = false
-            rendered = null
+        model,
+        opened.images,
+        onClose = {
+            model.finishText()
+            onClose()
         },
+        output =
+            ScreenshotOutput(
+                onCopy = { send { copyImage(context, it, toasts) } },
+                onShare = { send { shareImage(context, it) } },
+                onSave = {
+                    send {
+                        val saved = withContext(Dispatchers.IO) { saveImage(context, it) }
+                        if (saved) toasts.show(resources.getString(R.string.screenshot_saved))
+                        else failed(R.string.screenshot_save_failed)
+                    }
+                },
+                onUpload = {
+                    send {
+                        uploads.enqueue(
+                            it.shared(context),
+                            UploadSource.Files,
+                            null,
+                            copyShareLink = true,
+                        )
+                        toasts.show(
+                            resources.getString(R.string.screenshot_uploading),
+                            R.drawable.ic_upload,
+                        )
+                    }
+                },
+                fitsJpeg =
+                    remember(model.project.visible, model.project.background) {
+                        ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
+                    },
+                busy = waiting,
+            ),
     )
 }
 
@@ -254,9 +252,8 @@ fun importScreenshot(
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _
                 ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val longest = max(info.size.width, info.size.height)
-                if (longest > MediaProbe.SCREENSHOT_PIXEL_LIMIT) {
-                    val scale = MediaProbe.SCREENSHOT_PIXEL_LIMIT.toDouble() / longest
+                val scale = kept(info.size.width, info.size.height)
+                if (scale < 1.0) {
                     decoder.setTargetSize(
                         max(1, (info.size.width * scale).roundToInt()),
                         max(1, (info.size.height * scale).roundToInt()),
@@ -279,64 +276,14 @@ fun importScreenshot(
     }
 }
 
-private fun copy(context: Context, uri: Uri, toasts: ToastCenter) {
-    context
-        .getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(
-            ClipData.newUri(
-                context.contentResolver,
-                context.getString(R.string.screenshot_title),
-                uri,
-            )
-        )
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.screenshot_copied), R.drawable.ic_content_copy)
-    }
+// A long page keeps its width. Scaled to the usual limit on its longest side it could not be read.
+private fun kept(width: Int, height: Int): Double {
+    val limit = MediaProbe.SCREENSHOT_PIXEL_LIMIT.toDouble()
+    val long = height > limit && height > width * LONG_PAGE
+    val side = limit / if (long) width else max(width, height)
+    return min(1.0, min(side, sqrt(MOST_PIXELS / width / height)))
 }
 
-private fun share(context: Context, uri: Uri) {
-    context.startActivity(
-        Intent.createChooser(
-                Intent(Intent.ACTION_SEND)
-                    .setType(PNG)
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    .apply { clipData = ClipData.newRawUri(null, uri) },
-                null,
-            )
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    )
-}
-
-private fun saveToPictures(context: Context, file: File): Boolean {
-    val resolver = context.contentResolver
-    val values =
-        ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
-            put(MediaStore.Images.Media.MIME_TYPE, PNG)
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Cap")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-    val uri =
-        resolver.insert(
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-            values,
-        ) ?: return false
-    return try {
-        resolver.openOutputStream(uri)?.use { output ->
-            file.inputStream().use { it.copyTo(output) }
-        } ?: throw IOException("No output stream")
-        resolver.update(
-            uri,
-            ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
-            null,
-            null,
-        )
-        true
-    } catch (_: IOException) {
-        resolver.delete(uri, null, null)
-        false
-    }
-}
-
-private const val PNG = "image/png"
+private const val PATIENCE_MILLIS = 250L
+private const val LONG_PAGE = 2.6
+private const val MOST_PIXELS = 40_000_000.0

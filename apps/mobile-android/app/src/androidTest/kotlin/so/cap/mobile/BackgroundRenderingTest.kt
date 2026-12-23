@@ -23,6 +23,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundSource
 import so.cap.kit.ScreenshotProject
+import so.cap.kit.StudioTrack
+import so.cap.kit.ScreenshotLooks
+import so.cap.kit.DeviceStyle
 import so.cap.kit.Studio
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.renderScreenshot
@@ -71,14 +74,24 @@ class BackgroundRenderingTest {
     }
 
     @Test
-    fun theDefaultScreenshotExportUsesSkyWithOneCloud() {
+    fun aScreenshotOnTheSkyHasOneCloud() {
         val app = ApplicationProvider.getApplicationContext<CapApplication>()
         val source = createBitmap(1080, 2400)
         for (y in 0 until source.height) for (x in 0 until source.width step 4) {
             val value = if ((x + y) / 40 % 2 == 0) 0xFFFFFFFF.toInt() else 0xFF202020.toInt()
             for (dx in 0 until 4) source[x + dx, y] = value
         }
-        val project = ScreenshotProject("default-sky", source.width, source.height)
+        val project = ScreenshotProject(
+                "sky",
+                source.width,
+                source.height,
+                background =
+                    ScreenshotLooks.balanced(
+                        Studio.SKY_WALLPAPER,
+                        StudioTrack(source.width, source.height),
+                        DeviceStyle(),
+                    ),
+            )
 
         val rendered = renderScreenshot(app, project, ScreenshotImages.of(source))
         File(app.cacheDir, "default-screenshot.png").outputStream().use {
