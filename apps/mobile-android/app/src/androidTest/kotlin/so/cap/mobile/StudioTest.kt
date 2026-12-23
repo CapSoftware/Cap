@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -1243,8 +1246,8 @@ class StudioTest {
 
     @Test
     fun motionBlurSoftensAZoomTransitionAndLeavesHeldFramesSharp() {
-        val recorded = record()
         scenario.close()
+        val recorded = pageOfText()
         val output = recorded.timeline.outputDuration
         val zoomed =
             recorded.copy(
@@ -1268,6 +1271,31 @@ class StudioTest {
         assertTrue("$softened", softened.average() < 0.9)
         val kept = detail(blurred, held) / detail(sharp, held)
         assertEquals(1.0, kept, 0.05)
+    }
+
+    /** How much a blur softens depends on the picture, so this one is always the same. */
+    private fun pageOfText(): StudioProject {
+        val projects = app.services.studioProjects
+        val page = createBitmap(886, 1920).apply { eraseColor(Color.WHITE) }
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 34f }
+        with(Canvas(page)) {
+            for (line in 1..38) drawText(
+                "Every line of this page is sharp enough to read",
+                40f,
+                line * 50f,
+                ink,
+            )
+        }
+        val id = projects.create()
+        recordedVideo(app, "page", page.width, page.height, listOf(page to 3_000L))
+            .copyTo(projects.screen(id))
+        return StudioProject(
+            id = id,
+            title = "Page",
+            createdAt = 0,
+            recording =
+                StudioRecording(3.0, StudioTrack(page.width, page.height), microphone = true),
+        )
     }
 
     private fun record(turn: Boolean = false, beforeStop: (String) -> Unit = {}): StudioProject {
