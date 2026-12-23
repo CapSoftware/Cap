@@ -11,12 +11,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import coil3.Image as LoadedImage
 import coil3.ImageLoader
+import coil3.asImage
 import coil3.compose.asPainter
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.size.Scale
@@ -43,7 +47,7 @@ internal class Poster(image: LoadedImage?) {
 }
 
 @Composable
-internal fun rememberPoster(cap: CapSummary?): Poster {
+internal fun rememberPoster(id: String, cap: CapSummary?): Poster {
     val loader = LocalImageLoader.current
     val context = LocalContext.current
     val width = LocalWindowInfo.current.containerSize.width
@@ -51,7 +55,10 @@ internal fun rememberPoster(cap: CapSummary?): Poster {
         it.thumbnailCacheKey ?: "cap-thumbnail:${it.id}:${it.updatedAt.toEpochMilli()}"
     }
     val url = SafeUrl.media(cap?.thumbnailUrl, LocalCapEnvironment.current)
-    val poster = remember(cap?.id) { Poster(key?.let { loader?.drawn(it) }) }
+    val poster =
+        remember(id, cap?.id) {
+            Poster(key?.let { loader?.drawn(it) } ?: loader?.drawn(recorded(id)))
+        }
     LaunchedEffect(poster, loader, url, key, width) {
         if (loader == null || url == null || key == null) {
             poster.failed = cap != null
@@ -72,6 +79,16 @@ internal fun rememberPoster(cap: CapSummary?): Poster {
         poster.failed = poster.image == null
     }
     return poster
+}
+
+private fun recorded(id: String) = "cap-recorded:$id"
+
+/** Until the server has a picture of a new recording, the phone's own stands in for the video. */
+internal fun ImageLoader.keepRecorded(id: String, picture: ImageBitmap) {
+    memoryCache?.set(
+        MemoryCache.Key("${recorded(id)}@${picture.width}"),
+        MemoryCache.Value(picture.asAndroidBitmap().asImage()),
+    )
 }
 
 private fun ImageLoader.drawn(key: String): LoadedImage? {

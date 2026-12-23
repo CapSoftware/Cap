@@ -78,7 +78,7 @@ internal class RecorderHomeSample {
         when {
             phase == RecorderVisualPhase.Saving -> null
             phase == RecorderVisualPhase.After ->
-                RecorderAction("Share link", null, ActionTone.Go, tag = "afterShare") {}
+                RecorderAction("Share", null, ActionTone.Go, tag = "afterShare") {}
             phase == RecorderVisualPhase.Countdown ->
                 RecorderAction("Cancel", null, ActionTone.Quiet) {}
             live ->

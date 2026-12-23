@@ -157,7 +157,7 @@ private fun Viewer(
     onBack: () -> Unit,
 ) {
     val viewer = rememberViewerState()
-    val poster = rememberPoster(model.knownCap)
+    val poster = rememberPoster(model.id.rawValue, model.knownCap)
     val detail = model.detail
     val problem = problemFor(model.content)
     val inPane = LocalCapSelection.current != null

@@ -10,6 +10,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,10 +23,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -49,12 +56,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,7 +80,10 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.features.cap.keepRecorded
 
 /** A finished recording, told with the same dial, strip and button that made it. */
 internal class RecorderResult(
@@ -95,6 +107,7 @@ internal fun rememberResult(
 ): RecorderResult {
     val context = LocalContext.current
     val haptics = rememberCapHaptics()
+    val images = LocalImageLoader.current
     val picture by rememberRecordingPicture(coordinator.recordings, item.jobId)
     val cap = coordinator.capOf(item)
     val status = item.status
@@ -217,12 +230,21 @@ internal fun rememberResult(
                             description = openDescription,
                             tag = "afterOpenCap",
                         ) {
-                            item.capId?.let(onOpenCap)
+                            item.capId?.let { id ->
+                                picture?.image?.let { images?.keepRecorded(id, it) }
+                                onOpenCap(id)
+                            }
                         },
                     )
                 },
             ),
-        picture = { RecordingPicture(picture, cap, it) },
+        picture = { modifier ->
+            // The same key as every other place a Cap is opened from: the picture becomes the
+            // player.
+            val shared =
+                item.capId?.let { modifier.capShared("cap-thumb-$it", RoundedCornerShape(20.dp)) }
+            RecordingPicture(picture, cap, shared ?: modifier)
+        },
         info = {
             ResultInfo(
                 item,
@@ -356,6 +378,7 @@ private fun resultTitle() = CapType.panelHeading.copy(fontSize = CapType.control
 private fun TitleField(title: String, editable: Boolean, onRename: (String) -> Unit) {
     val colors = CapTheme.colors
     val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
     val draft = rememberTextFieldState(title)
     var focused by remember { mutableStateOf(false) }
     val rename = stringResource(R.string.after_rename)
@@ -365,52 +388,87 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
         if (wanted.isEmpty()) draft.setTextAndPlaceCursorAtEnd(title)
         else if (wanted != title) onRename(wanted)
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        BasicTextField(
-            draft,
-            enabled = editable,
-            lineLimits = TextFieldLineLimits.SingleLine,
-            textStyle =
-                resultTitle()
-                    .merge(TextStyle(color = colors.onCanvas, textAlign = TextAlign.Center)),
-            cursorBrush = SolidColor(colors.link),
-            keyboardOptions =
-                KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Done,
-                ),
-            onKeyboardAction = { focus.clearFocus() },
-            modifier =
-                Modifier.weight(1f, fill = false)
-                    .width(IntrinsicSize.Min)
-                    .testTag("afterRename")
-                    .semantics { if (editable) contentDescription = rename }
-                    .onFocusChanged {
-                        if (focused && !it.isFocused) save()
-                        focused = it.isFocused
-                    },
-            decorator = { field ->
-                Box(
-                    Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    field()
-                }
-            },
-        )
+    // A tap would put the cursor in the middle of the old name, which is what someone renaming
+    // wants to replace, so the first tap goes to the row and selects all of it.
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BasicTextField(
+                draft,
+                enabled = editable,
+                inputTransformation = OneLine,
+                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = TITLE_LINES),
+                textStyle =
+                    resultTitle()
+                        .merge(
+                            TextStyle(
+                                color = colors.onCanvas,
+                                textAlign = TextAlign.Center,
+                                lineBreak = LineBreak.Heading,
+                            )
+                        ),
+                cursorBrush = SolidColor(colors.link),
+                keyboardOptions =
+                    KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done,
+                    ),
+                onKeyboardAction = { focus.clearFocus() },
+                modifier =
+                    Modifier.weight(1f, fill = false)
+                        .width(IntrinsicSize.Max)
+                        .focusRequester(requester)
+                        .testTag("afterRename")
+                        .semantics { if (editable) contentDescription = rename }
+                        .onFocusChanged {
+                            if (focused && !it.isFocused) save()
+                            if (!focused && it.isFocused) draft.edit { selectAll() }
+                            focused = it.isFocused
+                        },
+                decorator = { field ->
+                    Box(
+                        Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        field()
+                    }
+                },
+            )
+            if (editable && !focused) {
+                Icon(
+                    painterResource(CapIcons.Edit),
+                    null,
+                    Modifier.size(18.dp),
+                    tint = colors.onCanvasSecondary,
+                )
+            }
+        }
         if (editable && !focused) {
-            Icon(
-                painterResource(CapIcons.Edit),
-                null,
-                Modifier.size(18.dp),
-                tint = colors.onCanvasSecondary,
+            Box(
+                Modifier.matchParentSize()
+                    .clearAndSetSemantics {}
+                    .clickable(
+                        remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        requester.requestFocus()
+                    }
             )
         }
     }
 }
+
+/** It wraps to fit, but a name has no line breaks of its own. */
+private val OneLine = InputTransformation {
+    val text = asCharSequence()
+    for (index in text.length - 1 downTo 0) {
+        if (text[index] == '\n') replace(index, index + 1, " ")
+    }
+}
+
+private const val TITLE_LINES = 3
 
 @Composable
 private fun rememberOnline(): State<Boolean> {

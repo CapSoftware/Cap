@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -260,6 +261,8 @@ private fun RecorderBody(
     strip: @Composable () -> Unit,
     info: @Composable () -> Unit,
 ) {
+    val keyboard = WindowInsets.ime
+    val safe = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     Layout(
         contents = listOf(stage, header, switch, shelf, strip, info),
         modifier = modifier.fillMaxWidth().onPlaced { motion.origin = it.positionInRoot() },
@@ -279,6 +282,7 @@ private fun RecorderBody(
         val hintsHeight = hints.maxOfOrNull { it.height } ?: 0
         val inputsHeight = inputs.maxOfOrNull { it.height } ?: 0
         val resultsHeight = results.maxOfOrNull { it.height } ?: 0
+        val keyboardHeight = (keyboard.getBottom(this) - safe.getBottom(this)).coerceAtLeast(0)
         val gap = if (wide) 0 else 14.dp.roundToPx()
         val viewport = height.roundToPx()
         val bar = reserved.roundToPx()
@@ -296,7 +300,11 @@ private fun RecorderBody(
             val from = (topHeight + tabsHeight + gap).toFloat()
             val to = (total - bar - inputsHeight - hintsHeight - gap).toFloat()
             area = Rect(12.dp.toPx(), from, width - 12.dp.toPx(), to)
-            infoTop = to + hintsHeight - resultsHeight
+            // Whoever renames the recording sees what they type: it rides up on the keyboard, and
+            // the
+            // picture makes the room.
+            val floor = minOf(to + hintsHeight, (viewport - keyboardHeight - gap).toFloat())
+            infoTop = floor - resultsHeight
         }
         val space =
             StageSpace(
