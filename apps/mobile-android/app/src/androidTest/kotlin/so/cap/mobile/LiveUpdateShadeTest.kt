@@ -187,8 +187,8 @@ class LiveUpdateShadeTest {
         val capId = checkNotNull(uploads.visibleJob?.capId)
         val posted = posted(capId)
         val extras = posted.notification.extras
-        assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Ready to share", extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Whiteboard", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         device.openNotification()
         assertNotNull(device.wait(Until.findObject(By.text("Ready to share")), SHADE_OPENS))
         assertNotNull(device.findObject(By.text("Whiteboard")))
