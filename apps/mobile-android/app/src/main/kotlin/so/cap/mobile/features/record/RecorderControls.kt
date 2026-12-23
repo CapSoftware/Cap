@@ -33,6 +33,7 @@ import so.cap.media.CameraCapture.Facing
 import so.cap.media.MicrophoneCapture
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
@@ -97,6 +98,7 @@ internal fun RecorderControls(
     screenshot: ScreenshotControls,
     overlay: OverlayControls,
     capture: CapturePreferences,
+    firstRun: FirstRunPreferences,
     permissions: RuntimePermissionRequester,
     askForCamera: () -> Unit,
     refreshPermissions: () -> Unit,
@@ -544,6 +546,7 @@ internal fun RecorderControls(
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
+                first = rememberFirstRecording(firstRun, visualPhase, clock),
             ),
         primary = primary,
         choices = choices,
@@ -616,6 +619,7 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    first: FirstRecording? = null,
 ): DialWords {
     val resources = LocalResources.current
     val shots = mode == CaptureMode.SCREENSHOT
@@ -639,7 +643,7 @@ internal fun dialWords(
                     nearLimit -> stringResource(R.string.recorder_free_limit_caption)
                     trouble != null -> trouble
                     videoOnly -> stringResource(R.string.recorder_camera_video_only)
-                    else -> stringResource(R.string.recorder_recording)
+                    else -> stringResource(first?.caption ?: R.string.recorder_recording)
                 }
             RecorderVisualPhase.Paused ->
                 stringResource(
@@ -659,7 +663,7 @@ internal fun dialWords(
                             )
                         }
                     mode == CaptureMode.STUDIO -> stringResource(R.string.recorder_studio_caption)
-                    else -> stringResource(R.string.recorder_instant_caption)
+                    else -> stringResource(first?.caption ?: R.string.recorder_instant_caption)
                 }
         }
     return DialWords(label, caption, strong = nearLimit || videoOnly || trouble != null)

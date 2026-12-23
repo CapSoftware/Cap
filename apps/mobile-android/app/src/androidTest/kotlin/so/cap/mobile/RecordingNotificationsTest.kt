@@ -155,7 +155,7 @@ class RecordingNotificationsTest {
 
         compose.waitUntil(UI_TIMEOUT) {
             compose
-                .onAllNodes(hasText("Keep Stop within reach?"))
+                .onAllNodes(hasText(app.getString(R.string.permission_notifications_title)))
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
