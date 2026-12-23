@@ -191,7 +191,10 @@ class ScreenshotEditorTest {
 
     @Test
     fun everyColourAndLookIsWholeOnANarrowPhone() =
-        showing(widthDp = 360) {
+        showing(
+            ScreenshotImages.of(createBitmap(540, 1200).apply { eraseColor(Color.WHITE) }),
+            widthDp = 360,
+        ) {
             fun assertWhole(tag: String) {
                 val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
                 assertEquals(tag, node.size.width.toFloat(), node.boundsInRoot.width, 0.5f)

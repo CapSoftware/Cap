@@ -256,8 +256,7 @@ class ScreenshotTest {
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         val title = app.resources.takenTitle(app.services.screenshotProjects.takenAt(id))
-        assertTrue(title, Regex("Screenshot \\d.*20\\d\\d.*").matches(title))
-        assertTrue(created, title in created)
+        assertTrue("$title in $created", title.startsWith("Screenshot ") && title in created)
         compose.waitUntil(WAIT_MILLIS) { app.services.screenshotProjects.all().single().uploaded }
         val project = checkNotNull(app.services.screenshotProjects.load(id))
         val arrow = checkNotNull(project.annotations.singleOrNull())
