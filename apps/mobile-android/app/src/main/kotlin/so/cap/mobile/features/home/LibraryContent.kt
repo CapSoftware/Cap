@@ -87,6 +87,7 @@ import so.cap.kit.LibraryPeriod
 import so.cap.kit.LibraryTimeline
 import so.cap.kit.ShareLinkParser
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.LibraryLayout
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
@@ -312,6 +313,7 @@ internal fun LibraryContent(
                 )
             }
         val entries = remember(groups) { groups.flatMap { it.entries } }
+        if (entries.isNotEmpty()) ContentMark("library")
         val firstKeys = remember(entries) { entries.take(FOLDER_FLIGHTS).map { it.key } }
         val listPicture = if (maxWidth < 380.dp || large) 112.dp else LIST_PICTURE
         val pixels =
