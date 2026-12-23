@@ -97,11 +97,47 @@ class ScreenshotTest {
     }
 
     @Test
-    fun startsWithTheSharedSkyWallpaperAndDesignedGeometry() {
-        assertEquals(Studio.SKY_WALLPAPER, project.background.source)
-        assertEquals(10.0, project.background.padding, 0.0)
-        assertEquals(10.0, project.background.rounding, 0.0)
-        assertEquals(60.0, project.background.shadow, 0.0)
+    fun startsAsTheBareShotAtItsOwnSize() {
+        assertEquals(BackgroundSource.None, project.background.source)
+        assertEquals(
+            StudioSize(1000.0, 2000.0),
+            StudioLayout.baseSize(project.visibleTrack, project.background, project.aspectRatio),
+        )
+    }
+
+    @Test
+    fun stepsCountThemselvesWhenOneInTheMiddleGoes() {
+        fun step(id: String) = Annotation(id, AnnotationType.STEP, 0.0, 0.0, 60.0, 60.0)
+        val marked =
+            project
+                .adding(step("a"))
+                .adding(Annotation("box", AnnotationType.RECTANGLE, 0.0, 0.0, 9.0, 9.0))
+                .adding(step("b"))
+                .adding(step("c"))
+
+        assertEquals(listOf(1, 2, 3), listOf("a", "b", "c").map(marked::step))
+        assertEquals(listOf(1, 2), listOf("a", "c").map(marked.removing("b")::step))
+    }
+
+    @Test
+    fun coversStayUnderEveryOtherMark() {
+        val arrow = Annotation("arrow", AnnotationType.ARROW, 0.0, 0.0, 90.0, 90.0)
+        val cover = Annotation("cover", AnnotationType.MASK, 0.0, 0.0, 90.0, 90.0)
+        val marked = project.adding(arrow).adding(cover)
+
+        assertEquals(listOf("cover", "arrow"), marked.drawingOrder.map { it.id })
+        assertEquals("arrow", marked.topmost(AnnotationPoint(45.0, 45.0), 4.0)?.id)
+    }
+
+    @Test
+    fun aProjectSavedBeforeTheNewMarksStillOpens() {
+        val saved =
+            """{"id":"old","width":10,"height":20,"annotations":[{"id":"a","type":"arrow","x":1.0,"y":2.0,"width":3.0,"height":4.0}]}"""
+
+        val opened = CapJson.json.decodeFromString<ScreenshotProject>(saved)
+
+        assertNull(opened.annotations.single().bend)
+        assertEquals(0.0, opened.annotations.single().rotation, 0.0)
     }
 
     @Test

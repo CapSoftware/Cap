@@ -2,10 +2,10 @@ package so.cap.media
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.view.Surface
-import java.io.File
-import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -42,24 +42,41 @@ enum class VideoEndOfInput {
 }
 
 class SegmentWriter(
-    private val directory: File,
-    video: VideoFormat,
+    private val sink: SegmentSink,
+    private val video: VideoFormat,
     audio: Boolean,
     segmentInterval: Double = 2.0,
     private val onSegment: (Segment) -> Unit,
     private val onFailure: (SegmentWriterException) -> Unit,
-    videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
+    private val videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
     private val onStart: (originUs: Long) -> Unit = {},
 ) {
-    private val thread = HandlerThread("so.cap.media.SegmentWriter").apply { start() }
+    interface Input {
+        fun encodeTo(surface: Surface)
+
+        fun pace(divisor: Int)
+    }
+
+    private val thread =
+        HandlerThread("so.cap.media.SegmentWriter", Process.THREAD_PRIORITY_VIDEO).apply {
+            start()
+        }
     private val handler = Handler(thread.looper)
     private val scope = CoroutineScope(handler.asCoroutineDispatcher())
+    private val files =
+        SegmentFiles(sink, onSegment) {
+            handler.post { fail(SegmentWriterException.Reason.WRITE_FAILED) }
+        }
     private val drain = Drain(scope, ::release)
     private val startedAt = SystemClock.elapsedRealtime()
     private val interval = segmentInterval
     private val videoTimeline = VideoTimeline(video.fps)
     private val audioTimeline = AudioTimeline(AudioEncoder.SAMPLE_RATE)
-    private val videoEncoder: VideoEncoder
+    private val governor = CaptureGovernor()
+    @Volatile private var videoEncoder: VideoEncoder
+    private var parameters: Pair<ByteArray, ByteArray>? = null
+    private var restarts = 0
+    private var input: Input? = null
     private val audioEncoder: AudioEncoder?
     private var videoWriter: Fmp4Writer? = null
     private var audioWriter: Fmp4Writer? = null
@@ -96,18 +113,9 @@ class SegmentWriter(
 
     init {
         try {
-            videoEncoder =
-                VideoEncoder(
-                    video,
-                    segmentInterval.toFloat(),
-                    handler,
-                    onParameters = { sps, pps -> videoParameters(video, sps, pps) },
-                    onSample = ::videoSample,
-                    onEnd = ::videoEnded,
-                    onError = { fail(SegmentWriterException.Reason.CANT_ENCODE) },
-                    endOfInput = videoEndOfInput,
-                )
+            videoEncoder = encoder()
         } catch (_: Exception) {
+            files.close()
             thread.quitSafely()
             throw SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)
         }
@@ -123,12 +131,37 @@ class SegmentWriter(
                     )
                 } catch (_: Exception) {
                     videoEncoder.release()
+                    files.close()
                     thread.quitSafely()
                     throw SegmentWriterException(SegmentWriterException.Reason.CANT_ENCODE)
                 }
             } else {
                 null
             }
+    }
+
+    private fun encoder() =
+        VideoEncoder(
+            video,
+            interval.toFloat(),
+            handler,
+            onParameters = ::videoParameters,
+            onSample = ::videoSample,
+            onEnd = ::videoEnded,
+            onError = { handler.post(::videoFailed) },
+            endOfInput = videoEndOfInput,
+        )
+
+    fun follow(input: Input) {
+        handler.post { this.input = input }
+    }
+
+    fun surfaceFailed(surface: Surface) {
+        handler.post { if (surface === videoEncoder.inputSurface) videoFailed() }
+    }
+
+    fun heated(level: Int) {
+        handler.post { if (!released && governor.heated(level)) applyPace() }
     }
 
     fun pause(timeUs: Long) {
@@ -168,12 +201,20 @@ class SegmentWriter(
             finishing = true
             val reason = failure
             if (reason != null) {
-                release()
-                completion(Result.failure(SegmentWriterException(reason)))
+                files.flush {
+                    handler.post {
+                        release()
+                        completion(Result.failure(SegmentWriterException(reason, files.seconds)))
+                    }
+                }
                 return@post
             }
             this.stopUs = stopUs.takeUnless { paused }
-            drain.start(backlogUs(), completion, ::keep)
+            drain.start(backlogUs(), completion) {
+                keep()
+                files.flushed()
+                files.seconds
+            }
             saving += this
             try {
                 videoEncoder.finish()
@@ -192,20 +233,57 @@ class SegmentWriter(
     }
 
     private fun audio(pcm: ByteArray, timeUs: Long, offset: Long) {
-        if (timeUs < offset || !videoTimeline.takes(timeUs)) return
+        if (!videoTimeline.takes(timeUs)) return
+        val early = AudioTimeline.bytesBefore(offset - timeUs)
+        if (early >= pcm.size) return
+        val startUs = maxOf(timeUs, offset)
         val silence =
-            audioTimeline.silenceBefore(timeUs - offset - videoTimeline.pausedUs) ?: return
+            audioTimeline.silenceBefore(startUs - offset - videoTimeline.pausedUs) ?: return
         appendSilence(silence)
-        appendPcm(pcm)
+        appendPcm(if (early > 0) pcm.copyOfRange(early.toInt(), pcm.size) else pcm)
     }
 
-    private fun videoParameters(format: VideoFormat, sps: ByteArray, pps: ByteArray) {
-        if (videoWriter != null) return
-        val track = Fmp4Track.Video(format.width, format.height, sps, pps)
-        videoWriter = open(SegmentTrack.VIDEO, track)
+    private fun videoParameters(sps: ByteArray, pps: ByteArray) {
+        val known = parameters
+        if (known != null) {
+            if (!known.first.contentEquals(sps) || !known.second.contentEquals(pps)) {
+                fail(SegmentWriterException.Reason.CANT_ENCODE)
+            }
+            return
+        }
+        parameters = sps to pps
+        videoWriter = open(SegmentTrack.VIDEO, Fmp4Track.Video(video.width, video.height, sps, pps))
     }
 
-    private fun videoSample(data: ByteArray, timeUs: Long, sync: Boolean) {
+    // Android takes the encoder away when something more important needs it, and drivers crash.
+    // Neither has to end the recording: the picture holds its last frame while a new encoder
+    // starts.
+    internal fun videoFailed() {
+        if (failed || released) return
+        val input = input
+        if (finishing || input == null || restarts >= MOST_RESTARTS) {
+            return fail(SegmentWriterException.Reason.CANT_ENCODE)
+        }
+        restarts += 1
+        videoEncoder.release()
+        try {
+            videoEncoder = encoder()
+        } catch (_: Exception) {
+            return fail(SegmentWriterException.Reason.CANT_ENCODE)
+        }
+        requestedMark = -1L
+        applyPace()
+        input.encodeTo(videoEncoder.inputSurface)
+    }
+
+    private fun applyPace() {
+        val input = input ?: return
+        val step = governor.step
+        videoEncoder.setBitrate((video.bitrate * step.bitrate).toInt())
+        input.pace(step.divisor)
+    }
+
+    private fun videoSample(data: ByteBuffer, timeUs: Long, sync: Boolean) {
         if (failed || released) return
         val writer = videoWriter ?: return fail(SegmentWriterException.Reason.CANT_ENCODE)
         when (videoTimeline.videoSample(timeUs, sync)) {
@@ -221,6 +299,10 @@ class SegmentWriter(
         if (starting) onStart(timeUs)
         writer.append(data, time, sync)
         duration = videoTimeline.endUs / MICROS
+        if (input != null && !finishing) {
+            val nowUs = CaptureClock.nowUs()
+            if (governor.encoded(nowUs - timeUs, nowUs)) applyPace()
+        }
         val offset = videoTimeline.offsetUs
         while (offset != null && earlyAudio.isNotEmpty()) {
             val (pcm, start) = earlyAudio.removeFirst()
@@ -267,7 +349,7 @@ class SegmentWriter(
         audioWriter = open(SegmentTrack.AUDIO, track)
     }
 
-    private fun audioPacket(data: ByteArray, time: Long) {
+    private fun audioPacket(data: ByteBuffer, time: Long) {
         if (failed || released || audioBroken) return
         audioWriter?.append(data, time, true)
         audioPacketsEnd = time + AudioEncoder.FRAMES_PER_PACKET
@@ -307,38 +389,41 @@ class SegmentWriter(
     }
 
     private fun open(track: SegmentTrack, format: Fmp4Track): Fmp4Writer {
+        val trackId = if (sink.sharesOneFile) track.ordinal + 1 else 1
         val writer =
-            Fmp4Writer(format, Math.round(interval * format.timescale)) { index, ticks, data ->
-                write(
-                    Segment(track, index, ticks.toDouble() / format.timescale, data.size.toLong()),
-                    data,
+            Fmp4Writer(format, Math.round(interval * format.timescale), trackId) { fragment ->
+                val seconds = fragment.duration.toDouble() / format.timescale
+                files.write(
+                    Segment(track, fragment.index, seconds, fragment.bytes.toLong()),
+                    fragment::writeTo,
+                    fragment::recycle,
                 )
             }
         val initialization = writer.initialization()
-        write(Segment(track, 0, 0.0, initialization.size.toLong()), initialization)
+        files.write(
+            Segment(track, 0, 0.0, initialization.size.toLong()),
+            { it.write(initialization) },
+        )
         return writer
     }
 
-    private fun write(segment: Segment, data: ByteArray) {
-        if (failed) return
-        try {
-            File(directory, segment.fileName).writeBytes(data)
-        } catch (_: IOException) {
-            fail(SegmentWriterException.Reason.WRITE_FAILED)
-            return
-        }
-        onSegment(segment)
-    }
-
     private fun fail(reason: SegmentWriterException.Reason) {
-        if (failed) return
+        if (failed || released) return
+        if (reason != SegmentWriterException.Reason.WRITE_FAILED) keep()
         failure = reason
-        onFailure(SegmentWriterException(reason))
-        drain.end(Result.failure(SegmentWriterException(reason)))
+        files.flush {
+            handler.post {
+                val failure = SegmentWriterException(reason, files.seconds)
+                onFailure(failure)
+                drain.end(Result.failure(failure))
+            }
+        }
     }
 
     private fun complete(endUs: Long) {
-        drain.end(Result.success(endUs / MICROS))
+        files.flush {
+            handler.post { if (!failed) drain.end(Result.success(endUs / MICROS)) }
+        }
     }
 
     private fun backlogUs(): Long {
@@ -350,10 +435,9 @@ class SegmentWriter(
         return video + audio
     }
 
-    private fun keep(): Double {
+    private fun keep() {
         if (!videoDone) videoWriter?.finish(VideoTimeline.ticks90k(videoTimeline.endUs))
         audioWriter?.finish(audioPacketsEnd)
-        return (if (videoDone) endUs else videoTimeline.endUs) / MICROS
     }
 
     private fun release() {
@@ -362,6 +446,7 @@ class SegmentWriter(
         scope.cancel()
         videoEncoder.release()
         audioEncoder?.release()
+        files.close()
         thread.quitSafely()
         saving -= this
     }
@@ -369,6 +454,7 @@ class SegmentWriter(
     private companion object {
         const val MICROS = 1_000_000.0
         const val EARLY_AUDIO_BUFFERS = 64
+        const val MOST_RESTARTS = 3
 
         // MediaCodec holds its Java object only weakly, so a writer whose owner has let go of it
         // while it waits for the end of stream would be finalised with its codecs and never

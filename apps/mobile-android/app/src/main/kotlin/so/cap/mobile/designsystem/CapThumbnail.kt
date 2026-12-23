@@ -113,10 +113,9 @@ fun ThumbnailPlaceholder(modifier: Modifier = Modifier, isProcessing: Boolean = 
 fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifier) {
     Box(
         modifier =
-            modifier
-                .fillMaxSize()
-                .background(CapColorTokens.Midnight.copy(alpha = 0.55f))
-                .semantics(mergeDescendants = true) {},
+            modifier.fillMaxSize().background(MediaCapColors.canvas.copy(alpha = 0.82f)).semantics(
+                mergeDescendants = true
+            ) {},
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -128,7 +127,7 @@ fun UploadProgressOverlay(progress: UploadProgress, modifier: Modifier = Modifie
                     painter = painterResource(CapIcons.Warning),
                     contentDescription = null,
                     modifier = Modifier.size(28.dp),
-                    tint = CapTheme.colors.caution,
+                    tint = MediaCapColors.warning,
                 )
             } else {
                 CircularProgressIndicator(

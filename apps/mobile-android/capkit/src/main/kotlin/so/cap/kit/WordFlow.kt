@@ -95,12 +95,7 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
                 val width = if (cut) metrics.mark else minOf(widths[index], metrics.width)
                 val gap =
                     if (before == null || before.cut || cut) 0f
-                    else if (
-                        Script.joins(tokens[before.tokens.last].text, tokens[index].text) &&
-                            tokens[index].kind == PageToken.Kind.WORD
-                    )
-                        0f
-                    else metrics.space
+                    else if (joins(tokens[before.tokens.last], tokens[index])) 0f else metrics.space
                 if (before != null && used + gap + width > metrics.width) {
                     lines += mutableListOf(Piece(index..last, 0f, width, cut))
                     used = width
@@ -116,6 +111,11 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
             }
             return WordFlow(boxes, lines.size, base == Script.Direction.RIGHT_TO_LEFT)
         }
+
+        private fun joins(before: PageToken, after: PageToken): Boolean =
+            before.kind == PageToken.Kind.WORD &&
+                after.kind == PageToken.Kind.WORD &&
+                Script.joins(before.text, after.text)
 
         private class Piece(
             val tokens: IntRange,
