@@ -622,7 +622,7 @@ private fun ChartSamples() {
                 rememberTrendFormat(),
                 isPending = false,
                 onZoom = { false },
-                chart = Modifier.height(256.dp),
+                modifier = Modifier.height(256.dp),
             )
         }
     }

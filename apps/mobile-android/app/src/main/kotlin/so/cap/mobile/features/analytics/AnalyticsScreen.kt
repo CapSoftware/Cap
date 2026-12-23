@@ -229,7 +229,7 @@ private fun MetricTabs(model: AnalyticsModel, modifier: Modifier = Modifier) {
 private fun Lead(
     model: AnalyticsModel,
     format: TrendFormat,
-    chart: Modifier,
+    modifier: Modifier,
     size: TextUnit = HeadlineSize,
 ) {
     val shown = model.shown
@@ -237,12 +237,12 @@ private fun Lead(
     val numbers = 24.dp + with(LocalDensity.current) { (size * 1.08f).toDp() + 48.sp.toDp() }
     when {
         failure != null ->
-            Box(chart.heightIn(min = numbers + 200.dp)) {
+            Box(modifier.heightIn(min = numbers + 200.dp)) {
                 Failure(failure.error) { model.load(force = true) }
             }
         shown == null -> {
             LeadPlaceholder(size)
-            ChartPlaceholder(chart)
+            ChartPlaceholder(modifier)
         }
         else ->
             TrendPanel(
@@ -262,7 +262,7 @@ private fun Lead(
                     if (next != null) model.select(next)
                     next != null
                 },
-                chart,
+                modifier,
                 size,
             )
     }

@@ -34,7 +34,7 @@ internal fun TrendPanel(
     format: TrendFormat,
     isPending: Boolean,
     onZoom: (Int) -> Boolean,
-    chart: Modifier,
+    modifier: Modifier,
     size: TextUnit = HeadlineSize,
 ) {
     val haptics = rememberCapHaptics()
@@ -73,6 +73,6 @@ internal fun TrendPanel(
             }
         },
         onZoom = onZoom,
-        modifier = chart.fillMaxWidth().padding(top = 6.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 6.dp),
     )
 }
