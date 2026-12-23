@@ -1,9 +1,12 @@
 package so.cap.mobile.features.edit
 
+import androidx.annotation.StringRes
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -14,20 +17,35 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapEditState
 import so.cap.kit.CapId
+import so.cap.kit.CutSeam
 import so.cap.kit.EditHistory
+import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.PlaybackKind
 import so.cap.kit.SafeUrl
+import so.cap.kit.TrimDrag
 import so.cap.kit.TrimEdge
-import so.cap.mobile.features.cap.EDITING_BUSY
+import so.cap.kit.bringingBack
+import so.cap.kit.changesVideo
+import so.cap.kit.endingAt
+import so.cap.kit.losing
+import so.cap.kit.seams
+import so.cap.kit.startingAt
+import so.cap.mobile.R
 
+/** Cuts a Cap that is already uploaded. Nothing changes for anybody until [save]. */
 class EditorModel(
     val capId: CapId,
     val title: String,
-    val state: CapEditState,
+    state: CapEditState,
     private val api: CapApi,
     private val scope: CoroutineScope,
-) : TimelineEditing, PreviewListener {
+    source: String? = null,
+    start: Double = 0.0,
+    draft: EditTimeline? = null,
+    private val moments: () -> List<Double> = { emptyList() },
+    private val onAccepted: (EditSaves.Request, before: Double) -> Unit = { _, _ -> },
+) : PreviewListener {
     enum class Leaving {
         Now,
         AskFirst,
@@ -42,66 +60,89 @@ class EditorModel(
         data class Failed(val message: String) : Phase
     }
 
-    var phase: Phase by mutableStateOf(Phase.Loading)
+    sealed interface Selection {
+        data class Part(val index: Int) : Selection
+
+        data class Cut(val removed: EditRange) : Selection
+    }
+
+    /** Why a save didn't go through. The cuts are still here after every one of them. */
+    enum class Problem(@StringRes val message: Int) {
+        Offline(R.string.remote_edit_offline),
+        Busy(R.string.remote_edit_busy),
+        Changed(R.string.remote_edit_changed),
+        TooMany(R.string.remote_edit_too_many),
+        NeedsPro(R.string.remote_edit_needs_pro),
+        Gone(R.string.remote_edit_gone),
+        Unreachable(R.string.remote_edit_unreachable),
+    }
+
+    var state: CapEditState by mutableStateOf(state)
         private set
 
-    var source: String? by mutableStateOf(null)
+    var phase: Phase by mutableStateOf(if (source == null) Phase.Loading else Phase.Ready)
         private set
 
-    var history by mutableStateOf(EditHistory(EditTimeline(state.duration)))
+    var source: String? by mutableStateOf(source)
         private set
 
-    override val timeline: EditTimeline
+    var history by
+        mutableStateOf(
+            EditHistory(EditTimeline(state.duration)).let { whole ->
+                if (draft == null) whole else whole.applying(draft)
+            }
+        )
+        private set
+
+    val timeline: EditTimeline
         get() = history.timeline
 
-    override var outputTime by mutableDoubleStateOf(0.0)
+    /** The trim under the finger, or null. */
+    var trimPreview: EditTimeline? by mutableStateOf(null)
         private set
 
-    override var isPlaying by mutableStateOf(false)
+    val displayedTimeline: EditTimeline
+        get() = trimPreview ?: timeline
+
+    var outputTime by mutableDoubleStateOf(start.coerceIn(0.0, timeline.outputDuration))
         private set
 
-    override var previewUnavailable by mutableStateOf(false)
-        private set
-
-    override var selectedClip: Int? by mutableStateOf(null)
-
-    var isSaving by mutableStateOf(false)
-        private set
-
-    var errorMessage: String? by mutableStateOf(null)
-
-    var outcome: EditorOutcome? by mutableStateOf(null)
+    var isPlaying by mutableStateOf(false)
         private set
 
     var isScrubbing by mutableStateOf(false)
         private set
 
-    override var isTrimming by mutableStateOf(false)
+    val isTrimming: Boolean
+        get() = trimPreview != null
+
+    var previewUnavailable by mutableStateOf(false)
         private set
 
-    var showsSource by mutableStateOf(false)
+    var selection: Selection? by mutableStateOf(null)
         private set
 
-    var trimPreview: EditTimeline? by mutableStateOf(null)
+    var isSaving by mutableStateOf(false)
         private set
 
-    private var settling: Job? = null
+    var problem: Problem? by mutableStateOf(null)
+        private set
 
-    override val displayedTimeline: EditTimeline
-        get() = trimPreview ?: timeline
+    var outcome: EditorOutcome? by mutableStateOf(null)
+        private set
 
-    override val activeClip: Int?
-        get() {
-            selectedClip
-                ?.takeIf { it in timeline.clips.indices }
-                ?.let {
-                    return it
-                }
-            return if (timeline.clips.size == 1) 0 else null
-        }
+    /** The part whose ends can be dragged. */
+    val activePart: Int?
+        get() =
+            (selection as? Selection.Part)?.index?.takeIf { it in timeline.clips.indices }
+                ?: if (timeline.clips.size == 1) 0 else null
 
-    override val playheadSource: Double
-        get() = displayedTimeline.sourceTime(outputTime)
+    val seams: List<CutSeam> by derivedStateOf { displayedTimeline.seams }
+
+    val hasChanges: Boolean by derivedStateOf { timeline.changesVideo }
+
+    /** Comments and reactions that would lose their place in the video. */
+    val lostMoments: Int by derivedStateOf { timeline.losing(moments()) }
 
     val canUndo: Boolean
         get() = history.canUndo
@@ -109,22 +150,28 @@ class EditorModel(
     val canRedo: Boolean
         get() = history.canRedo
 
-    val hasChanges: Boolean
-        get() = !timeline.isUnchanged
+    val canStartHere: Boolean
+        get() = timeline.startingAt(outputTime) != null
+
+    val canEndHere: Boolean
+        get() = timeline.endingAt(outputTime) != null
 
     val canSplit: Boolean
         get() = timeline.splitting(outputTime) != null
 
-    val canDelete: Boolean
-        get() = selectedClip?.let { timeline.deleting(it) } != null
+    val canRemove: Boolean
+        get() = (selection as? Selection.Part)?.let { timeline.deleting(it.index) } != null
 
-    var preview: EditorPreview? = null
+    var preview: PreviewPlayback? = null
         set(value) {
             field = value
             value?.show(timeline, outputTime)
         }
 
+    private var settling: Job? = null
     private var loading: Job? = null
+    private var drag: TrimDrag? = null
+    private var grabbedAt = 0.0
 
     fun load(): Job {
         loading
@@ -136,8 +183,8 @@ class EditorModel(
     }
 
     private suspend fun performLoad() {
-        phase = Phase.Loading
         if (source == null) {
+            phase = Phase.Loading
             val url =
                 try {
                     sourceUrl()
@@ -150,8 +197,6 @@ class EditorModel(
                 return
             }
             source = url
-        } else {
-            preview?.show(timeline, outputTime)
         }
         phase = Phase.Ready
     }
@@ -166,6 +211,34 @@ class EditorModel(
         return SafeUrl.media(api.download(capId).url, api.environment)
     }
 
+    /** Starts over on the video as it is now, after somebody else changed it. */
+    fun startOver(): Job? {
+        if (isSaving || loading?.isActive == true) return null
+        return scope
+            .launch {
+                phase = Phase.Loading
+                try {
+                    val fresh = api.editState(capId)
+                    if (fresh.status != CapEditState.Status.AVAILABLE) {
+                        problem = fresh.status.problem
+                        phase = Phase.Ready
+                        return@launch
+                    }
+                    state = fresh
+                } catch (failure: CapApiException) {
+                    phase = Phase.Failed(failure.error.description)
+                    return@launch
+                }
+                problem = null
+                selection = null
+                history = EditHistory(EditTimeline(state.duration))
+                outputTime = 0.0
+                source = null
+                performLoad()
+            }
+            .also { loading = it }
+    }
+
     override fun previewFailed() {
         isPlaying = false
         previewUnavailable = true
@@ -173,23 +246,22 @@ class EditorModel(
 
     override fun previewShown() {
         previewUnavailable = false
-        if (!isTrimming) showsSource = false
     }
 
     override fun played(output: Double) {
-        if (isScrubbing || isTrimming) return
+        if (isScrubbing || isTrimming || !isPlaying) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
     }
 
     override fun ended() {
         isPlaying = false
         outputTime = timeline.outputDuration
+        preview?.seek(outputTime, exact = true)
     }
 
-    override fun togglePlay() {
+    fun togglePlay() {
         if (isPlaying) {
-            preview?.pause()
-            isPlaying = false
+            pause()
             return
         }
         if (outputTime >= timeline.outputDuration - END_SLACK) seek(0.0)
@@ -197,91 +269,151 @@ class EditorModel(
         isPlaying = true
     }
 
-    fun seek(output: Double) {
-        outputTime = output.coerceIn(0.0, timeline.outputDuration)
-        preview?.seek(outputTime, exact = true)
-    }
-
-    override fun seekSource(time: Double) = seek(timeline.outputTime(time))
-
-    override fun select(index: Int?) {
-        selectedClip = if (selectedClip == index) null else index
-    }
-
-    override fun beginScrub() {
-        isScrubbing = true
+    private fun pause() {
         if (!isPlaying) return
         preview?.pause()
         isPlaying = false
     }
 
-    override fun scrubSource(time: Double) {
-        outputTime = timeline.outputTime(time).coerceIn(0.0, timeline.outputDuration)
+    fun seek(output: Double) {
+        outputTime = output.coerceIn(0.0, timeline.outputDuration)
+        preview?.seek(outputTime, exact = true)
+    }
+
+    /** Where the previous or next cut, split or end is, seen from the hand. */
+    fun edge(forward: Boolean): Double? {
+        val edges = timeline.outputStarts + timeline.outputDuration
+        return if (forward) edges.firstOrNull { it > outputTime + END_SLACK }
+        else edges.lastOrNull { it < outputTime - END_SLACK }
+    }
+
+    fun select(part: Int?) {
+        selection =
+            part
+                ?.takeIf { timeline.clips.size > 1 && it in timeline.clips.indices }
+                ?.let(Selection::Part)
+                ?.takeIf { it != selection }
+        if (!isPlaying) preview?.seek(outputTime, exact = true)
+    }
+
+    /** Shows the first frame of what was removed, so it can be recognised before it comes back. */
+    fun select(cut: CutSeam) {
+        if (selection == Selection.Cut(cut.removed)) {
+            select(null)
+            return
+        }
+        pause()
+        selection = Selection.Cut(cut.removed)
+        outputTime = cut.output.coerceIn(0.0, timeline.outputDuration)
+        preview?.seekSource(cut.removed.start, exact = true)
+    }
+
+    fun beginScrub() {
+        isScrubbing = true
+        if (selection is Selection.Cut) selection = null
+        pause()
+    }
+
+    fun scrub(output: Double) {
+        outputTime = output.coerceIn(0.0, timeline.outputDuration)
         preview?.seek(outputTime, exact = false)
         settle { preview?.seek(outputTime, exact = true) }
     }
 
-    override fun endScrub() {
+    fun endScrub() {
         isScrubbing = false
         settling?.cancel()
         preview?.seek(outputTime, exact = true)
     }
 
-    override fun beginTrim() {
-        if (isPlaying) {
-            preview?.pause()
-            isPlaying = false
-        }
+    fun beginTrim(part: Int, edge: TrimEdge, finger: Double) {
+        pause()
         settling?.cancel()
-        isTrimming = true
-        showsSource = preview != null
+        grabbedAt = outputTime
+        drag = TrimDrag(timeline, part, edge, finger)
         trimPreview = timeline
+        showEdge(timeline, part, edge)
     }
 
-    override fun trim(index: Int, edge: TrimEdge, source: Double) {
-        val next =
-            if (edge == TrimEdge.START) timeline.trimmingStart(index, source)
-            else timeline.trimmingEnd(index, source)
+    /** [finger] is where the finger is on the axis the trim started on. */
+    fun trim(finger: Double) {
+        val drag = drag ?: return
+        val next = drag.trimmed(drag.source(finger))
+        if (next == trimPreview) return
         trimPreview = next
-        val clip = next.clips[index]
+        outputTime = grabbedAt + drag.shift(next)
+        showEdge(next, drag.clip, drag.edge)
+    }
+
+    private fun showEdge(timeline: EditTimeline, part: Int, edge: TrimEdge) {
+        val clip = timeline.clips[part]
         val shown = if (edge == TrimEdge.START) clip.start else maxOf(clip.start, clip.end - FRAME)
         preview?.seekSource(shown, exact = false)
         settle { preview?.seekSource(shown, exact = true) }
     }
 
-    override fun endTrim(index: Int, edge: TrimEdge) {
+    fun endTrim() {
         settling?.cancel()
-        isTrimming = false
         val next = trimPreview
+        drag = null
         trimPreview = null
-        if (next == null || next == timeline || index !in next.clips.indices) {
-            showsSource = false
+        if (next == null || next == timeline) {
+            seek(grabbedAt)
             return
         }
-        val start = next.outputStarts[index]
-        val resumeAt =
-            if (edge == TrimEdge.START) start else start + next.clips[index].duration - END_SLACK
-        apply(next, resumeAt.coerceAtLeast(0.0))
+        apply(next, outputTime)
+    }
+
+    /** One end moved without a finger, by a screen reader or a keyboard. */
+    fun trimTo(part: Int, edge: TrimEdge, source: Double) {
+        if (isTrimming || part !in timeline.clips.indices) return
+        val next =
+            if (edge == TrimEdge.START) timeline.trimmingStart(part, source)
+            else timeline.trimmingEnd(part, source)
+        if (next != timeline) apply(next, next.outputTime(timeline.sourceTime(outputTime)))
     }
 
     private fun apply(next: EditTimeline, seekTo: Double) {
         val previous = timeline
         history = history.applying(next)
+        if (problem != Problem.Changed) problem = null
         show(next, previous, seekTo)
     }
 
-    fun split() {
-        val next = timeline.splitting(outputTime) ?: return
-        selectedClip = null
-        apply(next, outputTime)
+    fun startHere() {
+        val next = timeline.startingAt(outputTime) ?: return
+        selection = null
+        apply(next, 0.0)
     }
 
-    fun deleteSelected() {
-        val index = selectedClip ?: return
-        val next = timeline.deleting(index) ?: return
-        val resumeAt = timeline.outputStarts[index]
-        selectedClip = null
-        apply(next, resumeAt)
+    fun endHere() {
+        val next = timeline.endingAt(outputTime) ?: return
+        selection = null
+        apply(next, next.outputDuration)
+    }
+
+    /** A second split picks out the part between the two, which is what people split for. */
+    fun split() {
+        val next = timeline.splitting(outputTime) ?: return
+        val left = next.outputStarts.indexOfLast { it < outputTime - END_SLACK }
+        val between = left > 0 && abs(next.clips[left].start - next.clips[left - 1].end) < TOUCHING
+        apply(next, outputTime)
+        selection = if (between) Selection.Part(left) else null
+    }
+
+    fun removeSelected() {
+        val part = (selection as? Selection.Part)?.index ?: return
+        val next = timeline.deleting(part) ?: return
+        val source = timeline.sourceTime(outputTime)
+        selection = null
+        apply(next, next.outputTime(source))
+    }
+
+    fun bringBack() {
+        val removed = (selection as? Selection.Cut)?.removed ?: return
+        val next = timeline.bringingBack(removed)
+        selection = null
+        apply(next, next.outputTime(removed.start))
     }
 
     fun undo() {
@@ -296,14 +428,14 @@ class EditorModel(
         val current = timeline
         val source = current.sourceTime(outputTime)
         history = next
-        selectedClip = null
+        selection = null
         show(next.timeline, current, next.timeline.outputTime(source))
     }
 
     private fun show(next: EditTimeline, previous: EditTimeline, seekTo: Double) {
         outputTime = seekTo.coerceIn(0.0, next.outputDuration)
         if (next.playsSame(previous)) {
-            showsSource = false
+            if (!isPlaying) preview?.seek(outputTime, exact = true)
             return
         }
         preview?.show(next, outputTime)
@@ -328,26 +460,45 @@ class EditorModel(
     fun save(): Job? {
         if (!hasChanges || isSaving) return null
         val kept = timeline
-        return send(EditorOutcome.Saved) { api.saveEdit(capId, kept) }
+        return send(EditorOutcome.Saved, EditSaves.Request.Cut(kept)) {
+            val now = api.editState(capId)
+            val blocked =
+                now.status.problem
+                    ?: Problem.Changed.takeIf {
+                        now.hasEdits != state.hasEdits || abs(now.duration - state.duration) > DRIFT
+                    }
+            if (blocked == null) api.saveEdit(capId, kept)
+            blocked
+        }
     }
 
     fun restoreOriginal(): Job? {
         if (isSaving) return null
-        return send(EditorOutcome.Restored) { api.restoreOriginal(capId) }
+        return send(EditorOutcome.Restored, EditSaves.Request.Restore) {
+            api.restoreOriginal(capId)
+            null
+        }
     }
 
     fun takeOutcome(): EditorOutcome? = outcome.also { outcome = null }
 
-    private fun send(done: EditorOutcome, request: suspend () -> Unit): Job {
+    private fun send(
+        done: EditorOutcome,
+        sent: EditSaves.Request,
+        request: suspend () -> Problem?,
+    ): Job {
+        pause()
         isSaving = true
+        problem = null
         return scope.launch {
             try {
-                request()
-                outcome = done
+                problem = request()
+                if (problem == null) {
+                    onAccepted(sent, state.duration)
+                    outcome = done
+                }
             } catch (failure: CapApiException) {
-                errorMessage =
-                    if (failure.error == CapApiError.Conflict) EDITING_BUSY
-                    else failure.error.description
+                problem = failure.error.problem
             } finally {
                 isSaving = false
             }
@@ -357,14 +508,36 @@ class EditorModel(
     fun close() {
         settling?.cancel()
         loading?.cancel()
-        preview?.pause()
-        isPlaying = false
+        pause()
     }
+
+    private val CapEditState.Status.problem: Problem?
+        get() =
+            when (this) {
+                CapEditState.Status.AVAILABLE -> null
+                CapEditState.Status.PRO_REQUIRED -> Problem.NeedsPro
+                CapEditState.Status.BUSY -> Problem.Busy
+                CapEditState.Status.NOT_EDITABLE -> Problem.Gone
+            }
+
+    private val CapApiError.problem: Problem
+        get() =
+            when (this) {
+                CapApiError.Offline -> Problem.Offline
+                CapApiError.Conflict -> Problem.Busy
+                CapApiError.RateLimited -> Problem.TooMany
+                CapApiError.Forbidden -> Problem.NeedsPro
+                CapApiError.NotFound,
+                CapApiError.BadRequest -> Problem.Gone
+                else -> Problem.Unreachable
+            }
 
     companion object {
         const val OPEN_FAILED = "Cap couldn't open this video for editing. Try again."
         private const val END_SLACK = 0.05
+        private const val TOUCHING = 1e-6
         private const val FRAME = 1.0 / 30
+        private const val DRIFT = 0.05
         private val SETTLE_DELAY = 120.milliseconds
     }
 }

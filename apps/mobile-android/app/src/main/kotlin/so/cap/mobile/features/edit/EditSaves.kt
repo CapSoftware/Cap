@@ -1,0 +1,124 @@
+package so.cap.mobile.features.edit
+
+import androidx.compose.runtime.mutableStateMapOf
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApi
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
+import so.cap.kit.CapEditState
+import so.cap.kit.CapId
+import so.cap.kit.CapSummary
+import so.cap.kit.EditTimeline
+import so.cap.kit.UploadPhase
+import so.cap.kit.UploadProgress
+import so.cap.kit.rendered
+import so.cap.mobile.R
+import so.cap.mobile.app.Toast
+import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.app.pollWithBackoff
+
+/**
+ * Follows edits after the editor has closed, for as long as the session lives. The server answers a
+ * save at once and renders later, and a render that fails only shows as a video that didn't change.
+ */
+class EditSaves(
+    private val api: CapApi,
+    private val scope: CoroutineScope,
+    private val toasts: ToastCenter,
+    private val capChanged: (String, (CapSummary) -> CapSummary) -> Unit,
+) {
+    sealed interface Request {
+        data class Cut(val timeline: EditTimeline) : Request
+
+        data object Restore : Request
+    }
+
+    private val uploads = mutableStateMapOf<String, UploadProgress>()
+    private val jobs = mutableMapOf<String, Job>()
+    private val unsaved = mutableMapOf<String, EditTimeline>()
+
+    /** What the server last said about an edit it is still working on. */
+    fun progress(id: CapId): UploadProgress? = uploads[id.rawValue]
+
+    /** Cuts whose render failed, if they still fit the video. */
+    fun takeUnsaved(id: CapId, duration: Double): EditTimeline? =
+        unsaved.remove(id.rawValue)?.takeIf { it.sourceDuration == duration }
+
+    fun accepted(id: CapId, request: Request, before: Double) {
+        unsaved.remove(id.rawValue)
+        show(id, STARTED)
+        jobs.remove(id.rawValue)?.cancel()
+        jobs[id.rawValue] = scope.launch {
+            pollWithBackoff(POLL_FIRST, POLL_LONGEST) { settled(id, request, before) }
+            jobs.remove(id.rawValue)
+        }
+    }
+
+    private suspend fun settled(id: CapId, request: Request, before: Double): Boolean {
+        try {
+            val status = api.capStatuses(listOf(id.rawValue)).firstOrNull { it.id == id.rawValue }
+            val upload = status?.upload
+            if (upload != null && upload.phase != UploadPhase.COMPLETE) {
+                show(id, upload)
+                if (upload.phase != UploadPhase.ERROR) return false
+            }
+            val state = api.editState(id)
+            if (state.status == CapEditState.Status.BUSY) return false
+            val fresh = api.cap(id).cap
+            uploads.remove(id.rawValue)
+            capChanged(id.rawValue) { fresh }
+            finished(id, request, before, state)
+            return true
+        } catch (failure: CapApiException) {
+            val gone = failure.error in GONE
+            if (gone) uploads.remove(id.rawValue)
+            return gone
+        }
+    }
+
+    private fun finished(id: CapId, request: Request, before: Double, state: CapEditState) {
+        val done =
+            when (request) {
+                is Request.Cut ->
+                    rendered(request.timeline.outputDuration, before, state.duration)
+                Request.Restore -> !state.hasEdits
+            }
+        if (done) {
+            toasts.show(if (request == Request.Restore) RESTORED else SAVED)
+            return
+        }
+        if (request is Request.Cut) unsaved[id.rawValue] = request.timeline
+        toasts.show(
+            if (request == Request.Restore) RESTORE_FAILED else SAVE_FAILED,
+            R.drawable.ic_warning,
+            Toast.Style.Error,
+        )
+    }
+
+    private fun show(id: CapId, upload: UploadProgress) {
+        uploads[id.rawValue] = upload
+        capChanged(id.rawValue) { it.copy(upload = upload) }
+    }
+
+    companion object {
+        const val SAVED = "Your edit is saved."
+        const val RESTORED = "The original video is back."
+        const val SAVE_FAILED =
+            "Your edit didn't save and the video is as it was. Open Edit to try again."
+        const val RESTORE_FAILED = "The original didn't come back. Open Edit to try again."
+        private val STARTED =
+            UploadProgress(processingMessage = "Saving your edit", processingError = null)
+        private val GONE =
+            setOf(
+                CapApiError.Unauthorized,
+                CapApiError.MissingSession,
+                CapApiError.NotFound,
+                CapApiError.Forbidden,
+            )
+        private val POLL_FIRST = 2.seconds
+        private val POLL_LONGEST = 10.seconds
+    }
+}

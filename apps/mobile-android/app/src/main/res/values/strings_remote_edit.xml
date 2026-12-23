@@ -1,6 +1,39 @@
 <resources>
     <string name="remote_edit_title">Edit video</string>
     <string name="remote_edit_loading">Loading video</string>
-    <string name="remote_edit_start">Start %1$s</string>
-    <string name="remote_edit_end">End %1$s</string>
+    <string name="remote_edit_start_here">Start here</string>
+    <string name="remote_edit_end_here">End here</string>
+    <string name="remote_edit_remove">Remove</string>
+    <string name="remote_edit_bring_back">Put back</string>
+    <string name="remote_edit_previous">Previous cut</string>
+    <string name="remote_edit_next">Next cut</string>
+    <string name="remote_edit_hint">Drag the film to choose where to cut.</string>
+    <string name="remote_edit_shorter">%1$s shorter</string>
+    <string name="remote_edit_same_link">Same link</string>
+    <string name="remote_edit_facts">What saving does</string>
+    <string name="remote_edit_removed_label">Removed part, %1$s</string>
+    <string name="remote_edit_part_label">Part %1$d of %2$d, %3$s</string>
+    <string name="remote_edit_seconds">%1$s s</string>
+    <string name="remote_edit_fact_link">The link stays the same</string>
+    <string name="remote_edit_fact_link_body">Everyone who has it sees the new version.</string>
+    <string name="remote_edit_fact_wait">Saving takes a moment</string>
+    <string name="remote_edit_fact_wait_body">You can leave while it runs. Until it\'s done, people who open the link see progress instead of the video.</string>
+    <string name="remote_edit_fact_comments">Comments move with the video</string>
+    <string name="remote_edit_fact_comments_body">A comment or reaction on a part you remove stays, but loses its time for good.</string>
+    <plurals name="remote_edit_lost">
+        <item quantity="one">%d comment or reaction loses its time</item>
+        <item quantity="other">%d comments and reactions lose their time</item>
+    </plurals>
+    <string name="remote_edit_fact_words">The transcript follows</string>
+    <string name="remote_edit_fact_words_body">It\'s cut to match. The summary and chapters are written again.</string>
+    <string name="remote_edit_fact_original">The original is kept</string>
+    <string name="remote_edit_fact_original_body">You can restore the full video at any time.</string>
+    <string name="remote_edit_offline">You\'re offline. Your cuts are still here.</string>
+    <string name="remote_edit_busy">Another edit of this Cap is still being saved. Your cuts are still here.</string>
+    <string name="remote_edit_changed">This video changed after you opened it, so these cuts no longer fit.</string>
+    <string name="remote_edit_too_many">That\'s a lot of edits in an hour. Your cuts are still here, so try again later.</string>
+    <string name="remote_edit_needs_pro">Saving an edit needs Cap Pro. Your cuts are still here.</string>
+    <string name="remote_edit_gone">This video can\'t be edited right now. Your cuts are still here.</string>
+    <string name="remote_edit_unreachable">Cap couldn\'t save this. Your cuts are still here.</string>
+    <string name="remote_edit_start_over">Load the new version</string>
 </resources>

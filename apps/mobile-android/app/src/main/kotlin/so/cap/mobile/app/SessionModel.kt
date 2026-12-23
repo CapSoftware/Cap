@@ -35,6 +35,7 @@ import so.cap.kit.Space
 import so.cap.mobile.R
 import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.AnalyticsScope
+import so.cap.mobile.features.edit.EditSaves
 import so.cap.mobile.features.settings.NotificationSettingsModel
 
 class SessionModel(
@@ -45,6 +46,8 @@ class SessionModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     val toasts = ToastCenter(scope)
+
+    val editSaves = EditSaves(api, scope, toasts, ::capChanged)
 
     var bootstrap: Bootstrap? by mutableStateOf(null)
         private set

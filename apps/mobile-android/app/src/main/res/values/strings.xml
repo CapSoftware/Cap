@@ -105,7 +105,7 @@
     <string name="editor_pro_title">Editing is part of Cap Pro</string>
     <string name="editor_redo">Redo</string>
     <string name="editor_restore">Restore original</string>
-    <string name="editor_restore_message">Every edit made to this Cap is undone. Comments stay where they are.</string>
+    <string name="editor_restore_message">The full video comes back on the same link, without any of its edits. It takes a moment, like saving does. Comments that lost their time when a part was removed don\'t get it back.</string>
     <string name="editor_restore_title">Restore the original video?</string>
     <string name="editor_save">Save</string>
     <string name="editor_save_failed">Couldn\'t save the edit</string>
