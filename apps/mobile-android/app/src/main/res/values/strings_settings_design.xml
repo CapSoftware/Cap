@@ -165,7 +165,7 @@
     <string name="storage_unsent">Waiting to upload</string>
     <string name="storage_unsent_note">Kept until they\'re sent</string>
     <string name="storage_speech">Speech model</string>
-    <string name="storage_screenshots">Last screenshot</string>
+    <string name="storage_screenshots">Screenshots</string>
     <string name="storage_temporary">Temporary files</string>
     <string name="storage_temporary_note">Thumbnails and finished exports. Cap makes them again when it needs them.</string>
     <string name="storage_clear">Clear</string>

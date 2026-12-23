@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -80,6 +81,7 @@ import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.importScreenshot
 import so.cap.mobile.features.screenshot.renderScreenshot
+import so.cap.mobile.features.screenshot.takenTitle
 import so.cap.mobile.features.studio.drawStatusBar
 import so.cap.mobile.features.studio.exportTextMeasurer
 import so.cap.mobile.services.ScreenshotService
@@ -189,6 +191,48 @@ class ScreenshotTest {
     }
 
     @Test
+    fun aMarkedScreenshotIsCarriedOnFromHomeAndOutlivesTheNextOne() {
+        val projects = app.services.screenshotProjects
+        fun taken() =
+            projects.create(1080, 2400) { out ->
+                createBitmap(1080, 2400)
+                    .apply { eraseColor(Color.WHITE) }
+                    .compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        compose.onNode(hasTestTag("screenshot-resume")).assertDoesNotExist()
+        val first = taken()
+        fun carryOn() {
+            compose.waitUntil(WAIT_MILLIS) {
+                compose
+                    .onAllNodes(hasTestTag("screenshot-resume"))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            compose.onNode(hasTestTag("screenshot-resume")).performClick()
+            awaitEditor()
+        }
+
+        carryOn()
+        swipeCanvas(0.2f, 0.25f, 0.7f, 0.5f)
+        closeEditor()
+        compose.waitUntil(WAIT_MILLIS) {
+            projects.all().single().picture != projects.source(first.id)
+        }
+        carryOn()
+        compose.onNode(hasContentDescription("Arrow") and hasClickAction()).assertExists()
+        closeEditor()
+
+        val second = taken()
+
+        val kept = projects.all()
+        assertEquals(listOf(second.id, first.id), kept.map { it.id })
+        assertEquals(1, kept.last().project.annotations.size)
+        val cover = checkNotNull(BitmapFactory.decodeFile(kept.last().picture.path))
+        assertEquals(540 to 1200, cover.width to cover.height)
+        assertTrue(colours(cover) > 1)
+    }
+
+    @Test
     fun anArrowAndALookAreKeptInTheProjectAndUploaded() {
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
@@ -210,6 +254,11 @@ class ScreenshotTest {
         uploadFromTheEditor()
         compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
+        val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
+        val title = app.resources.takenTitle(app.services.screenshotProjects.takenAt(id))
+        assertTrue(title, Regex("Screenshot \\d.*20\\d\\d.*").matches(title))
+        assertTrue(created, title in created)
+        compose.waitUntil(WAIT_MILLIS) { app.services.screenshotProjects.all().single().uploaded }
         val project = checkNotNull(app.services.screenshotProjects.load(id))
         val arrow = checkNotNull(project.annotations.singleOrNull())
         assertEquals(AnnotationType.ARROW, arrow.type)

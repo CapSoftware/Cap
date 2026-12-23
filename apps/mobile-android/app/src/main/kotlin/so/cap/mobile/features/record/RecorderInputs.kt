@@ -1,5 +1,6 @@
 package so.cap.mobile.features.record
 
+import android.graphics.Bitmap
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
@@ -8,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -29,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -220,6 +225,7 @@ internal class RecorderHint(
     val tag: String? = null,
     val urgent: Boolean = false,
     val onClickLabel: String? = null,
+    val picture: Bitmap? = null,
     val onClick: () -> Unit,
 )
 
@@ -265,7 +271,16 @@ private fun Hint(hint: RecorderHint, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(hint.icon), null, Modifier.size(20.dp), tint = ink)
+        if (hint.picture == null)
+            Icon(painterResource(hint.icon), null, Modifier.size(20.dp), tint = ink)
+        else
+            Image(
+                hint.picture.asImageBitmap(),
+                null,
+                Modifier.height(32.dp).widthIn(max = 48.dp).clip(RoundedCornerShape(4.dp)),
+                alignment = Alignment.TopCenter,
+                contentScale = ContentScale.Crop,
+            )
         Text(
             hint.label,
             style = CapType.control,

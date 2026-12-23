@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
@@ -160,6 +161,19 @@ private class ScreenshotFiles(
         if (visible.width * visible.height <= PREPARED_PIXELS) make(project, format)
     }
 
+    private var covered: ScreenshotProject? = null
+
+    /** Leaves a small picture of it as it is now, for the places that offer to carry on. */
+    fun cover(project: ScreenshotProject) {
+        if (project == covered) return
+        covered = project
+        scope.launch {
+            try {
+                projects.saveCover(project.id, screenshotCover(context, project, images))
+            } catch (_: IOException) {}
+        }
+    }
+
     fun forget() {
         val old = made ?: return
         made = null
@@ -220,6 +234,7 @@ private fun ScreenshotSession(
     val files = remember {
         ScreenshotFiles(context, projects, opened.images)
     }
+    LifecycleStartEffect(files) { onStopOrDispose { files.cover(model.finished) } }
     DisposableEffect(files) { onDispose { files.forget() } }
     LaunchedEffect(files) {
         snapshotFlow {
@@ -285,12 +300,19 @@ private fun ScreenshotSession(
                 },
                 onUpload = {
                     send {
+                        val sent = model.finished
                         uploads.enqueue(
                             it.shared(context),
                             UploadSource.Files,
                             null,
                             copyShareLink = true,
+                            title = resources.takenTitle(projects.takenAt(opened.project.id)),
                         )
+                        withContext(Dispatchers.IO) {
+                            try {
+                                projects.markUploaded(sent)
+                            } catch (_: IOException) {}
+                        }
                         toasts.show(
                             resources.getString(R.string.screenshot_uploading),
                             CapIcons.Upload,

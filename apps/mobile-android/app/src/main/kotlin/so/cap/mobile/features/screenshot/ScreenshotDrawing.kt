@@ -386,3 +386,26 @@ fun renderScreenshot(
     }
     return bitmap
 }
+
+/** How a screenshot was left, small. A long page is shown by its beginning. */
+fun screenshotCover(
+    context: Context,
+    project: ScreenshotProject,
+    images: ScreenshotImages,
+): Bitmap {
+    val scene =
+        ScreenshotScene(project, images, project.wallpaper(context), exportTextMeasurer(context))
+    val width = min(COVER_WIDTH, scene.size.width)
+    val scale = width / scene.size.width
+    val height = min(scene.size.height * scale, width * COVER_LENGTH)
+    val bitmap = createBitmap(max(1, width.toInt()), max(1, height.toInt()))
+    val canvas = Canvas(bitmap.asImageBitmap())
+    canvas.scale(scale, scale)
+    canvas.drawScreenshot(scene.size) {
+        with(scene) { drawAll(Rect(Offset.Zero, Size(scene.size.width, height / scale))) }
+    }
+    return bitmap
+}
+
+private const val COVER_WIDTH = 540f
+private const val COVER_LENGTH = 3
