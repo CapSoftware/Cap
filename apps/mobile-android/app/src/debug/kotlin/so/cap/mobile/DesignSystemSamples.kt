@@ -269,7 +269,7 @@ fun FloatingSamples(toasts: ToastCenter) {
         }
     }
     CapToast(
-        Toast(UUID(0, 1), "Link copied", CapIcons.Link, Toast.Style.Success),
+        Toast(UUID(0, 1), "Link to 0:08 copied", CapIcons.Link, Toast.Style.Success),
         onDismiss = {},
     )
     CapToast(
