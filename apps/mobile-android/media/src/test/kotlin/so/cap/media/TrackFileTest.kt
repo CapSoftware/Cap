@@ -25,12 +25,22 @@ class TrackFileTest {
     private val audio = Fmp4Track.Audio(48_000, 1, 96_000, byteArrayOf(0x11, 0x88.toByte()))
     private val ends = ArrayList<Long>()
 
-    private fun record(seconds: Int, sound: Boolean, videoLast: Boolean = false): File {
+    private fun record(
+        seconds: Int,
+        sound: Boolean,
+        videoLast: Boolean = false,
+        keyFrameEvery: Int = 60,
+    ): File {
         val file = folder.newFile()
         ends.clear()
         TrackFileSink(file).use { sink ->
             fun writer(format: Fmp4Track, track: SegmentTrack) =
-                Fmp4Writer(format, 2L * format.timescale, track.ordinal + 1) { fragment ->
+                Fmp4Writer(
+                    format,
+                    1L * format.timescale,
+                    track.ordinal + 1,
+                    waitsForSync = false,
+                ) { fragment ->
                     sink.write(Segment(track, fragment.index, 0.0, 0), fragment::writeTo)
                     ends += file.length()
                     fragment.recycle()
@@ -43,7 +53,7 @@ class TrackFileTest {
             val sounds = if (sound) opened(audio, SegmentTrack.AUDIO) else null
             val pictures = opened(video, SegmentTrack.VIDEO)
             for (frame in 0 until seconds * 30) {
-                pictures.append(picture(frame), frame * 3_000L, frame % 60 == 0)
+                pictures.append(picture(frame), frame * 3_000L, frame % keyFrameEvery == 0)
                 if (sounds != null) {
                     for (packet in frame * 48 / 30 until (frame + 1) * 48 / 30) {
                         sounds.append(sound(packet), packet * 1_024L, true)
@@ -185,6 +195,17 @@ class TrackFileTest {
             assertEquals(kept.size / 30.0, seconds, 1e-9)
             kept.forEachIndexed { frame, sample -> assertArrayEquals(picture(frame), sample.data) }
         }
+    }
+
+    @Test
+    fun aKeyFrameThatIsLongInComingDoesNotKeepPicturesOffTheDisk() {
+        val whole = record(seconds = 12, sound = false, keyFrameEvery = 330).readBytes()
+        val file = folder.newFile()
+        file.writeBytes(whole.copyOf(ends[7].toInt() + 9))
+        assertEquals(8.0, TrackFile.finish(file).videoSeconds, 1e-9)
+        val kept = checkNotNull(samples(file, "vide"))
+        assertEquals(listOf(0), kept.indices.filter { kept[it].sync })
+        kept.forEachIndexed { frame, sample -> assertArrayEquals(picture(frame), sample.data) }
     }
 
     @Test
