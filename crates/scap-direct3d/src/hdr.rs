@@ -1,16 +1,7 @@
-//! Windows HDR-to-SDR capture support.
-//!
-//! When Windows HDR ("Use HDR") is enabled on a display, DWM composes the
-//! desktop in linear scRGB (16-bit float, where `1.0 == 80 nits` and ordinary
-//! SDR white is rendered at the display's Windows "SDR content brightness"
-//! setting, queried via `DISPLAYCONFIG_SDR_WHITE_LEVEL`).
-//!
-//! Capturing an HDR display with an 8-bit UNORM WGC frame pool clips values
-//! above 80 nits and produces washed-out / wrong colors. Instead, we capture
-//! `R16G16B16A16Float` and run a GPU pixel shader pass that divides linear
-//! scRGB by the display's SDR white scale (`sdr_white_level_nits / 80.0`),
-//! clamps to `[0.0, 1.0]`, and encodes with the IEC 61966-2-1 sRGB OETF into
-//! the caller's requested 8-bit SDR `PixelFormat`.
+//! On an HDR display, DWM composes in linear scRGB where `1.0 == 80 nits`.
+//! An 8-bit UNORM WGC frame pool clips values above 80 nits, so HDR captures
+//! use `R16G16B16A16Float` and scale by the display's SDR white level before
+//! encoding sRGB.
 
 /// Reference luminance of scRGB `1.0` in nits.
 pub const SCRGB_WHITE_LEVEL_NITS: f32 = 80.0;
@@ -22,14 +13,10 @@ pub const DEFAULT_SDR_WHITE_LEVEL_NITS: f32 = 240.0;
 /// Minimum sane SDR white level in nits (Windows slider 0% = 80 nits).
 pub const MIN_SDR_WHITE_LEVEL_NITS: f32 = 80.0;
 
-/// Maximum sane SDR white level in nits.
 pub const MAX_SDR_WHITE_LEVEL_NITS: f32 = 1000.0;
 
-/// Configuration for capturing an HDR display in 16-bit float scRGB and
-/// tone-mapping it to 8-bit SDR on the GPU.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HdrToneMapConfig {
-    /// The captured monitor's Windows SDR white level in nits.
     pub sdr_white_level_nits: f32,
 }
 
@@ -42,9 +29,6 @@ impl Default for HdrToneMapConfig {
 }
 
 impl HdrToneMapConfig {
-    /// Create a config with `sdr_white_level_nits`, falling back to
-    /// [`DEFAULT_SDR_WHITE_LEVEL_NITS`] for non-finite or non-positive values
-    /// and clamping to `[MIN_SDR_WHITE_LEVEL_NITS, MAX_SDR_WHITE_LEVEL_NITS]`.
     pub fn new(sdr_white_level_nits: f32) -> Self {
         let nits = if sdr_white_level_nits.is_finite() && sdr_white_level_nits > 0.0 {
             sdr_white_level_nits.clamp(MIN_SDR_WHITE_LEVEL_NITS, MAX_SDR_WHITE_LEVEL_NITS)
@@ -56,16 +40,12 @@ impl HdrToneMapConfig {
         }
     }
 
-    /// Multiplier that converts linear scRGB (`1.0 == 80 nits`) into linear
-    /// sRGB (`1.0 == sdr_white_level_nits`).
     pub fn inv_sdr_white_scale(&self) -> f32 {
         let sanitized = Self::new(self.sdr_white_level_nits);
         SCRGB_WHITE_LEVEL_NITS / sanitized.sdr_white_level_nits
     }
 }
 
-/// Convert a raw `DISPLAYCONFIG_SDR_WHITE_LEVEL.SDRWhiteLevel` value into nits.
-///
 /// Per Microsoft's documentation, `SDRWhiteLevel` is specified as a multiplier
 /// of 80 nits multiplied by 1000 (e.g., `1000` = 80 nits, `3000` = 240 nits).
 pub fn sdr_white_level_nits_from_raw(raw_sdr_white_level: u32) -> Option<f32> {
@@ -79,10 +59,7 @@ pub fn sdr_white_level_nits_from_raw(raw_sdr_white_level: u32) -> Option<f32> {
     Some(nits)
 }
 
-/// Exact IEC 61966-2-1 sRGB OETF (linear `[0.0, 1.0]` -> sRGB `[0.0, 1.0]`).
-///
-/// Non-finite values clamp safely: `NaN` and `-Inf` map to `0.0`, `+Inf` maps
-/// to `1.0`.
+/// IEC 61966-2-1 sRGB OETF. `NaN` and `-Inf` map to `0.0`, `+Inf` maps to `1.0`.
 pub fn linear_to_srgb_channel(linear: f32) -> f32 {
     if linear.is_nan() {
         return 0.0;
@@ -95,7 +72,6 @@ pub fn linear_to_srgb_channel(linear: f32) -> f32 {
     }
 }
 
-/// CPU reference implementation of the GPU HDR-to-SDR pixel shader.
 pub fn tonemap_scrgb_pixel(scrgb: [f32; 4], config: HdrToneMapConfig) -> [f32; 4] {
     let scale = config.inv_sdr_white_scale();
     let alpha = if scrgb[3].is_nan() {
@@ -111,8 +87,7 @@ pub fn tonemap_scrgb_pixel(scrgb: [f32; 4], config: HdrToneMapConfig) -> [f32; 4
     ]
 }
 
-/// Quantize a tone-mapped scRGB pixel to 8-bit UNORM RGBA (matching D3D11
-/// `R8G8B8A8_UNORM` / `B8G8R8A8_UNORM` render target rounding).
+/// Matches D3D11 `R8G8B8A8_UNORM` / `B8G8R8A8_UNORM` render target rounding.
 pub fn tonemap_scrgb_to_rgba8(scrgb: [f32; 4], config: HdrToneMapConfig) -> [u8; 4] {
     let srgb = tonemap_scrgb_pixel(scrgb, config);
     [
@@ -246,8 +221,6 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         a[..a_len] == b[..b_len]
     }
 
-    /// `DISPLAYCONFIG_SDR_WHITE_LEVEL` encodes nits as a multiple of 80 nits
-    /// scaled by 1000.
     pub fn monitor_sdr_white_level_nits(monitor: HMONITOR) -> Option<f32> {
         if monitor.is_invalid() {
             return None;
@@ -331,8 +304,6 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         None
     }
 
-    /// Falls back to [`super::DEFAULT_SDR_WHITE_LEVEL_NITS`] when Windows does
-    /// not report the SDR white level.
     pub fn monitor_hdr_tonemap_config(monitor: HMONITOR) -> Option<HdrToneMapConfig> {
         if monitor_is_hdr(monitor) != Some(true) {
             return None;
@@ -350,8 +321,6 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         monitor_hdr_tonemap_config(monitor)
     }
 
-    /// A monitor, or the monitor a window is currently on, whose HDR state and
-    /// SDR white level are re-read while capturing.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum HdrCaptureSource {
         Monitor(isize),

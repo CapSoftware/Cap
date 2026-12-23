@@ -474,13 +474,6 @@ pub struct Settings {
     /// at the new size, and drop frames a `crop` box no longer fits inside.
     /// Off by default so display and area captures behave as they always have.
     pub follow_item_size: bool,
-    /// When `Some`, capture WGC frames as 16-bit float scRGB
-    /// (`R16G16B16A16Float`) and tone-map them on the GPU into `pixel_format`
-    /// using the display's Windows SDR white level.
-    /// Follows this monitor or window while capturing: frames are captured as
-    /// 16-bit float scRGB and tone-mapped into `pixel_format` with its current
-    /// Windows SDR white level whenever it is in HDR, including after it moves
-    /// between displays or HDR is toggled.
     pub hdr_source: Option<HdrCaptureSource>,
 }
 
