@@ -96,9 +96,7 @@ fun CapSheet(
     val statusBar = WindowInsets.statusBars.getTop(LocalDensity.current)
     val underStatusBar by
         remember(state, statusBar) {
-            derivedStateOf {
-                state.currentValue != SheetValue.Hidden && state.requireOffset() < statusBar / 2f
-            }
+            derivedStateOf { state.top()?.let { it < statusBar / 2f } == true }
         }
     CapRaisedTheme {
         val colors = CapTheme.colors
@@ -171,6 +169,15 @@ fun CapSheet(
         }
     }
 }
+
+// A restored sheet is open before it has been laid out, and has no place until then.
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SheetState.top(): Float? =
+    try {
+        requireOffset()
+    } catch (_: IllegalStateException) {
+        null
+    }
 
 // A sheet has a window of its own, whose icons replace the page's. The page is still what shows
 // behind the status bar, so its choice stands.

@@ -28,6 +28,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -223,6 +224,19 @@ class DesignSystemReviewTest {
             assertFalse(sheet.insetsController().isAppearanceLightStatusBars)
             assertTrue(sheet.insetsController().isAppearanceLightNavigationBars)
         }
+    }
+
+    @Test
+    fun anOpenSheetComesBackAfterTheScreenIsRebuilt() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            CapTheme { CapSheet(onDismiss = {}, title = "Share") { Text("Copy link") } }
+        }
+        compose.onNodeWithText("Copy link").assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("Copy link").assertIsDisplayed()
     }
 
     @Test
