@@ -2,7 +2,6 @@
 <resources>
     <string name="words_pause">%1$.1f s</string>
     <string name="words_search">Search the words</string>
-    <string name="words_search_clear">Clear search</string>
     <string name="words_search_previous">Previous match</string>
     <string name="words_search_next">Next match</string>
     <string name="words_search_count">%1$d of %2$d</string>
