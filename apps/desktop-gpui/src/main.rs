@@ -756,7 +756,7 @@ fn main() {
         cx.background_executor()
             .spawn(async { linux_private_temp::sweep() })
             .detach();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
         cx.background_executor()
             .spawn(async { screenshot_canvas::output::sweep_temp_pngs() })
             .detach();
