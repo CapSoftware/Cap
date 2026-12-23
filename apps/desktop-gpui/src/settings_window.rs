@@ -584,11 +584,17 @@ impl RecordingRow {
 /// The size a refreshed row keeps: the previous measurement, unless the
 /// recording changed since it was taken. A new thumbnail or thumbnail
 /// version is the scan's signal that the bundle was edited, so its old size
-/// no longer describes it and the row is measured again.
+/// no longer describes it and the row is measured again. The same goes for
+/// a status, clip-count or audio-only change, and an in-progress recording
+/// is still growing, so its size is never kept across a poll.
 fn kept_recording_size(previous: Option<&RecordingRow>, item: &RecordingItem) -> Option<u64> {
     previous
         .filter(|row| {
-            row.item.thumbnail == item.thumbnail
+            !item.status.is_in_progress()
+                && row.item.status == item.status
+                && row.item.clip_count == item.clip_count
+                && row.item.audio_only == item.audio_only
+                && row.item.thumbnail == item.thumbnail
                 && row.item.thumbnail_version == item.thumbnail_version
         })
         .and_then(|row| row.size_bytes)
@@ -6935,6 +6941,30 @@ mod tests {
         edited.thumbnail_version = Some(2);
         assert_eq!(kept_recording_size(Some(&previous), &edited), None);
         assert_eq!(kept_recording_size(None, &unchanged), None);
+
+        // An in-progress recording keeps growing, so even an otherwise
+        // unchanged row is measured again on every poll.
+        let mut in_progress = unchanged.clone();
+        in_progress.status = crate::library::RecordingStatus::InProgress;
+        let mut previous_in_progress = recording_row(0, true);
+        previous_in_progress.item = in_progress.clone();
+        previous_in_progress.size_bytes = Some(1024);
+        assert_eq!(
+            kept_recording_size(Some(&previous_in_progress), &in_progress),
+            None
+        );
+
+        let mut status_changed = unchanged.clone();
+        status_changed.status = crate::library::RecordingStatus::NeedsRemux;
+        assert_eq!(kept_recording_size(Some(&previous), &status_changed), None);
+
+        let mut clip_added = unchanged.clone();
+        clip_added.clip_count = 2;
+        assert_eq!(kept_recording_size(Some(&previous), &clip_added), None);
+
+        let mut audio_only = unchanged.clone();
+        audio_only.audio_only = true;
+        assert_eq!(kept_recording_size(Some(&previous), &audio_only), None);
     }
 
     #[test]
