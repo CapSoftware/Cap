@@ -19,28 +19,49 @@ export type TranscriptMoment = {
 
 const collapseWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
+// Composing a letter with thousands of accents on it can take a minute, so the
+// extra ones are dropped first.
+const compose = (value: string) =>
+	value
+		.replace(/(\p{M}{30})\p{M}+/gu, "$1")
+		.replace(/i\u0307/g, "i")
+		.normalize("NFC");
+
+// İ is the only letter that gets longer in lowercase, so with it folded to a
+// plain i every index still lines up with the original.
+const foldCase = (value: string) => value.replace(/[İı]/g, "i").toLowerCase();
+
 export const transcriptSearchWords = (value: string) =>
-	value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+	foldCase(compose(value)).match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const WORD = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*";
 const SYMBOLS = "\\p{S}#%&*/@§٪";
 const NOT_MID_WORD = "(?<![\\p{L}\\p{N}]\\p{M}*(?=[\\p{L}\\p{M}\\p{N}]))";
 const NOT_MID_TOKEN = "(?<![\\p{L}\\p{N}](?=[\\p{L}\\p{N}]))";
+const IN_NUMBER = "(?<=\\p{N})[,:](?=\\p{N})";
+const SYMBOL_IN_WORD = new RegExp(` ?([${SYMBOLS}]) ?`, "u");
 const QUERY_WORDS = new RegExp(
-	`(?:[${SYMBOLS}] ?|[.,:])?${WORD}(?:['’]${WORD})*(?: ?[${SYMBOLS}](?![\\p{L}\\p{N}]))*`,
+	`(?:[${SYMBOLS}] ?|\\.|${IN_NUMBER})?${WORD}(?:['’]${WORD})*(?: ?[${SYMBOLS}](?![\\p{L}\\p{N}]))*`,
 	"gu",
 );
 
 // Captions are punctuated and searches rarely are, so a phrase matches on its
-// words. A symbol typed with a word has to be there too, or "can't" would match
-// "can take", "AT&T" would match "at the" and "20 €" any 20. Like the token
-// filter, only the last word of a longer phrase may be unfinished.
+// words. A symbol typed with a word has to be there too, with or without a space,
+// or "can't" would match "can take", "AT&T" would match "at the" and "20 €" any
+// 20. Like the token filter, only the last word of a longer phrase may be
+// unfinished.
 const phrasePattern = (query: string) => {
-	const words = query.toLowerCase().match(QUERY_WORDS);
+	const words = foldCase(compose(query)).match(QUERY_WORDS);
 	if (!words) return null;
 	const phrase = words
 		.map((word) =>
-			word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]"),
+			word
+				.split(SYMBOL_IN_WORD)
+				.filter(Boolean)
+				.map((part) =>
+					part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]"),
+				)
+				.join(" ?"),
 		)
 		.join(`${NOT_MID_WORD}[^\\p{L}\\p{N}]*`);
 	const end = transcriptSearchWords(query).length === 1 ? NOT_MID_TOKEN : "";
@@ -56,7 +77,7 @@ export function buildTranscriptSearchDocument(
 	let length = 0;
 
 	for (const cue of parseAgentVtt(vtt)) {
-		const text = collapseWhitespace(cue.text);
+		const text = collapseWhitespace(compose(cue.text));
 		if (!text) continue;
 		const offset = length === 0 ? 0 : length + 1;
 		if (offset + text.length > MAX_TRANSCRIPT_SEARCH_CONTENT_LENGTH) break;
@@ -94,31 +115,6 @@ const snippetEnd = (content: string, position: number) => {
 	return space <= position ? to : space;
 };
 
-type FoldedText = { text: string; originalIndex: (index: number) => number };
-
-// Lowercasing can lengthen text (İ becomes two code units) but never shortens
-// it, so equal lengths mean every index still lines up with the original.
-function foldCase(content: string): FoldedText {
-	const lowered = content.toLowerCase();
-	if (lowered.length === content.length)
-		return { text: lowered, originalIndex: (index) => index };
-
-	const origins: number[] = [];
-	let text = "";
-	let position = 0;
-	for (const character of content) {
-		const folded = character.toLowerCase();
-		for (let unit = 0; unit < folded.length; unit += 1) origins.push(position);
-		text += folded;
-		position += character.length;
-	}
-	origins.push(content.length);
-	return {
-		text: lowered.length === text.length ? lowered : text,
-		originalIndex: (index) => origins[index] ?? content.length,
-	};
-}
-
 export function findTranscriptMoments(
 	document: TranscriptSearchDocument,
 	query: string,
@@ -132,17 +128,15 @@ export function findTranscriptMoments(
 
 	if (!phrase || cues.offsets.length === 0) return { moments, total };
 
-	const haystack = foldCase(content);
-
-	for (const found of haystack.text.matchAll(phrase)) {
-		const position = haystack.originalIndex(found.index);
+	for (const found of foldCase(content).matchAll(phrase)) {
+		const position = found.index;
 		const cue = cueIndexAt(cues.offsets, position);
 		if (cue === lastCue) continue;
 		lastCue = cue;
 		total += 1;
 		if (moments.length >= limit) continue;
 
-		const matchEnd = haystack.originalIndex(found.index + found[0].length);
+		const matchEnd = position + found[0].length;
 		const from = snippetStart(content, position);
 		const to = snippetEnd(content, matchEnd);
 		moments.push({

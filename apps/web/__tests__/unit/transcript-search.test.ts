@@ -5,6 +5,7 @@ import {
 	findTranscriptMoments,
 	MAX_TRANSCRIPT_SEARCH_CONTENT_LENGTH,
 	transcriptSearchFailure,
+	transcriptSearchWords,
 } from "@/lib/transcript-search";
 
 const vtt = `WEBVTT
@@ -162,6 +163,8 @@ The net for plan C is 3, 5 or 10, 30 people at the 20 desks.
 		for (const query of [
 			"honestly it's a small one",
 			"honestly, it’s a small one!",
+			"honestly,it's a small one",
+			"honestly:it's a small one",
 		])
 			expect(search(query)).toEqual([
 				{ seconds: 4, match: "Honestly, it's a small one" },
@@ -201,7 +204,13 @@ The net for plan C is 3, 5 or 10, 30 people at the 20 desks.
 			"§ 5",
 		])
 			expect(search(match)).toEqual([{ seconds: 14, match }]);
-		expect(search("us $20")).toEqual([{ seconds: 14, match: "US$20" }]);
+		for (const [query, match] of [
+			["us $20", "US$20"],
+			["20€", "20 €"],
+			["10 %", "10%"],
+			["at & t", "AT&T"],
+		] as const)
+			expect(search(query)).toEqual([{ seconds: 14, match }]);
 		expect(search("3,5")).toEqual([]);
 		expect(search("€ 20")).toEqual([]);
 		for (const symbol of "#%&*/@§٪°") expect(search(`20${symbol}`)).toEqual([]);
@@ -251,17 +260,45 @@ in İZMİR and the STRIPE WEBHOOK recovered
 		);
 	});
 
-	it("matches the lengthened characters themselves", () => {
-		const { moments } = findTranscriptMoments(document, "i̇zmi̇r", 5);
+	it("matches the lengthened characters themselves, dotted or not", () => {
+		for (const query of ["i̇zmi̇r", "izmir", "ızmır"]) {
+			const { moments } = findTranscriptMoments(document, query, 5);
 
-		expect(moments.map((moment) => moment.match)).toEqual(["İZMİR"]);
-		expect(moments[0]?.after).toBe(" and the STRIPE WEBHOOK recovered");
+			expect(transcriptSearchWords(query)).toEqual(["izmir"]);
+			expect(moments.map((moment) => moment.match)).toEqual(["İZMİR"]);
+			expect(moments[0]?.after).toBe(" and the STRIPE WEBHOOK recovered");
+		}
 	});
 
 	it("highlights whole characters while the last word is being typed", () => {
 		const { moments } = findTranscriptMoments(document, "failed in i", 5);
 
 		expect(moments.map((moment) => moment.match)).toEqual(["failed in İ"]);
+	});
+});
+
+describe("findTranscriptMoments with accents typed as separate characters", () => {
+	const document = buildTranscriptSearchDocument(`WEBVTT
+
+00:00:01.000 --> 00:00:03.000
+Send me the re\u0301sume\u0301
+`);
+
+	it("treats them like the accented letters", () => {
+		for (const query of ["r\u00E9sum\u00E9", "re\u0301sume\u0301"]) {
+			expect(transcriptSearchWords(query)).toEqual(["r\u00E9sum\u00E9"]);
+			expect(findTranscriptMoments(document, query, 3).total).toBe(1);
+		}
+		expect(transcriptSearchWords(document.content)).not.toContain("re");
+		expect(findTranscriptMoments(document, "re", 3).total).toBe(0);
+	});
+
+	it("drops the thousands on one letter that would be slow to compose", () => {
+		const { content } = buildTranscriptSearchDocument(
+			`WEBVTT\n\n00:00:01.000 --> 00:00:03.000\na${"\u0301\u0323".repeat(500)}b\n`,
+		);
+		expect(content.length).toBeLessThan(40);
+		expect(content.endsWith("b")).toBe(true);
 	});
 });
 

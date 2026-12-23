@@ -7,6 +7,7 @@ import { DashboardSearch } from "@/app/(org)/dashboard/_components/Navbar/Dashbo
 import type { DashboardVideoSearchResult } from "@/app/(org)/dashboard/_components/Navbar/search";
 
 const mocks = vi.hoisted(() => ({
+	organizationId: "org",
 	push: vi.fn(),
 	searchDashboardVideos: vi.fn(),
 	spacesData: [] as Array<Record<string, unknown>>,
@@ -27,7 +28,7 @@ vi.mock("hooks/useDetectPlatform", () => ({
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({
 		activeOrganization: {
-			organization: { id: "org", ownerId: "user" },
+			organization: { id: mocks.organizationId, ownerId: "user" },
 			members: [{ userId: "user", role: "owner" }],
 		},
 		spacesData: mocks.spacesData,
@@ -79,6 +80,7 @@ beforeEach(() => {
 		},
 	);
 	Element.prototype.scrollIntoView = () => {};
+	mocks.organizationId = "org";
 	mocks.spacesData = [];
 	mocks.searchDashboardVideos.mockResolvedValue({
 		videos: [],
@@ -276,22 +278,65 @@ describe("dashboard search results", () => {
 		expect(mocks.push).toHaveBeenCalledWith("/s/video-9?t=605");
 	});
 
-	it("asks again for a search whose transcript half failed", async () => {
-		mocks.searchDashboardVideos.mockResolvedValue({
+	it.each([
+		["failed", "transcriptsFailed", "Transcripts couldn't be searched"],
+		["was cut short", "transcriptsTruncated", "Too many videos mention these"],
+	])(
+		"says so and asks again when the transcript half %s",
+		async (_label, flag, message) => {
+			mocks.searchDashboardVideos.mockResolvedValue({
+				videos: [video("video-1", "Stripe review")],
+				transcripts: [],
+			});
+			mocks.searchDashboardVideos.mockResolvedValueOnce({
+				videos: [],
+				transcripts: [],
+				[flag]: true,
+			});
+			await openSearch();
+			await type("stripe");
+			expect(document.body.textContent).toContain(message);
+			expect(document.body.textContent).toContain("No titles match");
+
+			await type("");
+			await type("stripe");
+			expect(document.body.textContent).toContain("Stripe review");
+			expect(document.body.textContent).not.toContain(message);
+		},
+	);
+
+	it("searches again after switching organization", async () => {
+		mocks.searchDashboardVideos.mockResolvedValueOnce({
 			videos: [video("video-1", "Stripe review")],
 			transcripts: [],
 		});
-		mocks.searchDashboardVideos.mockResolvedValueOnce({
-			videos: [],
-			transcripts: [],
-			transcriptsFailed: true,
-		});
 		await openSearch();
 		await type("stripe");
-		expect(document.body.textContent).not.toContain("Stripe review");
+		expect(document.body.textContent).toContain("Stripe review");
 
+		mocks.organizationId = "org-2";
 		await type("");
 		await type("stripe");
-		expect(document.body.textContent).toContain("Stripe review");
+		expect(document.body.textContent).not.toContain("Stripe review");
+	});
+
+	it("skips searches that went out of date while another was running", async () => {
+		let finish = (_results: unknown) => {};
+		mocks.searchDashboardVideos.mockClear();
+		mocks.searchDashboardVideos.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await openSearch();
+		for (const query of ["st", "stri", "stripe"]) await type(query);
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([["st"]]);
+
+		finish({ videos: [], transcripts: [] });
+		await settle();
+		expect(mocks.searchDashboardVideos.mock.calls).toEqual([
+			["st"],
+			["stripe"],
+		]);
 	});
 });

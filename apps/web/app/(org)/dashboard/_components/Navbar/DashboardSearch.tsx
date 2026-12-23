@@ -166,8 +166,10 @@ export function DashboardSearch({
 	const [videoLoading, setVideoLoading] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const requestIdRef = useRef(0);
+	const lastSearchRef = useRef<Promise<void>>(Promise.resolve());
 	const videoCacheRef = useRef(new Map<string, DashboardSearchResults>());
 	const shortcutKey = platform === "macos" ? "⌘K" : "Ctrl K";
+	const organizationId = activeOrganization?.organization.id;
 
 	const currentMember = activeOrganization?.members.find(
 		(member) => member.userId === user.id,
@@ -338,7 +340,8 @@ export function DashboardSearch({
 			return;
 		}
 
-		const cachedResults = videoCacheRef.current.get(normalizedQuery);
+		const cacheKey = `${organizationId}:${normalizedQuery}`;
+		const cachedResults = videoCacheRef.current.get(cacheKey);
 		if (cachedResults) {
 			requestIdRef.current += 1;
 			setVideoResults(cachedResults);
@@ -350,13 +353,17 @@ export function DashboardSearch({
 		requestIdRef.current = requestId;
 		setVideoLoading(true);
 
-		const timeout = window.setTimeout(() => {
-			searchDashboardVideos(normalizedQuery)
+		const timeout = window.setTimeout(async () => {
+			// Next.js sends server actions one at a time, so an outdated search
+			// that is sent anyway holds up the current one.
+			await lastSearchRef.current;
+			if (requestIdRef.current !== requestId) return;
+			lastSearchRef.current = searchDashboardVideos(normalizedQuery)
 				.then((results) => {
 					if (requestIdRef.current !== requestId) return;
 
-					if (!results.transcriptsFailed)
-						videoCacheRef.current.set(normalizedQuery, results);
+					if (!results.transcriptsFailed && !results.transcriptsTruncated)
+						videoCacheRef.current.set(cacheKey, results);
 					if (videoCacheRef.current.size > MAX_VIDEO_CACHE_SIZE) {
 						const firstKey = videoCacheRef.current.keys().next().value;
 						if (firstKey) videoCacheRef.current.delete(firstKey);
@@ -376,7 +383,7 @@ export function DashboardSearch({
 			requestIdRef.current += 1;
 			window.clearTimeout(timeout);
 		};
-	}, [canSearchVideos, normalizedQuery, open]);
+	}, [canSearchVideos, normalizedQuery, open, organizationId]);
 
 	const navigateTo = (href: string) => {
 		setOpen(false);
@@ -390,6 +397,10 @@ export function DashboardSearch({
 		settingsResults.length > 0;
 	const hasVideoResults = videoResults.videos.length > 0;
 	const hasTranscriptResults = videoResults.transcripts.length > 0;
+	const mayHaveTranscriptResults =
+		hasTranscriptResults ||
+		videoResults.transcriptsFailed ||
+		videoResults.transcriptsTruncated;
 
 	return (
 		<>
@@ -449,7 +460,7 @@ export function DashboardSearch({
 												onSelect={() => navigateTo(`/s/${video.id}`)}
 											/>
 										))
-									) : hasTranscriptResults ? (
+									) : mayHaveTranscriptResults ? (
 										<p className="px-2.5 py-2 text-[13px] text-gray-10">
 											No titles match{" "}
 											<span className="font-medium text-gray-12">
@@ -494,6 +505,11 @@ export function DashboardSearch({
 												)),
 											)}
 										</>
+									)}
+									{!videoLoading && videoResults.transcriptsFailed && (
+										<p className="px-2.5 py-2 text-[13px] text-gray-10">
+											Transcripts couldn't be searched. Try again.
+										</p>
 									)}
 									{!videoLoading && videoResults.transcriptsTruncated && (
 										<p className="px-2.5 py-2 text-[13px] text-gray-10">

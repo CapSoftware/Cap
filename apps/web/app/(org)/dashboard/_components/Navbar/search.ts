@@ -20,7 +20,7 @@ import {
 } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { Effect, Option } from "effect";
+import { Effect, Logger, LogLevel, Option } from "effect";
 import { runPromise } from "@/lib/server";
 import {
 	findTranscriptMoments,
@@ -178,8 +178,9 @@ export async function searchDashboardVideos(
 		if (!lastToken) return noTranscriptResults;
 		const requiredTokens =
 			queryTokens.length > 1 ? queryTokens.slice(0, -1) : queryTokens;
-		const hasToken = (token: string) =>
-			sql`${videoTranscriptSearch.tokens} LIKE ${`% ${token} %`}`;
+		// Tokens are stored in order, so one pass can look for all of them.
+		const hasTokens = (tokens: string[]) =>
+			sql`${videoTranscriptSearch.tokens} LIKE ${`% ${tokens.sort().join(" %")} %`}`;
 
 		const candidates = await database
 			.select({
@@ -207,11 +208,11 @@ export async function searchDashboardVideos(
 					accessibleVideo,
 					eq(videos.transcriptionStatus, "COMPLETE"),
 					eq(videoTranscriptSearch.organizationId, activeOrganizationId),
-					...requiredTokens.map(hasToken),
+					hasTokens(requiredTokens),
 				),
 			)
 			.orderBy(
-				sql`CASE WHEN ${hasToken(lastToken)} THEN 0 ELSE 1 END`,
+				sql`CASE WHEN ${hasTokens([lastToken])} THEN 0 ELSE 1 END`,
 				desc(videos.effectiveCreatedAt),
 			)
 			.limit(MAX_TRANSCRIPT_CANDIDATES + 1);
@@ -219,15 +220,20 @@ export async function searchDashboardVideos(
 		const scannable = candidates.slice(0, MAX_TRANSCRIPT_CANDIDATES);
 
 		const transcripts: DashboardTranscriptSearchResult[] = [];
+		let cutShort = candidates.length > MAX_TRANSCRIPT_CANDIDATES;
 		let matchingMs = 0;
 		const isDone = () =>
 			transcripts.length >= MAX_TRANSCRIPT_RESULTS ||
 			matchingMs >= MAX_TRANSCRIPT_MATCHING_MS;
 		for (
 			let start = 0;
-			start < scannable.length && !isDone();
+			start < scannable.length;
 			start += TRANSCRIPT_CANDIDATE_BATCH_SIZE
 		) {
+			if (isDone()) {
+				cutShort = true;
+				break;
+			}
 			const batch = scannable.slice(
 				start,
 				start + TRANSCRIPT_CANDIDATE_BATCH_SIZE,
@@ -261,7 +267,12 @@ export async function searchDashboardVideos(
 							Effect.orElseSucceed(() => false),
 						),
 					);
-				}).pipe(Effect.provide(currentUser), runPromise),
+				}).pipe(
+					// The policy logs a line for every video it lets through.
+					Logger.withMinimumLogLevel(LogLevel.Warning),
+					Effect.provide(currentUser),
+					runPromise,
+				),
 			]);
 			const readable = batch.filter((candidate, index) => {
 				if (!viewable[index]) return false;
@@ -294,7 +305,10 @@ export async function searchDashboardVideos(
 			);
 
 			for (const candidate of readable) {
-				if (isDone()) break;
+				if (isDone()) {
+					cutShort = true;
+					break;
+				}
 				const sealed = sealedById.get(candidate.id);
 				const document = sealed
 					? openTranscriptSearchDocument(
@@ -327,9 +341,7 @@ export async function searchDashboardVideos(
 		return {
 			transcripts,
 			transcriptsTruncated:
-				transcripts.length < MAX_TRANSCRIPT_RESULTS &&
-				(candidates.length > MAX_TRANSCRIPT_CANDIDATES ||
-					matchingMs >= MAX_TRANSCRIPT_MATCHING_MS),
+				cutShort && transcripts.length < MAX_TRANSCRIPT_RESULTS,
 		};
 	};
 

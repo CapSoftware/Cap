@@ -330,12 +330,13 @@ describe.runIf(Boolean(databaseUrl))(
 			},
 		);
 
-		it("logs why a transcript was not indexed but not what it says", async () => {
+		it("logs why a transcript was not indexed and forgets what it said before", async () => {
 			const { indexTranscriptForSearchSafely } = await import(
 				"@/lib/transcript-search-index"
 			);
 			const { orgId, ownerId } = await createOrg();
 			const videoId = await createVideo(ownerId, orgId);
+			await indexVideo(videoId, webhookTranscript);
 			const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 			vi.spyOn(database(), "transaction").mockRejectedValue(
 				new DrizzleQueryError(
@@ -346,6 +347,7 @@ describe.runIf(Boolean(databaseUrl))(
 			);
 
 			await indexTranscriptForSearchSafely({ id: videoId }, webhookTranscript);
+			expect(await searchRow(videoId)).toBeUndefined();
 			await drainBackfill(50);
 
 			for (const task of ["index", "backfill"])
@@ -466,23 +468,20 @@ describe.runIf(Boolean(databaseUrl))(
 			).toEqual([phraseId]);
 		});
 
-		it("stops and says so when matching takes too long", async () => {
+		it("stops when matching takes too long, and says so if videos are left", async () => {
 			const { orgId, ownerId } = await createOrg();
-			for (let index = 0; index < 2; index += 1)
-				await indexVideo(await createVideo(ownerId, orgId), webhookTranscript);
-
-			const results = await searchDashboard(ownerId, "stripe webhook");
-			expect(results.transcripts).toHaveLength(2);
-			expect(results.transcriptsTruncated).toBe(false);
-
 			let now = 0;
 			vi.spyOn(performance, "now").mockImplementation(() => {
 				now += 60_000;
 				return now;
 			});
-			const cutShort = await searchDashboard(ownerId, "stripe webhook");
-			expect(cutShort.transcripts).toHaveLength(1);
-			expect(cutShort.transcriptsTruncated).toBe(true);
+
+			for (const videosLeft of [false, true]) {
+				await indexVideo(await createVideo(ownerId, orgId), webhookTranscript);
+				const results = await searchDashboard(ownerId, "stripe webhook");
+				expect(results.transcripts).toHaveLength(1);
+				expect(results.transcriptsTruncated).toBe(videosLeft);
+			}
 		});
 
 		it("leaves out videos whose transcript is disabled", async () => {
