@@ -6,6 +6,7 @@ import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import { createPool, type Pool } from "mysql2/promise";
 import {
 	afterAll,
+	afterEach,
 	beforeAll,
 	beforeEach,
 	describe,
@@ -42,6 +43,7 @@ vi.mock("@cap/database", async (importOriginal) => ({
 	},
 }));
 vi.mock("@cap/env", () => ({
+	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
 	serverEnv: () => ({
 		ASSEMBLY_API_KEY: "synthetic",
 		NEXTAUTH_SECRET: "synthetic-test-secret-that-is-long-enough",
@@ -114,9 +116,23 @@ describe.runIf(Boolean(databaseUrl))(
 	() => {
 		let pool: Pool;
 		const workspaces: string[] = [];
+		const owners: string[] = [];
 
-		const createWorkspace = () => {
-			const workspaceId = id();
+		const createOwner = async (plan: "active" | null) => {
+			const ownerId = id();
+			await database()
+				.insert(Db.users)
+				.values({
+					id: ownerId as never,
+					email: `${ownerId}@example.com`,
+					activeOrganizationId: ownerId as never,
+					stripeSubscriptionStatus: plan,
+				});
+			owners.push(ownerId);
+			return ownerId;
+		};
+		const createWorkspace = async () => {
+			const workspaceId = await createOwner("active");
 			workspaces.push(workspaceId);
 			return workspaceId;
 		};
@@ -177,16 +193,24 @@ describe.runIf(Boolean(databaseUrl))(
 				.mockResolvedValue({ ...assemblyAIEditResponse, audio_duration: 4 });
 		});
 
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
 		afterAll(async () => {
 			if (workspaces.length > 0)
 				await database()
 					.delete(Db.videos)
 					.where(inArray(Db.videos.orgId, workspaces as never[]));
+			if (owners.length > 0)
+				await database()
+					.delete(Db.users)
+					.where(inArray(Db.users.id, owners as never[]));
 			await pool.end();
 		});
 
 		it("transcribes a whole library a few at a time and misses none", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			const imports = await createImports(workspaceId, 60);
 			let running = 0;
 			let mostRunning = 0;
@@ -218,7 +242,7 @@ describe.runIf(Boolean(databaseUrl))(
 		});
 
 		it("keeps waiting when the running imports are edited", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			const aMinuteAgo = new Date(Date.now() - 60 * 1000);
 			const runningImports = await createVideos(
 				workspaceId,
@@ -258,7 +282,7 @@ describe.runIf(Boolean(databaseUrl))(
 		});
 
 		it("keeps its place when the database is briefly unavailable", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			const [imported] = await createImports(workspaceId, 1);
 			if (!imported) throw new Error("Missing import.");
 			await open(workspaceId, [imported]);
@@ -283,10 +307,10 @@ describe.runIf(Boolean(databaseUrl))(
 		});
 
 		it("follows an import that changes hands while it waits", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			const [imported] = await createImports(workspaceId, 1);
 			if (!imported) throw new Error("Missing import.");
-			const newOwnerId = id();
+			const newOwnerId = await createOwner(null);
 			fixture.sleep.mockImplementationOnce(async () => {
 				await database()
 					.update(Db.videos)
@@ -298,14 +322,39 @@ describe.runIf(Boolean(databaseUrl))(
 			await runStartedWorkflows();
 
 			expect(fixture.readKeys[0]).toBe(`${newOwnerId}/${imported}/result.mp4`);
-			expect(fixture.startAiGeneration).toHaveBeenCalledWith(
-				imported,
-				newOwnerId,
-			);
+			expect(fixture.transcribe).toHaveBeenCalledTimes(1);
+			expect(fixture.startAiGeneration).not.toHaveBeenCalled();
+		});
+
+		it("leaves the work to the latest run when an import is queued again", async () => {
+			const workspaceId = await createWorkspace();
+			const imports = await createImports(workspaceId, 1);
+			vi.useFakeTimers({ toFake: ["Date"] });
+			await open(workspaceId, imports);
+			fixture.sleep.mockImplementationOnce(async () => {
+				await database()
+					.update(Db.videos)
+					.set({ transcriptionStatus: null })
+					.where(inArray(Db.videos.id, imports));
+				vi.advanceTimersByTime(1000);
+				await open(workspaceId, imports);
+			});
+
+			await runStartedWorkflows();
+			expect(fixture.transcribe).not.toHaveBeenCalled();
+
+			await runStartedWorkflows();
+			expect(fixture.transcribe).toHaveBeenCalledTimes(1);
+			expect(
+				await database()
+					.select({ status: Db.videos.transcriptionStatus })
+					.from(Db.videos)
+					.where(inArray(Db.videos.id, imports)),
+			).toEqual([{ status: "COMPLETE" }]);
 		});
 
 		it("does not transcribe once the owner is suspended", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			const [imported] = await createImports(workspaceId, 1);
 			if (!imported) throw new Error("Missing import.");
 			await open(workspaceId, [imported]);
@@ -325,7 +374,7 @@ describe.runIf(Boolean(databaseUrl))(
 		});
 
 		it("never makes a recording wait", async () => {
-			const workspaceId = createWorkspace();
+			const workspaceId = await createWorkspace();
 			await createVideos(workspaceId, IMPORT_TRANSCRIPTION_LIMIT * 2, {
 				transcriptionStatus: "PROCESSING",
 				metadata: {
@@ -355,9 +404,9 @@ describe.runIf(Boolean(databaseUrl))(
 		])(
 			"does not wait behind $waitingBehind",
 			async ({ sameWorkspace, queuedAt }) => {
-				const workspaceId = createWorkspace();
+				const workspaceId = await createWorkspace();
 				await createVideos(
-					sameWorkspace ? workspaceId : createWorkspace(),
+					sameWorkspace ? workspaceId : await createWorkspace(),
 					IMPORT_TRANSCRIPTION_LIMIT * 2,
 					{
 						transcriptionStatus: "PROCESSING",

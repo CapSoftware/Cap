@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { db } from "@cap/database";
 import {
 	organizations,
+	users,
 	videoEdits,
 	videos,
 	videoUploads,
@@ -22,6 +23,7 @@ import { and, count, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { Either, Option, Schema } from "effect";
 import { FatalError, sleep } from "workflow";
 import { start } from "workflow/api";
+import { isAiGenerationEnabledForUser } from "@/lib/ai-generation-entitlement";
 import {
 	createAssemblyAIClient,
 	getAssemblyAITranscriptionOptions,
@@ -102,28 +104,31 @@ export async function transcribeVideoWorkflow(
 ) {
 	"use workflow";
 
-	const { videoId, queuedAt, aiGenerationEnabled } = payload;
-	let { userId } = payload;
+	const { videoId, queuedAt } = payload;
+	let { userId, aiGenerationEnabled } = payload;
 
 	let videoData: VideoData;
 	try {
-		if (queuedAt) await waitForImportTurn(videoId, queuedAt);
+		if (queuedAt && !(await waitForImportTurn(videoId, queuedAt))) {
+			return { success: true, message: "Transcription is no longer queued" };
+		}
 		videoData = await validateVideo(videoId);
+		if (queuedAt) {
+			// The video can change hands, or its owner be suspended, during the wait.
+			userId = videoData.video.ownerId;
+			const owner = await readOwnerAccess(userId);
+			if (owner.suspended) {
+				await releaseTranscription(videoId);
+				return {
+					success: false,
+					message: "Transcription is unavailable for this account",
+				};
+			}
+			aiGenerationEnabled = owner.aiGenerationEnabled;
+		}
 	} catch (error) {
 		await markError(videoId);
 		throw error;
-	}
-
-	if (queuedAt) {
-		// The video can change hands, or its owner be suspended, during the wait.
-		userId = videoData.video.ownerId;
-		if (await isOwnerSuspended(userId)) {
-			await releaseTranscription(videoId);
-			return {
-				success: false,
-				message: "Transcription is unavailable for this account",
-			};
-		}
 	}
 
 	if (videoData.transcriptionDisabled) {
@@ -285,7 +290,7 @@ export async function backfillEditTranscriptWorkflow(
 async function waitForImportTurn(
 	videoId: string,
 	queuedAt: string,
-): Promise<void> {
+): Promise<boolean> {
 	let waitSeconds = IMPORT_TRANSCRIPTION_SETTLE_SECONDS;
 	let waitedMs = 0;
 
@@ -294,23 +299,36 @@ async function waitForImportTurn(
 		waitedMs += waitSeconds * 1000;
 		// A failed check only means asking again: an error here would fail the
 		// import for good.
-		const ahead = await countImportsAhead(videoId, queuedAt).catch(() => null);
-		if (ahead !== null && ahead < IMPORT_TRANSCRIPTION_LIMIT) return;
-		waitSeconds = importTranscriptionWaitSeconds(ahead);
+		const place = await readImportPlace(videoId, queuedAt).catch(() => null);
+		if (place && !place.queued) return false;
+		if (place && place.ahead < IMPORT_TRANSCRIPTION_LIMIT) return true;
+		waitSeconds = importTranscriptionWaitSeconds(place?.ahead ?? null);
 	}
+	return true;
 }
 
-async function countImportsAhead(
+async function readImportPlace(
 	videoId: string,
 	queuedAt: string,
-): Promise<number> {
+): Promise<{ queued: boolean; ahead: number }> {
 	"use step";
 
 	const [video] = await db()
-		.select({ orgId: videos.orgId })
+		.select({
+			orgId: videos.orgId,
+			metadata: videos.metadata,
+			transcriptionStatus: videos.transcriptionStatus,
+		})
 		.from(videos)
 		.where(eq(videos.id, videoId as Video.VideoId));
-	if (!video) return 0;
+	// A retry can queue the video again while this run is still asleep.
+	const latestQueuedAt = video?.metadata?.transcriptionQueuedAt ?? queuedAt;
+	if (
+		video?.transcriptionStatus !== "PROCESSING" ||
+		latestQueuedAt !== queuedAt
+	) {
+		return { queued: false, ahead: 0 };
+	}
 
 	const otherQueuedAt = sql<string>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.transcriptionQueuedAt'))`;
 	const [row] = await db()
@@ -334,13 +352,29 @@ async function countImportsAhead(
 				),
 			),
 		);
-	return row?.ahead ?? 0;
+	return { queued: true, ahead: row?.ahead ?? 0 };
 }
 
-async function isOwnerSuspended(userId: string): Promise<boolean> {
+async function readOwnerAccess(
+	userId: string,
+): Promise<{ suspended: boolean; aiGenerationEnabled: boolean }> {
 	"use step";
 
-	return isMediaProcessingSuspended(userId as User.UserId);
+	const ownerId = userId as User.UserId;
+	const [suspended, [owner]] = await Promise.all([
+		isMediaProcessingSuspended(ownerId),
+		db()
+			.select({
+				stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+				thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
+			})
+			.from(users)
+			.where(eq(users.id, ownerId)),
+	]);
+	return {
+		suspended,
+		aiGenerationEnabled: isAiGenerationEnabledForUser(owner),
+	};
 }
 
 async function validateVideo(videoId: string): Promise<VideoData> {

@@ -448,6 +448,7 @@ describe("recoverStalledVideoPipeline", () => {
 				},
 				{
 					and: [
+						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NOT NULL",
 						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
 						{ left: "videos.updatedAt", right: {} },
 					],

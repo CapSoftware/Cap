@@ -415,6 +415,7 @@ export async function recoverStalledVideoPipeline({
 					),
 					// An import can wait its turn in PROCESSING before it stalls.
 					and(
+						sql`JSON_EXTRACT(${videos.metadata}, '$.transcribeOnView') IS NOT NULL`,
 						eq(videos.transcriptionStatus, "PROCESSING"),
 						lte(videos.updatedAt, importWaitedBefore),
 					),
