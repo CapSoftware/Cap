@@ -1,6 +1,8 @@
 package so.cap.mobile.features.studio
 
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -12,6 +14,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import java.io.File
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,21 +23,25 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.EditTimeline
+import so.cap.kit.StudioRecording
+import so.cap.kit.StudioTrack
 import so.cap.mobile.features.edit.CAMERA_HOLD_MILLIS
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.edit.PreviewPlayback
 
 /**
- * The paused preview, decoded on its own rather than read back from the player's surface. A frame
- * the player renders while paused does not always reach the screen: on the emulator it never does,
- * and on phones the SurfaceView preview has been seen black with a panel open. A still decoded the
- * way the filmstrip decodes its thumbnails is drawn over the surface whenever playback stops.
+ * The preview while nothing plays, decoded on its own rather than read back from the player's
+ * surface. A frame the player renders while paused does not always reach the screen: on the
+ * emulator it never does, and on phones the SurfaceView preview has been seen black with a panel
+ * open.
+ *
+ * While a finger moves, [follow] shows the exact frame at a size that keeps up with it. Once it
+ * rests, [show] replaces that with a sharp one.
  */
 class PausedFrames(
     private val screen: File,
     private val camera: File?,
-    private val cameraOffset: Double,
-    private val cameraDuration: Double?,
+    private val recording: StudioRecording,
     private val longEdge: Int,
     scope: CoroutineScope,
 ) {
@@ -44,22 +51,40 @@ class PausedFrames(
     var cameraFrame: ImageBitmap? by mutableStateOf(null)
         private set
 
-    private class Request(val source: Double, val generation: Int)
+    private class Request(val source: Double, val moving: Boolean, val generation: Int)
 
     private val requests = Channel<Request>(Channel.CONFLATED)
     private var generation = 0
 
     init {
         scope.launch {
-            val screenFrames = withContext(Dispatchers.IO) { Frames.open(screen) }
-            val cameraFrames = camera?.let { withContext(Dispatchers.IO) { Frames.open(it) } }
+            val sharp = withContext(Dispatchers.IO) { Frames.open(screen) }
+            val sharpCamera = camera?.let { withContext(Dispatchers.IO) { Frames.open(it) } }
+            val quick = MovingFrames(screen, recording.screen, MOVING_LONG_EDGE)
+            val quickCamera =
+                recording.camera?.let { track ->
+                    camera?.let { MovingFrames(it, track, MOVING_CAMERA_EDGE) }
+                }
             try {
                 for (request in requests) {
                     val cameraTime = cameraTime(request.source)
+                    if (request.moving) {
+                        withContext(Dispatchers.IO) { quick.nearby(request.source) }
+                            ?.let { if (request.generation == generation) screenFrame = it }
+                        withContext(Dispatchers.IO) { quick.at(request.source) }
+                            ?.let { if (request.generation == generation) screenFrame = it }
+                        if (cameraTime == null) {
+                            cameraFrame = null
+                        } else {
+                            withContext(Dispatchers.IO) { quickCamera?.at(cameraTime) }
+                                ?.let { if (request.generation == generation) cameraFrame = it }
+                        }
+                        continue
+                    }
                     val (screenImage, cameraImage) =
                         withContext(Dispatchers.IO) {
-                            screenFrames?.at(request.source, longEdge) to
-                                cameraTime?.let { cameraFrames?.at(it, longEdge) }
+                            sharp?.at(request.source, longEdge) to
+                                cameraTime?.let { sharpCamera?.at(it, longEdge) }
                         }
                     if (request.generation != generation) continue
                     screenFrame = screenImage
@@ -67,15 +92,21 @@ class PausedFrames(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    screenFrames?.release()
-                    cameraFrames?.release()
+                    sharp?.release()
+                    sharpCamera?.release()
+                    quick.release()
+                    quickCamera?.release()
                 }
             }
         }
     }
 
     fun show(source: Double) {
-        requests.trySend(Request(source, generation))
+        requests.trySend(Request(source, moving = false, generation))
+    }
+
+    fun follow(source: Double) {
+        requests.trySend(Request(source, moving = true, generation))
     }
 
     fun hide() {
@@ -85,9 +116,55 @@ class PausedFrames(
     }
 
     private fun cameraTime(source: Double): Double? {
-        val time = source - cameraOffset
-        val end = cameraDuration ?: Double.MAX_VALUE
+        val time = source - recording.cameraOffset
+        val end = recording.cameraDuration ?: Double.MAX_VALUE
         return time.takeIf { it >= -CAMERA_HOLD_MILLIS / 1000.0 && it < end }?.coerceAtLeast(0.0)
+    }
+
+    private class MovingFrames(private val file: File, track: StudioTrack, longEdge: Int) {
+        private val sampler =
+            (longEdge.toFloat() / maxOf(track.width, track.height, 1)).coerceAtMost(1f).let {
+                FrameSampler(
+                    (track.width * it).roundToInt().coerceAtLeast(1),
+                    (track.height * it).roundToInt().coerceAtLeast(1),
+                )
+            }
+        private var decoder: FrameDecoder? = null
+        private var broken = false
+        private var group = Long.MIN_VALUE
+
+        /** Landing in another group of frames, its first one is there long before the exact one. */
+        fun nearby(time: Double): ImageBitmap? = reading { decoder ->
+            val next = decoder.group(micros(time))
+            if (next == group) null
+            else {
+                group = next
+                decoder.follow(next, sampler)
+            }
+        }
+
+        fun at(time: Double): ImageBitmap? = reading { it.follow(micros(time), sampler) }
+
+        private fun reading(read: (FrameDecoder) -> Bitmap?): ImageBitmap? {
+            if (broken) return null
+            return try {
+                val open = decoder ?: FrameDecoder.open(file, spare = false).also { decoder = it }
+                broken = open == null
+                open?.let(read)?.asImageBitmap()
+            } catch (failure: IllegalStateException) {
+                Log.w(TAG, "The moving preview stopped", failure)
+                release()
+                broken = true
+                null
+            }
+        }
+
+        fun release() {
+            decoder?.close()
+            decoder = null
+        }
+
+        private fun micros(time: Double) = (time * MICROS).roundToLong().coerceAtLeast(0)
     }
 
     private class Frames(private val retriever: MediaMetadataRetriever, private val end: Double) {
@@ -122,8 +199,11 @@ class PausedFrames(
     }
 
     private companion object {
+        const val TAG = "PausedFrames"
         const val MICROS = 1_000_000
         const val LAST_FRAME = 0.05
+        const val MOVING_LONG_EDGE = 800
+        const val MOVING_CAMERA_EDGE = 240
     }
 }
 
@@ -139,9 +219,9 @@ fun PausedStill(frame: ImageBitmap?, modifier: Modifier = Modifier) {
 }
 
 /**
- * Forwards the editor's playback calls to the player and keeps [frames] on the frame the player is
- * paused on. Scrubbing and trim drags ask for inexact seeks, and those show the live surface so the
- * picture keeps up with the finger; the still returns once the seek settles.
+ * Forwards the editor's playback calls to the player and keeps [frames] on the moment that is being
+ * looked at. A moving finger only ever asks [frames]: the player seeks once it rests, so the two
+ * never compete for the phone's decoder.
  */
 class PausedPreview(private val live: EditorPreview, private val frames: PausedFrames) :
     PreviewPlayback {
@@ -154,14 +234,15 @@ class PausedPreview(private val live: EditorPreview, private val frames: PausedF
     }
 
     override fun seek(output: Double, exact: Boolean) {
-        live.seek(output, exact)
         val source = timeline?.sourceTime(output) ?: return
-        if (exact) frames.show(source) else frames.hide()
+        if (exact) {
+            live.seek(output, exact = true)
+            frames.show(source)
+        } else frames.follow(source)
     }
 
     override fun seekSource(time: Double, exact: Boolean) {
-        live.seekSource(time, exact)
-        if (exact) frames.show(time) else frames.hide()
+        if (exact) frames.show(time) else frames.follow(time)
     }
 
     override fun play() {

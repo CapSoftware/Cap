@@ -55,7 +55,14 @@ class EditorPreview(
 
     val player: ExoPlayer = previewPlayer(context, listener::previewFailed)
 
-    val sourcePlayer: ExoPlayer = previewPlayer(context)
+    private val source = lazy {
+        previewPlayer(context).apply {
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+        }
+    }
+
+    val sourcePlayer: ExoPlayer by source
 
     val cameraPlayer: ExoPlayer? = cameraUrl?.let {
         previewPlayer(context).apply { volume = 0f }
@@ -72,7 +79,7 @@ class EditorPreview(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
-    val filmstrip =
+    val filmstrip by lazy {
         Filmstrip(
             client,
             url,
@@ -80,6 +87,7 @@ class EditorPreview(
             (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
             scope,
         )
+    }
     private var shown = EditTimeline(0.0)
 
     init {
@@ -113,8 +121,6 @@ class EditorPreview(
                 }
             }
         )
-        sourcePlayer.setMediaItem(MediaItem.fromUri(url))
-        sourcePlayer.prepare()
     }
 
     private fun previewPlayer(context: Context, onFailure: () -> Unit = {}): ExoPlayer {
@@ -253,7 +259,7 @@ class EditorPreview(
     fun release() {
         scope.cancel()
         player.release()
-        sourcePlayer.release()
+        if (source.isInitialized()) sourcePlayer.release()
         cameraPlayer?.release()
     }
 

@@ -1,0 +1,424 @@
+package so.cap.mobile.features.studio
+
+import android.graphics.Bitmap
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Reads single frames out of a recording with one decoder that stays open, so a run of frames costs
+ * a flush each instead of a new decoder each. Not thread safe.
+ */
+internal class FrameDecoder
+private constructor(
+    private val extractor: MediaExtractor,
+    private val index: MediaExtractor,
+    private val codec: MediaCodec,
+) : Closeable {
+    private class Waiting(val buffer: Int, val time: Long)
+
+    private val info = MediaCodec.BufferInfo()
+    private var format: MediaFormat? = null
+    private val waiting = ArrayDeque<Waiting>()
+    private var fed = NOWHERE
+    private var ended = false
+
+    /** The time of the frame [follow] gave last. */
+    var position = NOWHERE
+        private set
+
+    /** The start of the group of frames [time] is in. Two times in one group are cheap to reach. */
+    fun group(time: Long): Long {
+        index.seekTo(time, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        return index.sampleTime
+    }
+
+    /**
+     * The frame on show at [time], or null when it is the one given last. Moving forward carries on
+     * from where the decoder is, which makes following a finger much cheaper than [read].
+     */
+    fun follow(time: Long, sampler: FrameSampler): Bitmap? {
+        val sync = group(time)
+        if (sync < 0) return null
+        val wanted = longArrayOf(sync)
+        shownAt(index, longArrayOf(time), 0, sync, wanted)
+        val target = wanted[0]
+        if (target == position) return null
+        if (target < position || sync > fed || ended || position == NOWHERE) {
+            stopFollowing()
+            extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            fed = sync
+        }
+        while (true) {
+            while (waiting.isNotEmpty()) {
+                val frame = waiting.removeFirst()
+                if (frame.time < target) {
+                    codec.releaseOutputBuffer(frame.buffer, false)
+                    continue
+                }
+                position = target
+                val image = codec.getOutputImage(frame.buffer)
+                val bitmap = image?.use { sampler.sample(it, format) }
+                codec.releaseOutputBuffer(frame.buffer, false)
+                return bitmap
+            }
+            if (!ended) feedNext()
+            val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
+            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
+            if (output < 0) continue
+            val last = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            if (info.size > 0) waiting += Waiting(output, info.presentationTimeUs)
+            else codec.releaseOutputBuffer(output, false)
+            if (last && waiting.none { it.time >= target }) return null
+        }
+    }
+
+    private fun feedNext() {
+        val input = codec.dequeueInputBuffer(0)
+        if (input < 0) return
+        val size = extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+        if (size < 0) {
+            codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            ended = true
+            return
+        }
+        fed = extractor.sampleTime
+        codec.queueInputBuffer(input, 0, size, fed, 0)
+        extractor.advance()
+    }
+
+    private fun stopFollowing() {
+        waiting.clear()
+        ended = false
+        position = NOWHERE
+        codec.flush()
+    }
+
+    /**
+     * The frames shown at [times], which must be ascending microseconds. A key frame no more than
+     * [tolerance] away stands in for the exact frame.
+     */
+    fun read(
+        times: LongArray,
+        tolerance: Long,
+        sampler: FrameSampler,
+        keepGoing: () -> Boolean,
+        onFrame: (index: Int, frame: Bitmap) -> Unit,
+    ) {
+        var next = 0
+        while (next < times.size && keepGoing()) {
+            extractor.seekTo(times[next], MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            if (extractor.sampleTime < 0 || abs(extractor.sampleTime - times[next]) > tolerance) {
+                extractor.seekTo(times[next], MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            val sync = extractor.sampleTime
+            if (sync < 0) return
+            if (abs(sync - times[next]) <= tolerance) {
+                val at = next
+                decode(1, keepGoing) { image, _ -> onFrame(at, sampler.sample(image, format)) }
+                next++
+                continue
+            }
+            var last = next
+            while (last < times.lastIndex && syncBefore(times[last + 1]) == sync) last++
+            next = decodeUpTo(times, next, last, sync, sampler, keepGoing, onFrame)
+        }
+    }
+
+    private fun syncBefore(time: Long): Long {
+        extractor.seekTo(time, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        return extractor.sampleTime
+    }
+
+    private fun decodeUpTo(
+        times: LongArray,
+        first: Int,
+        last: Int,
+        sync: Long,
+        sampler: FrameSampler,
+        keepGoing: () -> Boolean,
+        onFrame: (index: Int, frame: Bitmap) -> Unit,
+    ): Int {
+        val shown = LongArray(last - first + 1) { sync }
+        shownAt(index, times, first, sync, shown)
+        var next = first
+        extractor.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        decode(Int.MAX_VALUE, keepGoing, until = shown[last - first]) { image, time ->
+            if (next > last || time != shown[next - first]) return@decode
+            val frame = sampler.sample(image, format)
+            while (next <= last && shown[next - first] == time) onFrame(next++, frame)
+        }
+        return last + 1
+    }
+
+    /**
+     * Recordings hold a still screen as one long frame, so the frame on show can be seconds old.
+     */
+    private fun shownAt(
+        index: MediaExtractor,
+        times: LongArray,
+        first: Int,
+        sync: Long,
+        shown: LongArray,
+    ) {
+        index.seekTo(sync, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val latest = times[first + shown.lastIndex]
+        var past = 0
+        while (past < REORDER_DEPTH && index.sampleTime >= 0) {
+            val time = index.sampleTime
+            for (at in shown.indices) {
+                if (time <= times[first + at] && time > shown[at]) shown[at] = time
+            }
+            if (time > latest) past++
+            index.advance()
+        }
+    }
+
+    private fun decode(
+        samples: Int,
+        keepGoing: () -> Boolean,
+        until: Long = Long.MAX_VALUE,
+        onImage: (Image, Long) -> Unit,
+    ) {
+        var fed = 0
+        var past = 0
+        var ended = false
+        while (keepGoing()) {
+            if (!ended) {
+                val input = codec.dequeueInputBuffer(if (fed == 0) WAIT_MICROS else 0)
+                if (input >= 0) {
+                    val size =
+                        if (fed >= samples || past >= REORDER_DEPTH) -1
+                        else extractor.readSampleData(checkNotNull(codec.getInputBuffer(input)), 0)
+                    if (size < 0) {
+                        codec.queueInputBuffer(
+                            input,
+                            0,
+                            0,
+                            0,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                        )
+                        ended = true
+                    } else {
+                        val time = extractor.sampleTime
+                        codec.queueInputBuffer(input, 0, size, time, 0)
+                        if (time > until) past++
+                        extractor.advance()
+                        fed++
+                    }
+                }
+            }
+            val output = codec.dequeueOutputBuffer(info, if (ended) WAIT_MICROS else SHORT_WAIT)
+            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) format = codec.outputFormat
+            if (output < 0) continue
+            if (info.size > 0) {
+                val image = codec.getOutputImage(output) ?: throw IOException("Unreadable frame")
+                image.use { onImage(it, info.presentationTimeUs) }
+            }
+            codec.releaseOutputBuffer(output, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+        }
+        codec.flush()
+    }
+
+    override fun close() {
+        codec.release()
+        extractor.release()
+        index.release()
+    }
+
+    companion object {
+        private const val NOWHERE = Long.MIN_VALUE
+        private const val WAIT_MICROS = 10_000L
+        private const val SHORT_WAIT = 1_000L
+        private const val REORDER_DEPTH = 3
+
+        /**
+         * [spare] asks for a software decoder, which leaves the phone's few hardware decoders to
+         * the preview.
+         */
+        fun open(file: File, spare: Boolean): FrameDecoder? {
+            val extractor = extractor(file) ?: return null
+            val index = extractor(file)
+            if (index != null) {
+                val format = extractor.getTrackFormat(extractor.sampleTrackIndex)
+                format.setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                )
+                for (name in decoders(format, spare)) {
+                    val codec = started(name, format) ?: continue
+                    return FrameDecoder(extractor, index, codec)
+                }
+                index.release()
+            }
+            extractor.release()
+            return null
+        }
+
+        private fun extractor(file: File): MediaExtractor? {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.path)
+                for (track in 0 until extractor.trackCount) {
+                    val mime = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME)
+                    if (mime?.startsWith("video/") != true) continue
+                    extractor.selectTrack(track)
+                    if (extractor.sampleTrackIndex >= 0) return extractor
+                }
+            } catch (_: IOException) {
+                extractor.release()
+                return null
+            }
+            extractor.release()
+            return null
+        }
+
+        private fun started(name: String, format: MediaFormat): MediaCodec? {
+            var codec: MediaCodec? = null
+            return try {
+                codec = MediaCodec.createByCodecName(name)
+                codec.configure(format, null, null, 0)
+                codec.start()
+                codec
+            } catch (_: IOException) {
+                codec?.release()
+                null
+            } catch (_: IllegalArgumentException) {
+                codec?.release()
+                null
+            } catch (_: IllegalStateException) {
+                codec?.release()
+                null
+            }
+        }
+
+        private fun decoders(format: MediaFormat, spare: Boolean): List<String> {
+            val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
+            return MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .codecInfos
+                .filter { info ->
+                    !info.isEncoder && info.supportedTypes.any { it.equals(mime, true) }
+                }
+                .sortedBy { if (it.isSoftwareOnly == spare) 0 else 1 }
+                .map { it.name }
+        }
+    }
+}
+
+/** Shrinks a decoded frame to a [width] by [height] picture, cropped evenly to that shape. */
+internal class FrameSampler(val width: Int, val height: Int) {
+    private val pixels = IntArray(width * height)
+    private val sums = IntArray(width)
+    private var row = ByteArray(0)
+    private var chromaU = ByteArray(0)
+    private var chromaV = ByteArray(0)
+
+    fun sample(image: Image, format: MediaFormat?): Bitmap {
+        val crop = image.cropRect
+        val scale = min(crop.width().toFloat() / width, crop.height().toFloat() / height)
+        val left = crop.left + (crop.width() - width * scale) / 2
+        val top = crop.top + (crop.height() - height * scale) / 2
+        val taps = min(MOST_TAPS, max(1, scale.toInt()))
+        val (yPlane, uPlane, vPlane) = image.planes
+        if (row.size < yPlane.rowStride) row = ByteArray(yPlane.rowStride)
+        if (chromaU.size < uPlane.rowStride) chromaU = ByteArray(uPlane.rowStride)
+        if (chromaV.size < vPlane.rowStride) chromaV = ByteArray(vPlane.rowStride)
+        val columns =
+            IntArray(width * taps) { index ->
+                val x = left + (index / taps + (index % taps + 0.5f) / taps) * scale
+                x.toInt().coerceIn(crop.left, crop.right - 1)
+            }
+        val matrix = YuvMatrix.of(format)
+        for (y in 0 until height) {
+            sums.fill(0)
+            for (tap in 0 until taps) {
+                val line =
+                    (top + (y + (tap + 0.5f) / taps) * scale)
+                        .toInt()
+                        .coerceIn(crop.top, crop.bottom - 1)
+                yPlane.readRow(line, row)
+                for (index in columns.indices) {
+                    sums[index / taps] += row[columns[index] * yPlane.pixelStride].toInt() and 0xFF
+                }
+            }
+            val line = ((top + (y + 0.5f) * scale) / 2).toInt().coerceIn(0, image.height / 2 - 1)
+            uPlane.readRow(line, chromaU)
+            vPlane.readRow(line, chromaV)
+            for (x in 0 until width) {
+                val column = columns[x * taps + taps / 2] / 2
+                pixels[y * width + x] =
+                    matrix.argb(
+                        sums[x] / (taps * taps),
+                        chromaU[column * uPlane.pixelStride].toInt() and 0xFF,
+                        chromaV[column * vPlane.pixelStride].toInt() and 0xFF,
+                    )
+            }
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+        return bitmap
+    }
+
+    private fun Image.Plane.readRow(line: Int, into: ByteArray) {
+        val start = line * rowStride
+        buffer.position(start)
+        buffer.get(into, 0, min(rowStride, buffer.limit() - start))
+    }
+
+    private companion object {
+        const val MOST_TAPS = 4
+    }
+}
+
+private class YuvMatrix(
+    private val offset: Int,
+    private val gain: Int,
+    private val redV: Int,
+    private val greenU: Int,
+    private val greenV: Int,
+    private val blueU: Int,
+) {
+    fun argb(y: Int, u: Int, v: Int): Int {
+        val light = (y - offset) * gain
+        val blue = u - 128
+        val red = v - 128
+        val r = clamp(light + redV * red)
+        val g = clamp(light - greenU * blue - greenV * red)
+        val b = clamp(light + blueU * blue)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun clamp(value: Int): Int = ((value + HALF) shr BITS).coerceIn(0, 255)
+
+    companion object {
+        private const val BITS = 10
+        private const val HALF = 1 shl (BITS - 1)
+        private val LIMITED_709 = YuvMatrix(16, 1192, 1836, 218, 546, 2163)
+        private val LIMITED_601 = YuvMatrix(16, 1192, 1634, 401, 833, 2066)
+        private val FULL_709 = YuvMatrix(0, 1024, 1613, 192, 479, 1900)
+        private val FULL_601 = YuvMatrix(0, 1024, 1436, 352, 731, 1815)
+
+        fun of(format: MediaFormat?): YuvMatrix {
+            val full = format.integer(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
+            val standard = format.integer(MediaFormat.KEY_COLOR_STANDARD)
+            val old =
+                standard == MediaFormat.COLOR_STANDARD_BT601_PAL ||
+                    standard == MediaFormat.COLOR_STANDARD_BT601_NTSC
+            return if (old) if (full) FULL_601 else LIMITED_601
+            else if (full) FULL_709 else LIMITED_709
+        }
+
+        private fun MediaFormat?.integer(key: String): Int? =
+            if (this != null && containsKey(key)) getInteger(key) else null
+    }
+}

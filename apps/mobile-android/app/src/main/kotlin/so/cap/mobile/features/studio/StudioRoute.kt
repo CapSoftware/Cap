@@ -151,8 +151,7 @@ private fun StudioSession(
         PausedFrames(
             projects.screen(initial.id),
             camera,
-            initial.recording.cameraOffset,
-            initial.recording.cameraDuration,
+            initial.recording,
             STILL_LONG_EDGE,
             scope,
         )
@@ -373,13 +372,6 @@ private fun StudioSession(
         screen = { modifier ->
             Box(modifier) {
                 PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
-                if (model.isTrimming) {
-                    PlayerSurface(
-                        player = preview.sourcePlayer,
-                        modifier = Modifier.fillMaxSize(),
-                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    )
-                }
                 PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
             }
         },
