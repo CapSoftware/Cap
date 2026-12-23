@@ -175,7 +175,7 @@ internal class TimelinePainter(
             }
         }
         if (right < -HANDLE_ROOM * d || left > view.width + HANDLE_ROOM * d || right <= left) return
-        val picks = if (span.index == chosen && lift == 0f) emphasis() else 0f
+        val picks = if (span.index == chosen) emphasis() * (1 - lift) else 0f
         val radius = min((RADIUS - (RADIUS - PICKED_RADIUS) * picks) * d, (right - left) / 2)
         to.set(left, high, right, low)
         path.rewind()
