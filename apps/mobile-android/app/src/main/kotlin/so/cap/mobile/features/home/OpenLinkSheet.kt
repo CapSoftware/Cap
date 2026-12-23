@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,9 +22,6 @@ import so.cap.kit.ShareTarget
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonStyle
-import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 
 @Composable
 fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
@@ -40,8 +36,9 @@ fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
     LibrarySheet(title = stringResource(R.string.add_open_link), onDismiss = onCancel) {
         LibraryField(
             state = link,
-            label = stringResource(R.string.link_placeholder),
-            icon = CapIcons.Link,
+            label = stringResource(R.string.link_label),
+            placeholder = stringResource(R.string.link_placeholder),
+            hint = stringResource(R.string.link_footer),
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -50,19 +47,12 @@ fun OpenLinkSheet(onOpen: (ShareTarget) -> Unit, onCancel: () -> Unit) {
                     imeAction = ImeAction.Go,
                 ),
             onSubmit = open,
-            working = false,
-            error = if (refused == input) stringResource(R.string.link_error) else null,
-        )
-        Text(
-            stringResource(R.string.link_footer),
-            Modifier.padding(vertical = 12.dp),
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
+            problem = if (refused == input) stringResource(R.string.link_error) else null,
         )
         CapButton(
             stringResource(R.string.link_open),
             open,
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(top = 20.dp),
             enabled = input.isNotBlank(),
         )
         CapButton(

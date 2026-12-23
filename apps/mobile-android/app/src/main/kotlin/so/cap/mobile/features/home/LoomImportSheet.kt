@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,9 +32,6 @@ import so.cap.mobile.R
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonStyle
-import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 
 private const val PASTE_LIMIT = 2048
 
@@ -97,16 +93,11 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
         onDismiss = onCancel,
         working = isImporting,
     ) {
-        Text(
-            text = stringResource(R.string.loom_link_header),
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
         LibraryField(
             state = link,
-            label = stringResource(R.string.loom_placeholder),
-            icon = CapIcons.Link,
+            label = stringResource(R.string.loom_link_header),
+            placeholder = stringResource(R.string.loom_placeholder),
+            hint = stringResource(R.string.loom_footer),
             keyboardOptions =
                 KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -116,35 +107,27 @@ fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel
                 ),
             onSubmit = start,
             working = isImporting,
-            error = if (input.isNotBlank() && url == null) enterALink else error,
+            problem = if (input.isNotBlank() && url == null) enterALink else error,
         )
-        if (isImporting) {
-            Text(
-                stringResource(R.string.library_importing),
-                modifier = Modifier.padding(top = 16.dp),
-                style = CapType.bodyText,
-            )
-        } else {
-            Text(
-                text = stringResource(R.string.loom_footer),
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.secondary,
-            )
-            val submit =
-                if (error != null && url != null) stringResource(R.string.home_try_again)
-                else stringResource(R.string.loom_import)
-            CapButton(submit, start, Modifier.fillMaxWidth(), enabled = url != null)
-            CapButton(
-                stringResource(R.string.link_paste),
-                {
-                    val pasted = pastedText(context)
-                    if (pasted == null) error = enterALink
-                    else link.setTextAndPlaceCursorAtEnd(pasted)
-                },
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                style = CapButtonStyle.Quiet,
-            )
-        }
+        val submit =
+            if (error != null && url != null) stringResource(R.string.home_try_again)
+            else stringResource(R.string.loom_import)
+        CapButton(
+            submit,
+            start,
+            Modifier.fillMaxWidth().padding(top = 20.dp),
+            enabled = url != null,
+            loading = isImporting,
+        )
+        CapButton(
+            stringResource(R.string.link_paste),
+            {
+                val pasted = pastedText(context)
+                if (pasted == null) error = enterALink else link.setTextAndPlaceCursorAtEnd(pasted)
+            },
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            style = CapButtonStyle.Quiet,
+            enabled = !isImporting,
+        )
     }
 }

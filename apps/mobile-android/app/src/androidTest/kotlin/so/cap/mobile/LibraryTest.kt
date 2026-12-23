@@ -13,7 +13,6 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -21,6 +20,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
@@ -311,7 +311,7 @@ class LibraryTest {
         compose.onNode(hasContentDescription("Close search")).performClick()
         choosePlace("Design")
         openSearch()
-        compose.onNode(hasText("LaUnCh")).assertDoesNotExist()
+        compose.onNode(hasText("LaUnCh") and hasSetTextAction()).assertDoesNotExist()
     }
 
     @Test
@@ -515,7 +515,6 @@ class LibraryTest {
     fun severalCapsAreSelectedByDraggingAndTheirLinksAreCopied() {
         launch()
         val titles = relay.capTitles
-        compose.onNode(list).performScrollToNode(card(titles[2]))
         val from = compose.onNode(card(titles[1])).fetchSemanticsNode().boundsInRoot.center
         val to = compose.onNode(card(titles[2])).fetchSemanticsNode().boundsInRoot.center
         val origin = compose.onNode(list).fetchSemanticsNode().boundsInRoot.topLeft
@@ -567,7 +566,7 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         compose.onNode(hasText("New folder") and isHeading()).assertIsDisplayed()
-        button("Create").assertIsDisplayed().assertIsNotEnabled()
+        button("Create folder").assertIsDisplayed().assertIsNotEnabled()
         field().performTextInput("Launch plans")
         compose
             .onNode(hasContentDescription("Red"))
@@ -575,7 +574,7 @@ class LibraryTest {
             .assertIsDisplayed()
             .performClick()
             .assertIsSelected()
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
 
         awaitToast("Folder created")
         compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
@@ -594,7 +593,7 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         field().performTextInput("Launch plans")
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
 
         awaitToast("Folder created")
         compose.onNode(hasContentDescription("Launch plans folder, 0 Caps")).assertIsDisplayed()
@@ -610,7 +609,7 @@ class LibraryTest {
         try {
             openFromTheAddMenu("New folder")
             field().performTextInput("Launch plans")
-            button("Create").assertIsDisplayed().performClick()
+            button("Create folder").assertIsDisplayed().performClick()
             await { hold.arrived }
             button("Cancel").assertIsDisplayed().assertIsEnabled().performClick()
             heading("New folder").assertDoesNotExist()
@@ -636,18 +635,15 @@ class LibraryTest {
 
         openFromTheAddMenu("New folder")
         field().performTextInput("Launch plans")
-        button("Create").assertIsDisplayed().performClick()
+        button("Create folder").assertIsDisplayed().performClick()
         await { hold.arrived }
-        val saving =
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo) and
-                hasAnySibling(hasText("Cancel"))
+        val saving = hasContentDescription("Create folder, loading") and isNotEnabled()
         val heldName =
             compose.onNode(
                 hasContentDescription("Folder name") and
                     hasText("Launch plans") and
                     !hasSetTextAction()
             )
-        button("Create").assertDoesNotExist()
         compose.onNode(saving).assertIsDisplayed()
         heldName.assertIsDisplayed().assertIsFocused()
         heading("New folder").performTouchInput {
@@ -657,11 +653,9 @@ class LibraryTest {
         compose.onNode(saving).assertIsDisplayed()
 
         hold.release()
-        compose
-            .onNode(hasContentDescription("Error: " + CapApiError.NotFound.description))
-            .assertIsDisplayed()
+        compose.onNode(hasText(CapApiError.NotFound.description)).assertIsDisplayed()
         assertTrue(sent("POST /api/mobile/folders"))
-        button("Create").assertIsDisplayed()
+        button("Create folder").assertIsDisplayed()
         field().assertIsFocused()
         button("Cancel").assertIsDisplayed().performClick()
         assertPlace("My Caps")
@@ -688,9 +682,7 @@ class LibraryTest {
         button("Open").assertIsDisplayed().assertIsNotEnabled()
         field().performTextInput("not a link")
         button("Open").assertIsDisplayed().performClick()
-        compose
-            .onNode(hasContentDescription("Error: That doesn't look like a Cap link."))
-            .assertIsDisplayed()
+        compose.onNode(hasText("That doesn't look like a Cap link.")).assertIsDisplayed()
 
         field().performTextReplacement("https://cap.so/s/cap_london")
         button("Open").assertIsDisplayed().performClick()

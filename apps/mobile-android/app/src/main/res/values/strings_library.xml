@@ -18,7 +18,6 @@
     <string name="library_search_offline">You’re offline, so only saved Caps were searched.</string>
     <string name="library_preparing_upload">Preparing upload</string>
     <string name="library_pick_again">Choose file again</string>
-    <string name="library_importing">Importing from Loom…</string>
     <string name="library_choose_action">Select this Cap</string>
     <string name="library_choose_place">Choose a library</string>
     <string name="library_switch_organization">Switch organisation</string>

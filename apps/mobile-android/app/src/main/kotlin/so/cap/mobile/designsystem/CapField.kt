@@ -56,6 +56,7 @@ fun CapField(
     @DrawableRes icon: Int? = null,
     clearable: Boolean = false,
     enabled: Boolean = true,
+    readOnly: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     inputTransformation: InputTransformation? = null,
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
@@ -94,6 +95,7 @@ fun CapField(
                     if (problem != null) error(problem)
                 },
             enabled = enabled,
+            readOnly = readOnly,
             inputTransformation = inputTransformation,
             textStyle =
                 CapType.reading.copy(

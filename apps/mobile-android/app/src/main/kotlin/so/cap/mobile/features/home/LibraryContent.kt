@@ -76,7 +76,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -123,10 +122,13 @@ internal fun LibraryContent(
     val preferences = session.libraryPreferences
     val opened = LocalCapSelection.current
     val words = rememberTextFieldState()
-    var searching by rememberSaveable { mutableStateOf(false) }
+    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+    // The list and its state change together: read inside the list, a new value would reach the
+    // items a pass before the state, which would then lose its place.
+    val searching = isSearchOpen
     val query = if (searching) words.text.toString() else null
     val search: (String?) -> Unit = { text ->
-        searching = text != null
+        isSearchOpen = text != null
         words.setTextAndPlaceCursorAtEnd(text.orEmpty())
     }
     val selection = rememberLibrarySelection()
@@ -135,7 +137,7 @@ internal fun LibraryContent(
     var visit by remember { mutableIntStateOf(0) }
     LifecycleStartEffect(library) {
         visit += 1
-        library.loadIfNeeded(resumingSearch = searching)
+        library.loadIfNeeded(resumingSearch = isSearchOpen)
         onStopOrDispose {
             library.pausePolling()
         }
@@ -172,10 +174,11 @@ internal fun LibraryContent(
     val browseMorph = remember { LibraryMorph(browseState).apply { layout = preferences.layout } }
     val searchMorph = remember { LibraryMorph(searchState).apply { layout = LibraryLayout.LIST } }
     val morph = if (searching) searchMorph else browseMorph
-    LaunchedEffect(words, searchState) {
-        snapshotFlow { words.text.toString() }
-            .drop(1)
-            .collect { searchState.requestScrollToItem(0) }
+    // Before the new matches are laid out: the list would otherwise hold on to the Cap at its top.
+    val results = remember { SearchResults(query) }
+    SideEffect {
+        if (results.query != query) searchState.requestScrollToItem(0)
+        results.query = query
     }
 
     BackHandler(enabled = searching && opened?.selected == null) { search(null) }
@@ -187,7 +190,7 @@ internal fun LibraryContent(
             scope.launch {
                 isRefreshing = true
                 try {
-                    joinAll(library.refresh(forSearch = searching), session.refreshBootstrap())
+                    joinAll(library.refresh(forSearch = isSearchOpen), session.refreshBootstrap())
                 } finally {
                     isRefreshing = false
                 }
@@ -285,9 +288,10 @@ internal fun LibraryContent(
     BoxWithConstraints(modifier.fillMaxSize()) {
         val margin = CapTheme.compactMargin
         val large = density.fontScale > 1.3f
+        val layout = morph.layout
         val columns =
             when {
-                morph.layout == LibraryLayout.LIST -> if (maxWidth >= 640.dp) 2 else 1
+                layout == LibraryLayout.LIST -> if (maxWidth >= 640.dp) 2 else 1
                 large && maxWidth < 600.dp -> 1
                 else -> pictureColumns(maxWidth - margin * 2)
             }
@@ -339,17 +343,10 @@ internal fun LibraryContent(
         val job = uploads.visibleJob
         val jobs = uploads.jobs
         val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
-        val waiting = job?.takeIf { !searching && (it.capId == null || it.capId !in shownIds) }
-        val doneText = stringResource(R.string.upload_done)
-        val copyText = stringResource(R.string.cap_action_copy_link)
-        LaunchedEffect(job, job?.phase) {
-            val done = job?.phase as? UploadPhase.Done ?: return@LaunchedEffect
-            session.toasts.show(
-                doneText,
-                action =
-                    Toast.Action(copyText) { copyLink(context, done.shareUrl, session.toasts) },
-            )
-            uploads.dismiss(job)
+        val waiting = job?.takeIf {
+            !searching &&
+                it.phase !is UploadPhase.Done &&
+                (it.capId == null || it.capId !in shownIds)
         }
 
         val state: (LibraryEntry) -> CapItemState = { entry ->
@@ -520,7 +517,7 @@ internal fun LibraryContent(
                             )
                         }
                     }
-                    if (waiting != null && waiting.phase !is UploadPhase.Done) {
+                    if (waiting != null) {
                         wide("upload:${waiting.id}") {
                             UploadTile(
                                 waiting,
@@ -558,7 +555,7 @@ internal fun LibraryContent(
                                     if (
                                         it.isWide &&
                                             columns == 2 &&
-                                            morph.layout == LibraryLayout.GRID
+                                            layout == LibraryLayout.GRID
                                     )
                                         maxLineSpan
                                     else 1
@@ -573,7 +570,7 @@ internal fun LibraryContent(
                             }
                             val moves = if (morph.isAtRest) Modifier.animateItem() else Modifier
                             val size = if (entry.isWide) pixels.wide else pixels.tile
-                            if (morph.layout == LibraryLayout.GRID) {
+                            if (layout == LibraryLayout.GRID) {
                                 CapTile(
                                     entry,
                                     state(entry),
@@ -684,6 +681,8 @@ internal fun LibraryContent(
         )
     }
 }
+
+private class SearchResults(var query: String?)
 
 private class PicturePixels(val tile: Int, val wide: Int)
 

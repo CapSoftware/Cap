@@ -269,9 +269,9 @@ class UploadFlowTest {
         launch()
         openLoomSheet()
         compose
-            .onNode(hasContentDescription("https://www.loom.com/share/…") and hasSetTextAction())
+            .onNode(hasContentDescription("Loom share link") and hasSetTextAction())
             .performTextInput("https://www.loom.com/share/abc123")
-        compose.onNode(hasContentDescription("Import") and hasClickAction()).performClick()
+        compose.onNode(hasText("Import") and hasClickAction()).performClick()
 
         await { "Importing from Loom" in shownToasts }
 
@@ -284,10 +284,10 @@ class UploadFlowTest {
         launch()
         openLoomSheet()
         compose
-            .onNode(hasContentDescription("https://www.loom.com/share/…") and hasSetTextAction())
+            .onNode(hasContentDescription("Loom share link") and hasSetTextAction())
             .performTextInput("https://example.com/share/abc123")
 
-        compose.onNode(hasContentDescription("Import") and hasClickAction()).assertIsNotEnabled()
+        compose.onNode(hasText("Import") and hasClickAction()).assertIsNotEnabled()
         assertFalse("POST /api/mobile/imports/loom" in relay.requests)
     }
 }
