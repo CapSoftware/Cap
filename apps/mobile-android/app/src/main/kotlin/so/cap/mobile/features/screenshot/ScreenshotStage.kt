@@ -136,7 +136,11 @@ fun ScreenshotStage(
         ) {
             drawShot(viewport, around) { with(around) { drawAbove(model.active) } }
         }
-        if (cropping) CropOverlay(model, viewport) else SelectionOverlay(model, viewport)
+        if (cropping) CropOverlay(model, viewport)
+        else {
+            PictureEdge(viewport, content)
+            SelectionOverlay(model, viewport)
+        }
         if (edited != null) WordsField(model, edited, viewport)
         MarkNodes(model, images, viewport, content, hidden = cropping)
         PictureRail(viewport)
