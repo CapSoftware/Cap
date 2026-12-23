@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as Db from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
-import { eq, inArray } from "drizzle-orm";
+import { DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import { Effect, Option } from "effect";
 import { createPool, type Pool, type RowDataPacket } from "mysql2/promise";
@@ -178,13 +178,16 @@ const searchRow = async (videoId: Video.VideoId) => {
 	return row;
 };
 
-const search = async (userId: string, query: string) => {
+const searchDashboard = async (userId: string, query: string) => {
 	const { searchDashboardVideos } = await import(
 		"@/app/(org)/dashboard/_components/Navbar/search"
 	);
 	fixture.sessionUserId = userId;
-	return (await searchDashboardVideos(query)).transcripts;
+	return searchDashboardVideos(query);
 };
+
+const search = async (userId: string, query: string) =>
+	(await searchDashboard(userId, query)).transcripts;
 
 const drainBackfill = async (limit: number) => {
 	const { backfillTranscriptSearchBatch } = await import(
@@ -224,7 +227,6 @@ describe.runIf(Boolean(databaseUrl))(
 			)
 				throw new Error("These tests require a session-scoped local database.");
 			pool = createPool({ uri: databaseUrl, connectionLimit: 4 });
-			fixture.database = drizzle(pool);
 			Object.assign(process.env, {
 				NEXT_PUBLIC_WEB_URL: "http://localhost",
 				WEB_URL: "http://localhost",
@@ -240,6 +242,8 @@ describe.runIf(Boolean(databaseUrl))(
 		});
 
 		beforeEach(() => {
+			vi.restoreAllMocks();
+			fixture.database = drizzle(pool);
 			fixture.objects.clear();
 			fixture.reads.length = 0;
 			fixture.verifiedPasswords = [];
@@ -268,6 +272,87 @@ describe.runIf(Boolean(databaseUrl))(
 				72, 605,
 			]);
 			expect(await search(ownerId, "kubernetes")).toEqual([]);
+		});
+
+		it("finds what was said whatever its punctuation, down to two letters", async () => {
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			await indexVideo(
+				videoId,
+				vtt(
+					["00:00:03.000", "Right,"],
+					["00:00:04.000", "it's the QA build."],
+					["00:00:06.000", "Ship it by Friday."],
+				),
+			);
+			const secondsFor = async (query: string) =>
+				(await search(ownerId, query)).flatMap((result) =>
+					result.moments.map((moment) => moment.seconds),
+				);
+
+			expect(await secondsFor("right it’s the qa build ship it")).toEqual([3]);
+			expect(await secondsFor("qa")).toEqual([4]);
+			expect(await secondsFor("it by fri")).toEqual([6]);
+			expect(await secondsFor("hip it by friday")).toEqual([]);
+		});
+
+		it.each([
+			["the transcript query", 1],
+			["an access check", 3],
+		])(
+			"still finds videos by title when %s gets no connection",
+			async (_, connectionLimit) => {
+				const { orgId, ownerId } = await createOrg();
+				const memberId = await addMember(orgId);
+				const videoId = await createVideo(ownerId, orgId, {
+					name: "Stripe webhook review",
+				});
+				await indexVideo(videoId, webhookTranscript);
+				await shareWithOrganization(videoId, orgId, ownerId);
+				const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+				const scarce = createPool({
+					uri: databaseUrl,
+					connectionLimit,
+					waitForConnections: false,
+				});
+				fixture.database = drizzle(scarce);
+
+				const results = await searchDashboard(memberId, "stripe webhook");
+				await scarce.end();
+
+				expect(results.videos.map((video) => video.id)).toEqual([videoId]);
+				expect(results.transcripts).toEqual([]);
+				expect(results.transcriptsFailed).toBe(true);
+				expect(logged).toHaveBeenCalledWith(
+					"[transcript-search] Failed to search transcripts",
+					{ error: "No connections available." },
+				);
+			},
+		);
+
+		it("logs why a transcript was not indexed but not what it says", async () => {
+			const { indexTranscriptForSearchSafely } = await import(
+				"@/lib/transcript-search-index"
+			);
+			const { orgId, ownerId } = await createOrg();
+			const videoId = await createVideo(ownerId, orgId);
+			const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+			vi.spyOn(database(), "transaction").mockRejectedValue(
+				new DrizzleQueryError(
+					"insert",
+					["sealed text"],
+					new Error("Lock wait timeout exceeded"),
+				),
+			);
+
+			await indexTranscriptForSearchSafely({ id: videoId }, webhookTranscript);
+			await drainBackfill(50);
+
+			for (const task of ["index", "backfill"])
+				expect(logged).toHaveBeenCalledWith(
+					`[transcript-search] Failed to ${task} transcript`,
+					{ videoId, error: "Lock wait timeout exceeded" },
+				);
 		});
 
 		it("returns a colleague's video only once it is shared with the organization", async () => {
@@ -311,7 +396,11 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(
 				(await search(ownerId, "stripe webhook")).map((result) => result.id),
 			).toEqual([videoId]);
-			expect(await search(memberId, "stripe webhook")).toEqual([]);
+			expect(await searchDashboard(memberId, "stripe webhook")).toEqual({
+				videos: [],
+				transcripts: [],
+				transcriptsTruncated: false,
+			});
 
 			fixture.verifiedPasswords = ["another-password-hash"];
 			expect(await search(memberId, "stripe webhook")).toEqual([]);
@@ -375,6 +464,25 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(
 				(await search(ownerId, "stripe webhook")).map((result) => result.id),
 			).toEqual([phraseId]);
+		});
+
+		it("stops and says so when matching takes too long", async () => {
+			const { orgId, ownerId } = await createOrg();
+			for (let index = 0; index < 2; index += 1)
+				await indexVideo(await createVideo(ownerId, orgId), webhookTranscript);
+
+			const results = await searchDashboard(ownerId, "stripe webhook");
+			expect(results.transcripts).toHaveLength(2);
+			expect(results.transcriptsTruncated).toBe(false);
+
+			let now = 0;
+			vi.spyOn(performance, "now").mockImplementation(() => {
+				now += 60_000;
+				return now;
+			});
+			const cutShort = await searchDashboard(ownerId, "stripe webhook");
+			expect(cutShort.transcripts).toHaveLength(1);
+			expect(cutShort.transcriptsTruncated).toBe(true);
 		});
 
 		it("leaves out videos whose transcript is disabled", async () => {

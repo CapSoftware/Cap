@@ -7,6 +7,7 @@ import { and, eq, ne } from "drizzle-orm";
 import {
 	buildTranscriptSearchDocument,
 	type TranscriptSearchDocument,
+	transcriptSearchFailure,
 } from "@/lib/transcript-search";
 import {
 	sealTranscriptSearchDocument,
@@ -107,7 +108,7 @@ export async function indexTranscriptForSearchSafely(
 	} catch (error) {
 		console.error("[transcript-search] Failed to index transcript", {
 			videoId: video.id,
-			error: error instanceof Error ? error.message : error,
+			error: transcriptSearchFailure(error),
 		});
 	}
 }

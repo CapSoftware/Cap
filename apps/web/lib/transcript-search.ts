@@ -19,11 +19,33 @@ export type TranscriptMoment = {
 
 const collapseWhitespace = (value: string) => value.replace(/\s+/g, " ").trim();
 
-export const normalizeTranscriptSearchQuery = (query: string) =>
-	collapseWhitespace(query);
-
 export const transcriptSearchWords = (value: string) =>
 	value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const WORD = "[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}]*";
+const SYMBOLS = "\\p{S}#%&*/@§٪";
+const NOT_MID_WORD = "(?<![\\p{L}\\p{N}]\\p{M}*(?=[\\p{L}\\p{M}\\p{N}]))";
+const NOT_MID_TOKEN = "(?<![\\p{L}\\p{N}](?=[\\p{L}\\p{N}]))";
+const QUERY_WORDS = new RegExp(
+	`(?:[${SYMBOLS}] ?|[.,:])?${WORD}(?:['’]${WORD})*(?: ?[${SYMBOLS}](?![\\p{L}\\p{N}]))*`,
+	"gu",
+);
+
+// Captions are punctuated and searches rarely are, so a phrase matches on its
+// words. A symbol typed with a word has to be there too, or "can't" would match
+// "can take", "AT&T" would match "at the" and "20 €" any 20. Like the token
+// filter, only the last word of a longer phrase may be unfinished.
+const phrasePattern = (query: string) => {
+	const words = query.toLowerCase().match(QUERY_WORDS);
+	if (!words) return null;
+	const phrase = words
+		.map((word) =>
+			word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]"),
+		)
+		.join(`${NOT_MID_WORD}[^\\p{L}\\p{N}]*`);
+	const end = transcriptSearchWords(query).length === 1 ? NOT_MID_TOKEN : "";
+	return new RegExp(`${NOT_MID_WORD}${phrase}${end}\\p{M}*`, "gu");
+};
 
 export function buildTranscriptSearchDocument(
 	vtt: string,
@@ -102,32 +124,25 @@ export function findTranscriptMoments(
 	query: string,
 	limit: number,
 ): { moments: TranscriptMoment[]; total: number } {
-	const needle = normalizeTranscriptSearchQuery(query).toLowerCase();
+	const phrase = phrasePattern(query);
 	const { content, cues } = document;
 	const moments: TranscriptMoment[] = [];
 	let total = 0;
 	let lastCue = -1;
 
-	if (!needle || cues.offsets.length === 0) return { moments, total };
+	if (!phrase || cues.offsets.length === 0) return { moments, total };
 
 	const haystack = foldCase(content);
 
-	for (
-		let found = haystack.text.indexOf(needle);
-		found !== -1;
-		found = haystack.text.indexOf(needle, found + needle.length)
-	) {
-		const position = haystack.originalIndex(found);
+	for (const found of haystack.text.matchAll(phrase)) {
+		const position = haystack.originalIndex(found.index);
 		const cue = cueIndexAt(cues.offsets, position);
 		if (cue === lastCue) continue;
 		lastCue = cue;
 		total += 1;
 		if (moments.length >= limit) continue;
 
-		const matchEnd = Math.max(
-			position + 1,
-			haystack.originalIndex(found + needle.length),
-		);
+		const matchEnd = haystack.originalIndex(found.index + found[0].length);
 		const from = snippetStart(content, position);
 		const to = snippetEnd(content, matchEnd);
 		moments.push({
@@ -140,3 +155,11 @@ export function findTranscriptMoments(
 
 	return { moments, total };
 }
+
+// A failed query's message holds its SQL and values, here including sealed
+// transcripts. What went wrong is in its cause.
+export const transcriptSearchFailure = (error: unknown) => {
+	const cause = (error instanceof Error && error.cause) || error;
+	const reason = cause instanceof AggregateError ? cause.errors[0] : cause;
+	return reason instanceof Error ? reason.message : reason;
+};

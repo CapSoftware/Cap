@@ -275,4 +275,23 @@ describe("dashboard search results", () => {
 		await press("Enter");
 		expect(mocks.push).toHaveBeenCalledWith("/s/video-9?t=605");
 	});
+
+	it("asks again for a search whose transcript half failed", async () => {
+		mocks.searchDashboardVideos.mockResolvedValue({
+			videos: [video("video-1", "Stripe review")],
+			transcripts: [],
+		});
+		mocks.searchDashboardVideos.mockResolvedValueOnce({
+			videos: [],
+			transcripts: [],
+			transcriptsFailed: true,
+		});
+		await openSearch();
+		await type("stripe");
+		expect(document.body.textContent).not.toContain("Stripe review");
+
+		await type("");
+		await type("stripe");
+		expect(document.body.textContent).toContain("Stripe review");
+	});
 });

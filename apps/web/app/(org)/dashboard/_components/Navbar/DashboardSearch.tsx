@@ -355,7 +355,8 @@ export function DashboardSearch({
 				.then((results) => {
 					if (requestIdRef.current !== requestId) return;
 
-					videoCacheRef.current.set(normalizedQuery, results);
+					if (!results.transcriptsFailed)
+						videoCacheRef.current.set(normalizedQuery, results);
 					if (videoCacheRef.current.size > MAX_VIDEO_CACHE_SIZE) {
 						const firstKey = videoCacheRef.current.keys().next().value;
 						if (firstKey) videoCacheRef.current.delete(firstKey);

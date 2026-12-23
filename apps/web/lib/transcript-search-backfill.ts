@@ -6,6 +6,7 @@ import { Storage } from "@cap/web-backend/src/Storage/index";
 import type { Video } from "@cap/web-domain";
 import { and, asc, eq, gt, isNull, ne, or } from "drizzle-orm";
 import { Option } from "effect";
+import { transcriptSearchFailure } from "@/lib/transcript-search";
 import { openTranscriptSearchDocument } from "@/lib/transcript-search-crypto";
 import {
 	indexTranscriptForSearch,
@@ -110,7 +111,7 @@ export async function backfillTranscriptSearchBatch(
 			batch.failed += 1;
 			console.error("[transcript-search] Failed to backfill transcript", {
 				videoId: row.video.id,
-				error: error instanceof Error ? error.message : error,
+				error: transcriptSearchFailure(error),
 			});
 		}
 	}
