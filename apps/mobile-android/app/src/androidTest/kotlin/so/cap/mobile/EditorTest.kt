@@ -106,8 +106,7 @@ class EditorTest {
             detail = models.model(Route.Cap(id.rawValue), checkNotNull(sessions.session))
         }
         await { detail.content is CapDetailModel.Content.Loaded }
-        compose.onNode(hasText("Share") and hasClickAction()).performClick()
-        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        chooseEdit()
         await { models.editorPreview(id) != null }
         lateinit var editor: EditorModel
         checkNotNull(scenario).onActivity {
@@ -225,6 +224,13 @@ class EditorTest {
         compose.onNode(split).assertDoesNotExist()
     }
 
+    private fun chooseEdit() {
+        compose.onNode(hasContentDescription(app.getString(R.string.cap_more))).performClick()
+        compose
+            .onNode(hasText(app.getString(R.string.cap_action_edit)) and hasClickAction())
+            .performClick()
+    }
+
     @Test
     fun theLibraryKeepsItsPlaceAfterTheEditorInTwoPanes() {
         val window = app.resources.configuration
@@ -234,8 +240,7 @@ class EditorTest {
         compose.onNode(hasTestTag("library")).performScrollToNode(hasText(FAR_DOWN))
         compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
 
-        compose.onNode(hasText("Share") and hasClickAction()).performClick()
-        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        chooseEdit()
         compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
         compose.onNode(cancel).performClick()
 
