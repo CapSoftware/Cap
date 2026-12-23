@@ -39,6 +39,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import so.cap.kit.CapInPictureLog
+import so.cap.kit.PictureChoice
 import so.cap.kit.RecordedSegment
 import so.cap.kit.RecordingClock
 import so.cap.kit.RecordingJob
@@ -99,17 +101,39 @@ class ScreenRecordingService : Service() {
     // Encoders can hand over their track headers as soon as they start, which is before the
     // recording, and so before there is a job to add them to.
     private class Shipments(private val uploads: RecordingUploads, private val jobId: String) {
-        private var held: MutableList<RecordedSegment>? = mutableListOf()
+        private class Shipment(val segment: RecordedSegment, val showsCap: Boolean)
+
+        private var held: MutableList<Shipment>? = mutableListOf()
 
         @Synchronized
-        fun add(segment: RecordedSegment) {
-            held?.add(segment) ?: uploads.add(segment, jobId)
+        fun add(segment: RecordedSegment, showsCap: Boolean) {
+            held?.add(Shipment(segment, showsCap)) ?: uploads.add(segment, jobId, showsCap)
         }
 
         @Synchronized
         fun begin() {
-            held?.forEach { uploads.add(it, jobId) }
+            held?.forEach { uploads.add(it.segment, jobId, it.showsCap) }
             held = null
+        }
+    }
+
+    // The recording's own picture in its notice, which is made while it is still going.
+    private inner class Illustration(private val jobId: String, private val cap: CapInPictureLog) {
+        private val choice = PictureChoice()
+        private var seconds = 0.0
+
+        /** Whether [segment] begins with Cap itself. */
+        fun add(segment: Segment): Boolean {
+            if (segment.track != SegmentTrack.VIDEO) return false
+            val file = services.recordingUploads.directory(jobId).resolve(segment.fileName)
+            if (segment.isInitialization) {
+                notifications.art.keepInitialization(jobId, file)
+                return false
+            }
+            val showsCap = cap.showsCap(seconds)
+            if (choice.takes(seconds, showsCap)) notifications.art.saveSegment(jobId, file)
+            seconds += segment.duration
+            return showsCap
         }
     }
 
@@ -308,6 +332,7 @@ class ScreenRecordingService : Service() {
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
+        val illustration = Illustration(job.id, feed.cap)
         try {
             val writer =
                 SegmentWriter(
@@ -315,9 +340,8 @@ class ScreenRecordingService : Service() {
                     VideoFormat(format.width, format.height, format.fps, bitrate),
                     audio = true,
                     onSegment = {
-                        illustrate(it, job.id)
                         feed.recorded(it)
-                        shipments.add(it.recorded())
+                        shipments.add(it.recorded(), illustration.add(it))
                     },
                     onFailure = {
                         main.post {
@@ -382,6 +406,7 @@ class ScreenRecordingService : Service() {
         uploads.begin(job)
         prepared.shipments.begin()
         prepared.feed.watchSpace()
+        prepared.feed.followCap((application as CapApplication).inFront.shows)
         prepared.feed.followUpload(uploads, job.id)
         ContextCompat.registerReceiver(
             this,
@@ -414,16 +439,6 @@ class ScreenRecordingService : Service() {
                 live.limitMillis = null
                 state.update { (it as? ScreenRecordingState.Recording)?.copy(limit = null) ?: it }
             }
-        }
-    }
-
-    private fun illustrate(segment: Segment, jobId: String) {
-        if (segment.track != SegmentTrack.VIDEO) return
-        val file = services.recordingUploads.directory(jobId).resolve(segment.fileName)
-        if (segment.isInitialization) {
-            notifications.art.keepInitialization(jobId, file)
-        } else if (segment.index in PICTURED_SEGMENTS) {
-            notifications.art.saveSegment(jobId, file)
         }
     }
 
@@ -696,7 +711,6 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_MESSAGE = "message"
         private const val NOTIFICATION_ID = Notifications.CAPTURE
         private const val SAVED_NOTIFICATION_ID = 4
-        private val PICTURED_SEGMENTS = listOf(1, 3)
 
         private val state = MutableStateFlow<ScreenRecordingState>(ScreenRecordingState.Idle)
         val current: StateFlow<ScreenRecordingState> = state.asStateFlow()

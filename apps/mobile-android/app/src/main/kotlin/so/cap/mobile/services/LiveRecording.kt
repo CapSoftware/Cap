@@ -78,6 +78,10 @@ class LiveRecording internal constructor(val kind: RecordingKind) {
     var microphone by mutableStateOf(MicrophoneStatus.OFF)
         internal set
 
+    /** The sound of the apps on screen is being recorded, in place of the microphone. */
+    var appSound by mutableStateOf(false)
+        internal set
+
     var level by mutableFloatStateOf(0f)
         internal set
 

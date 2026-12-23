@@ -417,7 +417,9 @@ internal fun RecorderControls(
                         if (captureMode == CaptureMode.STUDIO) studio.onToggleCamera
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
-                    soundsWhenMuted = screenMode && !live,
+                    soundsWhenMuted =
+                        if (live) recording?.appSound == true
+                        else model.hasMicrophone && !cameraMode,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -798,8 +800,8 @@ internal fun recordingChoices(
                 stringResource(
                     when {
                         microphoneOn == true -> R.string.recorder_microphone
-                        microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
+                        microphoneOn == null -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),

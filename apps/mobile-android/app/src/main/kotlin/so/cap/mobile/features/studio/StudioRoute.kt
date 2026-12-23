@@ -221,7 +221,8 @@ private fun StudioSession(
     LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
     LaunchedEffect(frames.screenStill, hidden) { covered.show(frames.screenStill, hidden) }
     val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
-        findZooms(projects.screen(initial.id), initial.recording.duration, report)
+        val recording = initial.recording
+        findZooms(projects.screen(initial.id), recording.duration, recording.cap, report)
     }
     val suggest = { model.suggestZooms(find) }
     LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }

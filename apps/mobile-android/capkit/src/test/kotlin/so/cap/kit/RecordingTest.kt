@@ -445,10 +445,15 @@ class RecordingUploadTest {
     private fun audio(index: Int, bytes: Long = 16) =
         RecordedSegment(RecordingTrack.AUDIO, index, if (index == 0) 0.0 else 2.0, bytes)
 
-    private fun write(uploads: RecordingUploads, jobId: String, segment: RecordedSegment) {
+    private fun write(
+        uploads: RecordingUploads,
+        jobId: String,
+        segment: RecordedSegment,
+        showsCap: Boolean = false,
+    ) {
         File(uploads.directory(jobId), segment.fileName)
             .writeBytes(ByteArray(segment.bytes.toInt()) { 7 })
-        uploads.add(segment, jobId)
+        uploads.add(segment, jobId, showsCap)
     }
 
     private suspend fun RecordingUploads.awaitJob(id: String, reached: (RecordingJob) -> Boolean) {
@@ -1409,6 +1414,26 @@ class RecordingUploadTest {
             } finally {
                 threads.cancel()
             }
+        }
+    }
+
+    @Test
+    fun aRecordingThatBeganInCapIsPicturedByItsFirstPieceWithoutIt() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0, bytes = 30))
+            for (index in 1..5) {
+                write(
+                    uploads,
+                    recording.id,
+                    video(index, bytes = 30L + index),
+                    showsCap = index < 4,
+                )
+            }
+
+            assertEquals(30L + 34L, checkNotNull(uploads.picture(recording.id)).length())
         }
     }
 

@@ -7,6 +7,9 @@
             android:exported="true"
             android:screenOrientation="landscape" />
         <activity
+            android:name="so.cap.mobile.PlainPageActivity"
+            android:exported="true" />
+        <activity
             android:name="so.cap.mobile.FakeBrowserActivity"
             android:exported="true">
             <intent-filter>

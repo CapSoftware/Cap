@@ -287,7 +287,7 @@ class OverlayTest {
             }
         }
         val paused = SystemClock.elapsedRealtime() - pausedAt
-        tap(STOP)
+        val stop = tap(STOP)
         val saved = waitFor {
             StudioRecordingService.current.first { it is StudioRecordingState.Saved }
                 as StudioRecordingState.Saved
@@ -297,6 +297,19 @@ class OverlayTest {
         val project = app.services.studioProjects.load(saved.projectId)
         assertNotNull(project)
         val recorded = project!!.recording.duration
+        val cap = project.recording.cap
+        assertEquals(0.0, cap.screens.first().start, 0.0)
+        assertTrue("${cap.screens} in $recorded s", cap.screens.first().end < recorded)
+        val card = cap.controls.last { it.open }
+        assertEquals(card.start, checkNotNull(project.recording.closing), 0.0)
+        assertTrue(
+            "$card",
+            stop.x.toDouble() / device.displayWidth in card.area.left..card.area.right,
+        )
+        assertTrue(
+            "$card",
+            stop.y.toDouble() / device.displayHeight in card.area.top..card.area.bottom,
+        )
         assertTrue("paused $paused ms", paused >= AUTO_HIDE_MILLIS)
         assertTrue("recorded $recorded s", recorded > 0.5)
         assertTrue(
@@ -1096,14 +1109,14 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(STOP)), WAIT_MILLIS))
     }
 
-    private fun tap(description: String) {
+    private fun tap(description: String): Point {
         val either = Pattern.compile("${Pattern.quote(description)}|${Pattern.quote(HANDLE)}")
         val shown = device.wait(Until.findObject(By.desc(either)), WAIT_MILLIS)
         assertNotNull(description, shown)
         if (shown.contentDescription == HANDLE) shown.click()
         val target = device.wait(Until.findObject(By.desc(description)), WAIT_MILLIS)
         assertNotNull(description, target)
-        target.click()
+        return target.visibleCenter.also { target.click() }
     }
 
     private fun resume() {

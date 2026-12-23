@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Size
 import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -25,6 +26,7 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlayArea
+import so.cap.kit.OverlayBounds
 import so.cap.kit.TalkingWhileMuted
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
@@ -47,6 +49,9 @@ class RecordingOverlay(
     private val onStop: () -> Unit,
     private val onMicrophoneToggle: () -> Unit,
     private val onCamera: ((on: Boolean) -> Boolean)? = null,
+    private val onShown: (controls: OverlayBounds?, display: Size, open: Boolean) -> Unit =
+        { _, _, _ ->
+        },
 ) {
     private val context: Context =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -211,6 +216,16 @@ class RecordingOverlay(
     private fun granted(): Boolean =
         context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    private fun whole(): Size {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return windows.maximumWindowMetrics.bounds.run { Size(width(), height()) }
+        }
+        val mode = display.mode
+        return if (ScreenInsetsProbe.isTurned(display.rotation))
+            Size(mode.physicalHeight, mode.physicalWidth)
+        else Size(mode.physicalWidth, mode.physicalHeight)
+    }
+
     private fun area(): OverlayArea {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val metrics = windows.currentWindowMetrics
@@ -318,6 +333,9 @@ class RecordingOverlay(
         override fun undoInk() = ink.undo()
 
         override fun clearInk() = ink.clear()
+
+        override fun shown(controls: OverlayBounds?, open: Boolean) =
+            onShown(controls, whole(), open)
 
         override fun beat() {
             watchKeyboard()

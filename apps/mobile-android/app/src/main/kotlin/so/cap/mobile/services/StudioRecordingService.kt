@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.PictureArea
 import so.cap.kit.RecordingClock
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
@@ -441,6 +442,7 @@ class StudioRecordingService : Service() {
         )
         state.value = StudioRecordingState.Recording(startedAt)
         prepared.feed.watchSpace()
+        prepared.feed.followCap((application as CapApplication).inFront.shows, ::saveProgress)
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
             this,
@@ -459,6 +461,15 @@ class StudioRecordingService : Service() {
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
                         onMicrophoneToggle = ::toggleMicrophone,
+                        onShown = { controls, display, open ->
+                            val picture = StudioTrack(prepared.size.width, prepared.size.height)
+                            prepared.feed.controls(
+                                controls?.let {
+                                    PictureArea.of(it, display.width, display.height, picture)
+                                },
+                                open,
+                            )
+                        },
                     )
                     .takeIf { it.show(withCamera = false) }
         }
@@ -693,6 +704,7 @@ class StudioRecordingService : Service() {
                 services.captureCards.recording(
                     projects.screen(outcome.project.id),
                     outcome.project.recording.duration,
+                    outcome.project.recording.cover,
                 )
             }
             StudioAssembled.Unfinished -> {
@@ -744,6 +756,7 @@ class StudioRecordingService : Service() {
                             0.0
                         },
                     insets = ScreenInsetsProbe.spans(current.insets, screenOrigin, current.pauses),
+                    cap = current.feed.cap.sofar(),
                 ),
         )
     }

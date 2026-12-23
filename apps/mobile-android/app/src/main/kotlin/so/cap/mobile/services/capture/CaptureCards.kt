@@ -152,18 +152,20 @@ class CaptureCards(
     suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
         recording(notices.picture(jobId), seconds, capId, link)
 
-    /** A recording that stays on the phone, in [video]. */
-    suspend fun recording(video: File, seconds: Double): Boolean =
-        recording(withContext(Dispatchers.IO) { firstFrame(video) }, seconds, null, null)
+    /** A recording that stays on the phone, in [video], pictured as it is at [cover] seconds. */
+    suspend fun recording(video: File, seconds: Double, cover: Double): Boolean =
+        recording(withContext(Dispatchers.IO) { frame(video, cover) }, seconds, null, null)
 
-    private fun firstFrame(video: File): Bitmap? {
+    private fun frame(video: File, at: Double): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(video.path)
-            retriever.getFrameAtTime(0)?.let {
-                val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
-                it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())
-            }
+            retriever
+                .getFrameAtTime((at * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                ?.let {
+                    val scale = FRAME_PIXELS.toFloat() / minOf(it.width, it.height)
+                    it.scale((it.width * scale).roundToInt(), (it.height * scale).roundToInt())
+                }
         } catch (_: RuntimeException) {
             null
         } finally {

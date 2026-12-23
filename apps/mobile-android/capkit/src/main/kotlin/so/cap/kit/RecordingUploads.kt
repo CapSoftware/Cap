@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +85,7 @@ class RecordingUploads(
     val feed: Flow<RecordingUploadEvent> = queued.receiveAsFlow()
 
     private val pictures = File(root, PICTURES)
+    private val choices = ConcurrentHashMap<String, PictureChoice>()
 
     init {
         root.mkdirs()
@@ -107,7 +109,7 @@ class RecordingUploads(
     private val RecordingJob.isDrainingAfterFailure: Boolean
         get() = phase == RecordingJob.Phase.FAILED && durationSeconds == null && isActive(id)
 
-    fun add(segment: RecordedSegment, jobId: String) {
+    fun add(segment: RecordedSegment, jobId: String, showsCap: Boolean = false) {
         synchronized(lock) {
             val job = saved[jobId] ?: return
             if (
@@ -120,7 +122,7 @@ class RecordingUploads(
             val others = job.segments.filter { it.subpath != segment.subpath }
             saved[jobId] = job.copy(segments = others + segment)
         }
-        keepPicture(segment, jobId)
+        keepPicture(segment, jobId, showsCap)
         transferChanged()
         persistNow(jobId)
         pump(jobId)
@@ -128,7 +130,7 @@ class RecordingUploads(
 
     // Uploaded segments are deleted while the recording still runs, so the clip the finished
     // recording takes its picture from has to be set aside as the segments arrive.
-    private fun keepPicture(segment: RecordedSegment, jobId: String) {
+    private fun keepPicture(segment: RecordedSegment, jobId: String, showsCap: Boolean) {
         if (segment.track != RecordingTrack.VIDEO || segment.bytes > PICTURE_MAX_BYTES) return
         val recorded = File(File(root, jobId), segment.fileName)
         val header = File(pictures, "$jobId.init")
@@ -137,13 +139,14 @@ class RecordingUploads(
                 ?.segments
                 ?.filter { it.track == RecordingTrack.VIDEO && it.index < segment.index }
                 ?.sumOf { it.duration } ?: return
-        if (before >= PICTURE_BY_SECONDS) return
         try {
-            pictures.mkdirs()
             if (segment.isInitialization) {
+                pictures.mkdirs()
                 recorded.copyTo(header, overwrite = true)
                 return
             }
+            val choice = choices.computeIfAbsent(jobId) { PictureChoice() }
+            if (!choice.takes(before, showsCap)) return
             val next = File(pictures, "$jobId.next")
             next.outputStream().use { out ->
                 header.inputStream().use { it.copyTo(out) }
@@ -158,6 +161,7 @@ class RecordingUploads(
         for (file in pictures.listFiles().orEmpty()) {
             if (file.nameWithoutExtension !in kept) file.delete()
         }
+        choices.keys.retainAll(kept)
     }
 
     fun finish(jobId: String, durationSeconds: Double) {
@@ -779,7 +783,6 @@ class RecordingUploads(
         internal const val MAX_SEGMENT_ATTEMPTS = 20
         internal const val JOB_FILE = "job.json"
         private const val PICTURES = "pictures"
-        private const val PICTURE_BY_SECONDS = 4.0
         private const val PICTURE_MAX_BYTES = 16L * 1024 * 1024
         private const val PENDING_JOB_FILE = "job.pending.json"
         internal val TARGET_LIFETIME: Duration = Duration.ofMinutes(25)

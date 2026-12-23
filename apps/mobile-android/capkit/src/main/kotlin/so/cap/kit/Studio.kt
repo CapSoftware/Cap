@@ -127,7 +127,16 @@ data class StudioRecording(
     val cameraOffset: Double = 0.0,
     val insets: List<InsetSpan> = emptyList(),
     val cameraDuration: Double? = null,
-)
+    val cap: CapInPicture = CapInPicture(),
+) {
+    /** The moment whose picture stands for the recording. */
+    val cover: Double
+        get() = cap.cover(duration)
+
+    /** Where the person began to stop the recording. What follows shows them doing that. */
+    val closing: Double?
+        get() = cap.closing(duration)
+}
 
 @Serializable
 data class StudioProject(

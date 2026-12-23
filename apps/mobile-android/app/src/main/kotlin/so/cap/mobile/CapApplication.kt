@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
+import so.cap.mobile.app.CapInFront
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.PlaybackPreferences
 import so.cap.mobile.app.SettingsPreferences
@@ -33,6 +34,9 @@ open class CapApplication : Application(), Configuration.Provider {
     }
     val quietRecording by lazy { QuietRecording(this, settings) }
     val nowPlaying = NowPlaying()
+    lateinit var inFront: CapInFront
+        private set
+
     open val overlayFoldMillis: Long? = 3_000L
     private var provider = lazy {
         AppServices(
@@ -52,6 +56,7 @@ open class CapApplication : Application(), Configuration.Provider {
     // them starts here, alongside the platform's own work to launch it.
     override fun onCreate() {
         super.onCreate()
+        inFront = CapInFront(this)
         thread(name = "preferences") {
             settings
             capture
