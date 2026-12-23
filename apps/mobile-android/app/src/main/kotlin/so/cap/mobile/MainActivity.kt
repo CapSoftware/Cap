@@ -77,9 +77,9 @@ import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.auth.underLeavingKeyboard
 import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.LocalCapPreload
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
-import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
 import so.cap.mobile.features.launch.LaunchMark
 import so.cap.mobile.features.launch.LocalLaunchMark
@@ -177,6 +177,10 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
+                LocalCapPreload provides
+                    { id ->
+                        sessions.session?.let { capModels.prepare(Route.Cap(id), it) }
+                    },
                 LocalLaunchMark provides launchMark,
             ) {
                 val appearance by
@@ -211,7 +215,6 @@ class MainActivity : ComponentActivity() {
                             services.firstRun,
                             ::signInWith,
                         )
-                        pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
             }

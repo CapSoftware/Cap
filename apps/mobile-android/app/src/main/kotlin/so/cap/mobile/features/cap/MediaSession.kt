@@ -3,10 +3,15 @@ package so.cap.mobile.features.cap
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
+import so.cap.mobile.R
 
 class NowPlaying {
     var player: CapPlayer? = null
@@ -51,6 +56,7 @@ class PlaybackService : MediaSessionService() {
         return result
     }
 
+    @OptIn(UnstableApi::class)
     private fun show(player: CapPlayer?) {
         val current = session
         when {
@@ -68,12 +74,28 @@ class PlaybackService : MediaSessionService() {
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
                 val created =
-                    MediaSession.Builder(this, player.player).setSessionActivity(activity).build()
+                    MediaSession.Builder(this, player.player)
+                        .setSessionActivity(activity)
+                        .setMediaButtonPreferences(skips())
+                        .build()
                 session = created
                 addSession(created)
             }
         }
     }
+
+    @OptIn(UnstableApi::class)
+    private fun skips(): List<CommandButton> =
+        listOf(
+            CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10)
+                .setDisplayName(getString(R.string.player_back))
+                .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                .build(),
+            CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_10)
+                .setDisplayName(getString(R.string.player_forward))
+                .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                .build(),
+        )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
