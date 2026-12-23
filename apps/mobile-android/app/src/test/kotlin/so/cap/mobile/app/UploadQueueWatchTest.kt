@@ -70,6 +70,7 @@ class UploadQueueWatchTest {
             rejectedSessions.receiveAsFlow(),
             removeLocalData = {},
             saved = SavedStateHandle(),
+            memory = SignInMemory(folder.root.resolve("sign-in.json")),
         )
 
     private fun assertStopped(watch: Job) {
