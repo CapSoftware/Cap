@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.ui.test.IdlingResource
@@ -578,5 +579,23 @@ class SettingsTest {
         val now = shown(checkNotNull(storage.latest.value).totalBytes)
         compose.onNode(hasText("Storage") and hasText(now)).scrollToAndClick()
         compose.onAllNodes(hasText(now)).onFirst().assertIsDisplayed()
+    }
+
+    @Test
+    fun theLastScreenshotOpensFromStorageAndNothingWaitsWhenAllIsSent() {
+        val picture = Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888)
+        app.services.screenshotProjects.create(200, 400) {
+            picture.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        launch()
+        openSettings()
+        row("Storage").scrollToAndClick()
+
+        compose.onNode(hasText("Waiting to upload")).assertDoesNotExist()
+        row("Last screenshot").scrollToAndClick()
+        compose.onNode(hasText("Last screenshot")).assertDoesNotExist()
+        Espresso.pressBack()
+
+        row("Last screenshot").performScrollTo().assertIsDisplayed()
     }
 }

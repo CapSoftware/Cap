@@ -25,8 +25,23 @@ data class StorageUse(
     val speechBytes: Long,
     val temporaryBytes: Long,
     val freeBytes: Long,
-    val lastPicture: File?,
+    val lastScreenshot: File?,
 ) {
+    val lastScreenshotId: String?
+        get() = lastScreenshot?.parentFile?.name
+
+    /** The newest thing captured on this phone, a recording or a screenshot. */
+    val lastPicture: File?
+        get() {
+            val recording = projects.maxByOrNull { it.createdAt }
+            return when {
+                recording == null -> lastScreenshot
+                lastScreenshot == null || lastScreenshot.lastModified() < recording.createdAt ->
+                    recording.screen
+                else -> lastScreenshot
+            }
+        }
+
     val studioBytes: Long
         get() = projects.sumOf { it.bytes } + unfinishedBytes
 
@@ -82,7 +97,7 @@ class PhoneStorage(
                     speechBytes = folders.speech.size(),
                     temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
                     freeBytes = freeBytes(),
-                    lastPicture = lastPicture(finished),
+                    lastScreenshot = lastScreenshot(),
                 )
                 .also { measured.value = it }
         }
@@ -100,20 +115,11 @@ class PhoneStorage(
             !projects.directory(id).exists()
         }
 
-    private fun lastPicture(recordings: List<StoredProject>): File? {
-        val recording = recordings.maxByOrNull { it.createdAt }
-        val screenshot =
-            folders.screenshots
-                .walkTopDown()
-                .filter { it.name == ScreenshotProjects.SOURCE }
-                .maxByOrNull { it.lastModified() }
-        return when {
-            recording == null -> screenshot
-            screenshot == null || screenshot.lastModified() < recording.createdAt ->
-                recording.screen
-            else -> screenshot
-        }
-    }
+    private fun lastScreenshot(): File? =
+        folders.screenshots
+            .walkTopDown()
+            .filter { it.name == ScreenshotProjects.SOURCE }
+            .maxByOrNull { it.lastModified() }
 
     // A file that is still being written, shared or read for an upload was touched recently.
     private fun stale(): List<File> {

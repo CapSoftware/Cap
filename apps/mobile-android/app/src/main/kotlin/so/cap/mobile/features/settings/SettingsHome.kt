@@ -41,6 +41,7 @@ class SettingsSources(
 class SettingsLinks(
     val openCap: (String) -> Unit,
     val openProject: (String) -> Unit,
+    val openScreenshot: (String) -> Unit,
     val signOut: () -> Unit,
 )
 
@@ -135,6 +136,7 @@ fun SettingsDetail(
                 sources.speech,
                 session.toasts,
                 links.openProject,
+                links.openScreenshot,
                 { onOpen(SettingsDestination.Captions) },
                 onBack,
             )

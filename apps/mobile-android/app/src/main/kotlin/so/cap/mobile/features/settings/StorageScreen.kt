@@ -46,6 +46,7 @@ fun StorageScreen(
     speech: SpeechModels,
     toasts: ToastCenter,
     onOpenProject: (String) -> Unit,
+    onOpenScreenshot: (String) -> Unit,
     onOpenCaptions: () -> Unit,
     onBack: (() -> Unit)?,
 ) {
@@ -80,6 +81,7 @@ fun StorageScreen(
             }
         },
         onOpenProject = onOpenProject,
+        onOpenScreenshot = onOpenScreenshot,
         onDeleteProject = { project ->
             scope.launch {
                 val gone = storage.deleteProject(project.id)
@@ -99,6 +101,7 @@ internal fun StorageContent(
     clearing: Boolean,
     onClear: () -> Unit,
     onOpenProject: (String) -> Unit,
+    onOpenScreenshot: (String) -> Unit,
     onDeleteProject: (StoredProject) -> Unit,
     onOpenCaptions: () -> Unit,
     onBack: (() -> Unit)?,
@@ -118,7 +121,7 @@ internal fun StorageContent(
                     stringResource(R.string.storage_studio),
                     value = fileSize(use.studioBytes),
                 )
-            if (use.unsentBytes > 0 || use.unsentCount > 0)
+            if (use.unsentCount > 0 || use.unsentBytes > UNFINISHED_NOISE)
                 SettingsRow(
                     stringResource(R.string.storage_unsent),
                     detail = stringResource(R.string.storage_unsent_note),
@@ -134,6 +137,7 @@ internal fun StorageContent(
                 SettingsRow(
                     stringResource(R.string.storage_screenshots),
                     value = fileSize(use.screenshotBytes),
+                    onClick = use.lastScreenshotId?.let { { onOpenScreenshot(it) } },
                 )
             SettingsRow(
                 stringResource(R.string.storage_temporary),
