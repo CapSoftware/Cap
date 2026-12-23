@@ -1,10 +1,6 @@
 <resources>
-    <string name="library_title">Library</string>
-    <string name="library_choose_space">Choose space</string>
-    <string name="library_done">Done</string>
     <string name="library_keep">Keep Cap</string>
     <string name="library_create_folder">Create folder</string>
-    <string name="library_search">Search</string>
     <string name="library_folders">Folders</string>
     <string name="library_empty_personal">Show something once, share the link, and skip the meeting.</string>
     <string name="library_add_in_folder">Record or import a video and it lands in this folder.</string>
@@ -14,31 +10,13 @@
         <item quantity="one">%1$s view</item>
         <item quantity="other">%1$s views</item>
     </plurals>
-    <string name="library_search_list">Search this list</string>
     <string name="library_search_folder">Search this folder</string>
-    <string name="library_search_titles">Cap titles</string>
-    <string name="library_search_titles_and_folders">Titles and folders</string>
     <string name="library_clear_search">Clear search</string>
     <string name="library_close_search">Close search</string>
-    <string name="library_search_loaded_titles">%1$s · Titles loaded so far</string>
-    <string name="library_search_folder_titles">%1$s · Titles in this folder</string>
-    <string name="library_search_loaded_items">%1$s · Titles and folders loaded so far</string>
-    <string name="library_search_list_items">%1$s · Titles and folders in this list</string>
-    <string name="library_search_more_titles">More titles are available in %1$s.</string>
     <string name="library_search_other_title">Check the spelling, or open a folder to search inside it.</string>
     <string name="library_search_other_folder">It may be outside %1$s. Check the spelling, or search the whole library.</string>
     <string name="library_search_offline">You’re offline, so only saved Caps were searched.</string>
-    <string name="library_search_no_results">No matches</string>
-    <string name="library_search_no_loaded_results">No matches yet</string>
-    <string name="library_search_load_more">Load more</string>
-    <plurals name="library_search_results">
-        <item quantity="one">%1$d match</item>
-        <item quantity="other">%1$d matches</item>
-    </plurals>
-    <string name="library_uploads">Uploads</string>
     <string name="library_preparing_upload">Preparing upload</string>
-    <string name="library_uploading">Uploading</string>
-    <string name="library_upload_destination">Choose a file to upload to %1$s.</string>
     <string name="library_pick_again">Choose file again</string>
     <string name="library_importing">Importing from Loom…</string>
     <string name="library_choose_action">Select this Cap</string>

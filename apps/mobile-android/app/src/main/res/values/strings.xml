@@ -136,7 +136,6 @@
     <string name="image_picker_choose">Choose a photo</string>
     <string name="image_picker_remove">Remove photo</string>
     <string name="library_caps_label">Caps</string>
-    <string name="library_sort_action">Sort Caps</string>
     <string name="library_sort_title">Sort by</string>
     <string name="library_sort_newest">Newest</string>
     <string name="library_sort_oldest">Oldest</string>
@@ -182,12 +181,10 @@
     <string name="notifications_unavailable">Notifications unavailable</string>
     <string name="notifications_views">Views</string>
     <string name="notifications_views_detail">When a signed-in viewer watches one of your Caps.</string>
-    <string name="organization_chip_label">Organization, %1$s</string>
     <string name="organization_custom_domain">Custom domain</string>
     <string name="organization_domain_footer">Enter email addresses or domains separated by commas. Leave blank to allow anyone you invite.</string>
     <string name="organization_domain_invalid">Enter valid addresses or domains, up to 255 characters in total.</string>
     <string name="organization_email_restriction">Email access restriction</string>
-    <string name="organization_fallback">Organization</string>
     <string name="organization_forbidden">Only organization owners and admins can make this change.</string>
     <string name="organization_icon">Organisation icon</string>
     <string name="organization_icon_removed">Icon removed</string>
@@ -198,8 +195,6 @@
     <string name="organization_name">Organisation name</string>
     <string name="organization_no_custom_domain">No custom domain</string>
     <string name="organization_pending">Pending</string>
-    <string name="organization_switch_action">switch organization</string>
-    <string name="organization_switch_title">Switch organization</string>
     <string name="organization_unavailable">Settings unavailable</string>
     <string name="organization_updated">Organization updated</string>
     <string name="organization_verified">Verified</string>
@@ -291,10 +286,7 @@
     <string name="sign_in_try_again">Try again</string>
     <string name="sign_in_use_google">Use Google instead</string>
     <string name="sign_in_waiting">Waiting for your browser</string>
-    <string name="stat_comments">comments</string>
     <string name="stat_label">%1$d %2$s</string>
-    <string name="stat_reactions">reactions</string>
-    <string name="stat_views">views</string>
     <string name="summary_chapter_label">%1$s, at %2$s</string>
     <string name="summary_chapters">Chapters</string>
     <string name="summary_generating">Generating summary</string>
@@ -327,7 +319,6 @@
     <string name="upload_copy_link">Copy link</string>
     <string name="upload_dismiss">Dismiss</string>
     <string name="upload_done">Uploaded</string>
-    <string name="upload_failed">Upload failed</string>
     <string name="upload_finishing">Finishing upload</string>
     <string name="upload_uploading_detail">%1$d%% · Keeps going if you leave Cap</string>
     <string name="after_close">Close</string>

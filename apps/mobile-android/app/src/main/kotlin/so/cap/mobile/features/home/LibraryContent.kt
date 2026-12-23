@@ -1,6 +1,6 @@
 package so.cap.mobile.features.home
 
-import android.content.Context
+import android.content.res.Resources
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -60,6 +60,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -187,13 +188,15 @@ internal fun LibraryContent(
     }
 
     val userId = session.credentials.userId
+    val resources = LocalResources.current
     val deletedOne = stringResource(R.string.library_deleted_one)
+    val notYours = stringResource(R.string.library_delete_not_yours)
     val undo = stringResource(R.string.library_undo)
     val delete: (List<CapSummary>) -> Unit = { caps ->
         val owned = caps.filter { it.isOwned(userId) }
         if (owned.isEmpty()) {
             session.toasts.show(
-                context.getString(R.string.library_delete_not_yours),
+                notYours,
                 CapIcons.Info,
                 Toast.Style.Info,
             )
@@ -203,7 +206,7 @@ internal fun LibraryContent(
                 ?.takeIf { id -> owned.any { it.id == id } }
                 ?.let { opened.trackDeletion(it, CompletableDeferred(true)) }
             session.toasts.show(
-                deletionMessage(context, deletedOne, owned.size, caps.size - owned.size),
+                deletionMessage(resources, deletedOne, owned.size, caps.size - owned.size),
                 CapIcons.Delete,
                 Toast.Style.Info,
                 Toast.Action(undo, session.deletions::undo),
@@ -794,8 +797,7 @@ private fun MoreFooter(library: LibraryModel) {
     }
 }
 
-private fun deletionMessage(context: Context, one: String, deleted: Int, kept: Int): String {
-    val resources = context.resources
+private fun deletionMessage(resources: Resources, one: String, deleted: Int, kept: Int): String {
     val done =
         if (deleted == 1) one
         else resources.getQuantityString(R.plurals.library_deleted, deleted, deleted)

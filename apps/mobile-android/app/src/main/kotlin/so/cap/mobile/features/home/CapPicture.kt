@@ -192,7 +192,7 @@ internal fun DrawScope.drawMinuteDial(
 ) {
     val stroke = 1.5.dp.toPx().coerceAtMost(radius / 12)
     repeat(minutes) { minute ->
-        val angle = Math.TAU * minute / minutes - Math.PI / 2
+        val angle = 2 * Math.PI * minute / minutes - Math.PI / 2
         val length = if (minute % 5 == 0) radius * 0.2f else radius * 0.1f
         val x = cos(angle).toFloat()
         val y = sin(angle).toFloat()
