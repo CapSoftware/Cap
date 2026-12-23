@@ -25,21 +25,16 @@ internal fun ShowTaps() {
         unlocked = developerOptions(context)
         onPauseOrDispose {}
     }
+    if (!unlocked) return
     SettingsRow(
         title = stringResource(R.string.show_taps),
-        detail =
-            stringResource(if (unlocked) R.string.show_taps_detail else R.string.show_taps_locked),
+        detail = stringResource(R.string.show_taps_detail),
         value =
             shown?.let { stringResource(if (it) R.string.settings_on else R.string.settings_off) },
         leavesApp = true,
     ) {
         openSystemSettings(context) {
-            it.startActivity(
-                Intent(
-                    if (unlocked) Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
-                    else Settings.ACTION_DEVICE_INFO_SETTINGS
-                )
-            )
+            it.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
         }
     }
 }

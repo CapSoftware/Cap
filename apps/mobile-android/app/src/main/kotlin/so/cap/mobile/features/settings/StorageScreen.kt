@@ -1,13 +1,12 @@
 package so.cap.mobile.features.settings
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,14 +19,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
@@ -36,8 +35,10 @@ import so.cap.mobile.app.StoredProject
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapMenuItem
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.pictureEdge
 
 @Composable
 fun StorageScreen(
@@ -45,6 +46,7 @@ fun StorageScreen(
     speech: SpeechModels,
     toasts: ToastCenter,
     onOpenProject: (String) -> Unit,
+    onOpenScreenshot: (String) -> Unit,
     onOpenCaptions: () -> Unit,
     onBack: (() -> Unit)?,
 ) {
@@ -79,6 +81,7 @@ fun StorageScreen(
             }
         },
         onOpenProject = onOpenProject,
+        onOpenScreenshot = onOpenScreenshot,
         onDeleteProject = { project ->
             scope.launch {
                 val gone = storage.deleteProject(project.id)
@@ -98,6 +101,7 @@ internal fun StorageContent(
     clearing: Boolean,
     onClear: () -> Unit,
     onOpenProject: (String) -> Unit,
+    onOpenScreenshot: (String) -> Unit,
     onDeleteProject: (StoredProject) -> Unit,
     onOpenCaptions: () -> Unit,
     onBack: (() -> Unit)?,
@@ -105,47 +109,39 @@ internal fun StorageContent(
     var deleting by remember { mutableStateOf<StoredProject?>(null) }
     SettingsPage(stringResource(R.string.storage_title), onBack) {
         if (use == null) return@SettingsPage
+        ContentMark("settings-storage")
         SettingsLead(
             fileSize(use.totalBytes),
             stringResource(R.string.storage_free, fileSize(use.freeBytes)),
             CapType.metric,
         )
-        val parts = storageParts(use)
-        if (parts.size > 1) StorageBar(parts, use.totalBytes)
-        val key: (Color) -> (@Composable () -> Unit)? = { color ->
-            if (parts.size > 1) ({ StorageKey(color) }) else null
-        }
         SettingsGroup(note = stringResource(R.string.storage_temporary_note)) {
             if (use.studioBytes > UNFINISHED_NOISE)
                 SettingsRow(
                     stringResource(R.string.storage_studio),
                     value = fileSize(use.studioBytes),
-                    leading = key(CapTheme.colors.link),
                 )
-            if (use.unsentBytes > 0 || use.unsentCount > 0)
+            if (use.unsentCount > 0 || use.unsentBytes > UNFINISHED_NOISE)
                 SettingsRow(
                     stringResource(R.string.storage_unsent),
                     detail = stringResource(R.string.storage_unsent_note),
                     value = fileSize(use.unsentBytes),
-                    leading = key(CapTheme.colors.onCanvas),
                 )
             if (use.speechBytes > 0)
                 SettingsRow(
                     stringResource(R.string.storage_speech),
                     value = fileSize(use.speechBytes),
-                    leading = key(CapTheme.colors.focus),
                     onClick = onOpenCaptions,
                 )
             if (use.screenshotBytes > 0)
                 SettingsRow(
                     stringResource(R.string.storage_screenshots),
                     value = fileSize(use.screenshotBytes),
-                    leading = key(CapTheme.colors.onCanvasSecondary),
+                    onClick = use.lastScreenshotId?.let { { onOpenScreenshot(it) } },
                 )
             SettingsRow(
                 stringResource(R.string.storage_temporary),
                 value = fileSize(use.temporaryBytes),
-                leading = key(CapTheme.colors.onCanvasSecondary.copy(alpha = 0.45f)),
             )
             SettingsAction(
                 stringResource(R.string.storage_clear),
@@ -186,7 +182,7 @@ private fun Projects(
     var all by rememberSaveable { mutableStateOf(false) }
     val shown = if (all) use.projects else use.projects.take(FIRST_PROJECTS)
     SettingsGroup(
-        stringResource(R.string.storage_studio),
+        title = stringResource(R.string.storage_studio),
         note = stringResource(R.string.storage_projects_note),
     ) {
         shown.forEach { project ->
@@ -199,6 +195,8 @@ private fun Projects(
                             fileSize(project.bytes),
                             CapFormat.duration(project.seconds).orEmpty(),
                         ),
+                    leading = { ProjectPicture(project) },
+                    leadingWidth = ProjectPictureSize,
                 ) { close ->
                     CapMenuItem(
                         stringResource(R.string.storage_project_open),
@@ -230,41 +228,23 @@ private fun Projects(
 }
 
 @Composable
-private fun StorageKey(color: Color) {
-    Box(Modifier.padding(end = 2.dp).height(10.dp).clip(CircleShape)) {
-        Box(Modifier.background(color).padding(5.dp))
-    }
-}
-
-private class StoragePart(val bytes: Long, val color: Color)
-
-@Composable
-private fun storageParts(use: StorageUse): List<StoragePart> {
-    val colors = CapTheme.colors
-    return listOf(
-            StoragePart(use.studioBytes, colors.link),
-            StoragePart(use.unsentBytes, colors.onCanvas),
-            StoragePart(use.speechBytes, colors.focus),
-            StoragePart(use.screenshotBytes, colors.onCanvasSecondary),
-            StoragePart(use.temporaryBytes, colors.onCanvasSecondary.copy(alpha = 0.45f)),
-        )
-        .filter { it.bytes > UNFINISHED_NOISE }
-}
-
-@Composable
-private fun StorageBar(parts: List<StoragePart>, total: Long) {
-    Row(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape).clearAndSetSemantics {}) {
-        parts.forEach { part ->
-            Box(
-                Modifier.weight((part.bytes.toFloat() / total).coerceAtLeast(SMALLEST_SHARE))
-                    .fillMaxHeight()
-                    .padding(end = 1.5.dp)
-                    .background(part.color)
-            )
+private fun ProjectPicture(project: StoredProject) {
+    val picture by rememberPhonePicture(project.screen, THUMBNAIL_PIXELS)
+    val shape = RoundedCornerShape(10.dp)
+    Box(Modifier.size(ProjectPictureSize).clip(shape).background(CapTheme.colors.quietFill)) {
+        Crossfade(picture, animationSpec = CapMotion.fade(), label = "project-picture") {
+            if (it != null)
+                Image(
+                    it,
+                    null,
+                    Modifier.fillMaxSize().pictureEdge(shape),
+                    contentScale = ContentScale.Crop,
+                )
         }
     }
 }
 
+private val ProjectPictureSize = 48.dp
+private const val THUMBNAIL_PIXELS = 320
 private const val FIRST_PROJECTS = 5
-private const val SMALLEST_SHARE = 0.015f
 private const val UNFINISHED_NOISE = 4_096L

@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
@@ -557,6 +558,12 @@ class ScreenRecordingTest {
         relay.refusesRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
+        compose.waitUntil(WAIT_MILLIS) {
+            app.getSystemService(NotificationManager::class.java).activeNotifications.any {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ==
+                    NOT_FOUND
+            }
+        }
         device.openNotification()
         val failure = device.wait(Until.findObject(By.text(NOT_FOUND)), WAIT_MILLIS)
         device.pressHome()

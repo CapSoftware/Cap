@@ -17,6 +17,7 @@ import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -392,6 +393,48 @@ internal fun <T> decodedFrames(file: File, read: (Picture) -> T): List<Pair<Long
         codec.release()
         extractor.release()
         thread.quitSafely()
+    }
+}
+
+internal fun decodedSound(file: File): ShortArray {
+    val extractor = MediaExtractor()
+    extractor.setDataSource(file.path)
+    extractor.selectTrack(0)
+    val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+    codec.configure(extractor.getTrackFormat(0), null, null, 0)
+    codec.start()
+    val waitUs = TimeUnit.SECONDS.toMicros(WAIT_SECONDS)
+    val info = MediaCodec.BufferInfo()
+    val sound = ArrayList<Short>()
+    var fed = false
+    try {
+        while (true) {
+            val input = if (fed) -1 else codec.dequeueInputBuffer(0)
+            if (input >= 0) {
+                val size = extractor.readSampleData(codec.getInputBuffer(input)!!, 0)
+                fed = size < 0
+                val flags = if (fed) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                codec.queueInputBuffer(
+                    input,
+                    0,
+                    maxOf(0, size),
+                    maxOf(0, extractor.sampleTime),
+                    flags,
+                )
+                extractor.advance()
+            }
+            val output = codec.dequeueOutputBuffer(info, if (fed) waitUs else 0)
+            if (output < 0) continue
+            val samples = codec.getOutputBuffer(output)!!.order(ByteOrder.nativeOrder())
+            val pcm = samples.asShortBuffer()
+            while (pcm.hasRemaining()) sound += pcm.get()
+            codec.releaseOutputBuffer(output, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0)
+                return sound.toShortArray()
+        }
+    } finally {
+        codec.release()
+        extractor.release()
     }
 }
 

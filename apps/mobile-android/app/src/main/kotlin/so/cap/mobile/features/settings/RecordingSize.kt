@@ -22,20 +22,8 @@ class RecordingSize(
         )
 
     val instantBytesPerMinute: Long =
-        perMinute(VideoFormat.screenBitrate(format.width, format.height, format.fps))
-
-    fun studioBytesPerMinute(withCamera: Boolean): Long {
-        val camera =
-            RecordingVideoFormats.camera(quality, framesPerSecond, landscape = false, ANY_RATE)
-        return perMinute(
-            VideoFormat.studioBitrate(format.width, format.height, format.fps),
-            if (withCamera) VideoFormat.studioCameraBitrate(camera.width, camera.height, camera.fps)
-            else 0,
-        )
-    }
-
-    private fun perMinute(vararg video: Int): Long =
-        (video.sumOf { it.toLong() } + AUDIO_BITS_PER_SECOND) * 60 / 8
+        (VideoFormat.screenBitrate(format.width, format.height, format.fps) +
+            AUDIO_BITS_PER_SECOND) * 60 / 8
 
     private companion object {
         val ANY_RATE = { _: Int, _: Int, rate: Int -> rate }

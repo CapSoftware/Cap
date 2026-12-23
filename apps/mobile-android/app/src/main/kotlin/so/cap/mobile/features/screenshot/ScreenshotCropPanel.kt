@@ -1,13 +1,11 @@
 package so.cap.mobile.features.screenshot
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -28,10 +26,7 @@ fun CropPanel(model: ScreenshotEditorModel) {
     val suggestions = remember(area, model.busy) { if (model.busy) null else Suggestions(model) }
     Column {
         Row(
-            Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).sideways().padding(horizontal = 16.dp),
             Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             Alignment.CenterVertically,
         ) {
