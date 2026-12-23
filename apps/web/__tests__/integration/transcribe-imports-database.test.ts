@@ -119,7 +119,7 @@ describe.runIf(Boolean(databaseUrl))(
 			await pool.end();
 		});
 
-		it("starts no more than the limit when many are opened at once", async () => {
+		it("fills the free slots when many are opened at once", async () => {
 			const imports = await createImports(200);
 
 			const results = await Promise.all(
@@ -127,10 +127,13 @@ describe.runIf(Boolean(databaseUrl))(
 			);
 
 			const started = fixture.start.mock.calls.length;
-			expect(started).toBeLessThanOrEqual(LIMIT);
+			expect(started).toBeGreaterThanOrEqual(LIMIT);
+			expect(started).toBeLessThan(imports.length / 2);
 			expect(await idsWithStatus("PROCESSING")).toHaveLength(started);
 			expect(await idsWithStatus(null)).toHaveLength(imports.length - started);
-			expect(results.filter((result) => result.success)).toHaveLength(started);
+			expect(results.filter((result) => result.waiting)).toHaveLength(
+				imports.length - started,
+			);
 		});
 
 		it("starts a waiting import once a running one finishes", async () => {

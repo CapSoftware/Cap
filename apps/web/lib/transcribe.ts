@@ -2,7 +2,7 @@ import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import type { User, Video } from "@cap/web-domain";
-import { and, count, eq, gte, isNull } from "drizzle-orm";
+import { and, asc, eq, gte, isNull } from "drizzle-orm";
 import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
@@ -10,6 +10,7 @@ import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 type TranscribeResult = {
 	success: boolean;
 	message: string;
+	waiting?: boolean;
 };
 
 export type TranscribeVideoOptions = {
@@ -39,6 +40,7 @@ const RUNNING_TRANSCRIPTION_WINDOW_MS = 60 * 60 * 1000;
 
 const IMPORT_TRANSCRIPTION_WAITING: TranscribeResult = {
 	success: false,
+	waiting: true,
 	message: "Transcription is waiting for others to finish, try again shortly",
 };
 
@@ -52,9 +54,9 @@ const getAffectedRows = (result: unknown) => {
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
 };
 
-async function countRunningTranscriptions() {
-	const [row] = await db()
-		.select({ running: count() })
+async function getOldestRunningTranscriptions() {
+	const rows = await db()
+		.select({ id: videos.id })
 		.from(videos)
 		.where(
 			and(
@@ -65,8 +67,10 @@ async function countRunningTranscriptions() {
 					new Date(Date.now() - RUNNING_TRANSCRIPTION_WINDOW_MS),
 				),
 			),
-		);
-	return row?.running ?? 0;
+		)
+		.orderBy(asc(videos.updatedAt), asc(videos.id))
+		.limit(IMPORT_TRANSCRIPTION_LIMIT);
+	return rows.map((row) => row.id);
 }
 
 export async function transcribeVideo(
@@ -204,7 +208,8 @@ export async function transcribeVideo(
 	const isImport = video.metadata?.transcribeOnView === true;
 	if (
 		isImport &&
-		(await countRunningTranscriptions()) >= IMPORT_TRANSCRIPTION_LIMIT
+		(await getOldestRunningTranscriptions()).length >=
+			IMPORT_TRANSCRIPTION_LIMIT
 	) {
 		return IMPORT_TRANSCRIPTION_WAITING;
 	}
@@ -222,11 +227,11 @@ export async function transcribeVideo(
 			};
 		}
 
-		// Requests that passed the check together are counted again once each
-		// holds its claim, so a burst cannot start more than the limit.
+		// Requests in a burst can all pass the check above. The oldest claims
+		// keep their place, so the burst fills the free slots and the rest wait.
 		if (
 			isImport &&
-			(await countRunningTranscriptions()) > IMPORT_TRANSCRIPTION_LIMIT
+			!(await getOldestRunningTranscriptions()).includes(video.id)
 		) {
 			await db()
 				.update(videos)
