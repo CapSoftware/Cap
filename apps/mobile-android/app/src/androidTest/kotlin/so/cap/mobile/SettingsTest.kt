@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isPopup
@@ -46,6 +47,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.BubbleSpot
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionHolder
@@ -425,6 +427,26 @@ class SettingsTest {
         switch("Camera").assertIsOff()
         switch("Microphone").assertIsOff()
         row("Camera corner").assertIsNotEnabled()
+    }
+
+    @Test
+    fun theCornerChosenHereIsTheOneTheRecorderKeeps() {
+        launch()
+        openSettings()
+        row("Recording").scrollToAndClick()
+        choose("Camera corner", "Bottom right")
+        await { runBlocking { app.services.capture.keptBubble() == BubbleSpot.DEFAULT } }
+
+        relaunch()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("recorder-camera")).fetchSemanticsNodes().isNotEmpty()
+        }
+        openSettings()
+        row("Recording").scrollToAndClick()
+        compose
+            .onNode(hasText("Camera corner") and hasText("Bottom right"))
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     @Test

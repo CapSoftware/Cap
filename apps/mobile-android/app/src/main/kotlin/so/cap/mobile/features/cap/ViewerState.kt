@@ -25,6 +25,9 @@ import kotlinx.coroutines.launch
 import so.cap.kit.PictureZoom
 import so.cap.mobile.designsystem.CapMotion
 
+/** How far the video has shrunk when its timeline has faded out. */
+internal const val TIMELINE_GONE = 0.25f
+
 @Stable
 internal class ViewerState(private val scope: CoroutineScope) {
     var range = 0f
@@ -47,6 +50,7 @@ internal class ViewerState(private val scope: CoroutineScope) {
     val isOpen: Boolean by derivedStateOf { shrunk == 0f }
     val isStrip: Boolean by derivedStateOf { shrunk > 0.5f }
     val showsStrip: Boolean by derivedStateOf { shrunk > 0f && !isFull }
+    val showsTimeline: Boolean by derivedStateOf { shrunk < TIMELINE_GONE || isFull }
     val isSettled: Boolean by derivedStateOf { fullness == if (isFull) 1f else 0f }
 
     private var leftOpen = true
