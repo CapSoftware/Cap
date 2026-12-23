@@ -499,7 +499,10 @@ describe("offscreen messaging", () => {
 });
 
 describe("recording keyboard commands", () => {
-	it("starts the saved recording mode from an idle state", async () => {
+	it.each([
+		{ source: "event tab", withTab: true, tabId: 7 },
+		{ source: "active tab fallback", withTab: false, tabId: 9 },
+	])("starts the saved mode using the $source", async ({ withTab, tabId }) => {
 		offscreenPresent = true;
 		const auth: ExtensionAuth = {
 			authApiKey: "fixture-key",
@@ -527,6 +530,8 @@ describe("recording keyboard commands", () => {
 			vi.fn(async () => Response.json(bootstrap)),
 		);
 		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([{ id: 9, active: true, url: "https://example.test/" }]),
 			sendMessage: vi.fn((_id, _message, callback) => callback()),
 		});
 		const startRequest = deferred<void>();
@@ -548,15 +553,45 @@ describe("recording keyboard commands", () => {
 			url: "https://example.test/",
 		} as chrome.tabs.Tab;
 
-		onCommand("toggle-recording", tab);
+		if (withTab) onCommand("toggle-recording", tab);
+		else onCommand("toggle-recording");
 
 		await startRequest.promise;
 		expect(sendRuntimeMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "start-recording",
 				mode: "fullscreen",
-				tabId: 7,
+				tabId,
 			}),
+			expect.any(Function),
+		);
+	});
+
+	it("opens the recorder on the active tab when signed out and no tab is supplied", async () => {
+		const tab = { id: 9, active: true, url: "https://example.test/" };
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (value: object) => void) => callback(tab),
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([tab]),
+			sendMessage,
+		});
+
+		onCommand("toggle-recording");
+		await tabOpened.promise;
+
+		expect(sendMessage).toHaveBeenCalledWith(
+			tab.id,
+			{ type: "overlay-panel-toggle" },
+			expect.any(Function),
+		);
+		expect(tabsApi.update).toHaveBeenCalledWith(
+			tab.id,
+			{ active: true },
+			expect.any(Function),
+		);
+		expect(sendRuntimeMessage).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: "start-recording" }),
 			expect.any(Function),
 		);
 	});
@@ -579,57 +614,71 @@ describe("recording keyboard commands", () => {
 		return commandRequest.promise;
 	};
 
-	it("stops an active recording", async () => {
-		offscreenPresent = true;
-		broadcast(liveStatus);
-		const stopRequest = answerStatus(liveStatus, "stop-recording", {
-			phase: "idle",
-		});
-
-		onCommand("toggle-recording", {
-			id: 7,
-			index: 0,
-			windowId: 1,
-			url: "https://example.test/",
-		} as chrome.tabs.Tab);
-
-		await stopRequest;
-		expect(sendRuntimeMessage).toHaveBeenCalledWith(
-			expect.objectContaining({ type: "stop-recording" }),
-			expect.any(Function),
-		);
-	});
-
-	it("cancels a recording that is still being created", async () => {
-		vi.useFakeTimers();
-		offscreenPresent = true;
-		const creatingStatus = {
-			phase: "creating",
-			capturePending: true,
-		} satisfies RecordingStatus;
-		broadcast(creatingStatus);
-		let replies = 0;
-		sendRuntimeMessage.mockImplementation((_message, reply) => {
-			replies += 1;
-			reply({
-				ok: true,
-				status: replies <= 4 ? creatingStatus : { phase: "idle" },
+	it.each([true, false])(
+		"stops an active recording with tab=%s",
+		async (withTab) => {
+			offscreenPresent = true;
+			broadcast(liveStatus);
+			const stopRequest = answerStatus(liveStatus, "stop-recording", {
+				phase: "idle",
 			});
-		});
 
-		onCommand("toggle-recording", {
-			id: 7,
-			index: 0,
-			windowId: 1,
-			url: "https://example.test/",
-		} as chrome.tabs.Tab);
-		await vi.runAllTimersAsync();
+			if (withTab) {
+				onCommand("toggle-recording", {
+					id: 7,
+					index: 0,
+					windowId: 1,
+					url: "https://example.test/",
+				} as chrome.tabs.Tab);
+			} else {
+				onCommand("toggle-recording");
+			}
 
-		expect(sendRuntimeMessage).toHaveBeenCalledWith(
-			{ target: "offscreen", type: "stop-recording" },
-			expect.any(Function),
-		);
-	});
+			await stopRequest;
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({ type: "stop-recording" }),
+				expect.any(Function),
+			);
+		},
+	);
+
+	it.each([true, false])(
+		"cancels a pending start with tab=%s",
+		async (withTab) => {
+			vi.useFakeTimers();
+			offscreenPresent = true;
+			const creatingStatus = {
+				phase: "creating",
+				capturePending: true,
+			} satisfies RecordingStatus;
+			broadcast(creatingStatus);
+			let replies = 0;
+			sendRuntimeMessage.mockImplementation((_message, reply) => {
+				replies += 1;
+				reply({
+					ok: true,
+					status: replies <= 4 ? creatingStatus : { phase: "idle" },
+				});
+			});
+
+			if (withTab) {
+				onCommand("toggle-recording", {
+					id: 7,
+					index: 0,
+					windowId: 1,
+					url: "https://example.test/",
+				} as chrome.tabs.Tab);
+			} else {
+				onCommand("toggle-recording");
+			}
+			await vi.runAllTimersAsync();
+
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				{ target: "offscreen", type: "stop-recording" },
+				expect.any(Function),
+			);
+		},
+	);
 
 	it.each([
 		{
