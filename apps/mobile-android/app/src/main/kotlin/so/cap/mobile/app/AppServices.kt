@@ -32,6 +32,7 @@ import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
+import so.cap.mobile.features.cap.WatchedCache
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
@@ -212,6 +213,7 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
         cache.removeAll()
+        playback.forgetPositions()
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
         withContext(Dispatchers.IO) {
@@ -224,6 +226,7 @@ class AppServices(
             notifications.art.clear()
             images.memoryCache?.clear()
             imageCache.clear()
+            WatchedCache.clear(context)
         }
         latestCaps.forget()
         widgetPreview.remove()

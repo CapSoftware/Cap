@@ -43,8 +43,10 @@ import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.RemoteImage
 import so.cap.mobile.designsystem.RemoteImageRequest
 import so.cap.mobile.designsystem.ThumbnailPlaceholder
+import so.cap.mobile.designsystem.capShared
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.thumbnailBucket
+import so.cap.mobile.features.cap.preloadsCap
 
 @Composable
 fun CapRow(
@@ -67,6 +69,7 @@ fun CapRow(
         onAction = onAction,
         modifier =
             modifier
+                .preloadsCap(cap.id)
                 .fillMaxWidth()
                 .background(if (isSelected) CapTheme.colors.panel else Color.Transparent)
                 .semantics { selected = isSelected },
@@ -145,7 +148,12 @@ fun CapRow(
 @Composable
 private fun LibraryRowThumbnail(cap: CapSummary, small: Boolean, duration: String?) {
     val width = if (small) 72.dp else 104.dp
-    Box(Modifier.size(width, if (small) 52.dp else 66.dp).clip(RoundedCornerShape(9.dp))) {
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier.size(width, if (small) 52.dp else 66.dp)
+            .capShared("cap-thumb-${cap.id}", shape)
+            .clip(shape)
+    ) {
         val environment = LocalCapEnvironment.current
         val density = LocalDensity.current
         val request =
