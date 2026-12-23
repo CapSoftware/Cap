@@ -188,7 +188,14 @@ fn tab_from_offscreen_search_reaches_load_more(cx: &mut TestAppContext) {
             assert!(view.recordings.search_input.read(cx).is_focused(window));
             window.focus_next(cx);
             assert!(view.recordings.footer_focus.contains_focused(window, cx));
-            window.focus_prev(cx);
+        })
+        .unwrap();
+    draw(handle, cx);
+    cx.simulate_keystrokes(handle.into(), "shift-tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            assert_eq!(view.recordings.list.logical_scroll_top().item_ix, 0);
             assert!(view.recordings.search_input.read(cx).is_focused(window));
         })
         .unwrap();

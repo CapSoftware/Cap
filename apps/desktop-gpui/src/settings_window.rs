@@ -1111,9 +1111,24 @@ impl SettingsWindow {
         {
             schedule_settings_scroll_y(page, &page_scroll, y, window);
         }
-        let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
-            this.menu.is_some() || this.shortcut_listening()
-        });
+        let keyboard_nav = ui::keyboard_nav::install_with_target(
+            window,
+            cx,
+            |this: &Self, _, _| this.menu.is_some() || this.shortcut_listening(),
+            |_, _, _| false,
+            |this, direction, window, cx| {
+                // After Load more takes focus the offscreen header is no longer
+                // mounted, so Search is missing from the last frame's tab stops.
+                if this.page == Page::Recordings
+                    && direction == ui::keyboard_nav::Direction::Previous
+                    && this.recordings.footer_focus.contains_focused(window, cx)
+                {
+                    this.recordings.list.scroll_to_reveal_item(0);
+                    return Some(this.recordings.search_input.read(cx).focus_handle());
+                }
+                None
+            },
+        );
 
         Self {
             theme,

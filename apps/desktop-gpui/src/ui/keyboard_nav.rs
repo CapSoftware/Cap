@@ -125,6 +125,16 @@ pub fn install_keeping<V: 'static>(
     blocked: impl Fn(&V, &Window, &App) -> bool + 'static,
     keeps_tab: impl Fn(&V, &Window, &App) -> bool + 'static,
 ) -> Subscription {
+    install_with_target(window, cx, blocked, keeps_tab, |_, _, _, _| None)
+}
+
+pub fn install_with_target<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    blocked: impl Fn(&V, &Window, &App) -> bool + 'static,
+    keeps_tab: impl Fn(&V, &Window, &App) -> bool + 'static,
+    target: impl Fn(&V, Direction, &Window, &App) -> Option<gpui::FocusHandle> + 'static,
+) -> Subscription {
     let owner = window.window_handle().window_id();
     let view = cx.weak_entity();
     cx.intercept_keystrokes(move |event, window, cx| {
@@ -152,7 +162,13 @@ pub fn install_keeping<V: 'static>(
         ) {
             return;
         }
-        navigate(direction, window, cx);
+        if let Some(handle) = target(view.read(cx), direction, window, cx) {
+            cx.default_global::<KeyboardWindows>().0.insert(owner);
+            window.focus(&handle, cx);
+            window.refresh();
+        } else {
+            navigate(direction, window, cx);
+        }
         window.prevent_default();
         cx.stop_propagation();
     })
