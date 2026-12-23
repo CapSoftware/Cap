@@ -125,7 +125,7 @@ class CameraRecorder(
         val feed =
             LiveRecordingFeed(
                 live,
-                recordings.directory(job.id),
+                context.noBackupFilesDir,
                 RecordingReadiness.forecast(RecordingKind.CAMERA),
                 scope,
                 onNoSpace = model::stop,

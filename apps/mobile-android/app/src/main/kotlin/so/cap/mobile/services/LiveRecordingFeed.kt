@@ -18,7 +18,8 @@ import so.cap.media.SegmentTrack
 
 internal class LiveRecordingFeed(
     val live: LiveRecording,
-    private val directory: File,
+    // Outlives every recording. A recording's own folder can be discarded between two looks.
+    private val storage: File,
     private val forecast: RecordingSpace,
     private val scope: CoroutineScope,
     private val onNoSpace: () -> Unit,
@@ -34,7 +35,7 @@ internal class LiveRecordingFeed(
             while (true) {
                 val space =
                     withContext(Dispatchers.IO) {
-                        synchronized(forecast) { RecordingReadiness.spaceLeft(directory, forecast) }
+                        synchronized(forecast) { RecordingReadiness.spaceLeft(storage, forecast) }
                     }
                 live.space = space
                 if (space.seconds == 0L) onNoSpace()

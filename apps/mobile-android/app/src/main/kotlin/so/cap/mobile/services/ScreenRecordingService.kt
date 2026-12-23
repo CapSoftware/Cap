@@ -269,7 +269,7 @@ class ScreenRecordingService : Service() {
         val feed =
             LiveRecordingFeed(
                 live,
-                uploads.directory(job.id),
+                noBackupFilesDir,
                 RecordingReadiness.forecast(RecordingKind.INSTANT, bitrate),
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },

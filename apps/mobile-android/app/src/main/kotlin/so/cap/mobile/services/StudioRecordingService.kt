@@ -296,7 +296,7 @@ class StudioRecordingService : Service() {
         val feed =
             LiveRecordingFeed(
                 status,
-                screenSegments,
+                noBackupFilesDir,
                 RecordingReadiness.forecast(
                     RecordingKind.STUDIO,
                     bitrate + if (withCamera) VideoFormat.CAMERA_BITRATE else 0,
