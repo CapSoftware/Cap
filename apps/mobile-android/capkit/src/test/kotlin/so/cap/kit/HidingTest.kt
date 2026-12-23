@@ -24,8 +24,18 @@ class HidingTest {
 
     private fun found(time: Double, y: Double) = HideKey(time, box.copy(y = y))
 
-    private fun StudioProject.boxesAt(output: Double) =
-        HideSchedule(this).coversAt((output * 1_000_000).roundToLong()).map { it.box }
+    private val samples =
+        SampleTimes(LongArray(4_001) { it * 5_000L }, BooleanArray(4_001) { true })
+
+    /** What an export covers on the recorded picture it shows at [output]. */
+    private fun StudioProject.boxesAt(output: Double): List<HideBox> {
+        val shown =
+            ExportPlan(timeline, samples).frames().last {
+                it.outputUs <= (output * 1_000_000).roundToLong()
+            }
+        val time = samples.times[shown.screen] / 1_000_000.0
+        return Hiding.covers(hidden, time, time).map { it.box }
+    }
 
     @Test
     fun aProjectSavedBeforeHidingExistedOpensWithNothingHidden() {
@@ -126,8 +136,8 @@ class HidingTest {
     fun manyCutsOffTheMillisecondGridStillLandOnTheRecordedFrame() {
         val clips = List(40) { EditRange(it * 0.5 + 0.00033, it * 0.5 + 0.20077) }
         val hidden = project.copy(clips = clips).hiding(area(placed(0.0, 0.0), found(20.0, 1.0)))
-        clips.indices.forEach { index ->
-            assertEquals(index * 0.025, hidden.boxesAt(index * 0.201).single().y, 0.0001)
+        hidden.timeline.outputStarts.forEachIndexed { index, start ->
+            assertEquals(index * 0.025, hidden.boxesAt(start + 1e-6).single().y, 0.0001)
         }
     }
 

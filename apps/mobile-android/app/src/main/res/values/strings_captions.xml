@@ -21,6 +21,7 @@
     <string name="captions_style_word_by_word">Word by word</string>
     <string name="captions_notification_title">Transcribing your recording</string>
     <string name="notification_channel_transcription">Captions</string>
+    <string name="notification_channel_exports">Exports</string>
     <string name="captions_cancel">Cancel</string>
     <string name="captions_try_again">Try again</string>
     <string name="captions_model_waiting">Waiting for Wi-Fi</string>

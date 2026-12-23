@@ -63,7 +63,7 @@ internal class InkCanvas(
     private val board = InkBoard<Mark>()
     private val loop = FrameLoop(::step)
     private val waiting = ConcurrentLinkedQueue<FloatArray>()
-    private val hideFast = Runnable { fast.cancel() }
+    private val wipe = Runnable { wipeFast() }
     private val spotX = SpringValue(0.0, SPOT)
     private val spotY = SpringValue(0.0, SPOT)
     private val spotSize = SpringValue(0.0, SPOT)
@@ -73,6 +73,7 @@ internal class InkCanvas(
     private var pointing = false
     private var pointedAt = 0L
     private var spotScale = 1f
+    private var fastDrawn = false
     private var cancelledAt = 0L
     private var strayAt = 0L
 
@@ -101,7 +102,7 @@ internal class InkCanvas(
     fun remove() {
         loop.stop()
         root.removeCallbacks(wake)
-        root.removeCallbacks(hideFast)
+        root.removeCallbacks(wipe)
         window.remove()
     }
 
@@ -215,9 +216,7 @@ internal class InkCanvas(
     private fun begin(event: MotionEvent) {
         root.requestUnbufferedDispatch(event)
         protect(event.y)
-        root.removeCallbacks(hideFast)
-        fast.cancel()
-        waiting.clear()
+        wipeFast()
         board.begin(event.eventTime)
         onInking(true)
         if (choice.tool == InkTool.SPOTLIGHT) {
@@ -284,7 +283,18 @@ internal class InkCanvas(
             points[at + 2] = line.width(index)
         }
         waiting += points
+        fastDrawn = true
         fast.renderFrontBufferedLayer()
+    }
+
+    // Hiding the front buffer isn't enough: it comes back with everything in it, so a stroke that
+    // was undone or had faded would reappear under the next one.
+    private fun wipeFast() {
+        root.removeCallbacks(wipe)
+        waiting.clear()
+        if (!fastDrawn) return
+        fastDrawn = false
+        fast.clear()
     }
 
     private fun end(now: Long) {
@@ -318,7 +328,7 @@ internal class InkCanvas(
         onInking(false)
         changed()
         // The finished mark has to be on screen before the front buffer goes, or it blinks.
-        root.postOnAnimationDelayed(hideFast, FRONT_LINGERS_MILLIS)
+        root.postOnAnimationDelayed(wipe, FRONT_LINGERS_MILLIS)
     }
 
     private fun cancel() {
@@ -329,8 +339,7 @@ internal class InkCanvas(
         }
         pen = null
         live = null
-        fast.cancel()
-        waiting.clear()
+        wipeFast()
         board.lift(cancelledAt)
         onInking(false)
         changed()

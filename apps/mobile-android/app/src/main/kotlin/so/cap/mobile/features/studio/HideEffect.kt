@@ -9,9 +9,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import java.io.File
+import kotlin.math.roundToLong
+import so.cap.kit.ExportFrame
 import so.cap.kit.HiddenArea
 import so.cap.kit.HideCover
-import so.cap.kit.HideSchedule
+import so.cap.kit.Hiding
+import so.cap.kit.SampleTimes
 import so.cap.kit.StudioProject
 import so.cap.kit.onWholeFrames
 
@@ -23,13 +26,38 @@ import so.cap.kit.onWholeFrames
 internal class HideEffect(private val covers: (timeUs: Long) -> List<HideCover>) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): BaseGlShaderProgram =
         HideProgram(useHdr, covers)
+}
+
+/**
+ * Hides a project's private areas in an export. What is covered depends only on which recorded
+ * picture is on show, so cuts, clip speed and pictures drawn again can't move a cover off it.
+ */
+internal class HiddenPictures
+private constructor(private val areas: List<HiddenArea>, private val samples: SampleTimes) :
+    PictureEffect {
+    private val shader = HideShader()
+
+    private fun covers(shot: ExportFrame): List<HideCover> {
+        val time = samples.times[shot.screen] / 1_000_000.0
+        return Hiding.covers(areas, time, time)
+    }
+
+    override fun active(shot: ExportFrame): Boolean = covers(shot).isNotEmpty()
+
+    override fun draw(picture: Int, width: Int, height: Int, shot: ExportFrame) {
+        shader.draw(picture, width, height, false, covers(shot))
+    }
+
+    override fun release() = shader.release()
 
     companion object {
-        /** For an export of [screen], whose frames are timed along the finished edit. */
-        fun of(project: StudioProject, screen: File): HideEffect? {
+        fun of(project: StudioProject, samples: SampleTimes): HiddenPictures? {
             if (project.hidden.isEmpty()) return null
-            val covered = project.copy(hidden = project.hidden.onWholeFrames(screen))
-            return HideEffect(HideSchedule(covered)::coversAt)
+            val whole =
+                project.hidden.onWholeFrames { time ->
+                    samples.times[samples.showing((time * 1_000_000).roundToLong())] / 1_000_000.0
+                }
+            return HiddenPictures(whole, samples)
         }
     }
 }

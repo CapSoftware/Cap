@@ -35,7 +35,12 @@ private val activity =
     )
 
 private val order =
-    listOf(Notifications.RECORDING, Notifications.UPLOADS, Notifications.TRANSCRIPTION)
+    listOf(
+        Notifications.RECORDING,
+        Notifications.UPLOADS,
+        Notifications.EXPORTS,
+        Notifications.TRANSCRIPTION,
+    )
 
 private class Alerts(val allowed: Boolean, val channels: List<NotificationChannel>)
 
@@ -99,6 +104,8 @@ private fun ChannelRow(channel: NotificationChannel, allowed: Boolean) {
             when (channel.id) {
                 Notifications.UPLOADS ->
                     stringResource(R.string.notifications_channel_uploads_detail)
+                Notifications.EXPORTS ->
+                    stringResource(R.string.notifications_channel_exports_detail)
                 Notifications.RECORDING ->
                     stringResource(R.string.notifications_channel_recording_detail)
                 Notifications.TRANSCRIPTION ->
