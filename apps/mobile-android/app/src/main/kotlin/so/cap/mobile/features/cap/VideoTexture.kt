@@ -38,7 +38,11 @@ private class VideoTextureListener(private val player: CapPlayer) :
 
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
 
-    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = player.pictureShown()
+    // Also called once for the empty texture, before the decoder has put anything on it.
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+        val stamp = texture.timestamp
+        if (stamp != 0L) player.pictureShown(stamp)
+    }
 
     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
         surface?.let {

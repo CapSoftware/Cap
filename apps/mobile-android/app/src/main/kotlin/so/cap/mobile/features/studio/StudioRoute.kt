@@ -3,9 +3,11 @@ package so.cap.mobile.features.studio
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
@@ -147,6 +150,7 @@ private fun StudioSession(
         StudioSpeech(initial.id, projects, WorkManager.getInstance(context.applicationContext))
     }
     LaunchedEffect(speech) { speech.follow() }
+    LaunchedEffect(speech.analysis) { model.quietParts = speech.analysis?.silences.orEmpty() }
     val modelStatus by speechModels.status.collectAsState(SpeechModelStatus.Absent)
     val listening = remember {
         SpeechStart(speech::analyse) { scope.launch { speechModels.download() } }
@@ -224,38 +228,61 @@ private fun StudioSession(
     val exports = remember {
         StudioExportModel(model, screenFile.length()) { saveToMovies(context, it) }
     }
-    DisposableEffect(exports) {
-        onDispose { exports.cancel() }
+    val studioExports = remember {
+        (context.applicationContext as CapApplication).services.studioExports
     }
-    val beginExport: (ExportDestination) -> Unit = { destination ->
-        exportFailure = null
-        exports.start(destination) { aspects ->
-            val project = model.project
-            startStudioBatch(
-                context,
-                project,
-                projects.screen(initial.id),
-                camera,
-                exports.quality,
-                exports.motionBlur,
-                captionTrack?.takeIf { model.project.captions.enabled },
-                aspects.map { StudioBatchItem(it, projects.export(project, it)) },
-                scope,
-                onProgress = exports::progressed,
-                onFinished = { result ->
-                    when (result) {
+    TurnsWithThePhone()
+    LifecycleStartEffect(studioExports) {
+        studioExports.watch(initial.id)
+        onStopOrDispose { studioExports.unwatch(initial.id) }
+    }
+    LaunchedEffect(studioExports) {
+        studioExports.state.collect { state ->
+            if (state?.request?.project?.id != initial.id) return@collect
+            when (state) {
+                is StudioExportState.Running -> {
+                    exports.follow(state.request, studioExports::cancel)
+                    exports.progressed(state.index, state.fraction, state.remaining)
+                }
+                is StudioExportState.Finished -> {
+                    exports.follow(state.request, studioExports::cancel)
+                    studioExports.seen()
+                    when (val result = state.result) {
                         is StudioBatchResult.Failed -> {
                             exportFailure = resources.getString(result.message)
                             exports.failed()
                         }
-                        is StudioBatchResult.Done -> exports.finished(result.files)
+                        is StudioBatchResult.Done -> {
+                            exports.finished(result.files)
+                            state.delivery?.let(exports::delivered)
+                        }
                     }
-                },
-                ready = {
-                    hide.followed()
-                    model.project
-                },
-            )
+                }
+            }
+        }
+    }
+    val beginExport: (ExportDestination) -> Unit = { destination ->
+        exportFailure = null
+        exports.start(destination) { aspects ->
+            var begun: StudioExportHandle? = null
+            val beginning = scope.launch {
+                hide.followed()
+                begun =
+                    studioExports.start(
+                        StudioExportRequest(
+                            model.project,
+                            aspects,
+                            exports.quality,
+                            exports.motionBlur,
+                            destination,
+                        ),
+                        captionTrack?.takeIf { model.project.captions.enabled },
+                    )
+            }
+            StudioExportHandle {
+                beginning.cancel()
+                begun?.cancel()
+            }
         }
     }
     val sendLink = {
@@ -401,6 +428,17 @@ private fun StudioSession(
     )
 }
 
+/** Phones stay upright in Cap, but a video being edited can be turned to fill the screen. */
+@Composable
+private fun TurnsWithThePhone() {
+    val activity = LocalActivity.current ?: return
+    DisposableEffect(activity) {
+        val before = activity.requestedOrientation
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        onDispose { activity.requestedOrientation = before }
+    }
+}
+
 @Composable
 private fun WordsTray(
     model: StudioEditorModel,
@@ -411,6 +449,8 @@ private fun WordsTray(
     modifier: Modifier,
 ) {
     val connection = rememberConnection()
+    val firstRun = (LocalContext.current.applicationContext as CapApplication).services.firstRun
+    var isNew by remember { mutableStateOf(!firstRun.hasSaid(WORDS_CUT)) }
     val analysis = speech.analysis
     val unread =
         speech.isLoaded &&
@@ -434,9 +474,15 @@ private fun WordsTray(
         onTryAgain = speech::analyse,
         onDone = model::closePanel,
         modifier = modifier,
+        isNew = isNew,
+        onCut = {
+            firstRun.first(WORDS_CUT)
+            isNew = false
+        },
     )
 }
 
+private const val WORDS_CUT = "words-cut"
 private const val EDITS_KEPT = "studio-edits-kept"
 private const val STILL_LONG_EDGE = 1280
 private const val FILM_HEIGHT = 200
@@ -463,7 +509,7 @@ fun shareIntent(uris: List<Uri>): Intent =
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-private fun saveToMovies(context: Context, file: File): Boolean {
+internal fun saveToMovies(context: Context, file: File): Boolean {
     val resolver = context.contentResolver
     val values =
         ContentValues().apply {

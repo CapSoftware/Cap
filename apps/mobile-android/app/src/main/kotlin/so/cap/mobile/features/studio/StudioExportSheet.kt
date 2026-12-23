@@ -9,7 +9,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -27,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -140,16 +144,22 @@ private fun Choosing(
 ) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val strip = (maxHeight - 132.dp * fontScale).coerceIn(100.dp, 176.dp)
+        val above = if (sizesFitHeader()) 0.dp else 56.dp * fontScale
+        val strip =
+            (maxHeight - 80.dp - above).coerceIn(
+                84.dp * fontScale,
+                if (maxHeight < 440.dp) 200.dp else maxHeight,
+            )
         Column(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BackButton(exports::dismiss)
-                    QualityChoice(exports, Modifier.weight(1f))
-                }
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (!sizesFitHeader())
+                    ExportQualityChoice(
+                        exports,
+                        Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                    )
                 if (failure != null)
                     Text(
                         failure,
@@ -163,20 +173,22 @@ private fun Choosing(
                 Shapes(model, exports, stills, Modifier.height(strip))
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 CapButton(
                     stringResource(R.string.export_save),
                     { actions.onExport(ExportDestination.PHONE) },
-                    Modifier.weight(1f).testTag("export-save"),
+                    Modifier.weight(1f).fillMaxHeight().testTag("export-save"),
                     if (exports.canLink) CapButtonStyle.Quiet else CapButtonStyle.Primary,
                 )
                 if (exports.canLink)
                     CapButton(
                         stringResource(R.string.export_link),
                         { actions.onExport(ExportDestination.LINK) },
-                        Modifier.weight(1f).testTag("export-link"),
+                        Modifier.weight(1f).fillMaxHeight().testTag("export-link"),
                     )
             }
         }
@@ -207,8 +219,11 @@ private fun Shapes(
     )
 }
 
+/** The sizes sit beside the way back unless large text needs a line for each. */
+@Composable internal fun sizesFitHeader(): Boolean = LocalDensity.current.fontScale < 1.1f
+
 @Composable
-private fun QualityChoice(exports: StudioExportModel, modifier: Modifier) {
+internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     CapSegmented(
         ExportQuality.entries,
@@ -258,7 +273,7 @@ private fun Exporting(exports: StudioExportModel) {
                         progress.index + 1,
                         progress.files.size,
                     )
-                else stringResource(R.string.export_keep_open),
+                else exportTimeLeft(LocalResources.current, progress.remaining),
                 style = CapType.secondary,
                 color = CapTheme.colors.onCanvasSecondary,
             )
@@ -342,6 +357,10 @@ private fun Finished(
 ) {
     val outcome = outcome(model, exports)
     val upload = exports.upload
+    DisposableEffect(upload) {
+        upload?.isWatched = true
+        onDispose { upload?.isWatched = false }
+    }
     val kept = exports.saved?.let { it.count == it.total } == true
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),

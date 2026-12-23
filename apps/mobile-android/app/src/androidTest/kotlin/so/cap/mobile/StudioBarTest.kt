@@ -1,30 +1,12 @@
 package so.cap.mobile
 
-import android.graphics.Bitmap
 import android.graphics.Color
-import android.net.Uri
 import android.util.Log
 import androidx.core.graphics.createBitmap
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.BitmapOverlay
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.EditedMediaItemSequence
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlin.math.abs
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -41,11 +23,10 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioTrack
 import so.cap.mobile.features.studio.ExportQuality
-import so.cap.mobile.features.studio.StudioEncoderFactory
-import so.cap.mobile.features.studio.deviceOverlay
+import so.cap.mobile.features.studio.deviceBars
+import so.cap.mobile.features.studio.look
 import so.cap.mobile.services.StudioAssembly
 
-@UnstableApi
 @RunWith(AndroidJUnit4::class)
 class StudioBarTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -95,8 +76,8 @@ class StudioBarTest {
                     )
                 val frame =
                     StudioLayout.frame(project, StudioSize(width.toDouble(), height.toDouble()))
-                val overlay = deviceOverlay(app, project, frame, width, height) as BitmapOverlay
-                val bitmaps = spans.map { overlay.getBitmap(((it.start + 1) * 1_000_000).toLong()) }
+                val bars = deviceBars(app, project, frame, width, height)
+                val bitmaps = spans.map { checkNotNull(bars[it.look(style.cleanStatusBar)]).bitmap }
                 val distinct = bitmaps.distinctBy { System.identityHashCode(it) }
                 val bytes = distinct.sumOf { it.allocationByteCount.toLong() }
                 Log.i(
@@ -121,65 +102,19 @@ class StudioBarTest {
             recording = StudioRecording(40.0, track, insets = spans),
         )
 
-    private fun clip(stretches: List<Pair<Int, Long>>): File {
-        val items = stretches.mapIndexed { index, (colour, millis) ->
-            val file = File(app.cacheDir, "stretch-$index.png")
-            val image = createBitmap(360, 800)
-            image.eraseColor(Color.GRAY)
-            for (y in 0 until 40) for (x in 0 until 360) image.setPixel(x, y, colour)
-            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            EditedMediaItem.Builder(
-                    MediaItem.Builder()
-                        .setUri(Uri.fromFile(file))
-                        .setImageDurationMs(millis)
-                        .build()
-                )
-                .setFrameRate(30)
-                .build()
-        }
-        val out = File(app.cacheDir, "stretches.mp4").apply { delete() }
-        val done = CompletableDeferred<ExportException?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            Transformer.Builder(app)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setEncoderFactory(
-                    StudioEncoderFactory(
-                        DefaultEncoderFactory.Builder(app)
-                            .setRequestedVideoEncoderSettings(
-                                VideoEncoderSettings.Builder().setiFrameIntervalSeconds(2f).build()
-                            )
-                            .build()
-                    )
-                )
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, result: ExportResult) {
-                            done.complete(null)
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            result: ExportResult,
-                            exception: ExportException,
-                        ) {
-                            done.complete(exception)
-                        }
-                    }
-                )
-                .build()
-                .start(
-                    Composition.Builder(
-                            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                                .addItems(items)
-                                .build()
-                        )
-                        .build(),
-                    out.path,
-                )
-        }
-        runBlocking { done.await() }?.let { throw it }
-        return out
-    }
+    private fun clip(stretches: List<Pair<Int, Long>>): File =
+        pictureVideo(
+            app,
+            "stretches",
+            360,
+            800,
+            stretches.map { (colour, millis) ->
+                val image = createBitmap(360, 800)
+                image.eraseColor(Color.GRAY)
+                for (y in 0 until 40) for (x in 0 until 360) image.setPixel(x, y, colour)
+                image to millis
+            },
+        )
 
     private fun assertNear(expected: Rgb, actual: Rgb?) {
         val colour = checkNotNull(actual)

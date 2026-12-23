@@ -4,13 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -34,13 +35,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
@@ -52,9 +54,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import so.cap.kit.StudioFrame
 import so.cap.kit.StudioLayout
 import so.cap.kit.StudioZoom
@@ -74,8 +78,8 @@ class StudioPicture(
     val camera: (@Composable (Modifier) -> Unit)? = null,
     val captions: StageCaptions? = null,
     val stills: StudioStills = StudioStills.NONE,
-    /** The recording at a source time, for thumbnails. */
-    val frameAt: (suspend (Double) -> ImageBitmap?)? = null,
+    /** The recording at a source time, for thumbnails, better as it goes. */
+    val frameAt: ((Double) -> Flow<ImageBitmap>)? = null,
 )
 
 /** The parts of the editor that are built elsewhere. Each lays out from the size it is given. */
@@ -96,7 +100,7 @@ private val StudioEditorModel.Tool.tray: StudioTraySize
         when (this) {
             StudioEditorModel.Tool.BACKGROUND,
             StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
-            StudioEditorModel.Tool.WORDS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.WORDS -> StudioTraySize.READ
             StudioEditorModel.Tool.ZOOM,
             StudioEditorModel.Tool.CAPTIONS,
             StudioEditorModel.Tool.CAMERA,
@@ -118,7 +122,7 @@ fun StudioEditorScreen(
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
-            exporting -> export.cancel()
+            exporting -> onClose()
             export.isOpen -> export.dismiss()
             full -> full = false
             model.tool != null -> model.closePanel()
@@ -131,8 +135,11 @@ fun StudioEditorScreen(
     val tray =
         when {
             export.isOpen ->
-                if (export.stage == StudioExportModel.Stage.CHOOSING) StudioTraySize.TALL
-                else StudioTraySize.COVER
+                when {
+                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
+                    sizesFitHeader() -> StudioTraySize.TALL
+                    else -> StudioTraySize.TEXT
+                }
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
     CapMediaTheme {
@@ -155,11 +162,9 @@ fun StudioEditorScreen(
                         tray,
                         LocalDensity.current.fontScale,
                         full,
-                        StudioLayout.baseSize(model.shown)
-                            .let { (it.width / it.height).toFloat() }
-                            .takeIf {
-                                model.tool == StudioEditorModel.Tool.WORDS && !export.isOpen
-                            },
+                        StudioLayout.baseSize(model.project).let {
+                            (it.width / it.height).toFloat()
+                        },
                     )
                 val bottom by
                     animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
@@ -215,8 +220,7 @@ fun StudioEditorScreen(
                     if (plan.beside) {
                         Column(Modifier.width(plan.pane).fillMaxHeight()) {
                             Header(model, export, back, onExport, Modifier.height(plan.header))
-                            if (plan.filmBesidePicture)
-                                slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+                            if (plan.filmBesidePicture) SideFilm(plan.timeline, slots.timeline)
                             bench(Modifier.fillMaxWidth().weight(1f))
                         }
                     }
@@ -224,6 +228,18 @@ fun StudioEditorScreen(
             }
         }
     }
+}
+
+/** The timeline beside the picture, which folds away for the words. */
+@Composable
+private fun SideFilm(height: Dp, timeline: @Composable (Modifier) -> Unit) {
+    val shown by animateDpAsState(height, CapMotion.smooth(), label = "studio side film")
+    var full by remember { mutableStateOf(height) }
+    if (height > 0.dp) full = height
+    if (shown > 0.dp)
+        Box(Modifier.fillMaxWidth().height(shown).clipToBounds()) {
+            timeline(Modifier.fillMaxWidth().requiredHeight(full))
+        }
 }
 
 @Composable
@@ -234,48 +250,64 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    val alpha by
-        animateFloatAsState(
-            if (export.isOpen) 0f else 1f,
-            CapMotion.fade(),
-            label = "studio header",
-        )
     Row(
         modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CapIconButton(CapIcons.Close, stringResource(R.string.studio_close), onClose)
-        Spacer(Modifier.weight(1f))
-        Row(
-            Modifier.graphicsLayer { this.alpha = alpha },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val open = !export.isOpen
-            CapIconButton(
-                CapIcons.Undo,
-                model.undoChange?.let {
-                    stringResource(R.string.timeline_undo_change, stringResource(it.label))
-                } ?: stringResource(R.string.studio_undo),
-                model::undo,
-                enabled = open && model.canUndo,
-            )
-            CapIconButton(
-                CapIcons.Redo,
-                model.redoChange?.let {
-                    stringResource(R.string.timeline_redo_change, stringResource(it.label))
-                } ?: stringResource(R.string.studio_redo),
-                model::redo,
-                enabled = open && model.canRedo,
-            )
-            Spacer(Modifier.width(8.dp))
-            if (open)
-                CapButton(
-                    stringResource(R.string.studio_export),
-                    onExport,
-                    Modifier.testTag("studio-export"),
-                    size = CapButtonSize.Medium,
-                )
+        val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
+        CapIconButton(
+            if (sheet) CapIcons.Back else CapIcons.Close,
+            stringResource(if (sheet) R.string.studio_back_to_editing else R.string.studio_close),
+            onClose,
+        )
+        AnimatedContent(
+            export.stage.takeIf { export.isOpen },
+            Modifier.weight(1f),
+            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+            contentAlignment = Alignment.CenterEnd,
+            label = "studio header",
+        ) { stage ->
+            when (stage) {
+                null -> EditActions(model, onExport)
+                StudioExportModel.Stage.CHOOSING ->
+                    if (sizesFitHeader())
+                        ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
+                else -> Unit
+            }
         }
+    }
+}
+
+@Composable
+private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CapIconButton(
+            CapIcons.Undo,
+            model.undoChange?.let {
+                stringResource(R.string.timeline_undo_change, stringResource(it.label))
+            } ?: stringResource(R.string.studio_undo),
+            model::undo,
+            enabled = model.canUndo,
+        )
+        CapIconButton(
+            CapIcons.Redo,
+            model.redoChange?.let {
+                stringResource(R.string.timeline_redo_change, stringResource(it.label))
+            } ?: stringResource(R.string.studio_redo),
+            model::redo,
+            enabled = model.canRedo,
+        )
+        Spacer(Modifier.width(8.dp))
+        CapButton(
+            stringResource(R.string.studio_export),
+            onExport,
+            Modifier.testTag("studio-export"),
+            size = CapButtonSize.Medium,
+        )
     }
 }
 
@@ -302,7 +334,13 @@ private fun Stage(
             ?.let { model.project.zoomSegments.getOrNull(it) }
             ?.takeIf { !full && !model.isPlaying && !export.isOpen }
     val insets by remember(model) { derivedStateOf { model.insets } }
-    val zoom = remember(model) { { model.zoom } }
+    // Read while drawing, which can happen a frame before a new selection is composed.
+    val aiming by
+        rememberUpdatedState({
+            model.selectedZoom != null && !full && !model.isPlaying && !export.isOpen
+        })
+    val zoom = remember(model) { { model.zoomBefore?.takeIf { aiming() } ?: model.zoom } }
+    LaunchedEffect(aim == null) { if (aim == null) model.zoomBefore = null }
     StudioStage(
         project =
             if (previewBar) project.copy(background = project.background.withCleanStatusBar())
@@ -393,6 +431,8 @@ private fun Bench(
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
             }
+            if (plan.beside && !plan.filmBesidePicture && rest == BenchRow.Tools)
+                Looks(model, picture.stills, Modifier.weight(1f))
         }
         AnimatedContent(
             if (export.isOpen) null to true else over to false,

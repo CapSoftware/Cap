@@ -36,14 +36,22 @@ import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
 import so.cap.mobile.features.cap.WatchedCache
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.studio.StudioExports
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
+import so.cap.mobile.services.StudioExportWorker
 import so.cap.mobile.services.StudioRecordingService
+import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
 import so.cap.mobile.services.WidgetPreview
+import so.cap.mobile.services.capture.CaptureCards
+import so.cap.mobile.services.capture.CaptureNotices
 
 class AppVersion(val name: String, val build: Long)
 
@@ -107,11 +115,21 @@ class AppServices(
             context.cacheDir.resolve("exports"),
         )
 
+    val studioExports: StudioExports by lazy {
+        StudioExports(context, studioProjects, notifications, workManager, uploadCenter)
+    }
+
     val screenshotProjects =
         ScreenshotProjects(
             context.noBackupFilesDir.resolve("screenshots"),
             context.cacheDir.resolve("exports/screenshots"),
         )
+
+    val captureCards by lazy {
+        CaptureCards(context, screenshotProjects, captureNotices, settings.appearance)
+    }
+
+    val captureNotices by lazy { CaptureNotices(context, notifications, screenshotProjects) }
 
     val recordingUploads: RecordingUploads by lazy {
         val origin = environment.baseUrl.toHttpUrl()
@@ -236,6 +254,19 @@ class AppServices(
         }
     }
 
+    // What finished while Cap was away opens by itself the next time Cap does, unless someone has
+    // asked for something else since. A recording then waits in the library; a screenshot only in
+    // its notice, so without one it still opens.
+    fun putAwayFinished() {
+        recordingCoordinator.dismissAfter()
+        (StudioRecordingService.current.value as? StudioRecordingState.Saved)?.let {
+            StudioRecordingService.opened(it.projectId)
+        }
+        (ScreenshotService.current.value as? ScreenshotState.Captured)
+            ?.takeIf { RuntimeAppPermission.Notifications.granted(context) }
+            ?.let { ScreenshotService.opened(it.id) }
+    }
+
     suspend fun refreshLatestCaps() {
         latestCaps.refresh()
         RecorderWidgetProvider.redraw(context, this)
@@ -258,8 +289,11 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
+        captureCards.dismiss()
         cache.removeAll()
         playback.forgetPositions()
+        withContext(Dispatchers.Main) { studioExports.cancel() }
+        workManager.cancelAllWorkByTag(StudioExportWorker.TAG)
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
         withContext(Dispatchers.IO) {

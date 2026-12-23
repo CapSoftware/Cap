@@ -51,8 +51,7 @@ internal fun RefreshDial(
         modifier
             .graphicsLayer {
                 val shown = state.distanceFraction.coerceIn(0f, 1f)
-                alpha = shown
-                scaleX = 0.6f + 0.4f * shown
+                scaleX = shown
                 scaleY = scaleX
                 translationY = (state.distanceFraction * 56.dp.toPx()) - size.height
             }
@@ -64,13 +63,10 @@ internal fun RefreshDial(
     ) {
         val fraction = if (isRefreshing) turn.value else state.distanceFraction
         val radius = size.minDimension / 2
-        drawMinuteDial(
-            center,
-            radius,
-            colors.onCanvasSecondary,
-            minutes = 12,
-            alpha = { if (isRefreshing || it <= fraction * 12) 1f else 0.3f },
-        )
+        drawMinuteDial(center, radius, minutes = 12) {
+            val isLit = isRefreshing || it <= fraction * 12
+            colors.onCanvasSecondary.copy(alpha = if (isLit) 1f else 0.3f)
+        }
         drawCapHand(
             tip = center,
             length = radius,

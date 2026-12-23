@@ -3,6 +3,7 @@ package so.cap.mobile.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -61,6 +62,9 @@ enum class UploadSource {
 class UploadOwner(val userId: String, val organizationId: String?)
 
 class UploadJob(val fileName: String) {
+    /** Its own screen is open and says how it goes, so a toast would only repeat it. */
+    var isWatched = false
+
     val id = UUID.randomUUID().toString()
     var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
     var capId: String? by mutableStateOf(null)
@@ -242,6 +246,10 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     val visibleJob: UploadJob?
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
+
+    // A frame of the file on this device, for the time before the server has made a thumbnail.
+    suspend fun picture(capId: String): Bitmap? =
+        withContext(Dispatchers.IO) { notifications.art.of(capId) }
 
     fun attach(session: SessionModel) {
         own(session.credentials.userId)
@@ -567,6 +575,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private fun done(job: UploadJob, capId: String) {
         job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
         val session = session ?: return
+        session.refreshLibraries()
+        if (job.isWatched) return
         val toasts = session.toasts
         toasts.show(
             applicationContext.getString(R.string.upload_done),
@@ -576,7 +586,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     copyLink(applicationContext, job.shareUrl.orEmpty(), toasts)
                 },
         )
-        session.refreshLibraries()
     }
 
     private companion object {

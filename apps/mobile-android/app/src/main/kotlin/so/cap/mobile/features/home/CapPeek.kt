@@ -185,6 +185,7 @@ internal fun CapPeek(
                 .graphicsLayer { alpha = peek.lift.value.coerceIn(0f, 1f) }
                 .background(scrim)
         )
+        var target by remember { mutableStateOf(Rect.Zero) }
         PeekLayout(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -195,9 +196,10 @@ internal fun CapPeek(
                         peek.close()
                         true
                     }
-                }
+                },
+            // Held to the picture's lower edge, so the two never pass over each other.
+            panelShift = { lerp(peek.source, target, peek.lift.value).bottom - target.bottom },
         ) {
-            var target by remember { mutableStateOf(Rect.Zero) }
             Box(
                 Modifier.onGloballyPositioned { target = it.boundsInRoot() }
                     .graphicsLayer {
@@ -221,7 +223,14 @@ internal fun CapPeek(
                 CapPicture(cap, pixels(entry), Modifier.fillMaxSize(), showsLabels = false)
                 if (peek.isOpen) video(cap, Modifier.fillMaxSize())
             }
-            PeekPanel(peek, entry, title, owned(cap), onAction, onSelect)
+            PeekPanel(
+                peek,
+                entry,
+                title,
+                owned(cap),
+                onAction,
+                onSelect,
+            )
         }
     }
 }
@@ -269,10 +278,9 @@ private fun PeekPanel(
     val colors = CapTheme.colors
     Column(
         Modifier.graphicsLayer {
-                val shown = ((peek.lift.value - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                val shown = ((peek.lift.value - 0.5f) / 0.5f).coerceIn(0f, 1f)
                 val pulled = (peek.drag.value.getDistance() / 240.dp.toPx()).coerceIn(0f, 1f)
                 alpha = shown * (1f - pulled)
-                translationY = (1f - shown) * -24.dp.toPx()
                 scaleX = 0.94f + 0.06f * shown
                 scaleY = scaleX
                 transformOrigin = TransformOrigin(0.5f, 0f)
@@ -353,7 +361,11 @@ private fun PeekRow(
 }
 
 @Composable
-private fun PeekLayout(modifier: Modifier, content: @Composable () -> Unit) {
+private fun PeekLayout(
+    modifier: Modifier,
+    panelShift: () -> Float,
+    content: @Composable () -> Unit,
+) {
     Layout(content = content, modifier = modifier) { (picture, panel), constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
@@ -365,7 +377,7 @@ private fun PeekLayout(modifier: Modifier, content: @Composable () -> Unit) {
         val pictureHeight = pictureWidth * 9 / 16
         val panelWidth =
             if (side) minOf(width - pictureWidth - gap, 320.dp.roundToPx())
-            else minOf(pictureWidth, 340.dp.roundToPx())
+            else minOf(pictureWidth, 288.dp.roundToPx())
         val shown = picture.measure(Constraints.fixed(pictureWidth, pictureHeight))
         val actions =
             panel.measure(
@@ -384,7 +396,9 @@ private fun PeekLayout(modifier: Modifier, content: @Composable () -> Unit) {
                 val top = (height - pictureHeight - gap - actions.height) / 2
                 val left = (width - pictureWidth) / 2
                 shown.place(left, top)
-                actions.place(left, top + pictureHeight + gap)
+                actions.placeWithLayer(left, top + pictureHeight + gap) {
+                    translationY = panelShift()
+                }
             }
         }
     }

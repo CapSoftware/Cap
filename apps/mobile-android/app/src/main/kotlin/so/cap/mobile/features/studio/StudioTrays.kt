@@ -19,8 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -43,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -50,10 +56,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.min
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.flow.Flow
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
@@ -152,20 +162,7 @@ internal fun BackgroundTray(
             "studio-background",
         )
         when (tab) {
-            BackgroundTab.Looks ->
-                MiniatureStrip(
-                    StudioLook.entries.map { look ->
-                        MiniatureChoice(
-                            stringResource(look.label),
-                            listOf(project.copy(background = look.on(background))),
-                            StudioLook.of(background) == look,
-                            "studio-look-${look.name.lowercase(Locale.ROOT)}",
-                        ) {
-                            change(look.on(background))
-                        }
-                    },
-                    stills,
-                )
+            BackgroundTab.Looks -> Looks(model, stills)
             BackgroundTab.Colour ->
                 MiniatureStrip(
                     sources().map { (source, label) ->
@@ -214,6 +211,28 @@ internal fun BackgroundTray(
             BackgroundTab.Frame -> FrameTab(model, project, stills, ::change)
         }
     }
+}
+
+/** Complete looks, each on the person's own recording. */
+@Composable
+internal fun Looks(model: StudioEditorModel, stills: StudioStills, modifier: Modifier = Modifier) {
+    val project = model.shown
+    val background = project.background
+    MiniatureStrip(
+        StudioLook.entries.map { look ->
+            val next = project.copy(background = look.on(background))
+            MiniatureChoice(
+                stringResource(look.label),
+                listOf(next),
+                StudioLook.of(background) == look,
+                "studio-look-${look.name.lowercase(Locale.ROOT)}",
+            ) {
+                model.changeShown(next)
+            }
+        },
+        stills,
+        modifier,
+    )
 }
 
 private val StudioLook.label: Int
@@ -305,19 +324,23 @@ private fun FrameTab(
             stills,
             Modifier.weight(1f),
         )
+        if (!statusBarKnown && !device.frame) return@Row
         Column(
             Modifier.width(168.dp)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
                 .padding(start = 4.dp, end = 16.dp)
         ) {
-            CleanStatusBarRow(
-                checked = device.cleanStatusBar,
-                needsConfirmation = project.recording.insets.any { it.insets.statusBarMayBeAbsent },
-                enabled = statusBarKnown,
-                onChange = { change(background.copy(device = device.copy(cleanStatusBar = it))) },
-                modifier = Modifier.testTag("studio-frame-status-row"),
-            )
+            if (statusBarKnown)
+                CleanStatusBarRow(
+                    checked = device.cleanStatusBar,
+                    needsConfirmation =
+                        project.recording.insets.any { it.insets.statusBarMayBeAbsent },
+                    onChange = {
+                        change(background.copy(device = device.copy(cleanStatusBar = it)))
+                    },
+                    modifier = Modifier.testTag("studio-frame-status-row"),
+                )
             if (device.frame)
                 PanelSwitchRow(
                     title = stringResource(R.string.device_punch_hole),
@@ -389,6 +412,10 @@ internal class MiniatureChoice(
 
 private val MiniatureGap = 14.dp
 private val MiniatureRing = 3.dp
+private val MiniatureWidth = 156.dp
+
+private val StudioProject.shape: Float
+    get() = StudioLayout.baseSize(this).let { (it.width / it.height).toFloat() }
 
 /** The person's own frame, once per choice. Tapping one puts it on the picture. */
 @Composable
@@ -398,61 +425,81 @@ internal fun MiniatureStrip(
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val picture = (maxHeight - 40.dp).coerceIn(56.dp, 160.dp)
+        val wide = choices.first().projects.first().shape
         val chosen = choices.indexOfFirst { it.selected }.coerceAtLeast(0)
-        val list = rememberLazyListState((chosen - 1).coerceAtLeast(0))
-        LazyRow(
-            Modifier.fillMaxSize().selectableGroup(),
-            state = list,
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            itemsIndexed(choices) { _, choice ->
-                Column(
-                    Modifier.clip(RoundedCornerShape(10.dp))
-                        .selectable(
-                            choice.selected,
-                            role = Role.RadioButton,
-                            onClick = choice.onChoose,
-                        )
-                        .testTag(choice.tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        Modifier.then(
-                                if (choice.selected)
-                                    Modifier.border(
-                                        2.dp,
-                                        Color.White,
-                                        RoundedCornerShape(6.dp + MiniatureRing),
-                                    )
-                                else Modifier
-                            )
-                            .padding(MiniatureRing)
-                    ) {
-                        Miniatures(choice.projects, stills, picture)
-                    }
-                    Text(
-                        choice.label,
-                        Modifier.padding(top = 2.dp),
-                        style = CapType.caption,
-                        color =
-                            if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
-                        maxLines = 1,
-                    )
+        if (maxHeight >= 360.dp) {
+            val columns = if (wide > 1.2f) 2 else 3
+            val cell = (maxWidth - 32.dp - MiniatureGap * (columns - 1)) / columns
+            LazyVerticalGrid(
+                GridCells.Fixed(columns),
+                Modifier.fillMaxSize().selectableGroup(),
+                state = rememberLazyGridState((chosen - columns).coerceAtLeast(0)),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
+                verticalArrangement = Arrangement.spacedBy(MiniatureGap),
+            ) {
+                items(
+                    choices,
+                    span = { GridItemSpan(if (it.projects.size > 1) maxLineSpan else 1) },
+                ) { choice ->
+                    val first = choice.projects.first().shape
+                    MiniatureItem(choice, stills, min(160.dp, (cell - MiniatureRing * 2) / first))
                 }
             }
+            return@BoxWithConstraints
         }
+        val rows = if (wide > 1.2f && maxHeight / LocalDensity.current.fontScale >= 184.dp) 2 else 1
+        val room = maxHeight / rows - if (rows > 1) 36.dp else 40.dp
+        val picture = min(room.coerceIn(56.dp, 160.dp), max(56.dp, MiniatureWidth / wide))
+        LazyHorizontalGrid(
+            GridCells.Fixed(rows),
+            Modifier.fillMaxSize().selectableGroup(),
+            state = rememberLazyGridState((chosen - rows).coerceAtLeast(0)),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
+        ) {
+            items(choices) { MiniatureItem(it, stills, picture) }
+        }
+    }
+}
+
+@Composable
+private fun MiniatureItem(choice: MiniatureChoice, stills: StudioStills, picture: Dp) {
+    Column(
+        Modifier.clip(RoundedCornerShape(10.dp))
+            .selectable(choice.selected, role = Role.RadioButton, onClick = choice.onChoose)
+            .testTag(choice.tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier.then(
+                    if (choice.selected)
+                        Modifier.border(
+                            2.dp,
+                            Color.White,
+                            RoundedCornerShape(6.dp + MiniatureRing),
+                        )
+                    else Modifier
+                )
+                .padding(MiniatureRing)
+        ) {
+            Miniatures(choice.projects, stills, picture)
+        }
+        Text(
+            choice.label,
+            Modifier.padding(top = 2.dp),
+            style = CapType.caption,
+            color = if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
+            maxLines = 1,
+        )
     }
 }
 
 /** Several pictures share the height of one, each with the same area as the first. */
 @Composable
 private fun Miniatures(projects: List<StudioProject>, stills: StudioStills, height: Dp) {
-    val ratios = projects.map { project ->
-        StudioLayout.baseSize(project).let { (it.width / it.height).toFloat() }
-    }
+    val ratios = projects.map { it.shape }
     Row(
         Modifier.height(height),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -475,7 +522,7 @@ private fun Miniatures(projects: List<StudioProject>, stills: StudioStills, heig
 internal fun ZoomTray(
     model: StudioEditorModel,
     onSuggest: () -> Unit,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     modifier: Modifier = Modifier,
 ) {
     val project = model.project
@@ -547,11 +594,17 @@ internal fun ZoomTray(
 }
 
 @Composable
-internal fun TrayStatus(text: String, action: String?, tag: String, onAction: () -> Unit) {
+internal fun TrayStatus(
+    text: String,
+    action: String?,
+    tag: String,
+    onAction: () -> Unit,
+    width: Dp = 196.dp,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text,
-            Modifier.width(196.dp),
+            Modifier.width(width * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)),
             style = CapType.caption,
             color = CapTheme.colors.onCanvasSecondary,
             maxLines = 3,
@@ -571,7 +624,7 @@ internal fun TrayStatus(text: String, action: String?, tag: String, onAction: ()
 private fun ZoomCard(
     model: StudioEditorModel,
     zoom: ZoomSegment,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     onClick: () -> Unit,
 ) {
     val time = CapFormat.timestamp(zoom.start)
@@ -580,7 +633,9 @@ private fun ZoomCard(
     val label = stringResource(R.string.zoom_spoken, time, factor, place)
     val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
     val image by
-        produceState<ImageBitmap?>(null, source, frameAt) { value = frameAt?.invoke(source) }
+        produceState<ImageBitmap?>(null, source, frameAt) {
+            frameAt?.invoke(source)?.collect { value = it }
+        }
     Row(
         Modifier.fillMaxHeight()
             .clip(RoundedCornerShape(12.dp))
@@ -591,9 +646,11 @@ private fun ZoomCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Canvas(Modifier.size(44.dp, 52.dp).clip(RoundedCornerShape(8.dp))) {
+        val screen = model.project.recording.screen
+        val width = (52.dp * screen.width / screen.height).coerceIn(44.dp, 80.dp)
+        Canvas(Modifier.size(width, 52.dp).clip(RoundedCornerShape(8.dp))) {
             drawRect(Color.White.copy(alpha = 0.1f))
-            image?.let { drawZoomed(it, zoom, model.project.recording.screen) }
+            image?.let { drawZoomed(it, zoom, screen) }
         }
         Column {
             Text(time, style = CapType.secondary.monospacedDigit(), color = Color.White)

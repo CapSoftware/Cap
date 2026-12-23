@@ -13,6 +13,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.net.toUri
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
@@ -57,6 +58,13 @@ class Notifications(
         )
         manager.createNotificationChannel(
             NotificationChannel(
+                EXPORTS,
+                context.getString(R.string.notification_channel_exports),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
                     PROBLEMS,
                     context.getString(R.string.notification_channel_problems),
                     NotificationManager.IMPORTANCE_DEFAULT,
@@ -81,6 +89,50 @@ class Notifications(
                     )
                     .build()
             )
+            .build()
+
+    fun exporting(percent: Int, timeLeft: String, cancel: PendingIntent): Notification =
+        builder(EXPORTS, context.getString(R.string.export_notification_title), null)
+            .setSmallIcon(CapIcons.Download)
+            .setContentText(timeLeft)
+            .setOngoing(true)
+            .setGroup(LIVE)
+            .setProgress(100, percent, percent == 0)
+            .addAction(
+                Notification.Action.Builder(
+                        null as Icon?,
+                        context.getString(R.string.export_stop),
+                        cancel,
+                    )
+                    .build()
+            )
+            .also {
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                ) {
+                    it.setRequestPromotedOngoing(true).setShortCriticalText("$percent%")
+                }
+            }
+            .build()
+
+    fun exported(title: String, saved: Boolean): Notification =
+        builder(
+                EXPORTS,
+                context.getString(if (saved) R.string.export_saved else R.string.export_ready),
+                null,
+            )
+            .setSmallIcon(CapIcons.CheckCircle)
+            .setContentText(title)
+            .setAutoCancel(true)
+            .build()
+
+    fun exportFailed(message: String): Notification =
+        builder(EXPORTS, context.getString(R.string.export_stopped), null)
+            .setSmallIcon(CapIcons.Error)
+            .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
             .build()
 
     fun recording(
@@ -153,14 +205,20 @@ class Notifications(
                             .build()
                     )
                 }
-                if (
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
-                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
-                ) {
-                    it.setRequestPromotedOngoing(true)
-                }
             }
+            .keptOnTop()
             .build()
+
+    // Behind older notices Android folds a running recording shut, with Pause and Stop inside. It
+    // keeps promoted notices open at the top, and before Android 16 coloured ones.
+    private fun Notification.Builder.keptOnTop(): Notification.Builder =
+        when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ->
+                setColor(context.getColor(R.color.notice_live)).setColorized(true)
+            Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1 ->
+                setRequestPromotedOngoing(true)
+            else -> this
+        }
 
     fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
@@ -174,6 +232,7 @@ class Notifications(
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .addAction(action(R.string.action_cancel, cancel))
+            .keptOnTop()
             .build()
 
     fun recordingSaved(capId: String?, text: String): Notification =
@@ -189,15 +248,18 @@ class Notifications(
             .build()
 
     fun studioSaved(
-        detail: String = context.getString(R.string.studio_recording_saved_detail)
+        projectId: String,
+        detail: String = context.getString(R.string.studio_recording_saved_detail),
     ): Notification =
         builder(RECORDING, context.getString(R.string.studio_recording_saved), null)
             .setContentIntent(
                 PendingIntent.getActivity(
                     context,
                     0,
-                    context.packageManager.getLaunchIntentForPackage(context.packageName),
-                    PendingIntent.FLAG_IMMUTABLE,
+                    Intent(context, MainActivity::class.java)
+                        .setAction(MainActivity.OPEN_STUDIO)
+                        .putExtra(MainActivity.OPEN_STUDIO, projectId),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             )
             .setSmallIcon(CapIcons.CheckCircle)
@@ -234,7 +296,7 @@ class Notifications(
             )
             .setAutoCancel(true)
             .illustrated(art.of(id))
-            .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
+            .setTimeoutAfter(SCREENSHOT_TIMEOUT.inWholeMilliseconds)
             .build()
 
     fun recordingFailed(message: String): Notification =
@@ -460,14 +522,18 @@ class Notifications(
 
         // Android bundles ungrouped notices. Pause and Stop would fold away under old uploads, and
         // a tap would open the bundle instead of stopping the recording.
-        private const val LIVE = "live"
+        internal const val LIVE = "live"
 
         const val UPLOADS = "uploads"
         const val RECORDING = "recording"
         const val TRANSCRIPTION = "transcription"
+        const val EXPORTS = "exports"
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes
+
+        // The notice is the only way back to a screenshot that was never shared.
+        private val SCREENSHOT_TIMEOUT = 1.days
         private val FAILED_TIMEOUT = 24.hours
 
         fun uploadId(capId: String): Int = capId.hashCode()

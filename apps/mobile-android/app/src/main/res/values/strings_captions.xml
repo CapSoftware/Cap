@@ -9,7 +9,7 @@
     <string name="captions_writing">Writing your captions, %1$d%%. You can keep editing.</string>
     <string name="captions_hearing">Listening to your recording</string>
     <string name="captions_no_speech">Nobody speaks in this recording.</string>
-    <string name="captions_first_time">Written on your phone. The first time needs a %1$s download.</string>
+    <string name="captions_first_time">Needs a %1$s download, once</string>
     <string name="captions_fetching">Getting ready, %1$d%% of %2$s. This happens once.</string>
     <string name="captions_waiting">Waiting for Wi-Fi to download %1$s.</string>
     <string name="captions_fetch_failed">The download stopped. Check your connection.</string>
@@ -21,6 +21,7 @@
     <string name="captions_style_word_by_word">Word by word</string>
     <string name="captions_notification_title">Transcribing your recording</string>
     <string name="notification_channel_transcription">Captions</string>
+    <string name="notification_channel_exports">Exports</string>
     <string name="captions_cancel">Cancel</string>
     <string name="captions_try_again">Try again</string>
     <string name="captions_model_waiting">Waiting for Wi-Fi</string>

@@ -29,6 +29,9 @@
     <string name="recorder_flip_to_back">Switch to back camera</string>
     <string name="recorder_flip_to_front">Switch to front camera</string>
     <string name="recorder_recording">Recording</string>
+    <string name="first_recording_ready">Ten seconds is plenty.</string>
+    <string name="first_recording_rolling">Show or say anything.</string>
+    <string name="first_recording_enough">That\'s enough. Stop when you like.</string>
     <string name="recorder_camera_unavailable">Camera unavailable</string>
     <string name="recorder_camera_denied_title">Cap needs your camera</string>
     <string name="recorder_camera_denied_message">The camera records you, not your screen.</string>
@@ -82,6 +85,7 @@
     <string name="recorder_bubble_top_right">Move to the top right</string>
     <string name="recorder_bubble_bottom_left">Move to the bottom left</string>
     <string name="recorder_bubble_bottom_right">Move to the bottom right</string>
+    <string name="recorder_storage_full">No space left to record</string>
     <plurals name="recorder_storage_low">
         <item quantity="one">About %1$d minute of space left</item>
         <item quantity="other">About %1$d minutes of space left</item>

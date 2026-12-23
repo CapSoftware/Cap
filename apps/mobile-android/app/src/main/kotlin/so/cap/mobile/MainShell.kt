@@ -8,12 +8,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -31,13 +28,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -62,9 +67,11 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNavMotion
+import so.cap.mobile.designsystem.CapPageEdge
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -73,6 +80,7 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
+import so.cap.mobile.features.cap.ViewerGeometry
 import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
@@ -168,9 +176,12 @@ fun MainShell(
     val backStack = rememberNavBackStack(Route.Main)
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val studioRecording by StudioRecordingService.current.collectAsState()
     LaunchedEffect(studioRecording, editing) {
-        val saved = studioRecording as? StudioRecordingState.Saved ?: return@LaunchedEffect
+        val saved =
+            StudioRecordingService.current.onceOpened(lifecycle) as? StudioRecordingState.Saved
+                ?: return@LaunchedEffect
         val destination = Route.Studio(saved.projectId)
         if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
             return@LaunchedEffect
@@ -180,7 +191,9 @@ fun MainShell(
     }
     val screenshot by ScreenshotService.current.collectAsState()
     LaunchedEffect(screenshot, editing) {
-        val captured = screenshot as? ScreenshotState.Captured ?: return@LaunchedEffect
+        val captured =
+            ScreenshotService.current.onceOpened(lifecycle) as? ScreenshotState.Captured
+                ?: return@LaunchedEffect
         val destination = Route.Screenshot(captured.id)
         if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
             return@LaunchedEffect
@@ -231,9 +244,10 @@ fun MainShell(
             derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
         }
     val darkBars = CapTheme.isDark || editing || (recorderDark && recorderInFront)
+    val capInFront = top is Route.Cap && !twoPane && afterItem == null
     SystemBarIcons(
-        darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
-        darkNavigationBar = darkBars,
+        darkStatusBar = darkBars || capInFront,
+        darkNavigationBar = darkBars || (capInFront && navigationBarIsAtTheSide()),
     )
     val deferShare = editing || waitingForInput || afterItem != null || captureBlocksShare
     LaunchedEffect(shareLink, deferShare) {
@@ -256,7 +270,7 @@ fun MainShell(
         }
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
@@ -354,16 +368,15 @@ fun MainShell(
         LibraryDisplay(
             backStack = backStack,
             twoPane = twoPane,
-            modifier =
-                Modifier.fillMaxSize()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                    ),
+            modifier = Modifier.fillMaxSize(),
             onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
             entryProvider =
                 entryProvider {
                     val recorder: @Composable (Route) -> Unit = { route ->
                         val current = backStack.lastOrNull() == route
+                        CapPageEdge(
+                            if (recorderDark) CapColorTokens.Midnight else CapTheme.colors.canvas
+                        )
                         RecordScreen(
                             session = session,
                             coordinator = recordings,
@@ -438,6 +451,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
+                        CapEdge()
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
@@ -463,6 +477,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Studio>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         StudioRoute(
                             projectId = route.id,
                             projects = studioProjects,
@@ -474,6 +489,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Screenshot>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         ScreenshotRoute(
                             id = route.id,
                             projects = screenshotProjects,
@@ -483,6 +499,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
@@ -596,6 +613,38 @@ fun MainShell(
         }
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
+}
+
+// Android hands over the link or notice that brought Cap back after onStart and before onResume,
+// and what it asks for comes before a capture that opens by itself.
+private suspend fun <T> StateFlow<T>.onceOpened(lifecycle: Lifecycle): T {
+    lifecycle.withResumed {}
+    return value
+}
+
+// The conversation sits beside the video on a wide page, and under it on any other.
+@Composable
+private fun CapEdge() {
+    val video = CapTheme.colors.viewer
+    val conversation = CapTheme.colors.canvas
+    val density = LocalDensity.current.density
+    val end =
+        remember(video, conversation, density) {
+            { page: IntSize ->
+                val width = page.width.toFloat()
+                val beside = ViewerGeometry.besideWidth(width, page.height.toFloat(), density)
+                if (beside > 0f) conversation else video
+            }
+        }
+    CapPageEdge(video, end)
+}
+
+@Composable
+private fun navigationBarIsAtTheSide(): Boolean {
+    val bars = WindowInsets.navigationBars
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return bars.getLeft(density, direction) + bars.getRight(density, direction) > 0
 }
 
 internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commentId)

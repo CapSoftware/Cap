@@ -172,6 +172,9 @@ class StudioEditorModel(
 
     val zoom: StudioZoom by derivedStateOf { StudioLayout.zoom(project.zoomSegments, outputTime) }
 
+    /** What was on screen when a zoom was picked, since picking one also moves the playhead. */
+    var zoomBefore: StudioZoom? by mutableStateOf(null)
+
     val insets: InsetSpan? by derivedStateOf { project.insetsAt(outputTime) }
 
     val canUndo: Boolean
@@ -215,6 +218,7 @@ class StudioEditorModel(
      */
     fun select(next: TimelineSelection) {
         stopTrying()
+        zoomBefore = zoom.takeIf { next is TimelineSelection.Zoom }
         chosen = next
         when (next) {
             is TimelineSelection.Hidden -> tool = Tool.HIDE
@@ -362,6 +366,9 @@ class StudioEditorModel(
     }
 
     fun changeSpeedOfEveryClip(speed: Double) = changeKeepingMoment(project.changingSpeed(speed))
+
+    /** The long pauses of the recording, in source seconds, once they are known. */
+    var quietParts: List<EditRange> by mutableStateOf(emptyList())
 
     /** Plays the pauses [silences], in source seconds, fast instead of cutting them. */
     fun speedUpQuietParts(silences: List<EditRange>, speed: Double = Studio.QUIET_SPEED) {

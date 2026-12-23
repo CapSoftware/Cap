@@ -280,7 +280,7 @@ class LibraryModel(
                 return false
             }
             refreshError = failure.error
-            if (isEmpty) status = Status.Failed(failure.error) else toasts.show(failure.error)
+            if (isEmpty) status = Status.Failed(failure.error)
             return false
         } finally {
             if (current == generation) {

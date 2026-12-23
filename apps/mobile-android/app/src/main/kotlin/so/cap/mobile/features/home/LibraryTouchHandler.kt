@@ -82,9 +82,13 @@ internal class LibraryTouchHandler(
         finger = position
         if (selection.isSweeping) {
             sweep()
-        } else if (peek.isOpen) {
+            return
+        }
+        // The menu can open under a finger that is only holding still.
+        if (distance < with(density) { MOVES_AFTER.toPx() } && peek.hovered == null) return
+        if (peek.isOpen) {
             if (peek.hover(position + origin)) haptics.detent()
-        } else if (distance > with(density) { SWEEPS_AFTER.toPx() }) {
+        } else {
             val entry = held ?: return
             opening?.cancel()
             peek.forget()
@@ -155,7 +159,7 @@ internal class LibraryTouchHandler(
     private companion object {
         const val PINCHED = 1.22f
         val OPENS_AFTER = 160.milliseconds
-        val SWEEPS_AFTER = 14.dp
+        val MOVES_AFTER = 14.dp
         val EDGE = 96.dp
         val EDGE_SPEED = 900.dp
     }

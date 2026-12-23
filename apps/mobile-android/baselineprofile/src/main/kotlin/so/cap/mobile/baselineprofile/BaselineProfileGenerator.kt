@@ -9,12 +9,11 @@ import so.cap.mobile.baselineprofile.Journeys.awaitLibrary
 import so.cap.mobile.baselineprofile.Journeys.freshHome
 import so.cap.mobile.baselineprofile.Journeys.openFirstCap
 import so.cap.mobile.baselineprofile.Journeys.openSettings
-import so.cap.mobile.baselineprofile.Journeys.openStudioMode
+import so.cap.mobile.baselineprofile.Journeys.resumeStudio
 import so.cap.mobile.baselineprofile.Journeys.returnHome
 import so.cap.mobile.baselineprofile.Journeys.scrollLibrary
 import so.cap.mobile.baselineprofile.Journeys.switchModes
 import so.cap.mobile.baselineprofile.Journeys.tapLibrary
-import so.cap.mobile.baselineprofile.Journeys.tapResume
 
 @RunWith(AndroidJUnit4::class)
 class BaselineProfileGenerator {
@@ -39,9 +38,7 @@ class BaselineProfileGenerator {
             returnHome()
             openSettings()
             returnHome()
-            openStudioMode()
-            tapResume()
-            device.waitForIdle()
+            resumeStudio()
             returnHome()
         }
 }
