@@ -56,12 +56,12 @@ class WordsModelTest {
         words.cut()
 
         assertEquals(listOf("Um,", "uh"), words.cutWords())
-        assertEquals(2, words.done?.count)
         assertTrue(words.fillers.isEmpty())
+        assertEquals(2, words.cutFillers.size)
 
-        words.undoSuggestion()
+        words.restore(WordsModel.Suggestion.FILLERS)
         assertEquals(emptyList<String>(), words.cutWords())
-        assertNull(words.done)
+        assertTrue(words.cutFillers.isEmpty())
         assertEquals(12.0, editor.timeline.outputDuration, 0.0)
     }
 
@@ -88,7 +88,7 @@ class WordsModelTest {
         assertEquals(listOf("open", "cap"), words.cutWords())
         assertNull(words.selection)
 
-        words.bringBack(2)
+        words.restore(2)
         assertEquals(emptyList<String>(), words.cutWords())
         assertEquals(listOf(EditRange(0.0, 12.0)), editor.timeline.clips)
     }
@@ -147,5 +147,18 @@ class WordsModelTest {
         words.cut()
 
         assertFalse(editor.canUndo)
+    }
+
+    @Test
+    fun onlyFillersCutOnTheirOwnComeBackTogether() {
+        val words = words()
+        words.select(2..3)
+        words.cut()
+        words.select(0..0)
+        words.cut()
+
+        words.restore(WordsModel.Suggestion.FILLERS)
+
+        assertEquals(listOf("cap", "uh"), words.cutWords())
     }
 }

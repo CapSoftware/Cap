@@ -40,13 +40,13 @@ class StudioToolsTest {
     private val tools =
         listOf(
             "Clips",
+            "Words",
             "Auto-zoom",
             "Camera",
             "Captions",
             "Background",
             "Frame",
             "Reframe",
-            "Clean up",
         )
 
     private fun editing(width: Int = 412, height: Int = 915, scale: Float = 1f, test: () -> Unit) {
@@ -113,8 +113,8 @@ class StudioToolsTest {
         assertTrue(tiles.first().bottom <= tiles[4].top + 1f)
         assertEquals(tiles.first().left, tiles[4].left, 1f)
         assertEquals(tiles[3].right, tiles.last().right, 1f)
-        compose.onNodeWithTag("studio-tool-cleanup").performClick()
-        compose.runOnIdle { assertEquals(StudioEditorModel.Tool.CLEANUP, model.tool) }
+        compose.onNodeWithTag("studio-tool-reframe").performClick()
+        compose.runOnIdle { assertEquals(StudioEditorModel.Tool.REFRAME, model.tool) }
         compose.onNodeWithTag("studio-export").performClick()
         compose.onNodeWithTag("export-start").assertIsDisplayed()
     }
@@ -162,7 +162,7 @@ class StudioToolsTest {
             val minimum = 48f * width / 320f - 1f
             val output = compose.onNodeWithTag("studio-output").fetchSemanticsNode().boundsInRoot
             assertTrue(output.height >= 88f * width / 320f - 1f)
-            for (label in listOf("Clips", "Auto-zoom", "Camera", "Captions", "Frame", "More")) {
+            for (label in listOf("Clips", "Words", "Auto-zoom", "Camera", "Captions", "More")) {
                 val node =
                     compose
                         .onNode(hasText(label))
@@ -180,7 +180,7 @@ class StudioToolsTest {
     fun atDoubleTextSizeTheLastToolAndExportRemainReachable() =
         editing(320, 480, 2f) {
             compose.onNodeWithTag("studio-tool-zoom").assertIsDisplayed()
-            for (label in listOf("Clips", "Auto-zoom", "Camera", "Captions", "Frame", "More")) {
+            for (label in listOf("Clips", "Words", "Auto-zoom", "Camera", "Captions", "More")) {
                 compose
                     .onNode(hasText(label))
                     .performScrollTo()
@@ -188,15 +188,15 @@ class StudioToolsTest {
                     .assertHasClickAction()
             }
             compose.onNodeWithTag("studio-more").performClick()
-            for (label in listOf("Background", "Reframe", "Clean up")) {
+            for (label in listOf("Background", "Reframe", "Frame")) {
                 compose
                     .onNode(hasText(label))
                     .performScrollTo()
                     .assertIsDisplayed()
                     .assertHasClickAction()
             }
-            compose.onNodeWithTag("studio-tool-cleanup").performClick()
-            compose.runOnIdle { assertEquals(StudioEditorModel.Tool.CLEANUP, model.tool) }
+            compose.onNodeWithTag("studio-tool-frame").performClick()
+            compose.runOnIdle { assertEquals(StudioEditorModel.Tool.FRAME, model.tool) }
             compose.onNodeWithTag("studio-export").assertIsDisplayed().assertIsEnabled()
         }
 }

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.text.format.Formatter
+import androidx.annotation.PluralsRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -249,9 +251,11 @@ private fun bar(
         unread && modelStatus == SpeechModelStatus.Waiting -> Bar.WAITING
         unread && modelStatus is SpeechModelStatus.Failed -> Bar.DOWNLOAD_FAILED
         words.query != null || state != StudioSpeech.State.Idle -> Bar.NONE
-        words.done != null -> Bar.READY
         analysis == null || (unread && modelStatus != SpeechModelStatus.Unsupported) -> Bar.NONE
-        words.fillers.isNotEmpty() || words.pauses.isNotEmpty() -> Bar.READY
+        words.fillers.isNotEmpty() ||
+            words.pauses.isNotEmpty() ||
+            words.cutFillers.isNotEmpty() ||
+            words.cutPauses.isNotEmpty() -> Bar.READY
         else -> Bar.NONE
     }
 }
@@ -274,10 +278,10 @@ private fun notice(
 private fun status(state: StudioSpeech.State, modelStatus: SpeechModelStatus): String? =
     when {
         state is StudioSpeech.State.Transcribing ->
-            stringResource(
-                R.string.words_reading,
-                timeLeft(LocalResources.current, state.remaining),
-            )
+            state.remaining
+                ?.takeIf { it >= WORTH_SAYING }
+                ?.let { timeLeft(LocalResources.current, it) }
+                ?: stringResource(R.string.words_reading)
         modelStatus is SpeechModelStatus.Downloading ->
             stringResource(
                 R.string.words_getting_ready,
@@ -523,39 +527,49 @@ private fun AskBar(text: String, action: String, onAction: () -> Unit) {
 
 @Composable
 private fun ReadyBar(words: WordsModel) {
-    val done = words.done
-    if (done != null) {
-        val text =
-            when (done.suggestion) {
-                WordsModel.Suggestion.FILLERS -> R.plurals.words_fillers_removed
-                WordsModel.Suggestion.PAUSES -> R.plurals.words_pauses_shortened
-            }
-        AskBar(
-            pluralStringResource(text, done.count, done.count),
-            stringResource(R.string.words_bring_back),
-            words::undoSuggestion,
+    FlowRow(
+        Modifier.fillMaxWidth().offset(x = (-4).dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Suggestion(
+            words.fillers.size,
+            words.cutFillers.size,
+            R.plurals.words_remove_fillers,
+            R.plurals.words_restore_fillers,
+            "words-fillers",
+            { words.pick(WordsModel.Suggestion.FILLERS) },
+            { words.restore(WordsModel.Suggestion.FILLERS) },
+        )
+        Suggestion(
+            words.pauses.size,
+            words.cutPauses.size,
+            R.plurals.words_shorten_pauses,
+            R.plurals.words_restore_pauses,
+            "words-pauses",
+            { words.pick(WordsModel.Suggestion.PAUSES) },
+            { words.restore(WordsModel.Suggestion.PAUSES) },
         )
     }
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-        val fillers = words.fillers.size
-        if (fillers > 0) {
-            EditorAction(
-                pluralStringResource(R.plurals.words_remove_fillers, fillers, fillers),
-                { words.pick(WordsModel.Suggestion.FILLERS) },
-                Modifier.testTag("words-fillers"),
-                foreground = CapTheme.colors.link,
-            )
-        }
-        val pauses = words.pauses.size
-        if (pauses > 0) {
-            EditorAction(
-                pluralStringResource(R.plurals.words_shorten_pauses, pauses, pauses),
-                { words.pick(WordsModel.Suggestion.PAUSES) },
-                Modifier.testTag("words-pauses"),
-                foreground = CapTheme.colors.link,
-            )
-        }
-    }
+}
+
+@Composable
+private fun Suggestion(
+    left: Int,
+    cut: Int,
+    @PluralsRes offer: Int,
+    @PluralsRes undo: Int,
+    tag: String,
+    onPick: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val count = if (left > 0) left else cut
+    if (count == 0) return
+    EditorAction(
+        pluralStringResource(if (left > 0) offer else undo, count, count),
+        if (left > 0) onPick else onRestore,
+        Modifier.testTag(tag),
+        foreground = CapTheme.colors.link,
+    )
 }
 
 @Composable
@@ -604,9 +618,9 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
         ) {
             if (gone) {
                 EditorAction(
-                    stringResource(R.string.words_bring_back),
-                    { words.bringBack(picked.first().first) },
-                    Modifier.testTag("words-bring-back"),
+                    stringResource(R.string.words_restore),
+                    { words.restore(picked.first().first) },
+                    Modifier.testTag("words-restore"),
                     background = CapTheme.colors.action,
                 )
                 return@Row
@@ -629,7 +643,9 @@ private fun PickedBar(words: WordsModel, editor: StudioEditorModel) {
                 )
             }
             EditorAction(
-                stringResource(R.string.words_cut),
+                stringResource(
+                    if (words.pickedWords == 0) R.string.words_shorten else R.string.words_cut
+                ),
                 {
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     words.cut()
@@ -711,4 +727,5 @@ private fun seconds(resources: Resources, value: Double): String {
     )
 }
 
+private const val WORTH_SAYING = 60L
 private val SIDE = 20.dp

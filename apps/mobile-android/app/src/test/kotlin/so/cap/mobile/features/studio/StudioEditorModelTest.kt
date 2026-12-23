@@ -468,7 +468,7 @@ class StudioEditorModelTest {
         model.cut(listOf(EditRange(6.0, 8.0)))
         model.pause()
 
-        model.restore(EditRange(5.9, 8.1))
+        model.restore(listOf(EditRange(5.9, 8.1)))
 
         assertEquals(listOf(EditRange(0.0, 20.0)), model.timeline.clips)
         assertEquals(5.9, model.outputTime, 1e-9)

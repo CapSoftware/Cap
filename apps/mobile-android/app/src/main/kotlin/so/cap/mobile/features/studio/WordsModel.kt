@@ -9,8 +9,6 @@ import androidx.compose.runtime.setValue
 import so.cap.kit.EditRange
 import so.cap.kit.PageToken
 import so.cap.kit.SpokenPage
-import so.cap.kit.StudioProject
-import so.cap.kit.UndoHistory
 
 /** What is picked on the page of words, and what happens to the video because of it. */
 @Stable
@@ -19,8 +17,6 @@ class WordsModel(private val editor: StudioEditorModel) {
         FILLERS,
         PAUSES,
     }
-
-    class Done(val suggestion: Suggestion, val count: Int, val seconds: Double)
 
     var page: SpokenPage by mutableStateOf(SpokenPage(emptyList(), emptyList(), 0.0))
         private set
@@ -32,7 +28,6 @@ class WordsModel(private val editor: StudioEditorModel) {
         private set
 
     private var skipped: Set<Int> by mutableStateOf(emptySet())
-    private var applied: Pair<UndoHistory<StudioProject>, Done>? by mutableStateOf(null)
 
     var query: String? by mutableStateOf(null)
         private set
@@ -78,9 +73,9 @@ class WordsModel(private val editor: StudioEditorModel) {
             ?.singleOrNull()
     }
 
-    val done: Done? by derivedStateOf {
-        applied?.takeIf { it.first === editor.history }?.second
-    }
+    val cutFillers: List<IntRange> by derivedStateOf { page.cutFillers(gone) }
+
+    val cutPauses: List<IntRange> by derivedStateOf { page.cutPauses(gone) }
 
     val matches: List<IntRange> by derivedStateOf { query?.let(page::search).orEmpty() }
 
@@ -135,25 +130,26 @@ class WordsModel(private val editor: StudioEditorModel) {
 
     fun cut() {
         val ranges = cuts
-        val saved = seconds
-        val count = picked.size
-        val from = suggestion
         if (ranges.isEmpty()) return
         editor.cut(ranges)
-        applied = from?.let { editor.history to Done(it, count, saved) }
         selection = null
         suggestion = null
         skipped = emptySet()
     }
 
-    fun bringBack(token: Int) {
-        val run = page.goneRun(token, gone)
-        select(null)
-        editor.restore(page.restoring(run, gone))
-    }
+    fun restore(token: Int) = restore(listOf(page.goneRun(token, gone)))
 
-    fun undoSuggestion() {
-        if (done != null) editor.undo()
+    fun restore(suggestion: Suggestion) =
+        restore(
+            when (suggestion) {
+                Suggestion.FILLERS -> cutFillers
+                Suggestion.PAUSES -> cutPauses
+            }
+        )
+
+    private fun restore(runs: List<IntRange>) {
+        clear()
+        if (runs.isNotEmpty()) editor.restore(runs.map { page.restoring(it, gone) })
     }
 
     fun search(text: String?) {

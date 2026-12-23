@@ -323,13 +323,13 @@ class StudioEditorModel(
         else playAcross(ranges, previous)
     }
 
-    /** Brings back whatever was cut out of [range], in source seconds. */
-    fun restore(range: EditRange) {
+    /** Brings back whatever was cut out of [ranges], in source seconds. */
+    fun restore(ranges: List<EditRange>) {
         stopTrying()
-        val next = history.current.restoring(range)
+        val next = ranges.fold(history.current, StudioProject::restoring)
         if (next == history.current) return
         val previous = timeline
-        val source = if (isPlaying) playheadSource else range.start
+        val source = if (isPlaying) playheadSource else ranges.minOf { it.start }
         selectedClip = null
         selectedZoom = null
         draft = null

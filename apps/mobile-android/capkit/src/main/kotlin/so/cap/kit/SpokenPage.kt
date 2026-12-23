@@ -148,6 +148,15 @@ class SpokenPage(
             .filter { tokens[it].kind == PageToken.Kind.PAUSE && !gone[it] }
             .map { it..it }
 
+    /** Filler words that were cut on their own, so they can come back on their own. */
+    fun cutFillers(gone: BooleanArray): List<IntRange> = cutRuns(gone) { it.filler }
+
+    fun cutPauses(gone: BooleanArray): List<IntRange> =
+        cutRuns(gone) { it.kind == PageToken.Kind.PAUSE }
+
+    private fun cutRuns(gone: BooleanArray, wanted: (PageToken) -> Boolean): List<IntRange> =
+        tokens.indices.filter { gone[it] }.runs().filter { run -> run.all { wanted(tokens[it]) } }
+
     fun search(query: String): List<IntRange> {
         val wanted = searchable(query)
         if (wanted.isEmpty()) return emptyList()

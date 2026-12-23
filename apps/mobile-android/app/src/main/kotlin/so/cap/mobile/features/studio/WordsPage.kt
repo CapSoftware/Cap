@@ -117,7 +117,7 @@ internal class WordsStyle(
             val token = page.tokens[index]
             when (token.kind) {
                 PageToken.Kind.WORD -> words.measureText(labels[index])
-                PageToken.Kind.PAUSE -> pauses.measureText(labels[index]) + small
+                PageToken.Kind.PAUSE -> pauses.measureText(labels[index]) + small / 2
                 PageToken.Kind.SPEECH -> (token.duration * second).toFloat().coerceAtLeast(shortest)
             }
         }
@@ -378,7 +378,7 @@ private suspend fun AwaitPointerEventScope.pickWords(
     when {
         mark != null -> {
             onWord()
-            words.bringBack(mark.first)
+            words.restore(mark.first)
         }
         words.toggle(start.tokens.first) -> onWord()
         else -> {
@@ -520,7 +520,7 @@ private fun Paragraph(
     val pausePaint = remember(style) { style.pauses() }
     val text = remember(view.page, paragraph) { view.page.text(paragraph) }
     val cutLabel = stringResource(R.string.words_cut_paragraph)
-    val restoreLabel = stringResource(R.string.words_bring_back)
+    val restoreLabel = stringResource(R.string.words_restore)
     val playLabel = stringResource(R.string.words_go_here)
     Spacer(
         Modifier.fillMaxWidth()
@@ -544,7 +544,7 @@ private fun Paragraph(
                         ?.let { gone ->
                             add(
                                 CustomAccessibilityAction(restoreLabel) {
-                                    words.bringBack(gone)
+                                    words.restore(gone)
                                     true
                                 }
                             )
@@ -563,7 +563,12 @@ private fun Paragraph(
                 if (!moving) {
                     here?.let { token ->
                         val box = motion.to.flow.box(token)
-                        if (box != null && !box.cut && picked.isEmpty()) {
+                        if (
+                            box != null &&
+                                !box.cut &&
+                                picked.isEmpty() &&
+                                motion.to.view.page.tokens[token].kind != PageToken.Kind.SPEECH
+                        ) {
                             band(FlowBand(box.line, box.left, box.right), style.line, colors.now)
                         }
                     }
@@ -574,7 +579,11 @@ private fun Paragraph(
                 }
                 val strong = found.filter { it.second }.map { it.first }
                 words(motion, style, wordPaint, pausePaint, colors) { box ->
-                    if (strong.any { it.covers(box) }) DARK_ON_FOUND else null
+                    when {
+                        strong.any { it.covers(box) } -> DARK_ON_FOUND
+                        picked.any { it.covers(box) } -> colors.text
+                        else -> null
+                    }
                 }
                 if (!moving) {
                     ends.first?.let { handle(it.left, it.line * style.line + 2.dp.toPx(), colors) }

@@ -318,7 +318,8 @@ private val sampleWords =
         SpokenWord("either.", 11.8, 12.2, 0.95),
     )
 
-private val sampleTranscript = Transcript("whisper.cpp", "base.en-q5_1", "en", sampleWords)
+private val sampleTranscript =
+    Transcript("whisper.cpp", "base.en-q5_1", "en", sampleWords, aligned = true)
 
 @Composable
 fun StudioCaptionsSample(
