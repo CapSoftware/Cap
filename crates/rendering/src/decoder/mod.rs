@@ -914,6 +914,15 @@ fn probe_media_foundation_input(
         .ok()
         .and_then(|mut input| {
             let stream = input.streams().best(::ffmpeg::media::Type::Video)?;
+            if input
+                .streams()
+                .take(stream.index())
+                .any(|candidate| candidate.parameters().medium() == ::ffmpeg::media::Type::Video)
+            {
+                return Some(Err(
+                    "FFmpeg selected a different video track than Media Foundation",
+                ));
+            }
             let context = ::ffmpeg::codec::Context::from_parameters(stream.parameters()).ok()?;
             let video = context.decoder().video().ok()?;
             if cap_video_decode::ffmpeg::chroma_is_420(video.format(), unsafe {
