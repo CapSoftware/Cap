@@ -304,7 +304,13 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
                 .total_cmp(&b.end)
                 .then_with(|| a.start.total_cmp(&b.start))
         })
-        .or_else(|| timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start)))
+        .or_else(|| {
+            // A clipped word can start the caption without lasting long enough to highlight.
+            if words.iter().any(|word| word.start <= current_time) {
+                return None;
+            }
+            timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
+        })
         .map(|(index, _)| index)
 }
 
@@ -1828,6 +1834,28 @@ mod tests {
             find_active_word_index(0., &[word(1., 1.), word(2., 3.)]),
             Some(1)
         );
+    }
+
+    #[test]
+    fn a_collapsed_leading_word_leaves_the_gap_without_a_pill() {
+        let collapsed = word(1., 1.);
+        let next = word(3., 4.);
+        for (words, index) in [
+            (vec![collapsed.clone(), next.clone()], 1),
+            (vec![next, collapsed], 0),
+        ] {
+            let segments = [segment(1., 4., words)];
+            for time in [1., 2., 2.99, 3., 4.1] {
+                let active = find_active_caption_segment(time, &segments, 0.25, false).unwrap();
+                assert_eq!(
+                    find_active_word_index(time as f32, &active.segment.words),
+                    (time >= 3.).then_some(index),
+                    "at {time}s"
+                );
+            }
+        }
+        let words = [word(0., 0.5), word(1., 1.), word(3., 4.)];
+        assert_eq!(find_active_word_index(2., &words), Some(0));
     }
 
     #[test]
