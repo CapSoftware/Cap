@@ -25,7 +25,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -61,6 +60,7 @@ import so.cap.kit.StartDelay
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.movingShadow
 
 internal class DialWords(
     val label: String?,
@@ -222,6 +222,22 @@ internal fun RecorderStage(
 private val TopShade =
     Brush.verticalGradient(0f to Color.Black.copy(alpha = .46f), .24f to Color.Transparent)
 
+private val PlateAmbient =
+    Shadow(
+        radius = 44.dp,
+        color = Color(0xFF16233F),
+        offset = DpOffset(0.dp, 18.dp),
+        alpha = .13f,
+    )
+
+private val PlateContact =
+    Shadow(
+        radius = 3.dp,
+        color = Color(0xFF16233F),
+        offset = DpOffset(0.dp, 1.dp),
+        alpha = .14f,
+    )
+
 @Composable
 private fun Plate(motion: StageMotion, finder: Boolean) {
     val shape = remember(motion) { MovingShape { motion.pose()?.radius ?: 0f } }
@@ -240,26 +256,7 @@ internal fun Modifier.dialPlate(shape: Shape, plain: Boolean = false): Modifier 
             else -> Brush.verticalGradient(listOf(colors.canvas, colors.panel))
         }
     val raised =
-        if (dark) this
-        else
-            dropShadow(
-                    shape,
-                    Shadow(
-                        radius = 44.dp,
-                        color = Color(0xFF16233F),
-                        offset = DpOffset(0.dp, 18.dp),
-                        alpha = .13f,
-                    ),
-                )
-                .dropShadow(
-                    shape,
-                    Shadow(
-                        radius = 3.dp,
-                        color = Color(0xFF16233F),
-                        offset = DpOffset(0.dp, 1.dp),
-                        alpha = .14f,
-                    ),
-                )
+        if (dark) this else movingShadow(shape, PlateAmbient).movingShadow(shape, PlateContact)
     return raised.background(face, shape)
 }
 

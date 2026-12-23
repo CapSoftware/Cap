@@ -1,9 +1,15 @@
 package so.cap.mobile.features.analytics
 
 import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.pow
+import so.cap.kit.AnalyticsBreakdowns
+import so.cap.kit.AnalyticsCounts
+import so.cap.kit.AnalyticsData
 import so.cap.kit.AnalyticsMetric
+import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.Trend
@@ -14,7 +20,9 @@ internal class TrendScene(
     val range: AnalyticsRange,
     val metric: AnalyticsMetric,
     snapshot: AnalyticsSnapshot,
+    val isAwaited: Boolean = false,
 ) {
+    val total: Int? = if (isAwaited) null else metric.total(snapshot.data.counts)
     val trend = Trend.of(snapshot, range, metric)
     val axis = TrendAxis.of(trend.largest)
     val times = DoubleArray(trend.points.size) { trend.points[it].at.toEpochMilli().toDouble() }
@@ -25,17 +33,41 @@ internal class TrendScene(
     val end: Double
     val positions: FloatArray
 
+    // The last point is still being counted, so the line is only sure up to the one before it.
+    val finished: Double
+
     init {
         val lone = times.singleOrNull()
         val margin = Duration.ofHours(12).toMillis()
         start = if (lone != null) lone - margin else times.firstOrNull() ?: 0.0
         end = if (lone != null) lone + margin else times.lastOrNull() ?: 1.0
+        val isCounting = times.size > 1 && trend.points.last().isUnfinished
+        finished = if (isCounting) times[times.lastIndex - 1] else end
         positions = FloatArray(times.size) { ((times[it] - start) / (end - start)).toFloat() }
     }
 
     fun isAlone(index: Int): Boolean =
         (index == 0 || index in trend.breaks) &&
             (index == trend.points.lastIndex || index + 1 in trend.breaks)
+}
+
+// The time a range covers before its numbers arrive: the buckets the server is about to send.
+internal fun awaitedScene(
+    range: AnalyticsRange,
+    metric: AnalyticsMetric,
+    now: Instant,
+): TrendScene {
+    val (unit, count) =
+        when (range) {
+            AnalyticsRange.DAY -> ChronoUnit.HOURS to 25
+            AnalyticsRange.WEEK -> ChronoUnit.DAYS to 8
+            AnalyticsRange.MONTH,
+            AnalyticsRange.LIFETIME -> ChronoUnit.DAYS to 31
+        }
+    val last = now.truncatedTo(unit)
+    val chart = List(count) { AnalyticsPoint(last.minus((count - 1L - it), unit).toString()) }
+    val data = AnalyticsData(null, AnalyticsCounts(), chart, AnalyticsBreakdowns())
+    return TrendScene(range, metric, AnalyticsSnapshot(data, now), isAwaited = true)
 }
 
 // One line at all times. While it changes, every moment on screen moves from where the old

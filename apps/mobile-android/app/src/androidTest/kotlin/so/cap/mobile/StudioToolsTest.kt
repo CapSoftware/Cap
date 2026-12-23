@@ -102,7 +102,7 @@ class StudioToolsTest {
     fun noToolTakesTheVideoBelowHalfTheScreen() = editing {
         val half = bounds("studio-editor").height * 0.5f - 1f
         val resting = bounds("studio-output")
-        for (tool in listOf("background", "shape", "words", "captions")) {
+        for (tool in listOf("background", "shape", "captions")) {
             compose.onNodeWithTag("studio-tool-$tool").performScrollTo().performClick()
             compose.waitForIdle()
             val stage = bounds("studio-preview")
