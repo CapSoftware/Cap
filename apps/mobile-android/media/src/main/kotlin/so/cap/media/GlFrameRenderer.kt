@@ -284,7 +284,7 @@ class GlFrameRenderer {
             if (released || !holding) return@post
             beginNs = atNs
             this.settleNs = settleNs
-            val waitNs = atNs + STILL_NS - CaptureClock.nowNs()
+            val waitNs = atNs + settleNs + STILL_NS - CaptureClock.nowNs()
             handler.postDelayed(beginStill, max(0, waitNs / 1_000_000))
         }
     }
@@ -430,7 +430,7 @@ class GlFrameRenderer {
         val time = clock.stamp(frames.timestamp, now)
         if (holding) {
             val at = beginNs
-            if (at != null && (time >= at + settleNs || now >= at + STILL_NS)) open()
+            if (at != null && (time >= at + settleNs || now >= at + settleNs + STILL_NS)) open()
         } else if (pacer.admit(time) && encode(time)) {
             scheduleHold()
         }
