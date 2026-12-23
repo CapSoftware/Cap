@@ -1,7 +1,10 @@
 use std::mem::MaybeUninit;
 
-// Large copies on macOS can bypass the cache just before we read the pixels back.
-const COPY_PACKED_FRAME_AT_ONCE: bool = !cfg!(target_os = "macos");
+// Large copies can bypass the cache just before we read the pixels back.
+// On macOS this can happen even for a 320x180 preview.
+fn copy_packed_at_once(row_bytes: usize, stride: usize, output_len: usize) -> bool {
+    !cfg!(target_os = "macos") && stride == row_bytes && output_len <= 1024 * 1024
+}
 
 pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> Option<Vec<u8>> {
     if stride == 0 || stride < row_bytes {
@@ -15,7 +18,7 @@ pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> 
     if data.len() < required {
         return None;
     }
-    if COPY_PACKED_FRAME_AT_ONCE && stride == row_bytes {
+    if copy_packed_at_once(row_bytes, stride, output_len) {
         return Some(data[..output_len].to_vec());
     }
     let mut tight = Vec::with_capacity(output_len);
@@ -242,7 +245,7 @@ pub fn copy_rows(
     if output_len == 0 {
         return Some(Vec::new());
     }
-    if COPY_PACKED_FRAME_AT_ONCE && !mirrored && stride == row_bytes {
+    if !mirrored && copy_packed_at_once(row_bytes, stride, output_len) {
         return Some(data[..output_len].to_vec());
     }
     if !mirrored {
@@ -818,20 +821,47 @@ mod tests {
     }
 
     #[test]
+    fn single_copy_is_limited_to_small_packed_frames_outside_macos() {
+        assert_eq!(
+            copy_packed_at_once(2048, 2048, 2048 * 512),
+            !cfg!(target_os = "macos")
+        );
+        assert!(!copy_packed_at_once(2048, 2048, 2048 * 513));
+        assert!(!copy_packed_at_once(1280, 1344, 1280 * 180));
+        assert!(!copy_packed_at_once(15360, 15360, 15360 * 2160));
+    }
+
+    #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_packed_frames() {
-        let data: Vec<_> = (0..320 * 180 * 4).map(|i| i as u8).collect();
-        let mut samples = [0; 101];
-        for sample in &mut samples {
-            let start = std::time::Instant::now();
-            let result = std::hint::black_box(
-                copy_rows(std::hint::black_box(&data), 320 * 4, 320 * 4, 180, false).unwrap(),
+        use std::hint::black_box;
+
+        for (width, height) in [(320, 180), (640, 360), (1920, 1080), (3840, 2160)] {
+            let stride = width * 4;
+            let data: Vec<_> = (0..stride * height)
+                .map(|i| ((i * 17) ^ (i / 9)) as u8)
+                .collect();
+            let mut copies = [0; 31];
+            let mut totals = [0; 31];
+            for (copy, total) in copies.iter_mut().zip(&mut totals) {
+                let start = std::time::Instant::now();
+                let result =
+                    black_box(copy_rows(black_box(&data), stride, stride, height, false).unwrap());
+                *copy = start.elapsed().as_nanos();
+                let checksum = result.as_chunks::<8>().0.iter().fold(0u64, |sum, word| {
+                    sum.wrapping_add(u64::from_ne_bytes(*word))
+                });
+                black_box(checksum);
+                *total = start.elapsed().as_nanos();
+                assert!(result == data);
+            }
+            copies.sort_unstable();
+            totals.sort_unstable();
+            eprintln!(
+                "{width}x{height} copy {} ns, copy + read {} ns",
+                copies[15], totals[15]
             );
-            *sample = start.elapsed().as_nanos();
-            assert_eq!(result, data);
         }
-        samples.sort_unstable();
-        eprintln!("packed_frames {} ns", samples[50]);
     }
 
     #[test]
