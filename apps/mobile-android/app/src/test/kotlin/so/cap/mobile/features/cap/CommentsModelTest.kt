@@ -333,9 +333,9 @@ class CommentsModelTest {
                 "POST" -> edited()
                 "DELETE" -> deleted()
                 else ->
-                    serving(listOf(comment("c1", content = "Old", at = 5.0, author = "user_richie")))(
-                        request
-                    )
+                    serving(
+                        listOf(comment("c1", content = "Old", at = 5.0, author = "user_richie"))
+                    )(request)
             }
         }
 
@@ -418,14 +418,13 @@ class CommentsModelTest {
     fun aSentCommentCanBeTakenBackForAMoment() = runBlocking {
         val model =
             model(
-                handler =
-                    { request ->
-                        if (request.method == "DELETE") json("""{"success":true}""")
-                        else
-                            serving {
-                                json(comment("c_new", content = "Hello", at = 12.5))
-                            }(request)
-                    }
+                handler = { request ->
+                    if (request.method == "DELETE") json("""{"success":true}""")
+                    else
+                        serving {
+                            json(comment("c_new", content = "Hello", at = 12.5))
+                        }(request)
+                }
             )
         model.load().join()
         model.draft = "Hello"

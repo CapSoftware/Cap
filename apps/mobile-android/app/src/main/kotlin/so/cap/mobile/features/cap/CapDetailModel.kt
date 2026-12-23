@@ -1,10 +1,11 @@
 package so.cap.mobile.features.cap
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -154,7 +155,11 @@ class CapDetailModel(
 
     val threadedCommentCount: Int by derivedStateOf { threads.sumOf { 1 + it.replies.size } }
 
-    var draft by mutableStateOf("")
+    val composerText = TextFieldState()
+
+    var draft: String
+        get() = composerText.text.toString()
+        set(value) = composerText.setTextAndPlaceCursorAtEnd(value)
 
     var composerTimestamp: Double? by mutableStateOf(null)
 
@@ -667,14 +672,15 @@ class CapDetailModel(
         deliveries = deliveries + (comment.id to Delivery.Sending)
         return session.scope.launch {
             try {
-                val created = edits.sending.withLock {
-                    api.createComment(
-                        id,
-                        comment.content,
-                        comment.timestamp,
-                        comment.parentCommentId,
-                    )
-                }
+                val created =
+                    edits.sending.withLock {
+                        api.createComment(
+                            id,
+                            comment.content,
+                            comment.timestamp,
+                            comment.parentCommentId,
+                        )
+                    }
                 edits.recordCreated(created)
                 keepRow(comment.id, created.id)
                 if (highlightedCommentId == comment.id) highlightedCommentId = created.id
@@ -722,8 +728,7 @@ class CapDetailModel(
         return session.scope.launch {
             var created: CapComment? = null
             try {
-                created =
-                    api.createComment(id, text, original.timestamp, original.parentCommentId)
+                created = api.createComment(id, text, original.timestamp, original.parentCommentId)
                 api.deleteComment(original.id)
                 edits.recordCreated(created)
                 edits.recordDeleted(original.id)
@@ -830,16 +835,17 @@ class CapDetailModel(
             edits.pages.toList().forEach { it.putBack(removed) }
         }
         var asked = false
-        val deletion = session.scope.launch {
-            delay(after)
-            asked = true
-            try {
-                api.deleteComment(comment.id)
-            } catch (failure: CapApiException) {
-                restore()
-                session.toasts.show(failure.error)
+        val deletion =
+            session.scope.launch {
+                delay(after)
+                asked = true
+                try {
+                    api.deleteComment(comment.id)
+                } catch (failure: CapApiException) {
+                    restore()
+                    session.toasts.show(failure.error)
+                }
             }
-        }
         if (after > Duration.ZERO) {
             session.toasts.show(COMMENT_DELETED, R.drawable.ic_delete) {
                 if (!asked) {

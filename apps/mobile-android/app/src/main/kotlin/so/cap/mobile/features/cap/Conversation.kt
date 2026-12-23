@@ -96,7 +96,8 @@ internal fun rememberConversationState(model: CapDetailModel): ConversationState
     val comments = rememberLazyListState()
     val transcript = rememberLazyListState()
     val summary = rememberLazyListState()
-    val field = rememberSaveable(model.id.rawValue, saver = TextFieldState.Saver) { TextFieldState() }
+    val field =
+        rememberSaveable(model.id.rawValue, saver = TextFieldState.Saver) { TextFieldState() }
     return remember(comments, transcript, summary, field) {
         ConversationState(comments, summary, TranscriptReading(transcript, field))
     }
@@ -155,9 +156,13 @@ internal fun ConversationFeed(
     val list = state.list(current)
     val text = (model.transcript as? CapDetailModel.Transcript.Loaded)?.text
     val contents = rememberSummaryContents(model)
-    val matches = remember(text, reading.query) { reading.query.takeIf { it.isNotEmpty() }?.let { text?.search(it) } }
+    val matches =
+        remember(text, reading.query) {
+            reading.query.takeIf { it.isNotEmpty() }?.let { text?.search(it) }
+        }
     val clock = remember(player) { { player?.let { it.scrubTime ?: it.currentTime } } }
-    val activeComment = remember(model, player) { derivedStateOf { clock()?.let(model::momentAt)?.id } }
+    val activeComment =
+        remember(model, player) { derivedStateOf { clock()?.let(model::momentAt)?.id } }
     val passedComment =
         remember(model, player) {
             derivedStateOf {
@@ -165,9 +170,12 @@ internal fun ConversationFeed(
                 model.moments.lastOrNull { (it.timestamp ?: 0.0) <= now }?.id
             }
         }
-    val activeSentence = remember(text, player) { derivedStateOf { clock()?.let { text?.sentenceAt(it) } } }
+    val activeSentence =
+        remember(text, player) { derivedStateOf { clock()?.let { text?.sentenceAt(it) } } }
     val activeChapter =
-        remember(contents, player) { derivedStateOf { clock()?.let { activeChapter(contents.chapters, it) } } }
+        remember(contents, player) {
+            derivedStateOf { clock()?.let { activeChapter(contents.chapters, it) } }
+        }
     val density = LocalDensity.current
     val hand =
         rememberMarginHand(
@@ -175,7 +183,9 @@ internal fun ConversationFeed(
             place = { spot, rowSize ->
                 when (current) {
                     Section.Transcript ->
-                        activeSentence.value?.let { text?.let { all -> reading.lineCenter(all, it) } }
+                        activeSentence.value?.let {
+                            text?.let { all -> reading.lineCenter(all, it) }
+                        }
                     Section.Summary -> rowSize / 2f
                     else -> with(density) { (ROOT_TOP + ROOT_AVATAR / 2).toPx() }
                 }
@@ -185,7 +195,9 @@ internal fun ConversationFeed(
                     Section.Transcript ->
                         activeSentence.value
                             ?.takeIf { reading.query.isEmpty() }
-                            ?.let { HandSpot(TranscriptReading.paragraphKey(it.paragraph), it.index) }
+                            ?.let {
+                                HandSpot(TranscriptReading.paragraphKey(it.paragraph), it.index)
+                            }
                     Section.Summary -> activeChapter.value?.let { HandSpot(chapterKey(it)) }
                     else ->
                         passedComment.value
@@ -196,7 +208,11 @@ internal fun ConversationFeed(
         )
     LaunchedEffect(current) { if (current == Section.Transcript) model.loadTranscript() }
     LaunchedEffect(model.sectionRevealRequests, reading.query) {
-        if (model.sectionRevealRequests != 0 && current == Section.Transcript && reading.query.isNotEmpty()) {
+        if (
+            model.sectionRevealRequests != 0 &&
+                current == Section.Transcript &&
+                reading.query.isNotEmpty()
+        ) {
             reading.list.scrollToItem(if (hasTabs) 1 else 0)
         }
     }
@@ -228,7 +244,11 @@ internal fun ConversationFeed(
             }
             if (showsReactions) {
                 item(key = REACTIONS_KEY, contentType = REACTIONS_KEY) {
-                    ReactionSummary(model, player, Modifier.padding(start = MARGIN - 4.dp, end = 12.dp))
+                    ReactionSummary(
+                        model,
+                        player,
+                        Modifier.padding(start = MARGIN - 4.dp, end = 12.dp),
+                    )
                 }
             }
             val searches = current == Section.Transcript && text != null
@@ -241,7 +261,7 @@ internal fun ConversationFeed(
                                 model.section = it
                             }
                         }
-                        if (searches && text != null) {
+                        if (searches) {
                             TranscriptSearch(model, text, session.toasts, reading, Modifier)
                         }
                     }

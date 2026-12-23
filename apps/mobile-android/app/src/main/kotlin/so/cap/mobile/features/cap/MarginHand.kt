@@ -52,8 +52,7 @@ internal fun rememberMarginHand(
 ): MarginHandState {
     val placed by rememberUpdatedState(place)
     val spotted by rememberUpdatedState(spot)
-    val state =
-        remember(list) { MarginHandState(list) { at, size -> placed(at, size) } }
+    val state = remember(list) { MarginHandState(list) { at, size -> placed(at, size) } }
     val now by remember { derivedStateOf { spotted() } }
     LaunchedEffect(state) {
         snapshotFlow { now }

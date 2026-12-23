@@ -59,7 +59,8 @@ internal fun rememberSummaryContents(model: CapDetailModel): SummaryContents {
     val detail = model.detail
     val settings = detail?.viewer?.settings
     val summary = detail?.summary?.takeUnless { settings?.disableSummary == true }.orEmpty()
-    val chapters = if (settings?.disableChapters == true) emptyList() else detail?.chapters.orEmpty()
+    val chapters =
+        if (settings?.disableChapters == true) emptyList() else detail?.chapters.orEmpty()
     return remember(summary, chapters) { SummaryContents(SummaryText.blocks(summary), chapters) }
 }
 
@@ -88,7 +89,10 @@ internal fun LazyListScope.summarySection(
                 modifier =
                     appear
                         .padding(horizontal = MARGIN)
-                        .padding(top = if (contents.blocks.isEmpty()) 16.dp else 24.dp, bottom = 4.dp)
+                        .padding(
+                            top = if (contents.blocks.isEmpty()) 16.dp else 24.dp,
+                            bottom = 4.dp,
+                        )
                         .semantics { heading() },
                 color = CapTheme.colors.onCanvas,
                 style = ChaptersHeading,
@@ -234,27 +238,29 @@ private fun ChapterRow(
         Text(
             chapter.title,
             modifier =
-                Modifier.weight(1f).clearAndSetSemantics {}.drawBehind {
-                    val layout = title ?: return@drawBehind
-                    val last = layout.lineCount - 1
-                    val y = layout.getLineBaseline(last) - 1.dp.toPx()
-                    val gap = 8.dp.toPx()
-                    val step = 6.dp.toPx()
-                    val rtl = layoutDirection == LayoutDirection.Rtl
-                    var x = if (rtl) 0f else layout.getLineRight(last) + gap
-                    val until = if (rtl) layout.getLineLeft(last) - gap else size.width
-                    x = step * ceil(x / step)
-                    while (x <= until) {
-                        drawLine(
-                            leader,
-                            Offset(x, y),
-                            Offset(x, y),
-                            1.5.dp.toPx(),
-                            StrokeCap.Round,
-                        )
-                        x += step
-                    }
-                },
+                Modifier.weight(1f)
+                    .clearAndSetSemantics {}
+                    .drawBehind {
+                        val layout = title ?: return@drawBehind
+                        val last = layout.lineCount - 1
+                        val y = layout.getLineBaseline(last) - 1.dp.toPx()
+                        val gap = 8.dp.toPx()
+                        val step = 6.dp.toPx()
+                        val rtl = layoutDirection == LayoutDirection.Rtl
+                        var x = if (rtl) 0f else layout.getLineRight(last) + gap
+                        val until = if (rtl) layout.getLineLeft(last) - gap else size.width
+                        x = step * ceil(x / step)
+                        while (x <= until) {
+                            drawLine(
+                                leader,
+                                Offset(x, y),
+                                Offset(x, y),
+                                1.5.dp.toPx(),
+                                StrokeCap.Round,
+                            )
+                            x += step
+                        }
+                    },
             color = colors.onCanvas,
             style = if (current) CapType.control else CapType.bodyText,
             onTextLayout = { title = it },
@@ -267,8 +273,7 @@ private fun ChapterRow(
                     player == null -> colors.onCanvasSecondary
                     else -> colors.link
                 },
-            style =
-                (if (current) CapType.control else CapType.bodyText).monospacedDigit(),
+            style = (if (current) CapType.control else CapType.bodyText).monospacedDigit(),
         )
     }
 }

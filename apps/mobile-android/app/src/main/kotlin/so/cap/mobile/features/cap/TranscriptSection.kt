@@ -107,8 +107,7 @@ internal fun LazyListScope.transcriptSection(
 ) {
     when (val transcript = model.transcript) {
         Transcript.Idle,
-        Transcript.Loading ->
-            item(key = TRANSCRIPT_LOADING_KEY) { TranscriptPlaceholder(appear) }
+        Transcript.Loading -> item(key = TRANSCRIPT_LOADING_KEY) { TranscriptPlaceholder(appear) }
         is Transcript.Unavailable ->
             item(key = TRANSCRIPT_NONE_KEY) { NoTranscript(model, transcript, appear) }
         is Transcript.Loaded ->
@@ -139,7 +138,9 @@ private fun TranscriptPlaceholder(modifier: Modifier) {
     ) {
         for (width in listOf(0.96f, 0.9f, 0.98f, 0.54f, 0f, 0.92f, 0.97f, 0.7f)) {
             Box(
-                Modifier.fillMaxWidth(width).size(height = 16.dp, width = 1.dp).fillMaxWidth()
+                Modifier.fillMaxWidth(width)
+                    .size(height = 16.dp, width = 1.dp)
+                    .fillMaxWidth()
                     .background(ink, RoundedCornerShape(8.dp))
             )
         }
@@ -260,8 +261,9 @@ private fun ParagraphRow(
                                     reading.follows = true
                                     player.seek(sentence.start)
                                 }
-                            } else if (selection.first == selection.last &&
-                                sentence.index == selection.first
+                            } else if (
+                                selection.first == selection.last &&
+                                    sentence.index == selection.first
                             ) {
                                 reading.clearSelection()
                             } else {

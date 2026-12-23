@@ -23,9 +23,10 @@ data class Paragraph(
     val start: Double
         get() = sentences.first().start
 
-    fun sentenceAt(offset: Int): Sentence = sentences.lastOrNull {
-        it.offset <= offset
-    } ?: sentences.first()
+    fun sentenceAt(offset: Int): Sentence =
+        sentences.lastOrNull {
+            it.offset <= offset
+        } ?: sentences.first()
 }
 
 data class TranscriptMatch(val sentence: Sentence, val ranges: List<IntRange>)
@@ -69,11 +70,7 @@ class TranscriptText(val paragraphs: List<Paragraph>) {
         }
 
     private fun chosen(selection: IntRange): List<List<Sentence>> =
-        sentences
-            .filter { it.index in selection }
-            .groupBy { it.paragraph }
-            .values
-            .toList()
+        sentences.filter { it.index in selection }.groupBy { it.paragraph }.values.toList()
 
     private fun List<Sentence>.joinText(): String {
         val whole = paragraphs[first().paragraph].text
@@ -175,7 +172,8 @@ class TranscriptText(val paragraphs: List<Paragraph>) {
         private fun StringBuilder.needsSpaceBefore(next: String): Boolean =
             isNotEmpty() && !(isWide(last()) && isWide(next.first()))
 
-        private fun isWide(char: Char): Boolean = char in '\u3000'..'\u9FFF' || char in '\uFF00'..'\uFFEF'
+        private fun isWide(char: Char): Boolean =
+            char in '\u3000'..'\u9FFF' || char in '\uFF00'..'\uFFEF'
     }
 }
 
@@ -184,7 +182,8 @@ object Sentences {
     private const val WIDE_STOPS = "。！？"
     private const val CLOSERS = "\"'”’)]»」』"
 
-    fun ends(text: String): Boolean = text.trimEnd { it in CLOSERS }.lastOrNull()?.let { it in STOPS } == true
+    fun ends(text: String): Boolean =
+        text.trimEnd { it in CLOSERS }.lastOrNull()?.let { it in STOPS } == true
 
     fun ranges(text: String): List<IntRange> {
         val ranges = mutableListOf<IntRange>()
@@ -240,7 +239,9 @@ private class Folded(val text: String, private val origins: IntArray, private va
                     if (point < 0x80) Character.toLowerCase(point).toChar().toString()
                     else
                         Normalizer.normalize(source.substring(at, at + size), Normalizer.Form.NFD)
-                            .filterNot { Character.getType(it) == Character.NON_SPACING_MARK.toInt() }
+                            .filterNot {
+                                Character.getType(it) == Character.NON_SPACING_MARK.toInt()
+                            }
                             .lowercase()
                 for (char in plain) {
                     text.append(char)

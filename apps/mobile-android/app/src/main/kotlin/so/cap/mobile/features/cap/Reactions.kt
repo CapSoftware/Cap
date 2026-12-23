@@ -116,8 +116,7 @@ private fun reactionNames(model: CapDetailModel, reactions: List<CapComment>): S
 @Composable
 internal fun personName(model: CapDetailModel, comment: CapComment): String =
     if (model.isMine(comment)) stringResource(R.string.viewer_you)
-    else
-        comment.author.name?.trim()?.ifEmpty { null } ?: stringResource(R.string.comment_anonymous)
+    else comment.author.name?.trim()?.ifEmpty { null } ?: stringResource(R.string.comment_anonymous)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,7 +199,11 @@ private fun ReactionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Avatar(reaction.author.name.orEmpty().ifBlank { name }, reaction.author.imageUrl, size = 32.dp)
+        Avatar(
+            reaction.author.name.orEmpty().ifBlank { name },
+            reaction.author.imageUrl,
+            size = 32.dp,
+        )
         Text(name, Modifier.weight(1f), style = CapType.bodyText, maxLines = 1)
         if (model.isMine(reaction) && model.deliveries[reaction.id] == null) {
             Text(

@@ -30,6 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,9 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -124,10 +125,6 @@ internal fun CommentComposer(
     var focused by remember { mutableStateOf(false) }
     var resumes by remember { mutableStateOf(false) }
     var autoPin by rememberSaveable(model.id.rawValue) { mutableStateOf(true) }
-    var field by remember { mutableStateOf(TextFieldValue(model.draft, TextRange(model.draft.length))) }
-    if (field.text != model.draft) {
-        field = TextFieldValue(model.draft, TextRange(model.draft.length))
-    }
     val reply = model.replyingTo
     val editing = model.editing
     val answers = reply != null || editing != null
@@ -209,37 +206,33 @@ internal fun CommentComposer(
             Row(verticalAlignment = Alignment.Bottom) {
                 if (showsPin && (!largeText || editorOnly)) pin()
                 BasicTextField(
-                    value = field,
-                    onValueChange = {
-                        val clipped = it.text.clippedToComment()
-                        field = if (clipped == it.text) it else TextFieldValue(clipped, TextRange(clipped.length))
-                        model.draft = clipped
-                    },
+                    state = model.composerText,
                     modifier =
-                        Modifier.weight(1f)
-                            .focusRequester(focus)
-                            .onFocusChanged { state ->
-                                if (state.isFocused && !focused) {
-                                    if (canPin && autoPin && model.draft.isEmpty()) {
-                                        model.beginComposing(player?.currentTime ?: 0.0)
-                                    }
-                                    resumes = player?.isPlaying == true
-                                    player?.player?.pause()
-                                } else if (!state.isFocused && focused) {
-                                    if (model.draft.isEmpty() && editing == null) {
-                                        model.composerTimestamp = null
-                                        resume()
-                                    }
+                        Modifier.weight(1f).focusRequester(focus).onFocusChanged { state ->
+                            if (state.isFocused && !focused) {
+                                if (canPin && autoPin && model.draft.isEmpty()) {
+                                    model.beginComposing(player.currentTime)
                                 }
-                                focused = state.isFocused
-                                onFocusChange(state.isFocused)
-                            },
+                                resumes = player?.isPlaying == true
+                                player?.player?.pause()
+                            } else if (!state.isFocused && focused) {
+                                if (model.draft.isEmpty() && editing == null) {
+                                    model.composerTimestamp = null
+                                    resume()
+                                }
+                            }
+                            focused = state.isFocused
+                            onFocusChange(state.isFocused)
+                        },
                     textStyle = CapType.bodyText.copy(color = colors.onCanvas),
                     keyboardOptions =
                         KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     cursorBrush = SolidColor(colors.link),
-                    maxLines = if (editorOnly || compactReply) 1 else MAX_LINES,
-                    decorationBox = { inner ->
+                    inputTransformation = CommentLimit,
+                    lineLimits =
+                        if (editorOnly || compactReply) TextFieldLineLimits.SingleLine
+                        else TextFieldLineLimits.MultiLine(maxHeightInLines = MAX_LINES),
+                    decorator = { inner ->
                         Box(
                             Modifier.heightIn(min = COMMENT_FIELD_HEIGHT)
                                 .padding(
@@ -250,7 +243,7 @@ internal fun CommentComposer(
                                 ),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (field.text.isEmpty()) {
+                            if (model.composerText.text.isEmpty()) {
                                 Text(
                                     composerPrompt(model),
                                     color = colors.onCanvasSecondary,
@@ -263,12 +256,14 @@ internal fun CommentComposer(
                         }
                     },
                 )
-                val sends = model.draft.isNotBlank() || focused || answers || !model.reactionsEnabled
+                val sends =
+                    model.draft.isNotBlank() || focused || answers || !model.reactionsEnabled
                 AnimatedContent(
                     sends,
                     modifier = Modifier.padding(4.dp),
                     transitionSpec = {
-                        (scaleIn(CapMotion.bouncy(), 0.6f) + fadeIn(CapMotion.snappy())) togetherWith
+                        (scaleIn(CapMotion.bouncy(), 0.6f) +
+                            fadeIn(CapMotion.snappy())) togetherWith
                             (scaleOut(CapMotion.snappy(), 0.6f) + fadeOut(CapMotion.snappy()))
                     },
                     label = "composer",
@@ -351,11 +346,9 @@ private fun ComposerContext(model: CapDetailModel) {
             )
         }
         Box(
-            Modifier.size(CapTheme.touchTarget)
-                .clip(CircleShape)
-                .clickable(role = Role.Button) {
-                    if (edits) model.cancelEditing() else model.cancelReply()
-                },
+            Modifier.size(CapTheme.touchTarget).clip(CircleShape).clickable(role = Role.Button) {
+                if (edits) model.cancelEditing() else model.cancelReply()
+            },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -457,6 +450,14 @@ private fun PinToggle(pinned: Double?, now: Double?, onChange: (Boolean) -> Unit
                 modifier = Modifier.size(14.dp),
             )
         }
+    }
+}
+
+private val CommentLimit = InputTransformation {
+    val kept = toString().clippedToComment()
+    if (kept.length < length) {
+        replace(kept.length, length, "")
+        placeCursorAtEnd()
     }
 }
 

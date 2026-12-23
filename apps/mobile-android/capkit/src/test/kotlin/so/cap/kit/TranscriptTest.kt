@@ -58,7 +58,8 @@ class TranscriptTest {
 
     @Test
     fun sentencesKnowWhereTheySitInTheirParagraph() {
-        val text = TranscriptText.of(cues(0.0 to "One.", 1.0 to "Two.", 2.0 to "これは。", 3.0 to "はい。"))
+        val text =
+            TranscriptText.of(cues(0.0 to "One.", 1.0 to "Two.", 2.0 to "これは。", 3.0 to "はい。"))
         val paragraph = text.paragraphs.single()
 
         assertEquals("One. Two. これは。はい。", paragraph.text)
@@ -88,7 +89,10 @@ class TranscriptTest {
 
         assertTrue(text.sentences.all { it.text.length <= 261 })
         assertTrue(text.paragraphs.size > 5)
-        assertEquals(run.joinToString(" ") { it.text }, text.sentences.joinToString(" ") { it.text })
+        assertEquals(
+            run.joinToString(" ") { it.text },
+            text.sentences.joinToString(" ") { it.text },
+        )
     }
 
     @Test
@@ -124,7 +128,8 @@ class TranscriptTest {
     @Test
     fun aSummaryLeadsWithItsFirstSentenceAndSplitsTheRest() {
         val long = "A sentence of about sixty characters that says one more thing."
-        val blocks = SummaryText.blocks("I redesign the editor. " + List(6) { long }.joinToString(" "))
+        val blocks =
+            SummaryText.blocks("I redesign the editor. " + List(6) { long }.joinToString(" "))
 
         assertEquals(SummaryBlock.Lead("I redesign the editor."), blocks.first())
         assertEquals(3, blocks.size)

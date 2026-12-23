@@ -245,13 +245,12 @@ private fun CommentRow(
                         onClick = {},
                     )
                     .semantics(mergeDescendants = true) {
-                        customActions =
-                            actions.map { action ->
-                                CustomAccessibilityAction(action.label) {
-                                    action.run()
-                                    true
-                                }
+                        customActions = actions.map { action ->
+                            CustomAccessibilityAction(action.label) {
+                                action.run()
+                                true
                             }
+                        }
                     }
                     .padding(
                         start = MARGIN + inset,
@@ -280,9 +279,11 @@ private fun CommentRow(
                         }
                         if (model.isMine(comment) && delivery == null) {
                             Box(
-                                Modifier.size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { menu = true },
+                                Modifier.size(32.dp).clip(CircleShape).clickable(
+                                    role = Role.Button
+                                ) {
+                                    menu = true
+                                },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -405,7 +406,7 @@ private fun MoreReplies(row: DiscussionRow.MoreReplies, model: CapDetailModel, m
         modifier
             .fillMaxWidth()
             .drawBehind { drawElbow(line, continues = false, 24.dp) }
-            .padding(start = MARGIN + REPLY_INSET - 4.dp),
+            .padding(start = MARGIN + REPLY_INSET - 4.dp)
     ) {
         LinkButton(
             pluralStringResource(R.plurals.comment_show_more, row.hidden, row.hidden),

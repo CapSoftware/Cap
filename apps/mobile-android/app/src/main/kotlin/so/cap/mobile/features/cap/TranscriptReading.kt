@@ -128,10 +128,10 @@ internal fun FollowTheVideo(
     LaunchedEffect(reading, text, player, shown) {
         if (text == null || player == null || !shown) return@LaunchedEffect
         snapshotFlow {
-                if (reading.follows && reading.query.isEmpty() && reading.selection == null) {
-                    text.sentenceAt(player.scrubTime ?: player.currentTime)
-                } else null
-            }
+            if (reading.follows && reading.query.isEmpty() && reading.selection == null) {
+                text.sentenceAt(player.scrubTime ?: player.currentTime)
+            } else null
+        }
             .filterNotNull()
             .collectLatest { reading.reveal(text, it, firmly = false) }
     }

@@ -76,9 +76,9 @@ private class FanState {
 
     fun at(screen: Offset, reach: Float): Int {
         if (cell <= 0f || screen.y > bottom || screen.y < top - reach) return -1
-        return ((screen.x - left) / cell)
-            .toInt()
-            .takeIf { screen.x >= left && it in Reactions.emojis.indices } ?: -1
+        return ((screen.x - left) / cell).toInt().takeIf {
+            screen.x >= left && it in Reactions.emojis.indices
+        } ?: -1
     }
 }
 
@@ -199,11 +199,10 @@ private fun ReactionFan(fan: FanState, onChoose: (String) -> Unit) {
                     popupContentSize: IntSize,
                 ) =
                     IntOffset(
-                        (anchorBounds.center.x - popupContentSize.width / 2)
-                            .coerceIn(
-                                margin,
-                                maxOf(margin, windowSize.width - popupContentSize.width - margin),
-                            ),
+                        (anchorBounds.center.x - popupContentSize.width / 2).coerceIn(
+                            margin,
+                            maxOf(margin, windowSize.width - popupContentSize.width - margin),
+                        ),
                         (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(margin),
                     )
             }
