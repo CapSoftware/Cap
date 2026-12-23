@@ -360,6 +360,7 @@ fun MainShell(
             SettingsLinks(
                 openCap = { backStack.add(Route.Cap(it)) },
                 openProject = { backStack.add(Route.Studio(it)) },
+                openScreenshot = { backStack.add(Route.Screenshot(it)) },
                 signOut = { signOut() },
             )
         }
