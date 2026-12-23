@@ -2013,6 +2013,40 @@ fn refining_a_gap_after_a_caption_moved_before_it_keeps_the_edit() {
 }
 
 #[test]
+fn batched_cuts_keep_the_stretched_timing_of_surviving_words() {
+    let durations = [6., 8.];
+    let mut p = project(
+        &[("first", 1., 2.), ("middle", 3., 4.), ("last", 5., 6.)],
+        &durations,
+    );
+    cap_project::synchronize_captions(&mut p, &durations);
+    let track = &mut timeline_mut(&mut p).caption_segments[0];
+    (track.start, track.end) = (2., 12.);
+    assert!(p.save_caption_display_timing(0, &durations));
+
+    for (cuts, first_end, start, end) in [
+        ([2.25..2.75, 4.5..6.], 4., 5.5, 7.5),
+        ([2.25..2.75, 4.5..5.75], 4., 5.5, 7.5),
+        ([1.8..2., 3.2..6.], 3.6, 5.8, 6.2),
+    ] {
+        for batch_size in [1, 2] {
+            let mut edited = p.clone();
+            for batch in cuts.rchunks(batch_size) {
+                let report = apply_source_cuts(timeline_mut(&mut edited), &durations, batch);
+                assert_eq!(report.applied, batch.len());
+                cap_project::synchronize_captions(&mut edited, &durations);
+            }
+            let tracks = &timeline(&edited).caption_segments;
+            assert!(close(tracks[0].start, 2.) && close(tracks[0].end, first_end));
+            let middle = tracks.iter().find(|t| t.text == "middle").unwrap();
+            assert!(close(middle.start, start) && close(middle.end, end));
+            assert!(close(f64::from(middle.words[0].start), start));
+            assert!(close(f64::from(middle.words[0].end), end));
+        }
+    }
+}
+
+#[test]
 fn restoring_a_gap_shifts_a_caption_start_rounded_below_the_join() {
     let durations = &[6.];
     let mut p = project(&[("after", 2.6, 2.8)], durations);
