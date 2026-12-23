@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -32,13 +35,14 @@ import java.io.File
 import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.ScreenshotProject
@@ -118,27 +122,61 @@ private fun MissingScreenshot(onClose: () -> Unit) = CapMediaTheme {
     }
 }
 
-// The same picture is written once, however many times it is copied, shared and saved.
+// The same picture is written once, however many times it is copied, shared and saved. It is
+// written as soon as the hand rests, so by the time Share is tapped there is only a sheet to open.
 private class ScreenshotFiles(
     private val context: Context,
     private val projects: ScreenshotProjects,
     private val images: ScreenshotImages,
-    private val scope: CoroutineScope,
 ) {
-    private var made: Triple<ScreenshotProject, ImageFormat, Deferred<File>>? = null
+    private class Made(
+        val project: ScreenshotProject,
+        val format: ImageFormat,
+        val file: Deferred<File>,
+    ) {
+        var sent = false
+    }
 
-    fun file(project: ScreenshotProject, format: ImageFormat): Deferred<File> {
-        made?.let { (madeOf, madeAs, file) ->
-            if (madeOf == project && madeAs == format && !file.isCancelled) return file
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var made: Made? = null
+
+    suspend fun send(project: ScreenshotProject, format: ImageFormat): File =
+        make(project, format).also { it.sent = true }.file.await()
+
+    fun prepare(project: ScreenshotProject, format: ImageFormat) {
+        val visible = project.visible
+        if (visible.width * visible.height <= PREPARED_PIXELS) make(project, format)
+    }
+
+    fun forget() {
+        val old = made ?: return
+        made = null
+        if (old.sent) return
+        old.file.cancel()
+        scope.launch {
+            old.file.join()
+            if (!old.file.isCancelled) old.file.await().parentFile?.deleteRecursively()
         }
-        val file =
-            scope.async(Dispatchers.IO) {
-                val export = ScreenshotExport(context, project, images, projects.source(project.id))
-                val kind = if (export.fitsJpeg) format else ImageFormat.PNG
-                projects.export(project.id, kind.file).also { export.write(it, kind) }
+    }
+
+    private fun make(project: ScreenshotProject, format: ImageFormat): Made {
+        made?.let {
+            if (it.project == project && it.format == format && !it.file.isCancelled) return it
+        }
+        forget()
+        val file = scope.async {
+            val export = ScreenshotExport(context, project, images, projects.source(project.id))
+            val kind = if (export.fitsJpeg) format else ImageFormat.PNG
+            val file = projects.export(project.id, kind.file)
+            try {
+                export.write(file, kind)
+            } catch (stopped: CancellationException) {
+                file.parentFile?.deleteRecursively()
+                throw stopped
             }
-        made = Triple(project, format, file)
-        return file
+            file
+        }
+        return Made(project, format, file).also { made = it }
     }
 }
 
@@ -168,12 +206,19 @@ private fun ScreenshotSession(
         )
     }
     val files = remember {
-        ScreenshotFiles(
-            context,
-            projects,
-            opened.images,
-            CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
-        )
+        ScreenshotFiles(context, projects, opened.images)
+    }
+    DisposableEffect(files) { onDispose { files.forget() } }
+    LaunchedEffect(files) {
+        snapshotFlow {
+            if (model.busy || model.editingText != null) null
+            else model.finished to model.taste.format
+        }
+            .collectLatest { rested ->
+                if (rested == null) return@collectLatest
+                delay(REST_MILLIS)
+                files.prepare(rested.first, rested.second)
+            }
     }
     var waiting by remember { mutableStateOf(false) }
     fun send(use: suspend (File) -> Unit) {
@@ -186,7 +231,7 @@ private fun ScreenshotSession(
             }
             val file =
                 try {
-                    files.file(model.project, model.taste.format).await()
+                    files.send(model.project, model.taste.format)
                 } catch (_: IOException) {
                     null
                 } finally {
@@ -272,3 +317,5 @@ fun importScreenshot(
 }
 
 private const val PATIENCE_MILLIS = 250L
+private const val REST_MILLIS = 400L
+private const val PREPARED_PIXELS = 12_000_000.0
