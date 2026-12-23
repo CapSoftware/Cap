@@ -31,6 +31,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
@@ -47,6 +48,7 @@ import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
 import so.cap.mobile.app.AppModel
 import so.cap.mobile.app.Phase
+import so.cap.mobile.app.SignInMemory
 import so.cap.mobile.app.credentialStore
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.auth.SignInModel
@@ -63,7 +65,8 @@ class SignInTest {
     private val key = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e"
     private val richie = CredentialSnapshot(key, "user_richie")
     private val callback = "cap://auth?api_key=$key&user_id=user_richie"
-    private val wrongCode = "That code didn't work. Request a new one."
+    private val wrongCode = "That code didn't match. Each code works once, so send a new one."
+    private val title = hasText("Record your screen.", substring = true)
 
     private lateinit var scenario: ActivityScenario<MainActivity>
     private lateinit var model: AppModel
@@ -116,7 +119,7 @@ class SignInTest {
     private val resendCountdown =
         SemanticsMatcher("counts down to the next code") { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().any {
-                Regex("You can resend in 0:[0-9]{2}\\.").matches(it.text)
+                Regex("Send a new code in 0:[0-9]{2}").matches(it.text)
             }
         }
 
@@ -132,12 +135,6 @@ class SignInTest {
     private fun SemanticsNodeInteraction.scrollToAndClick() =
         performScrollTo().assertIsDisplayed().performClick()
 
-    private fun completeFirstRun() {
-        compose.onNode(hasText("Choose what to allow.")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Screen capture")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Continue")).performScrollTo().performClick()
-    }
-
     private fun reachTheCodeStep() {
         reachTheCodeStep(checkNotNull(signIn))
     }
@@ -145,10 +142,10 @@ class SignInTest {
     private fun reachTheCodeStep(signIn: SignInModel) {
         compose.onNode(hasText("Continue with email")).scrollToAndClick()
         compose.onNode(email).performTextInput("richie@cap.so")
-        compose.onNode(hasText("Send code")).scrollToAndClick()
+        compose.onNode(hasText("Send code")).performClick()
         awaitResponse { signIn.step is SignInModel.Step.Code || signIn.errorMessage != null }
         assertNull("The code request failed", signIn.errorMessage)
-        compose.onNode(hasText("Enter the code")).assertIsDisplayed()
+        compose.onNode(hasText("Enter the code.")).assertIsDisplayed()
     }
 
     private fun awaitResponse(ready: () -> Boolean) {
@@ -168,8 +165,7 @@ class SignInTest {
     @Test
     fun signIn() {
         launch()
-        compose.onNode(hasText("Record your screen.")).assertIsDisplayed()
-        compose.onNode(hasText("Get a link or edit before you share.")).assertIsDisplayed()
+        compose.onNode(title).assertIsDisplayed()
         compose.onNode(hasText("Continue with email")).assertIsEnabled()
         compose.onNode(hasText("Continue with Apple")).assertDoesNotExist()
         compose.onNode(hasText("Continue with Google")).assertIsEnabled()
@@ -182,12 +178,11 @@ class SignInTest {
         compose.onNode(hasText("Continue")).assertDoesNotExist()
         compose.onNode(hasText("Send a new code")).assertDoesNotExist()
         compose.onNode(hasText("Open email app")).assertIsEnabled()
-        compose.onNode(hasText("Change email")).assertIsEnabled()
+        compose.onNode(hasText("Change")).assertIsEnabled()
         assertNull(app.services.vault.credentials)
 
         compose.onNode(code).performTextInput("123456")
 
-        completeFirstRun()
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(richie, app.services.vault.credentials)
         assertEquals(richie, credentialStore(app, app.services.environment).load())
@@ -199,9 +194,10 @@ class SignInTest {
         compose.onNode(hasText("Continue with email")).scrollToAndClick()
         compose.onNode(hasText("What's your email?")).assertIsDisplayed()
 
+        Espresso.closeSoftKeyboard()
         Espresso.pressBack()
 
-        compose.onNode(hasText("Record your screen.")).assertIsDisplayed()
+        compose.onNode(title).assertIsDisplayed()
         compose.onNode(hasText("Continue with email")).performScrollTo().assertIsDisplayed()
     }
 
@@ -241,10 +237,10 @@ class SignInTest {
         compose.onNode(code).performTextInput("000000")
         error(wrongCode).assertIsDisplayed()
 
-        compose.onNode(hasText("Send a new code")).scrollToAndClick()
+        compose.onNode(hasText("Send a new code")).performClick()
 
         compose.onNode(hasText("A new code is on its way.")).performScrollTo().assertIsDisplayed()
-        compose.onNode(resendCountdown).performScrollTo().assertIsDisplayed()
+        compose.onNode(resendCountdown).assertIsDisplayed()
         compose.onNode(hasText("Send a new code")).assertDoesNotExist()
         compose.onNode(anyError).assertDoesNotExist()
         compose.onNode(code and hasStateDescription("Empty")).assertIsDisplayed()
@@ -278,6 +274,7 @@ class SignInTest {
                     SignInModel(
                         api = CapApi(environment, "Cap-Android/test", credentials = { null }),
                         scope = activity.lifecycleScope,
+                        memory = SignInMemory(File(app.cacheDir, "unused-sign-in.json")),
                     ) {
                         attempts++
                         saving.complete(Unit)
@@ -294,11 +291,11 @@ class SignInTest {
             compose.runOnIdle { assertEquals(0, attempts) }
             compose.onNode(code).performTextInput("6")
             awaitResponse { saving.isCompleted || form.errorMessage != null }
-            compose.onNode(hasText("Checking your code…")).performScrollTo().assertIsDisplayed()
+            compose.onNode(hasText("Checking your code…")).assertIsDisplayed()
             compose.onNode(code).assertIsNotEnabled()
             compose.onNode(hasContentDescription("Back")).assertIsNotEnabled()
-            compose.onNode(hasText("Change email")).assertIsNotEnabled()
-            compose.onNode(hasText("Open email app")).assertIsNotEnabled()
+            compose.onNode(hasText("Change")).assertIsNotEnabled()
+            compose.onNode(hasText("Open email app")).assertDoesNotExist()
             compose.onNode(hasText("Send a new code")).assertDoesNotExist()
             release.complete(Unit)
             awaitResponse { form.activity == null }
@@ -306,7 +303,7 @@ class SignInTest {
             error(message).performScrollTo().assertIsDisplayed()
             compose.runOnIdle { screen.intValue++ }
             error(message).performScrollTo().assertIsDisplayed()
-            compose.onNode(code and hasStateDescription("1 2 3 4 5 6")).assertIsEnabled()
+            compose.onNode(code and hasStateDescription("1 2 3 4 5 6")).assertIsNotEnabled()
             compose.onNode(hasText("Send a new code")).assertIsEnabled()
             compose.runOnIdle { assertEquals(1, attempts) }
         }
@@ -340,10 +337,63 @@ class SignInTest {
 
         compose.onNode(hasText("What's your email?")).assertIsDisplayed()
         compose.onNode(email and hasText("richie@cap.so")).assertIsDisplayed()
-        compose.onNode(hasText("Send code")).scrollToAndClick()
-        compose.onNode(hasText("Change email")).scrollToAndClick()
+        compose.onNode(hasText("Send code")).performClick()
+        compose.onNode(hasText("Change")).scrollToAndClick()
         compose.onNode(email and hasText("richie@cap.so")).assertIsDisplayed()
         compose.onNode(code).assertDoesNotExist()
+    }
+
+    @Test
+    fun theCodeStepSurvivesTheActivityBeingRecreated() {
+        launch()
+        reachTheCodeStep()
+
+        compose.unregisterIdlingResource(keyboard)
+        scenario.recreate()
+        scenario.onActivity { keyboard = KeyboardSettled(it) }
+        compose.registerIdlingResource(keyboard)
+
+        compose.onNode(hasText("Sent to richie@cap.so")).assertIsDisplayed()
+        compose.onNode(code).performTextInput("123456")
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aPastedEmailGivesItsCode() {
+        launch()
+        reachTheCodeStep()
+
+        compose
+            .onNode(code)
+            .performTextInput("Cap 2026. Your code is 123 456. It lasts 10 minutes.")
+
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
+        assertEquals(richie, app.services.vault.credentials)
+    }
+
+    @Test
+    fun whatWorkedLastTimeGoesFirst() {
+        launch()
+        reachTheCodeStep()
+        compose.onNode(code).performTextInput("123456")
+        compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
+        scenario.onActivity { model.signOut() }
+        compose.onNode(title).assertIsDisplayed()
+
+        compose.onNode(hasText("Last time, you used your email.")).assertIsDisplayed()
+        val first = compose.onNode(hasText("Continue with email")).fetchSemanticsNode()
+        val second = compose.onNode(hasText("Continue with Google")).fetchSemanticsNode()
+        assertTrue(first.boundsInRoot.bottom < second.boundsInRoot.top)
+    }
+
+    @Test
+    fun singleSignOnIsOfferedBesideTheEmailAddress() {
+        launch()
+        compose.onNode(hasText("Continue with single sign-on")).assertDoesNotExist()
+
+        compose.onNode(hasText("Continue with email")).scrollToAndClick()
+
+        compose.onNode(hasText("Continue with single sign-on")).assertIsEnabled()
     }
 
     @Test
@@ -351,7 +401,6 @@ class SignInTest {
         launch()
         reachTheCodeStep()
         compose.onNode(code).performTextInput("123456")
-        completeFirstRun()
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         compose.unregisterIdlingResource(requests)
         compose.unregisterIdlingResource(keyboard)
@@ -378,7 +427,7 @@ class SignInTest {
         compose.onNode(hasText("Sign out")).scrollToAndClick()
         compose.onNode(hasText("Sign out") and hasAnyAncestor(isDialog())).performClick()
 
-        compose.onNode(hasText("Record your screen.")).assertIsDisplayed()
+        compose.onNode(title).assertIsDisplayed()
         compose.onNode(anyError).assertDoesNotExist()
         assertNull(app.services.vault.credentials)
         assertNull(credentialStore(app, app.services.environment).load())
@@ -394,8 +443,13 @@ class SignInTest {
             }
         compose.registerIdlingResource(signedOut)
         try {
-            error("Your session expired. Sign in again.").assertIsDisplayed()
-            compose.onNode(hasText("Sign in again")).assertIsDisplayed()
+            compose
+                .onNode(
+                    hasText(
+                        "Your session ended. Sign in again. Your recordings are still on this phone."
+                    )
+                )
+                .assertIsDisplayed()
             compose.onNode(hasText("Continue with email")).assertIsEnabled()
         } finally {
             compose.unregisterIdlingResource(signedOut)
@@ -409,7 +463,7 @@ class SignInTest {
 
         deliver(callback)
 
-        compose.onNode(hasText("Record your screen.")).assertIsDisplayed()
+        compose.onNode(title).assertIsDisplayed()
         assertNull(app.services.vault.credentials)
     }
 
@@ -420,10 +474,9 @@ class SignInTest {
         compose.unregisterIdlingResource(requests)
         try {
             scenario.onActivity { url = checkNotNull(checkNotNull(signIn).startProvider("google")) }
-            compose.onNode(hasText("Finish signing in")).assertIsDisplayed()
+            compose.onNode(hasText("Waiting for your browser…")).assertIsDisplayed()
             compose
-                .onNode(hasText("Waiting for your browser"))
-                .performScrollTo()
+                .onNode(hasText("Finish in your browser, then come back to Cap."))
                 .assertIsDisplayed()
             compose.onNode(hasText("Continue with Google")).assertDoesNotExist()
             compose.onNode(hasText("Cancel")).scrollToAndClick()
@@ -431,10 +484,11 @@ class SignInTest {
             compose.registerIdlingResource(requests)
         }
         deliver("$callback&state=${AuthCallback.state(url)}")
-        error("Sign-in cancelled. You can try again.").performScrollTo().assertIsDisplayed()
+        val cancelled = hasText("Sign-in was cancelled. Try again when you're ready.")
+        compose.onNode(cancelled).assertIsDisplayed()
         compose.onNode(hasText("Continue with Google")).assertIsEnabled()
         compose.onNode(hasText("Continue with email")).scrollToAndClick()
-        compose.onNode(anyError).assertDoesNotExist()
+        compose.onNode(cancelled).assertDoesNotExist()
         compose.onNode(email).assertIsDisplayed()
         assertNull(app.services.vault.credentials)
     }
@@ -447,7 +501,6 @@ class SignInTest {
 
         deliver("$callback&state=${AuthCallback.state(url)}")
 
-        completeFirstRun()
         compose.onNode(hasContentDescription("Account and settings")).assertIsDisplayed()
         assertEquals(richie, app.services.vault.credentials)
     }
@@ -460,16 +513,12 @@ class SignInTest {
             scenario.onActivity { checkNotNull(signIn).startProvider("google") }
             deliver(link)
 
-            compose.onNode(hasText("Couldn't sign in")).assertIsDisplayed()
-            compose.onNode(hasText("Try again")).assertIsEnabled()
+            compose.onNode(hasText("Continue with Google")).assertIsEnabled()
             compose.onNode(hasText("Continue with email")).assertIsEnabled()
             assertNull(app.services.vault.credentials)
             assertNull(credentialStore(app, app.services.environment).load())
             assertNull(signIn?.activity)
-            error(
-                    "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-                        "or sign in with your email."
-                )
+            error("Google sign-in couldn't finish in this browser. Try Chrome, or use your email.")
                 .assertIsDisplayed()
         }
     }
@@ -483,7 +532,7 @@ class SignInTest {
             putExtra("pendingProviderSince", System.currentTimeMillis())
         }
 
-        compose.onNode(hasText("Record your screen.")).assertIsDisplayed()
+        compose.onNode(title).assertIsDisplayed()
         assertNull(signIn?.activity)
         assertNull(app.services.vault.credentials)
     }

@@ -32,6 +32,7 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
 import so.cap.mobile.FreshAppState
 import so.cap.mobile.pictureVideo
+import so.cap.mobile.recordedVideo
 import so.cap.mobile.withTone
 
 /** Exports of a recording whose colour says which half second it is. */
@@ -51,20 +52,15 @@ class ExportEngineTest {
             Color.WHITE,
             Color.DKGRAY,
         )
+    private val stretches =
+        (0 until SECONDS * 2).map { half ->
+            createBitmap(360, 800).apply { eraseColor(colours[half % colours.size]) } to 500L
+        }
     private lateinit var recording: File
 
     @Before
     fun record() {
-        val stretches =
-            (0 until SECONDS * 2).map { half ->
-                createBitmap(360, 800).apply { eraseColor(colours[half % colours.size]) } to 500L
-            }
-        recording =
-            withTone(
-                app,
-                pictureVideo(app, "halves", 360, 800, stretches, asRecorded = true),
-                SECONDS.toDouble(),
-            )
+        recording = recordedVideo(app, "halves", 360, 800, stretches)
     }
 
     @Test
@@ -78,8 +74,21 @@ class ExportEngineTest {
         assertTrue("moov" in start.substringBefore("mdat"))
     }
 
+    @Test fun aTrimKeepsTheRecordingsOwnSamplesAndShowsTheRightMoments() = assertTrimIsCopied()
+
     @Test
-    fun aTrimKeepsTheRecordingsOwnSamplesAndShowsTheRightMoments() {
+    fun aTrimOfAnOlderRecordingKeepsItsSamplesToo() {
+        recording =
+            withTone(
+                app,
+                pictureVideo(app, "older", 360, 800, stretches, asRecorded = true),
+                SECONDS.toDouble(),
+            )
+
+        assertTrimIsCopied()
+    }
+
+    private fun assertTrimIsCopied() {
         val clips = listOf(EditRange(0.7, 3.2), EditRange(5.1, 7.9))
         val out = export(project(clips), "trimmed")
 

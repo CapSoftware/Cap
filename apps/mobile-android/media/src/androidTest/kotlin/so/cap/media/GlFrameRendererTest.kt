@@ -227,7 +227,7 @@ class GlFrameRendererTest {
         val format = VideoFormat(1080, 1920, 30, VideoFormat.CAMERA_BITRATE)
         val writer =
             SegmentWriter(
-                outputDirectory("renderer-writer-cancelled"),
+                SegmentFolder(outputDirectory("renderer-writer-cancelled")),
                 format,
                 audio = false,
                 onSegment = {},
@@ -408,7 +408,7 @@ class GlFrameRendererTest {
         val format = VideoFormat(1080, 1920, 30, VideoFormat.CAMERA_BITRATE)
         val writer =
             SegmentWriter(
-                directory,
+                SegmentFolder(directory),
                 format,
                 audio = false,
                 onSegment = { segments += it },

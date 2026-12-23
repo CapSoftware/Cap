@@ -53,10 +53,12 @@ import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
+import so.cap.kit.AnnotationPoint
 import so.cap.kit.CapApiError
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CapSummary
 import so.cap.kit.DeviceStyle
+import so.cap.kit.LookKind
 import so.cap.kit.SocialAspect
 import so.cap.kit.UploadPhase
 import so.cap.kit.UploadProgress
@@ -94,7 +96,7 @@ import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.TrendPanel
 import so.cap.mobile.features.analytics.rememberTrendFormat
 import so.cap.mobile.features.record.CaptureMode
-import so.cap.mobile.features.screenshot.ScreenshotEditorModel
+import so.cap.mobile.features.screenshot.Tool
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioEditorModel
@@ -208,44 +210,25 @@ enum class GallerySection(
     ScreenshotEditor(
         "Screenshot editor",
         true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.SELECT) },
-    ),
-    ScreenshotArrow(
-        "Screenshot editor, arrow",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.ARROW) },
-    ),
-    ScreenshotStyle(
-        "Screenshot editor, style",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE) },
-    ),
-    ScreenshotFrame(
-        "Screenshot editor, phone frame",
-        true,
-        { ScreenshotEditorSample(ScreenshotEditorModel.Tool.STYLE, DeviceStyle(frame = true)) },
-    ),
-    ScreenshotStatusBar(
-        "Screenshot editor, clean status bar",
-        true,
         {
-            ScreenshotEditorSample(
-                ScreenshotEditorModel.Tool.STYLE,
-                DeviceStyle(cleanStatusBar = true),
-            )
+            ScreenshotEditorSample(Tool.ARROW) { model ->
+                model.tap(AnnotationPoint(740.0, 985.0), 40.0)
+            }
         },
+    ),
+    ScreenshotShapes("Screenshot editor, shapes", true, { ScreenshotEditorSample(Tool.SHAPE) }),
+    ScreenshotCrop("Screenshot editor, crop", true, { ScreenshotEditorSample(Tool.CROP) }),
+    ScreenshotFrame("Screenshot editor, frame", true, { ScreenshotEditorSample(Tool.FRAME) }),
+    ScreenshotMatch(
+        "Screenshot editor, matched background",
+        true,
+        { ScreenshotEditorSample(Tool.FRAME, LookKind.MATCH) },
     ),
     ScreenshotDevice(
         "Screenshot editor, phone frame and clean status bar",
         true,
-        {
-            ScreenshotEditorSample(
-                ScreenshotEditorModel.Tool.STYLE,
-                DeviceStyle(frame = true, cleanStatusBar = true),
-            )
-        },
+        { ScreenshotEditorSample(Tool.FRAME, LookKind.PHONE, cleanStatusBar = true) },
     ),
-    ScreenshotShare("Screenshot share", true, { ScreenshotShareSample() }),
     StudioRoot(
         "Studio editor",
         true,

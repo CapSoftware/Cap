@@ -27,8 +27,6 @@
     <string name="frame_none">None</string>
     <string name="frame_phone">Phone</string>
     <string name="frame_thin_line">Line</string>
-    <string name="aspect_wide">Wide</string>
-    <string name="aspect_vertical">Vertical</string>
     <string name="aspect_square">Square</string>
     <string name="aspect_classic">4:3</string>
     <string name="aspect_tall">3:4</string>
@@ -123,7 +121,6 @@
     <string name="export_continue">Continue export</string>
     <string name="export_cancel_confirm">Cancel export</string>
     <string name="zoom_find_again">Look again</string>
-    <string name="device_finish">Finish</string>
     <string name="export_format">Format</string>
     <string name="export_retry_save">Retry saving missing files</string>
     <string name="editor_more">More</string>

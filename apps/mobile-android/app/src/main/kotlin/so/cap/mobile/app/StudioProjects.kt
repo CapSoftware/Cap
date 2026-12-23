@@ -43,10 +43,6 @@ class StudioProjects(
 
     fun directory(id: String): File = File(root, id)
 
-    fun screenSegments(id: String): File = File(directory(id), "screen-segments")
-
-    fun cameraSegments(id: String): File = File(directory(id), "camera-segments")
-
     fun screen(id: String): File = File(directory(id), "screen.mp4")
 
     fun camera(id: String): File = File(directory(id), "camera.mp4")
@@ -73,8 +69,6 @@ class StudioProjects(
             .map { it.name }
 
     fun finished(id: String) {
-        screenSegments(id).deleteRecursively()
-        cameraSegments(id).deleteRecursively()
         File(directory(id), DRAFT).delete()
     }
 

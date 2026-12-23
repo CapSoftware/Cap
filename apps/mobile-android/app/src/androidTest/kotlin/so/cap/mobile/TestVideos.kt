@@ -11,9 +11,15 @@ import androidx.core.graphics.createBitmap
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
 import so.cap.kit.StudioRect
+import so.cap.media.SegmentWriter
+import so.cap.media.TrackFile
+import so.cap.media.TrackFileSink
 import so.cap.media.VideoFormat
 import so.cap.mobile.features.studio.EncodedPictures
 import so.cap.mobile.features.studio.ExportCanvas
@@ -42,8 +48,8 @@ fun solidVideo(
     )
 
 /**
- * The same with a picture for each stretch, compressed as an export or, [asRecorded], as a
- * recording.
+ * The same with a picture for each stretch, compressed as an export or, [asRecorded], as Cap's
+ * first recordings.
  */
 fun pictureVideo(
     context: Context,
@@ -67,7 +73,7 @@ fun pictureVideo(
             height,
             VideoFormat.screenBitrate(width, height),
             30,
-            asRecorded = asRecorded,
+            PictureFormat.Recorder.OLDER.takeIf { asRecorded },
         ),
         frames.map { it.second },
         starts.last() * 1_000,
@@ -79,6 +85,59 @@ fun pictureVideo(
     }
     return file
 }
+
+/** A Studio recording of [stretches] with a steady 440 Hz tone, made by the recorder itself. */
+fun recordedVideo(
+    context: Context,
+    name: String,
+    width: Int,
+    height: Int,
+    stretches: List<Pair<Bitmap, Long>>,
+): File {
+    val file = File(context.cacheDir, "$name.mp4").apply { delete() }
+    val writer =
+        SegmentWriter(
+            TrackFileSink(file),
+            VideoFormat(width, height, 30, VideoFormat.studioBitrate(width, height)),
+            audio = true,
+            onSegment = {},
+            onFailure = { throw it },
+        )
+    val whole = StudioRect(0.0, 0.0, width.toDouble(), height.toDouble())
+    val base = 900_000_000L
+    var frame = 0
+    var start = 0L
+    ExportCanvas().use { canvas ->
+        canvas.attach(writer.inputSurface, width, height)
+        for ((bitmap, millis) in stretches) {
+            val picture = canvas.upload(bitmap)
+            repeat((millis * 30 / 1_000).toInt()) {
+                canvas.begin()
+                canvas.draw(picture, whole, opaque = true)
+                canvas.show(base + frame * 1_000_000L / 30)
+                frame += 1
+            }
+            start += millis
+        }
+        canvas.detach()
+    }
+    val tone = ByteBuffer.allocate(TONE_CHUNK * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (chunk in 0 until start * 48 / TONE_CHUNK) {
+        tone.clear()
+        repeat(TONE_CHUNK) {
+            val at = (chunk * TONE_CHUNK + it) / 48_000.0
+            tone.putShort((8_000 * sin(2 * PI * 440 * at)).toInt().toShort())
+        }
+        writer.appendAudio(tone.array().copyOf(), base + chunk * TONE_CHUNK * 1_000 / 48)
+    }
+    val finished = CompletableFuture<Result<Double>>()
+    writer.finish(base + start * 1_000, finished::complete)
+    finished.get(60, TimeUnit.SECONDS).getOrThrow()
+    TrackFile.finish(file)
+    return file
+}
+
+private const val TONE_CHUNK = 960
 
 /** A video with a picture at each of [timesUs], drawn by [draw], that ends at [endUs]. */
 internal fun drawnVideo(

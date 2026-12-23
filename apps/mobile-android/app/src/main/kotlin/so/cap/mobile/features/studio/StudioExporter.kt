@@ -489,17 +489,19 @@ private fun parameters(format: MediaFormat): List<ByteArray> =
         format.getByteBuffer(key)?.let { H264.units(it.duplicate().apply { rewind() }) }.orEmpty()
     }
 
-/** The recorder's own settings, at the frame rates it asks for, the likelier one first. */
+/** The recorder's own settings, now and before, at the frame rates it asks for, likelier first. */
 private fun recordedFormats(screen: VideoTrack): List<PictureFormat> {
     val seconds = (screen.samples.times.last() - screen.samples.times.first()) / 1_000_000.0
     val rates = if (screen.samples.size > 45 * seconds) listOf(60, 30) else listOf(30, 60)
-    return rates.map { rate ->
-        PictureFormat(
-            screen.width,
-            screen.height,
-            VideoFormat.screenBitrate(screen.width, screen.height),
-            rate,
-            asRecorded = true,
-        )
+    return rates.flatMap { rate ->
+        PictureFormat.Recorder.entries.map { recorder ->
+            PictureFormat(
+                screen.width,
+                screen.height,
+                VideoFormat.studioBitrate(screen.width, screen.height, rate),
+                rate,
+                recorder,
+            )
+        }
     }
 }

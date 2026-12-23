@@ -25,6 +25,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import so.cap.media.H264
+import so.cap.media.VideoFormat
 
 internal class DecoderFailed(cause: Throwable?, message: String = "Decoding failed") :
     Exception(message, cause)
@@ -274,10 +275,15 @@ internal data class PictureFormat(
     val height: Int,
     val bitrate: Int,
     val rate: Int,
-    val level: Int = H264.level(width, height, rate),
-    /** Leaves out what the recorder leaves out, so the stream can continue a recorded one. */
-    val asRecorded: Boolean = false,
-)
+    /** The recording this has to continue, when it is not a whole video of its own. */
+    val recorder: Recorder? = null,
+) {
+    /** Older recordings say nothing about their colours. */
+    enum class Recorder {
+        CURRENT,
+        OLDER,
+    }
+}
 
 /** Compresses what is drawn into [input], as fast as the encoder can. */
 internal class PictureEncoder(
@@ -433,11 +439,23 @@ private fun encoders(softwareOnly: Boolean): List<MediaCodecInfo> =
 
 /** The requests to try, from fastest and best to one every encoder accepts. */
 private fun requests(info: MediaCodecInfo, format: PictureFormat): List<MediaFormat> {
-    val offered = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).profileLevels
+    val capabilities = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    if (format.recorder != null) {
+        return VideoFormat(format.width, format.height, format.rate, format.bitrate)
+            .requests(capabilities, GROUP_SECONDS)
+            .filter {
+                it.containsKey(MediaFormat.KEY_COLOR_STANDARD) ==
+                    (format.recorder == PictureFormat.Recorder.CURRENT)
+            }
+            .flatMap { listOf(MediaFormat(it).apply { hurry() }, it) }
+    }
+    val level = H264.level(format.width, format.height, format.rate)
     val profiles =
         listOf(CodecProfileLevel.AVCProfileHigh, CodecProfileLevel.AVCProfileMain).mapNotNull {
             profile ->
-            profile.takeIf { offered.any { it.profile == profile && it.level >= format.level } }
+            profile.takeIf {
+                capabilities.profileLevels.any { it.profile == profile && it.level >= level }
+            }
         } + null
     return profiles.flatMap { profile ->
         listOf(true, false).map { fast ->
@@ -455,25 +473,25 @@ private fun requests(info: MediaCodecInfo, format: PictureFormat): List<MediaFor
                     setInteger(MediaFormat.KEY_FRAME_RATE, format.rate)
                     setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, GROUP_SECONDS)
                     setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    if (!format.asRecorded) {
-                        setInteger(MediaFormat.KEY_COLOR_STANDARD, colorStandard)
-                        setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                        setInteger(
-                            MediaFormat.KEY_COLOR_TRANSFER,
-                            MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
-                        )
-                    }
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, colorStandard)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    setInteger(
+                        MediaFormat.KEY_COLOR_TRANSFER,
+                        MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+                    )
                     if (profile != null) {
                         setInteger(MediaFormat.KEY_PROFILE, profile)
-                        setInteger(MediaFormat.KEY_LEVEL, format.level)
+                        setInteger(MediaFormat.KEY_LEVEL, level)
                     }
-                    if (fast) {
-                        setInteger(MediaFormat.KEY_PRIORITY, 1)
-                        setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
-                    }
+                    if (fast) hurry()
                 }
         }
     }
+}
+
+private fun MediaFormat.hurry() {
+    setInteger(MediaFormat.KEY_PRIORITY, 1)
+    setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
 }
 
 // Android 10 converts drawn frames with BT.601 whatever it is asked for.
