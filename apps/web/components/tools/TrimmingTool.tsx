@@ -218,9 +218,13 @@ export const TrimmingTool = () => {
 			);
 			if (signal.aborted) return;
 			if (duration === null) {
+				URL.revokeObjectURL(video.src);
+				video.removeAttribute("src");
+				video.load();
 				setFileState((prev) => ({
 					...prev,
 					file: null,
+					videoSrc: null,
 					isLoading: false,
 					error:
 						prev.error ??

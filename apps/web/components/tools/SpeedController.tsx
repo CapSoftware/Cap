@@ -27,7 +27,7 @@ export const SpeedController = () => {
 	const [isDragging, setIsDragging] = useState(false);
 	const [selectedSpeed, setSelectedSpeed] = useState<number>(1.5);
 	const [videoInfo, setVideoInfo] = useState<{
-		duration: number;
+		duration: number | null;
 		dimensions: string;
 	} | null>(null);
 	const [isSafari, setIsSafari] = useState(false);
@@ -103,12 +103,10 @@ export const SpeedController = () => {
 				signal,
 			}).catch(() => null);
 			if (signal.aborted) return;
-			if (duration !== null) {
-				setVideoInfo({
-					duration,
-					dimensions: `${videoElement.videoWidth}x${videoElement.videoHeight}`,
-				});
-			}
+			setVideoInfo({
+				duration,
+				dimensions: `${videoElement.videoWidth}x${videoElement.videoHeight}`,
+			});
 			dispose();
 		};
 		videoElement.onerror = dispose;
@@ -437,6 +435,9 @@ export const SpeedController = () => {
 						}, 500);
 					};
 				} catch (err) {
+					videoRef.current = null;
+					video.removeAttribute("src");
+					video.load();
 					reject(err);
 				}
 			};
@@ -527,7 +528,7 @@ export const SpeedController = () => {
 	};
 
 	const getEstimatedOutputDuration = () => {
-		if (!videoInfo) return null;
+		if (!videoInfo?.duration) return null;
 		const estimatedDuration = videoInfo.duration / selectedSpeed;
 		return formatClock(estimatedDuration);
 	};
@@ -639,11 +640,15 @@ export const SpeedController = () => {
 							</p>
 							{videoInfo && (
 								<div className="mt-3 text-sm text-gray-600">
-									<p>Duration: {formatClock(videoInfo.duration)}</p>
+									{videoInfo.duration !== null && (
+										<p>Duration: {formatClock(videoInfo.duration)}</p>
+									)}
 									<p>Resolution: {videoInfo.dimensions}</p>
-									<p className="mt-2 font-medium">
-										Estimated output duration: {getEstimatedOutputDuration()}
-									</p>
+									{videoInfo.duration !== null && (
+										<p className="mt-2 font-medium">
+											Estimated output duration: {getEstimatedOutputDuration()}
+										</p>
+									)}
 								</div>
 							)}
 						</>

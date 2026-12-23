@@ -212,6 +212,7 @@ describe("tools given a WebM without a duration", () => {
 	let container: HTMLDivElement;
 	let createdVideos: HTMLVideoElement[];
 	let seeksByVideo: Map<HTMLVideoElement, number[]>;
+	let unloaded: Set<HTMLMediaElement>;
 	let originalCreate: typeof URL.createObjectURL;
 	let originalRevoke: typeof URL.revokeObjectURL;
 	let captureStream: PropertyDescriptor | undefined;
@@ -248,6 +249,12 @@ describe("tools given a WebM without a duration", () => {
 		vi.spyOn(console, "warn").mockImplementation(() => {});
 		vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		unloaded = new Set();
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (
+			this: HTMLMediaElement,
+		) {
+			if (!this.hasAttribute("src")) unloaded.add(this);
+		});
 		vi.mocked(trackEvent).mockClear();
 		Recorder.instances = [];
 		createdVideos = [];
@@ -276,7 +283,7 @@ describe("tools given a WebM without a duration", () => {
 		originalRevoke = URL.revokeObjectURL;
 		let urls = 0;
 		URL.createObjectURL = () => `blob:tool-${++urls}`;
-		URL.revokeObjectURL = () => {};
+		URL.revokeObjectURL = vi.fn();
 		container = document.createElement("div");
 		document.body.append(container);
 		root = createRoot(container);
@@ -378,7 +385,18 @@ describe("tools given a WebM without a duration", () => {
 			),
 		);
 		expect(container.textContent).not.toContain("Loading video...");
-		expect(fileInput()).not.toBeNull();
+		expect(unloaded).toContain(preview);
+		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-1");
+
+		selectFile("another.webm");
+		await vi.waitFor(() =>
+			expect(preview.getAttribute("src")).toBe("blob:tool-2"),
+		);
+		withoutDuration(preview);
+		preview.dispatchEvent(new Event("loadedmetadata"));
+		await vi.waitFor(() =>
+			expect(container.textContent).toContain("Duration: 0:03"),
+		);
 	});
 
 	it("keeps the trim tool's own message when the video fails to load", async () => {
@@ -432,7 +450,9 @@ describe("tools given a WebM without a duration", () => {
 				"Processing failed: Could not read the video's duration",
 			),
 		);
-		expect(container.textContent).not.toContain("Duration:");
+		expect(container.textContent).toContain("Resolution: 320x180");
+		expect(container.textContent).not.toMatch(/duration:/i);
+		expect(unloaded).toContain(video);
 		expect(Recorder.instances).toHaveLength(0);
 	});
 
