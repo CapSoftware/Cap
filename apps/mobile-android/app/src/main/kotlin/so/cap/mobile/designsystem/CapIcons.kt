@@ -126,6 +126,7 @@ object CapIcons {
     @DrawableRes val Studio: Int = R.drawable.ic_studio
     @DrawableRes val Style: Int = R.drawable.ic_style
     @DrawableRes val Text: Int = R.drawable.ic_text
+    @DrawableRes val Thirds: Int = R.drawable.ic_thirds
     @DrawableRes val Timer: Int = R.drawable.ic_timer
     @DrawableRes val Transcript: Int = R.drawable.ic_transcript
     @DrawableRes val Trim: Int = R.drawable.ic_trim
