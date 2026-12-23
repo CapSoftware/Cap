@@ -178,7 +178,8 @@ private class CaptionLayer(
     width: Int,
     height: Int,
 ) {
-    private val lift = project.captions.lift
+    private val lift =
+        StudioLayout.captionLift(project, StudioSize(width.toDouble(), height.toDouble()))
     private val painter = CaptionPainter(project.captions.style, width, height)
     private val top =
         floor(painter.top(track.pages.maxOf { it.lines.size }, lift))

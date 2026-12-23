@@ -486,7 +486,7 @@ private fun RowSlider(
                 maxLines = 1,
             )
         }
-        TickTrack(label, format(value), value, range, step, onAdjust, onFinished, modifier)
+        StepSlider(label, format(value), value, range, step, onAdjust, onFinished, modifier)
     }
 }
 

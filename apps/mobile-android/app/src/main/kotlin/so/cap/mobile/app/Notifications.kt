@@ -100,7 +100,7 @@ class Notifications(
             .addAction(
                 Notification.Action.Builder(
                         null as Icon?,
-                        context.getString(R.string.export_cancel_confirm),
+                        context.getString(R.string.export_stop),
                         cancel,
                     )
                     .build()
@@ -116,7 +116,7 @@ class Notifications(
             .build()
 
     fun exported(title: String): Notification =
-        builder(EXPORTS, context.getString(R.string.export_notification_done), null)
+        builder(EXPORTS, context.getString(R.string.export_ready), null)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(title)
             .setAutoCancel(true)

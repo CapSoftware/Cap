@@ -1,11 +1,13 @@
 package so.cap.mobile.features.studio
 
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import so.cap.kit.StudioSize
 
 class StudioPlanTest {
     private fun plan(
@@ -24,6 +26,15 @@ class StudioPlanTest {
             val picture = plan(width, height, tray, font).picture
             assertTrue("$width x $height $tray $font: $picture", picture >= height / 2)
         }
+    }
+
+    @Test
+    fun aWidePictureLeavesItsUnusedRoomToTheWordsAndStaysAsLarge() {
+        val plan = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TALL, 1f, false, 16f / 9)
+        assertTrue(plan.bottom > plan(412.dp, 851.dp, StudioTraySize.TALL).bottom + 60.dp)
+        assertTrue(plan.picture - 8.dp >= (412.dp - 32.dp) * 9 / 16 - 0.1.dp)
+        val tall = StudioPlan(412.dp, 851.dp, 851.dp, StudioTraySize.TALL, 1f, false, 9f / 19)
+        assertEquals(plan(412.dp, 851.dp, StudioTraySize.TALL).bottom, tall.bottom)
     }
 
     @Test
@@ -53,5 +64,25 @@ class StudioPlanTest {
     fun fullScreenLeavesOnlyThePictureAndThePlayer() {
         val plan = plan(412.dp, 851.dp, full = true)
         assertEquals(851.dp - plan.transport, plan.picture)
+    }
+
+    @Test
+    fun theActualProjectAspectFitsWithoutStretchingOrLeavingUnusedSpaceOnBothAxes() {
+        for (base in
+            listOf(
+                StudioSize(1080.0, 2340.0),
+                StudioSize(1920.0, 1080.0),
+                StudioSize(720.0, 720.0),
+            )) {
+            for (bounds in listOf(Size(288f, 88f), Size(288f, 560f), Size(380f, 475f))) {
+                val output = fitStudioPreview(base, bounds)
+                assertEquals(base.width / base.height, output.width / output.height, 0.00001)
+                assertTrue(output.width <= bounds.width + 0.01)
+                assertTrue(output.height <= bounds.height + 0.01)
+                assertTrue(
+                    output.width >= bounds.width - 0.01 || output.height >= bounds.height - 0.01
+                )
+            }
+        }
     }
 }

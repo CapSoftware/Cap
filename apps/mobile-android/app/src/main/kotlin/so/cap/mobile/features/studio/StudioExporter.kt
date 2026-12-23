@@ -389,8 +389,7 @@ internal class ExportRun(
                 override fun encoded(data: ByteBuffer, info: MediaCodec.BufferInfo) =
                     out.picture(data, info.presentationTimeUs, info.isSync)
             }
-        val format =
-            PictureFormat(width, height, (width * height * rate * BITS_PER_PIXEL).toInt(), rate)
+        val format = PictureFormat(width, height, drawnBitrate(width, height, rate), rate)
         ExportCanvas().use { canvas ->
             PictureEncoder(format, software.encoder, sink).use { encoder ->
                 canvas.attach(encoder.input, width, height)
@@ -477,7 +476,6 @@ internal class ExportRun(
     private companion object {
         const val TAG = "StudioExporter"
         const val REPORT_NS = 100_000_000L
-        const val BITS_PER_PIXEL = 0.14
     }
 }
 
@@ -488,6 +486,10 @@ private fun parameters(format: MediaFormat): List<ByteArray> =
     listOf("csd-0", "csd-1").flatMap { key ->
         format.getByteBuffer(key)?.let { H264.units(it.duplicate().apply { rewind() }) }.orEmpty()
     }
+
+/** What an export that has to be drawn asks its encoder for. */
+internal fun drawnBitrate(width: Int, height: Int, rate: Int = 30): Int =
+    (width * height * rate * 0.14).toInt()
 
 /** The recorder's own settings, now and before, at the frame rates it asks for, likelier first. */
 private fun recordedFormats(screen: VideoTrack): List<PictureFormat> {
