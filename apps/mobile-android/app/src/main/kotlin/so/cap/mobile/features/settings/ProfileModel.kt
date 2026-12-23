@@ -9,8 +9,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiException
 import so.cap.kit.CapUser
-import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 
 class ProfileModel(private val session: SessionModel) {
     private data class Names(val first: String, val last: String)
@@ -28,7 +28,7 @@ class ProfileModel(private val session: SessionModel) {
     private var saved: Names? = null
     private var saves = 0
 
-    fun save(first: String, last: String, done: String): Job? {
+    fun save(first: String, last: String, done: String, undo: String? = null): Job? {
         val user = session.bootstrap?.user ?: return null
         val next = Names(first.trim(), last.trim())
         val before = user.names()
@@ -46,7 +46,13 @@ class ProfileModel(private val session: SessionModel) {
                     saved = answer.names()
                     if (save == saves) {
                         show(answer.names())
-                        session.toasts.show(done, R.drawable.ic_person)
+                        session.toasts.show(
+                            done,
+                            action =
+                                undo?.let {
+                                    Toast.Action(it) { save(before.first, before.last, done) }
+                                },
+                        )
                     }
                 } catch (failure: CapApiException) {
                     if (save == saves) {
@@ -74,7 +80,7 @@ class ProfileModel(private val session: SessionModel) {
             session.profileWrites.withLock {
                 try {
                     showImage(change().imageUrl)
-                    session.toasts.show(done, R.drawable.ic_photo_library)
+                    session.toasts.show(done)
                 } catch (failure: CapApiException) {
                     photo = shownBefore
                     showImage(before)

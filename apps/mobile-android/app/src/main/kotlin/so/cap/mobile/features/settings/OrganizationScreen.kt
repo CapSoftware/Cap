@@ -119,6 +119,7 @@ private fun OrganizationForm(
         }
         return
     }
+    val undo = stringResource(R.string.settings_undo)
     val saved = stringResource(R.string.organisation_saved)
     val iconUpdated = stringResource(R.string.organisation_icon_updated)
     val iconRemoved = stringResource(R.string.organisation_icon_removed)
@@ -153,7 +154,7 @@ private fun OrganizationForm(
                 ),
         ) {
             if (model.trimmedName.length in 1..255) {
-                model.save(saved)
+                model.save(saved, undo)
             } else {
                 model.revertName()
                 session.toasts.show(nameInvalid, style = Toast.Style.Info)
@@ -171,7 +172,7 @@ private fun OrganizationForm(
                 ),
         ) {
             if (model.domainIsValid) {
-                model.save(saved)
+                model.save(saved, undo)
             } else {
                 model.revertDomain()
                 session.toasts.show(emailInvalid, style = Toast.Style.Info)

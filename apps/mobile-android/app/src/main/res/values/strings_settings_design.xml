@@ -12,6 +12,7 @@
     <string name="settings_appearance_system">System</string>
     <string name="settings_appearance_light">Light</string>
     <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_undo">Undo</string>
     <string name="settings_on">On</string>
     <string name="settings_off">Off</string>
     <string name="settings_silent">Silent</string>

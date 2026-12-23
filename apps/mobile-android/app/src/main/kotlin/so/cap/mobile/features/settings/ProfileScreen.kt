@@ -32,12 +32,13 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
             LaunchedEffect(shownFirst) { first.setTextAndPlaceCursorAtEnd(shownFirst) }
             LaunchedEffect(shownLast) { last.setTextAndPlaceCursorAtEnd(shownLast) }
             val changed = stringResource(R.string.profile_updated)
+            val undo = stringResource(R.string.settings_undo)
             val invalid = stringResource(R.string.profile_name_invalid)
             val photoChanged = stringResource(R.string.profile_photo_updated)
             val photoRemoved = stringResource(R.string.profile_photo_removed)
             val save = {
                 if (ProfileModel.isValidFirstName(first.text.toString())) {
-                    model.save(first.text.toString(), last.text.toString(), changed)
+                    model.save(first.text.toString(), last.text.toString(), changed, undo)
                 } else {
                     first.setTextAndPlaceCursorAtEnd(shownFirst)
                     session.toasts.show(invalid, style = Toast.Style.Info)

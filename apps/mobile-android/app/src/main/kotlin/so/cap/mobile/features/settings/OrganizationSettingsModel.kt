@@ -12,8 +12,8 @@ import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.OrganizationSettings
-import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 
 class OrganizationSettingsModel(private val session: SessionModel) {
     var settings: OrganizationSettings? by mutableStateOf(null)
@@ -133,7 +133,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
         }
     }
 
-    fun save(done: String): Job? {
+    fun save(done: String, undo: String? = null): Job? {
         val current = settings ?: return null
         if (!canSave) return null
         val organization = current.id
@@ -155,7 +155,10 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                     apply(answer, keepEdits = true)
                     session.keep(OrganizationSettings.serializer(), answer, key(organization))
                     session.reloadBootstrap().join()
-                    session.toasts.show(done, R.drawable.ic_domain)
+                    session.toasts.show(
+                        done,
+                        action = undo?.let { Toast.Action(it) { restore(current, done) } },
+                    )
                 } catch (failure: CapApiException) {
                     if (save == saves) {
                         saved?.let {
@@ -169,6 +172,13 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                 }
             }
         }
+    }
+
+    private fun restore(earlier: OrganizationSettings, done: String) {
+        if (settings?.id != earlier.id) return
+        name.show(earlier.name)
+        domain.show(earlier.allowedEmailDomain.orEmpty())
+        save(done)
     }
 
     fun changeIcon(
@@ -190,7 +200,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                     showIcon(change().iconUrl)
                     written += 1
                     session.reloadBootstrap().join()
-                    session.toasts.show(done, R.drawable.ic_photo_library)
+                    session.toasts.show(done)
                 } catch (failure: CapApiException) {
                     icon = shownBefore
                     showIcon(before)
