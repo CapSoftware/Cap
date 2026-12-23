@@ -141,7 +141,14 @@ class AppServices(
                     ScreenRecordingService.uploadFailed(context, jobId, message)
                 },
             )
-            .also(uploadCenter::followRecordings)
+            .also {
+                RecordingNotices(
+                        notifications,
+                        capturing = ScreenRecordingService::isCapturing,
+                        onScreen = context::capOnScreen,
+                    )
+                    .follow(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), it)
+            }
     }
 
     val images: ImageLoader =
@@ -171,6 +178,7 @@ class AppServices(
             recordingUploads.discardAll()
             studioProjects.removeAll()
             screenshotProjects.removeAll()
+            notifications.art.clear()
             images.memoryCache?.clear()
             imageCache.clear()
         }

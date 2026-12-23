@@ -83,7 +83,9 @@
     <string name="recorder_screenshot_caption">One frame of whatever is on screen. Mark it up, then share.</string>
     <string name="tile_cap">Cap</string>
     <string name="tile_subtitle_choose_mode">Hold to pick a mode</string>
-    <string name="tile_paused">Paused</string>
+    <string name="tile_live">%1$s, tap to stop</string>
+    <string name="tile_paused_at">Paused at %1$s</string>
+    <string name="tile_starting">Starting, tap to cancel</string>
     <string name="widget_choose_mode">Choose a mode</string>
     <string name="widget_instant">Instant</string>
     <string name="widget_screenshot">Screenshot</string>

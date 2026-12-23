@@ -3,6 +3,7 @@ package so.cap.mobile.services
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -12,13 +13,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import so.cap.kit.DeepLink
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
-import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.RecorderSurfaceStatus
 import so.cap.mobile.features.record.recordingClock
@@ -31,7 +32,13 @@ class RecorderTileService : TileService() {
         super.onStartListening()
         listening?.cancel()
         listening = scope.launch {
-            surfaces().state.collectLatest(::render)
+            surfaces().state.collectLatest { state ->
+                render(state)
+                while (state.status == RecorderSurfaceStatus.Live) {
+                    delay(1_000 - state.elapsedMillis(System.currentTimeMillis()) % 1_000)
+                    render(state)
+                }
+            }
         }
     }
 
@@ -41,27 +48,35 @@ class RecorderTileService : TileService() {
         super.onStopListening()
     }
 
-    @Suppress("DEPRECATION")
-    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val state = surfaces().state.value
-        val start = state.status == RecorderSurfaceStatus.Idle
-        val token = if (start) surfaces().prepareStart(null) else null
+        val stop =
+            if (state.status == RecorderSurfaceStatus.Idle) null
+            else stopFromSurface(this, state.mode)
+        when {
+            stop != null -> stop.send()
+            state.status == RecorderSurfaceStatus.Idle -> open(start = true)
+            else -> open(start = false)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun open(start: Boolean) {
         val intent =
             Intent(
                     Intent.ACTION_VIEW,
                     DeepLink.recorderUrl(mode = null, start = start).toUri(),
                     this,
-                    MainActivity::class.java,
+                    if (start) RecorderStartActivity::class.java else MainActivity::class.java,
                 )
-                .putExtra(RecorderSurfaceCenter.EXTRA_START_TOKEN, token)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(
                 PendingIntent.getActivity(
                     this,
-                    0,
+                    if (start) 1 else 0,
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
@@ -80,45 +95,29 @@ class RecorderTileService : TileService() {
 
     private fun render(state: RecorderSurfaceState) {
         val tile = qsTile ?: return
-        val now = System.currentTimeMillis()
         tile.state =
-            when (state.status) {
-                RecorderSurfaceStatus.Live -> Tile.STATE_ACTIVE
-                else -> Tile.STATE_INACTIVE
-            }
-        tile.label =
-            when (state.status) {
-                RecorderSurfaceStatus.Live -> getString(R.string.widget_recording)
-                RecorderSurfaceStatus.Paused -> getString(R.string.tile_paused)
-                else -> getString(R.string.tile_cap)
-            }
+            if (state.status == RecorderSurfaceStatus.Idle) Tile.STATE_INACTIVE
+            else Tile.STATE_ACTIVE
+        tile.label = getString(R.string.tile_cap)
+        val clock = recordingClock(state.elapsedMillis(System.currentTimeMillis()) / 1000)
         tile.subtitle =
             when (state.status) {
-                RecorderSurfaceStatus.Live,
-                RecorderSurfaceStatus.Paused -> recordingClock(state.elapsedMillis(now) / 1000)
-                else ->
-                    if (state.modeChosen) {
-                        when (state.mode) {
-                            so.cap.kit.RecorderLaunchMode.INSTANT ->
-                                getString(R.string.surface_mode_instant)
-                            so.cap.kit.RecorderLaunchMode.STUDIO ->
-                                getString(R.string.surface_mode_studio)
-                            so.cap.kit.RecorderLaunchMode.SCREENSHOT ->
-                                getString(R.string.surface_mode_screenshot)
-                        }
-                    } else {
-                        getString(R.string.tile_subtitle_choose_mode)
-                    }
+                RecorderSurfaceStatus.Live -> getString(R.string.tile_live, clock)
+                RecorderSurfaceStatus.Paused -> getString(R.string.tile_paused_at, clock)
+                RecorderSurfaceStatus.Starting -> getString(R.string.tile_starting)
+                RecorderSurfaceStatus.Idle ->
+                    if (state.modeChosen) getString(state.mode.title)
+                    else getString(R.string.tile_subtitle_choose_mode)
             }
         tile.icon =
-            android.graphics.drawable.Icon.createWithResource(
+            Icon.createWithResource(
                 this,
-                when (state.status) {
-                    RecorderSurfaceStatus.Live -> R.drawable.ic_cap_stop
-                    RecorderSurfaceStatus.Paused -> R.drawable.ic_play_arrow
-                    else -> R.drawable.ic_cap_tile
-                },
+                if (state.status == RecorderSurfaceStatus.Idle) R.drawable.ic_cap_tile
+                else R.drawable.ic_cap_stop,
             )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            tile.stateDescription = tile.subtitle
+        }
         tile.updateTile()
     }
 }

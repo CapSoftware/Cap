@@ -20,6 +20,7 @@ enum class LiveKind {
 
 enum class LivePhase {
     Preparing,
+    Waiting,
     Uploading,
     Importing,
     Finishing,
@@ -34,6 +35,7 @@ class LiveState(
     val capId: String? = null,
     val shareUrl: String? = null,
     val linkCopied: Boolean = false,
+    val artKey: String? = capId,
 ) {
     val fraction = fraction.coerceIn(0.0, 1.0)
 
@@ -45,43 +47,22 @@ class LiveState(
 }
 
 object LiveCopy {
-    fun verb(kind: LiveKind): String =
-        when (kind) {
-            LiveKind.Video -> "Uploading"
-            LiveKind.Image -> "Uploading photo"
-            LiveKind.Loom -> "Importing from Loom"
-            LiveKind.Recording -> "Uploading recording"
-        }
-
-    fun status(kind: LiveKind, state: LiveState, stale: Boolean): String =
-        when (state.phase) {
-            LivePhase.Preparing -> "Getting ready"
-            LivePhase.Uploading,
-            LivePhase.Importing ->
-                if (stale) "${verb(kind)} in the background"
-                else "${verb(kind)} · ${state.percent}%"
-            LivePhase.Finishing -> "Finishing up"
-            LivePhase.Done -> "Ready to share"
-            LivePhase.Failed -> state.message ?: "Upload failed"
-        }
-
-    fun headline(title: String, state: LiveState): String =
-        when (state.phase) {
-            LivePhase.Uploading,
-            LivePhase.Importing -> "${state.percent}%"
-            else -> title
-        }
-
-    fun body(title: String, kind: LiveKind, state: LiveState, stale: Boolean): String {
-        val moving = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
-        if (!moving) return status(kind, state, stale)
-        val name = title.ifEmpty { "Cap" }
-        val doing = if (kind == LiveKind.Loom) "Importing $name from Loom" else "Uploading $name"
-        return when {
-            stale -> "$doing in the background."
-            state.linkCopied && kind != LiveKind.Loom -> "$doing. The link is already copied."
-            else -> "$doing."
-        }
+    fun line(kind: LiveKind, state: LiveState, stale: Boolean): String {
+        val copied = state.linkCopied && kind != LiveKind.Loom
+        val progress =
+            when (state.phase) {
+                LivePhase.Preparing -> "Getting ready"
+                LivePhase.Waiting -> "Waiting for a connection"
+                LivePhase.Uploading ->
+                    if (stale) "Uploading in the background" else "${state.percent}% uploaded"
+                LivePhase.Importing ->
+                    if (stale) "Importing from Loom in the background"
+                    else "${state.percent}% imported from Loom"
+                LivePhase.Finishing -> "Finishing up"
+                LivePhase.Done -> return if (copied) "Link copied" else "Ready to share"
+                LivePhase.Failed -> return state.message ?: "Upload failed"
+            }
+        return if (copied) "$progress, link copied" else progress
     }
 }
 
@@ -95,15 +76,28 @@ object RecordingCopy {
             else -> "Recording your screen"
         }
 
-    fun detail(stopping: Boolean, studio: Boolean = false, paused: Boolean = false): String =
+    fun detail(
+        stopping: Boolean,
+        studio: Boolean = false,
+        paused: Boolean = false,
+        elapsedSeconds: Long? = null,
+    ): String? =
         when {
-            stopping -> "Saving your recording"
+            stopping -> null
+            paused && elapsedSeconds != null ->
+                "Paused at ${recordingClock(elapsedSeconds)}. Nothing is being recorded."
             paused -> "Paused. Nothing is being recorded."
-            else -> "Recording your screen. Stop here or from the pill."
+            studio -> "Tap to stop and edit"
+            else -> "Tap to stop and get your link"
         }
 }
 
-class RecordingUploadUpdate(val capId: String, val title: String, val state: LiveState?)
+class RecordingUploadUpdate(
+    val jobId: String,
+    val capId: String?,
+    val title: String,
+    val state: LiveState?,
+)
 
 fun interface RecordingUploadFeed {
     fun updates(): Flow<RecordingUploadUpdate>

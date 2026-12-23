@@ -65,25 +65,9 @@ class UploadTest {
     }
 
     @Test
-    fun thePreparationNotificationStaysUntilTheWorkerShowsItsOwn() {
-        fun info(state: WorkInfo.State, progress: Data = Data.EMPTY) =
-            WorkInfo(UUID.randomUUID(), state, emptySet(), progress = progress)
-        val reported = workDataOf(UploadWorker.FRACTION to 0.0)
-
-        assertFalse(workerHasTakenOver(info(WorkInfo.State.ENQUEUED)))
-        assertFalse(workerHasTakenOver(info(WorkInfo.State.BLOCKED)))
-        assertFalse(workerHasTakenOver(info(WorkInfo.State.RUNNING)))
-        assertTrue(workerHasTakenOver(info(WorkInfo.State.RUNNING, reported)))
-        assertTrue(workerHasTakenOver(info(WorkInfo.State.SUCCEEDED)))
-        assertTrue(workerHasTakenOver(info(WorkInfo.State.FAILED)))
-        assertTrue(workerHasTakenOver(info(WorkInfo.State.CANCELLED)))
-    }
-
-    @Test
-    fun thePreparationNotificationIsFoundByItsCapAfterARestart() {
-        assertEquals(preparingTag("cap_a"), preparingTag("cap_a"))
-        assertNotEquals("cap_a", preparingTag("cap_a"))
-        assertNotEquals(preparingTag("cap_a"), preparingTag("cap_b"))
+    fun preparationAndUploadShareOneNoticePerCap() {
+        assertEquals(Notifications.uploadId("cap_a"), Notifications.uploadId("cap_a"))
+        assertNotEquals(Notifications.uploadId("cap_a"), Notifications.uploadId("cap_b"))
     }
 
     @Test

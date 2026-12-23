@@ -8,9 +8,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.net.toUri
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
@@ -19,9 +21,10 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
 
-fun preparingTag(capId: String) = "preparing-$capId"
-
-class Notifications(private val context: Context) {
+class Notifications(
+    private val context: Context,
+    val art: NoticeArt = NoticeArt(context.cacheDir.resolve("notices")),
+) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
@@ -45,6 +48,16 @@ class Notifications(private val context: Context) {
                 context.getString(R.string.notification_channel_transcription),
                 NotificationManager.IMPORTANCE_LOW,
             )
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                    PROBLEMS,
+                    context.getString(R.string.notification_channel_problems),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                )
+                .apply {
+                    description = context.getString(R.string.notification_channel_problems_detail)
+                }
         )
     }
 
@@ -70,6 +83,7 @@ class Notifications(private val context: Context) {
         stopping: Boolean,
         studio: Boolean = false,
         paused: Boolean = false,
+        pausedAtMillis: Long? = null,
     ): Notification =
         builder(
                 RECORDING,
@@ -85,12 +99,20 @@ class Notifications(private val context: Context) {
                 )
             )
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentText(RecordingCopy.detail(stopping, studio, paused))
+            .setContentText(
+                RecordingCopy.detail(
+                    stopping,
+                    studio,
+                    paused,
+                    pausedAtMillis?.let { (it - startedAtMillis) / 1000 },
+                )
+            )
             .setOngoing(true)
-            .setGroup(RECORDING)
-            .setShowWhen(!paused)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_STOPWATCH)
+            .setShowWhen(!paused && !stopping)
             .setWhen(startedAtMillis)
-            .setUsesChronometer(!paused)
+            .setUsesChronometer(!paused && !stopping)
             .also {
                 if (!stopping) {
                     it.addAction(
@@ -99,7 +121,9 @@ class Notifications(private val context: Context) {
                                     context,
                                     if (paused) R.drawable.ic_play_arrow else R.drawable.ic_pause,
                                 ),
-                                if (paused) "Resume" else "Pause",
+                                context.getString(
+                                    if (paused) R.string.notice_resume else R.string.notice_pause
+                                ),
                                 if (studio)
                                     StudioRecordingService.togglePauseFromNotification(context)
                                 else ScreenRecordingService.togglePauseFromNotification(context),
@@ -108,11 +132,8 @@ class Notifications(private val context: Context) {
                     )
                     it.addAction(
                         Notification.Action.Builder(
-                                Icon.createWithResource(
-                                    context,
-                                    R.drawable.ic_radio_button_checked,
-                                ),
-                                "Stop",
+                                Icon.createWithResource(context, R.drawable.ic_cap_stop),
+                                context.getString(R.string.notice_stop),
                                 if (studio) StudioRecordingService.stopFromNotification(context)
                                 else ScreenRecordingService.stopFromNotification(context),
                             )
@@ -128,16 +149,17 @@ class Notifications(private val context: Context) {
             }
             .build()
 
-    fun recordingCountdown(recordingAtMillis: Long): Notification =
+    fun recordingCountdown(recordingAtMillis: Long, cancel: PendingIntent): Notification =
         builder(RECORDING, context.getString(R.string.screen_recording_countdown), null)
             .setSmallIcon(R.drawable.ic_schedule)
             .setContentText(context.getString(R.string.screen_recording_countdown_detail))
             .setOngoing(true)
-            .setGroup(RECORDING)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setShowWhen(true)
             .setWhen(recordingAtMillis)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
+            .addAction(action(R.string.action_cancel, cancel))
             .build()
 
     fun recordingSaved(capId: String?, text: String): Notification =
@@ -182,7 +204,6 @@ class Notifications(private val context: Context) {
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
-            .setGroup(RECORDING)
             .setSmallIcon(R.drawable.ic_check_circle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(
@@ -196,20 +217,26 @@ class Notifications(private val context: Context) {
                 )
             )
             .setAutoCancel(true)
+            .illustrated(art.of(id))
+            .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
             .build()
 
     fun recordingFailed(message: String): Notification =
-        builder(RECORDING, message, null)
+        builder(PROBLEMS, message, null)
             .setSmallIcon(R.drawable.ic_error)
             .setAutoCancel(true)
             .build()
 
-    fun upload(title: String, kind: LiveKind, state: LiveState, stale: Boolean): Notification {
-        return uploadBuilder(title, kind, state, stale).build()
-    }
+    fun upload(
+        title: String,
+        kind: LiveKind,
+        state: LiveState,
+        stale: Boolean,
+        retryJobId: String? = null,
+    ): Notification = uploadBuilder(title, kind, state, stale, retryJobId).build()
 
     internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
-        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
+        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false, retryJobId = null)
             .setTimeoutAfter(PREPARATION_TIMEOUT.inWholeMilliseconds)
             .build()
 
@@ -218,66 +245,150 @@ class Notifications(private val context: Context) {
         kind: LiveKind,
         state: LiveState,
         stale: Boolean,
+        retryJobId: String?,
     ): Notification.Builder {
-        val name = title.ifEmpty { "Cap" }
+        val line = LiveCopy.line(kind, state, stale)
+        val channel = if (state.phase == LivePhase.Failed) PROBLEMS else UPLOADS
+        val icon =
+            when (state.phase) {
+                LivePhase.Done -> R.drawable.ic_check_circle
+                LivePhase.Failed -> R.drawable.ic_error
+                else -> R.drawable.ic_upload_file
+            }
+        val name = title.ifEmpty { context.getString(R.string.app_name) }
         val builder =
-            builder(
-                    UPLOADS,
-                    LiveCopy.headline(name, state),
-                    state.capId?.let(CapId::parse)?.let(::capLink),
+            builder(channel, name, state.capId?.let(CapId::parse)?.let(::capLink))
+                .setSmallIcon(icon)
+                .setContentText(line)
+                .setCategory(
+                    if (state.isActive) Notification.CATEGORY_PROGRESS
+                    else Notification.CATEGORY_STATUS
                 )
-                .setSmallIcon(R.drawable.ic_upload_file)
-                .setContentText(LiveCopy.body(name, kind, state, stale))
-        val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
-        if (state.isActive) {
-            val capId = state.capId
-            if (capId != null && state.shareUrl != null) {
-                builder.addAction(
-                    Notification.Action.Builder(
-                            null,
-                            context.getString(R.string.cap_action_share),
-                            UploadActions.share(context, capId, state.shareUrl),
-                        )
+                .setPublicVersion(
+                    builder(channel, context.getString(R.string.app_name), null)
+                        .setSmallIcon(icon)
+                        .setContentText(line)
                         .build()
                 )
-            }
-            if (capId != null && kind != LiveKind.Loom) {
-                builder.addAction(
-                    Notification.Action.Builder(
-                            null,
-                            context.getString(R.string.action_cancel_upload),
-                            UploadActions.cancelUpload(context, capId),
+        val capId = state.capId
+        val link = state.shareUrl
+        when {
+            state.isActive -> {
+                if (capId != null && link != null) {
+                    builder.addAction(
+                        action(
+                            R.string.cap_action_share,
+                            UploadActions.share(context, capId, link),
                         )
-                        .build()
-                )
-            }
-        }
-        when (state.phase) {
-            LivePhase.Preparing,
-            LivePhase.Finishing,
-            LivePhase.Uploading,
-            LivePhase.Importing ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                    builder
-                        .setOngoing(true)
-                        .setStyle(
-                            Notification.ProgressStyle()
-                                .setProgressIndeterminate(!determinate)
-                                .setProgress(state.percent)
-                        )
-                    if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
-                        builder.setRequestPromotedOngoing(true)
-                    }
-                    if (determinate) builder.setShortCriticalText("${state.percent}%")
-                } else {
-                    builder.setOngoing(true).setProgress(100, state.percent, !determinate)
+                    )
                 }
-            LivePhase.Done ->
-                builder.setAutoCancel(true).setTimeoutAfter(15.minutes.inWholeMilliseconds)
-            LivePhase.Failed ->
-                builder.setAutoCancel(true).setTimeoutAfter(60.minutes.inWholeMilliseconds)
+                if (capId != null && kind != LiveKind.Loom) {
+                    builder.addAction(
+                        action(
+                            R.string.action_cancel_upload,
+                            UploadActions.cancelUpload(context, capId),
+                            unlock = true,
+                        )
+                    )
+                }
+                showProgress(builder, state)
+            }
+            state.phase == LivePhase.Done -> {
+                if (capId != null && link != null) {
+                    builder.addAction(
+                        action(
+                            R.string.cap_action_share,
+                            UploadActions.share(context, capId, link),
+                        )
+                    )
+                    if (!state.linkCopied) {
+                        builder.addAction(
+                            action(
+                                R.string.notice_copy_link,
+                                UploadActions.copyLink(context, capId, name, link, kind),
+                            )
+                        )
+                    }
+                }
+                builder
+                    .setAutoCancel(true)
+                    .illustrated(state.artKey?.let(art::of))
+                    .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
+            }
+            else -> {
+                if (retryJobId != null) {
+                    builder.addAction(
+                        action(
+                            R.string.notice_try_again,
+                            UploadActions.retryRecording(context, retryJobId, capId),
+                        )
+                    )
+                }
+                builder
+                    .setStyle(Notification.BigTextStyle().bigText(line))
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(FAILED_TIMEOUT.inWholeMilliseconds)
+            }
         }
         return builder
+    }
+
+    private fun showProgress(builder: Notification.Builder, state: LiveState) {
+        val determinate = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
+        val waiting = state.phase == LivePhase.Waiting
+        builder.setOngoing(true)
+        state.artKey?.let(art::of)?.let(builder::setLargeIcon)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+            if (!waiting) builder.setProgress(100, state.percent, !determinate)
+            return
+        }
+        if (waiting) return
+        builder.setStyle(
+            Notification.ProgressStyle()
+                .setProgressTrackerIcon(
+                    Icon.createWithResource(context, R.drawable.ic_cap_time_marker)
+                )
+                .addProgressSegment(
+                    Notification.ProgressStyle.Segment(100)
+                        .setColor(context.getColor(R.color.widget_primary))
+                )
+                .setProgressIndeterminate(!determinate)
+                .setProgress(state.percent)
+        )
+        if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            builder.setRequestPromotedOngoing(true)
+        }
+        if (determinate) {
+            builder.setShortCriticalText(
+                context.getString(R.string.notice_percent, state.percent)
+            )
+        }
+    }
+
+    private fun action(
+        label: Int,
+        intent: PendingIntent,
+        unlock: Boolean = false,
+    ): Notification.Action =
+        Notification.Action.Builder(null as Icon?, context.getString(label), intent)
+            .also {
+                if (unlock && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    it.setAuthenticationRequired(true)
+                }
+            }
+            .build()
+
+    private fun Notification.Builder.illustrated(picture: Bitmap?): Notification.Builder {
+        if (picture == null) return this
+        return setLargeIcon(picture)
+            .setStyle(
+                Notification.BigPictureStyle()
+                    .bigPicture(picture)
+                    .bigLargeIcon(null as Bitmap?)
+            )
     }
 
     internal fun isPosted(tag: String): Boolean =
@@ -293,6 +404,8 @@ class Notifications(private val context: Context) {
 
     fun cancel(tag: String) = manager.cancel(tag, ID)
 
+    fun cancel(id: Int) = manager.cancel(id)
+
     private val canPost: Boolean
         get() =
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -302,6 +415,7 @@ class Notifications(private val context: Context) {
     private fun builder(channel: String, title: String, link: String?): Notification.Builder =
         Notification.Builder(context, channel)
             .setContentTitle(title)
+            .setColor(context.getColor(R.color.widget_primary))
             .setOnlyAlertOnce(true)
             .setContentIntent(
                 if (link != null) {
@@ -321,10 +435,17 @@ class Notifications(private val context: Context) {
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    private companion object {
-        const val UPLOADS = "uploads"
-        const val RECORDING = "recording"
-        const val TRANSCRIPTION = "transcription"
-        const val ID = 1
+    companion object {
+        const val CAPTURE = 3
+
+        private const val UPLOADS = "uploads"
+        private const val RECORDING = "recording"
+        private const val TRANSCRIPTION = "transcription"
+        private const val PROBLEMS = "problems"
+        private const val ID = 1
+        private val READY_TIMEOUT = 60.minutes
+        private val FAILED_TIMEOUT = 24.hours
+
+        fun uploadId(capId: String): Int = capId.hashCode()
     }
 }

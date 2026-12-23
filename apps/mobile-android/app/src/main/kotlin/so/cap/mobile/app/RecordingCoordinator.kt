@@ -292,19 +292,21 @@ class RecordingCoordinator(
                 completions.remove(event.jobId)
                 recent = recent.filterNot { it.jobId == event.jobId }
                 if (afterJobId == event.jobId) afterJobId = null
-                val capId = event.job.capId ?: return
-                uploadUpdates.trySend(RecordingUploadUpdate(capId, event.job.title, null))
+                uploadUpdates.trySend(
+                    RecordingUploadUpdate(event.jobId, event.job.capId, event.job.title, null)
+                )
             }
         }
     }
 
     private fun publish(job: RecordingJob, phase: LivePhase, message: String? = null) {
-        val capId = job.capId ?: return
+        val capId = job.capId
         val fraction =
             if (job.totalBytes > 0) job.uploadedBytes.toDouble() / job.totalBytes else 0.0
         val item = recent.firstOrNull { it.jobId == job.id }
         uploadUpdates.trySend(
             RecordingUploadUpdate(
+                job.id,
                 capId,
                 job.title,
                 LiveState(
@@ -314,6 +316,7 @@ class RecordingCoordinator(
                     capId,
                     shareUrl = item?.shareUrl ?: links[job.id]?.second,
                     linkCopied = item?.linkCopied == true,
+                    artKey = job.id,
                 ),
             )
         )

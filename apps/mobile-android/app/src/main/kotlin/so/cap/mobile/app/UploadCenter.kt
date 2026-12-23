@@ -199,9 +199,6 @@ fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
         else -> RestoredUpload.Fail
     }
 
-fun workerHasTakenOver(info: WorkInfo): Boolean =
-    info.state.isFinished || info.progress.keyValueMap.isNotEmpty()
-
 internal val PREPARATION_TIMEOUT = 10.minutes
 
 internal suspend fun withPreparationNotice(
@@ -354,8 +351,12 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     linkCopied = copyShareLink,
                 )
             services.pendingUploads.add(record)
+            withContext(Dispatchers.IO) {
+                if (upload.isImage) notifications.art.saveImage(created.id, upload.file)
+                else notifications.art.saveVideo(created.id, upload.file)
+            }
             notifications.post(
-                preparingTag(created.id),
+                Notifications.uploadId(created.id),
                 notifications.upload(
                     job.fileName,
                     kind,
@@ -434,37 +435,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
         return CapId.parse(result.id)
     }
 
-    fun followRecordings(feed: RecordingUploadFeed) {
-        scope.launch {
-            val lives = mutableMapOf<String, LiveUpdate>()
-            feed.updates().collect { update ->
-                val show: (LiveState, Boolean) -> Unit = { state, stale ->
-                    notifications.post(
-                        update.capId,
-                        notifications.upload(update.title, LiveKind.Recording, state, stale),
-                    )
-                }
-                val state = update.state
-                when {
-                    state == null -> {
-                        lives.remove(update.capId)?.stop()
-                        notifications.cancel(update.capId)
-                    }
-                    state.isActive ->
-                        lives
-                            .getOrPut(update.capId) {
-                                LiveUpdate(this) { state, stale -> show(state, stale) }
-                            }
-                            .update(state)
-                    else -> {
-                        lives.remove(update.capId)?.stop()
-                        show(state, false)
-                    }
-                }
-            }
-        }
-    }
-
     private fun trackImport(capId: String) {
         queue.watch(capId, onEnd = { notifications.cancel(capId) }) {
             followLoomImport(
@@ -518,7 +488,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     .mapNotNull { it.lastOrNull() }
                     .onEach {
                         if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress)
-                        if (workerHasTakenOver(it)) notifications.cancel(preparingTag(capId))
                     }
                     .first { it.state.isFinished }
             when (finished.state) {

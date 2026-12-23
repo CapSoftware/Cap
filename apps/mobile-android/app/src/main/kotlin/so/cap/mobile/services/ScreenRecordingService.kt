@@ -51,6 +51,8 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
+import so.cap.mobile.app.Notifications
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 class ScreenCaptureConsent : ActivityResultContract<Unit, Intent?>() {
@@ -101,6 +103,7 @@ class ScreenRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var failedStarts = 0
+    private var handedToUpload = false
     private var recording: Recording? = null
     private var uploadFailure: String? = null
     private var clock = RecordingClock(0)
@@ -166,7 +169,7 @@ class ScreenRecordingService : Service() {
         val recordingAt = System.currentTimeMillis() + countdownMillis
         startForeground(
             NOTIFICATION_ID,
-            notifications.recordingCountdown(recordingAt),
+            notifications.recordingCountdown(recordingAt, stopFromNotification(this)),
             types,
         )
         state.value = ScreenRecordingState.Counting(recordingAt)
@@ -259,7 +262,10 @@ class ScreenRecordingService : Service() {
                         VideoFormat.screenBitrate(format.width, format.height),
                     ),
                     audio = true,
-                    onSegment = { uploads.add(it.recorded(), job.id) },
+                    onSegment = {
+                        illustrate(it, job.id)
+                        uploads.add(it.recorded(), job.id)
+                    },
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
                 )
             } catch (_: SegmentWriterException) {
@@ -345,6 +351,16 @@ class ScreenRecordingService : Service() {
         }
     }
 
+    private fun illustrate(segment: Segment, jobId: String) {
+        if (segment.track != SegmentTrack.VIDEO) return
+        val file = services.recordingUploads.directory(jobId).resolve(segment.fileName)
+        if (segment.isInitialization) {
+            notifications.art.keepInitialization(jobId, file)
+        } else if (segment.index in PICTURED_SEGMENTS) {
+            notifications.art.saveSegment(jobId, file)
+        }
+    }
+
     private fun togglePause() {
         val current = recording ?: return
         val now = System.currentTimeMillis()
@@ -367,6 +383,7 @@ class ScreenRecordingService : Service() {
                 withCamera = bubble,
                 stopping = false,
                 paused = clock.isPaused,
+                pausedAtMillis = clock.pausedAt,
             ),
         )
         overlay?.update()
@@ -392,6 +409,7 @@ class ScreenRecordingService : Service() {
                 withCamera = false,
                 stopping = false,
                 paused = clock.isPaused,
+                pausedAtMillis = clock.pausedAt,
             ),
             types,
         )
@@ -481,6 +499,7 @@ class ScreenRecordingService : Service() {
             val finished = uploads.job(job.id)
             if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
             val failure = uploadFailure ?: finished?.failure
+            handedToUpload = kept && failure == null
             if (failure != null) {
                 notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
             } else if (kept) {
@@ -489,10 +508,15 @@ class ScreenRecordingService : Service() {
                         SegmentWriterException.Reason.UNFINISHED
                 saved(finished, reason, duration.takeIf { unfinished })
             } else if (
-                reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION
+                capOnScreen() &&
+                    (reason == ScreenRecordingStop.APP ||
+                        reason == ScreenRecordingStop.NOTIFICATION)
             ) {
                 services.recordingCoordinator.screenRecordingTooShort()
-            } else if (reason == ScreenRecordingStop.OVERLAY) {
+            } else if (
+                reason == ScreenRecordingStop.OVERLAY ||
+                    reason == ScreenRecordingStop.NOTIFICATION
+            ) {
                 notifications.post(
                     SAVED_NOTIFICATION_ID,
                     notifications.recordingFailed(getString(R.string.screen_recording_too_short)),
@@ -518,14 +542,12 @@ class ScreenRecordingService : Service() {
             )
             return
         }
-        if (reason == ScreenRecordingStop.APP) return
         val text =
             getString(
-                when {
-                    reason == ScreenRecordingStop.LIMIT -> R.string.screen_recording_limit
-                    reason == ScreenRecordingStop.FAILED -> R.string.screen_recording_write_failed
-                    job?.shareUrl != null -> R.string.screen_recording_saved_link
-                    else -> R.string.screen_recording_saved_uploading
+                when (reason) {
+                    ScreenRecordingStop.LIMIT -> R.string.screen_recording_limit
+                    ScreenRecordingStop.FAILED -> R.string.screen_recording_write_failed
+                    else -> return
                 }
             )
         notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingSaved(job?.capId, text))
@@ -548,7 +570,8 @@ class ScreenRecordingService : Service() {
         releaseProjection()
         state.value = ScreenRecordingState.Idle
         microphoneOn.value = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(if (handedToUpload) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+        handedToUpload = false
         stopWhenDone()
     }
 
@@ -580,12 +603,17 @@ class ScreenRecordingService : Service() {
         private const val EXTRA_FOLDER = "folder"
         private const val EXTRA_JOB = "job"
         private const val EXTRA_MESSAGE = "message"
-        private const val NOTIFICATION_ID = 3
+        private const val NOTIFICATION_ID = Notifications.CAPTURE
         private const val SAVED_NOTIFICATION_ID = 4
+        private val PICTURED_SEGMENTS = listOf(1, 3)
 
         private val state = MutableStateFlow<ScreenRecordingState>(ScreenRecordingState.Idle)
         val current: StateFlow<ScreenRecordingState> = state.asStateFlow()
         private val countdownRequested = AtomicBoolean(false)
+
+        fun isCapturing(): Boolean =
+            state.value is ScreenRecordingState.Counting ||
+                state.value is ScreenRecordingState.Recording
 
         fun start(
             context: Context,

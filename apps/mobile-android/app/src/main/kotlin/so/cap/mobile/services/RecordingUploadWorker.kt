@@ -21,7 +21,9 @@ import so.cap.mobile.app.LiveState
 class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val uploads = (applicationContext as CapApplication).services.recordingUploads
+        val services = (applicationContext as CapApplication).services
+        val uploads = services.recordingUploads
+        withContext(Dispatchers.Main) { services.recordingCoordinator.start() }
         return upload(promote = { setForeground(getForegroundInfo()) }) {
             uploads.resumeAll()
             uploads.awaitNoUnfinishedJobs()
@@ -30,7 +32,7 @@ class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         ForegroundInfo(
-            NOTIFICATION_ID,
+            if (ScreenRecordingService.isCapturing()) QUIET_NOTIFICATION else Notifications.CAPTURE,
             (applicationContext as CapApplication)
                 .services
                 .notifications
@@ -45,7 +47,7 @@ class RecordingUploadWorker(context: Context, parameters: WorkerParameters) :
 
     companion object {
         private const val WORK_NAME = "recording-uploads"
-        private const val NOTIFICATION_ID = 2
+        private const val QUIET_NOTIFICATION = 2
 
         internal suspend fun upload(
             promote: suspend () -> Unit,

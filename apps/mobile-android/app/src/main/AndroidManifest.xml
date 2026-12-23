@@ -91,8 +91,8 @@
             android:name=".services.RecorderStartActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:taskAffinity=""
+            android:theme="@style/Theme.Cap.OverOtherApps" />
         <service
             android:name=".services.RecorderTileService"
             android:exported="true"
@@ -102,6 +102,9 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
         </service>
         <receiver
             android:name=".services.RecorderWidgetProvider"

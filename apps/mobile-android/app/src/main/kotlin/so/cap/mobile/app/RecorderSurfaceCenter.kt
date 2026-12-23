@@ -2,7 +2,6 @@ package so.cap.mobile.app
 
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +21,8 @@ import so.cap.mobile.features.record.refreshElapsed
 import so.cap.mobile.features.record.timedActiveCapture
 import so.cap.mobile.services.RecorderSurfaceAvailability
 import so.cap.mobile.services.ScreenRecordingService
+import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.StudioRecordingState
 
 class RecorderSurfaceCenter(
     private val capture: CapturePreferences,
@@ -32,7 +33,6 @@ class RecorderSurfaceCenter(
     private val changed: (RecorderSurfaceState) -> Unit = {},
 ) {
     private val camera = MutableStateFlow<ActiveCapture?>(null)
-    private val ticks = MutableStateFlow(0)
     private val current =
         MutableStateFlow(
             RecorderSurfaceState(
@@ -69,18 +69,11 @@ class RecorderSurfaceCenter(
         if (started) return
         started = true
         scope.launch {
-            while (true) {
-                delay(1_000)
-                if (current.value.status == RecorderSurfaceStatus.Live) ticks.value++
-            }
-        }
-        scope.launch {
-            combine(screen, studio, camera, capture.selectionUpdates, ticks) {
+            combine(screen, studio, camera, capture.selectionUpdates) {
                     screenState,
                     studioState,
                     cameraState,
-                    selection,
-                    _ ->
+                    selection ->
                     val nowMillis = now()
                     val storedMode =
                         recorderLaunchMode(selection.mode)
@@ -93,6 +86,14 @@ class RecorderSurfaceCenter(
                             cameraState?.refreshElapsed(nowMillis),
                         ),
                         storedMode,
+                        starting =
+                            when {
+                                screenState is ScreenRecordingState.Counting ->
+                                    RecorderLaunchMode.INSTANT
+                                studioState is StudioRecordingState.Counting ->
+                                    RecorderLaunchMode.STUDIO
+                                else -> null
+                            },
                     )
                 }
                 .collect {
