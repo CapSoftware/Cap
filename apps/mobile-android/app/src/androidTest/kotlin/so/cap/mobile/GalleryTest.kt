@@ -8,10 +8,12 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAncestors
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -61,12 +63,19 @@ class GalleryTest {
             val count = scrolled.fetchSemanticsNodes().size
             assertTrue("the gallery shows its components", count > listed.size)
             for (index in 0 until count) {
-                scrolled[index].performScrollTo().assertIsNotClipped()
+                scrolled[index].reveal().assertIsNotClipped()
             }
 
             compose.onNode(hasText("Success"), true).performScrollTo().performClick()
             compose.onNode(hasText("Link copied"), true).assertIsNotClipped()
         }
+    }
+
+    // performScrollTo moves only the nearest scroller, and a row of tabs has one of its own.
+    private fun SemanticsNodeInteraction.reveal(): SemanticsNodeInteraction {
+        val nested = onAncestors().filter(hasScrollAction() and hasAnyAncestor(hasScrollAction()))
+        if (nested.fetchSemanticsNodes().isNotEmpty()) nested[0].performScrollTo()
+        return performScrollTo()
     }
 
     private fun SemanticsNodeInteraction.assertIsNotClipped() {
