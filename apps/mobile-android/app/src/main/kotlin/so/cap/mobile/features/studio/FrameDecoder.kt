@@ -1,6 +1,7 @@
 package so.cap.mobile.features.studio
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -14,6 +15,11 @@ import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+/** Points an extractor at a video, wherever that video is. */
+typealias VideoSource = (MediaExtractor) -> Unit
+
+fun File.asVideoSource(): VideoSource = { it.setDataSource(path) }
 
 /**
  * Reads single frames out of a recording with one decoder that stays open, so a run of frames costs
@@ -120,6 +126,7 @@ private constructor(
         keepGoing: () -> Boolean,
         onFrame: (index: Int, frame: Bitmap) -> Unit,
     ) {
+        if (position != NOWHERE) stopFollowing()
         var next = 0
         while (next < times.size && keepGoing()) {
             extractor.seekTo(times[next], MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -252,9 +259,11 @@ private constructor(
          * [spare] asks for a software decoder, which leaves the phone's few hardware decoders to
          * the preview.
          */
-        fun open(file: File, spare: Boolean): FrameDecoder? {
-            val extractor = extractor(file) ?: return null
-            val index = extractor(file)
+        fun open(file: File, spare: Boolean): FrameDecoder? = open(file.asVideoSource(), spare)
+
+        fun open(source: VideoSource, spare: Boolean): FrameDecoder? {
+            val extractor = extractor(source) ?: return null
+            val index = extractor(source)
             if (index != null) {
                 val format = extractor.getTrackFormat(extractor.sampleTrackIndex)
                 format.setInteger(
@@ -271,10 +280,10 @@ private constructor(
             return null
         }
 
-        private fun extractor(file: File): MediaExtractor? {
+        private fun extractor(source: VideoSource): MediaExtractor? {
             val extractor = MediaExtractor()
             try {
-                extractor.setDataSource(file.path)
+                source(extractor)
                 for (track in 0 until extractor.trackCount) {
                     val mime = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME)
                     if (mime?.startsWith("video/") != true) continue
@@ -324,12 +333,22 @@ private constructor(
 /** Shrinks a decoded frame to a [width] by [height] picture, cropped evenly to that shape. */
 internal class FrameSampler(val width: Int, val height: Int) {
     private val pixels = IntArray(width * height)
-    private val sums = IntArray(width)
+    private val sums = IntArray(max(width, height))
     private var row = ByteArray(0)
     private var chromaU = ByteArray(0)
     private var chromaV = ByteArray(0)
 
     fun sample(image: Image, format: MediaFormat?): Bitmap {
+        val turn = format.integer(MediaFormat.KEY_ROTATION) ?: 0
+        if (turn == 0) return sample(image, format, width, height)
+        val sideways = turn % 180 != 0
+        val picture =
+            sample(image, format, if (sideways) height else width, if (sideways) width else height)
+        val matrix = Matrix().apply { postRotate(turn.toFloat()) }
+        return Bitmap.createBitmap(picture, 0, 0, picture.width, picture.height, matrix, false)
+    }
+
+    private fun sample(image: Image, format: MediaFormat?, width: Int, height: Int): Bitmap {
         val crop = image.cropRect
         val scale = min(crop.width().toFloat() / width, crop.height().toFloat() / height)
         val left = crop.left + (crop.width() - width * scale) / 2
@@ -423,8 +442,8 @@ private class YuvMatrix(
             return if (old) if (full) FULL_601 else LIMITED_601
             else if (full) FULL_709 else LIMITED_709
         }
-
-        private fun MediaFormat?.integer(key: String): Int? =
-            if (this != null && containsKey(key)) getInteger(key) else null
     }
 }
+
+private fun MediaFormat?.integer(key: String): Int? =
+    if (this != null && containsKey(key)) getInteger(key) else null

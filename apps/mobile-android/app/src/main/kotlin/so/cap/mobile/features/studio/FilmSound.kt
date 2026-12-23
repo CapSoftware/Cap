@@ -21,7 +21,13 @@ import kotlinx.coroutines.withContext
 import so.cap.kit.AudioPeaks
 
 /** The waveform under the film. It grows in while the sound is read, then comes from [store]. */
-class FilmSound(private val source: File, private val store: File, scope: CoroutineScope) {
+class FilmSound(private val source: VideoSource, private val store: File, scope: CoroutineScope) {
+    constructor(
+        source: File,
+        store: File,
+        scope: CoroutineScope,
+    ) : this(source.asVideoSource(), store, scope)
+
     /** Null until something is known, and for a recording without sound. */
     var peaks: AudioPeaks? by mutableStateOf(null)
         private set
@@ -73,7 +79,7 @@ class FilmSound(private val source: File, private val store: File, scope: Corout
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
-            extractor.setDataSource(source.path)
+            source(extractor)
             val track =
                 (0 until extractor.trackCount).firstOrNull {
                     extractor

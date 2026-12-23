@@ -44,6 +44,7 @@ import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.capShared
+import so.cap.mobile.features.cap.preloadsCap
 
 @Immutable
 internal data class CapItemState(
@@ -247,7 +248,8 @@ private fun Modifier.capClick(
         stringResource(
             if (state.isChoosing) R.string.library_choose_action else R.string.cap_open_action
         )
-    return clickable(onClickLabel = label, role = Role.Button) { actions.open(cap) }
+    return (if (state.isChoosing) this else preloadsCap(cap.id))
+        .clickable(onClickLabel = label, role = Role.Button) { actions.open(cap) }
         .semantics {
             stateDescription = visibility
             if (state.isChoosing) selected = state.isChosen else if (state.isOpen) selected = true

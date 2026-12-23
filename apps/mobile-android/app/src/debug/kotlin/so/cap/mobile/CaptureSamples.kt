@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.graphics.createBitmap
 import java.io.File
 import so.cap.kit.Annotation
@@ -20,6 +21,8 @@ import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
+import so.cap.mobile.app.UploadJob
+import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
@@ -187,9 +190,11 @@ fun ScreenshotEditorSample(
 fun StudioExportSample(
     format: ExportFormat = ExportFormat.ORIGINAL,
     progress: ExportProgress? = null,
+    failure: String? = null,
 ) {
     StudioEditorSample(
         null,
+        exportFailure = failure,
         prepareExport = { exports ->
             exports.open()
             exports.choose(format)
@@ -198,20 +203,40 @@ fun StudioExportSample(
                 exports.progressed(progress.index, progress.fraction)
             }
         },
-        prepare = { model ->
-            if (format != ExportFormat.ALL) model.showReframe(format.aspects.single())
-        },
     )
 }
 
 @Composable
-fun StudioDoneSample() {
+fun StudioDoneSample(upload: UploadJob? = null) {
     StudioEditorSample(
         null,
         prepareExport = { exports ->
             exports.open()
             exports.start { StudioBatch(emptyList()) }
             exports.finished(listOf(File("walkthrough.mp4")))
+            exports.uploading(upload)
         },
     )
 }
+
+@Composable
+fun StudioExportFailedSample() {
+    StudioExportSample(failure = stringResource(R.string.export_failed_encoder))
+}
+
+@Composable
+fun StudioLinkSample() {
+    StudioDoneSample(remember { sampleUpload(UploadPhase.Uploading(0.42)) })
+}
+
+@Composable
+fun StudioLinkStoppedSample() {
+    StudioDoneSample(remember { sampleUpload(UploadPhase.Failed("The upload failed. Try again.")) })
+}
+
+fun sampleUpload(phase: UploadPhase): UploadJob =
+    UploadJob("walkthrough.mp4").also {
+        it.phase = phase
+        if (phase !is UploadPhase.Failed && phase != UploadPhase.Preparing)
+            it.shareUrl = "https://cap.so/s/sample"
+    }

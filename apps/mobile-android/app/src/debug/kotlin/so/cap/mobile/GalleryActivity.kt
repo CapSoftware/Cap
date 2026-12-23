@@ -204,6 +204,21 @@ enum class GallerySection(
         },
     ),
     StudioDone("Studio done", true, { StudioDoneSample() }),
+    StudioExportFailed(
+        "Studio export failed",
+        true,
+        { StudioExportFailedSample() },
+    ),
+    StudioLink(
+        "Studio link",
+        true,
+        { StudioLinkSample() },
+    ),
+    StudioLinkStopped(
+        "Studio link stopped",
+        true,
+        { StudioLinkStoppedSample() },
+    ),
     ScreenshotEditor(
         "Screenshot editor",
         true,
@@ -302,10 +317,15 @@ enum class GallerySection(
         true,
         { StudioCaptionsTranscribingSample() },
     ),
-    StudioCaptionsSmallPhone(
-        "Studio editor, captions on a small phone",
+    StudioCaptionsFirstTime(
+        "Studio editor, first captions",
         true,
-        { StudioCaptionsSmallPhoneSample() },
+        { StudioCaptionsFirstTimeSample() },
+    ),
+    StudioCaptionsFetching(
+        "Studio editor, fetching the speech model",
+        true,
+        { StudioCaptionsFetchingSample() },
     ),
     StudioWords("Studio editor, words", true, { StudioWordsSample() }),
     StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),

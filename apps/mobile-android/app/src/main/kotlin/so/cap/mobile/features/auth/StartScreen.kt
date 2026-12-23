@@ -1,6 +1,7 @@
 package so.cap.mobile.features.auth
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -128,6 +129,7 @@ private fun StartPage(
     words: @Composable () -> Unit,
     actions: @Composable () -> Unit,
 ) {
+    ReportDrawn()
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),

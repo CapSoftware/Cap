@@ -62,6 +62,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.features.launch.launchMark
 import so.cap.mobile.services.overlay.staysClearOfOverlay
 
 internal enum class RecorderVisualPhase {
@@ -338,7 +339,9 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                     Image(
                         painterResource(CapTheme.lockup),
                         "Cap",
-                        Modifier.padding(start = 12.dp, end = 10.dp).size(106.dp, 40.dp),
+                        Modifier.padding(start = 12.dp, end = 10.dp)
+                            .size(106.dp, 40.dp)
+                            .launchMark(),
                     )
                 }
             },
