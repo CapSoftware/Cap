@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -104,8 +106,7 @@ class EditorTest {
             detail = models.model(Route.Cap(id.rawValue), checkNotNull(sessions.session))
         }
         await { detail.content is CapDetailModel.Content.Loaded }
-        compose.onNode(hasText("Share") and hasClickAction()).performClick()
-        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        chooseEdit()
         await { models.editorPreview(id) != null }
         lateinit var editor: EditorModel
         checkNotNull(scenario).onActivity {
@@ -116,37 +117,50 @@ class EditorTest {
         return editor
     }
 
-    private fun tapTimeline(fraction: Float) {
-        compose.onNode(hasTestTag("editor-timeline")).performTouchInput {
-            click(percentOffset(fraction, 0.5f))
+    private fun moveTo(seconds: Float) {
+        compose.onNode(hasTestTag("editor-timeline")).performSemanticsAction(
+            SemanticsActions.SetProgress
+        ) {
+            it(seconds)
         }
     }
 
     private fun split(editor: EditorModel) {
-        tapTimeline(0.33f)
+        moveTo(4f)
         await { editor.canSplit }
-        compose.onNode(hasContentDescription("Split")).performClick()
+        compose.onNode(split).performClick()
     }
 
-    private val secondClip = hasContentDescription("Clip 2", substring = true)
+    /** The first part ends under the hand, so a tap just left of the middle is on it. */
+    private fun removeTheFirstPart(editor: EditorModel) {
+        compose.onNode(hasTestTag("editor-timeline")).performTouchInput {
+            click(percentOffset(0.4f, 0.4f))
+        }
+        await { editor.canRemove }
+        compose.onNode(hasText("Remove") and hasClickAction()).performClick()
+    }
+
+    private val split = hasText("Split") and hasClickAction()
+    private val cancel = hasContentDescription("Cancel") and hasClickAction()
+    private val secondClip = hasContentDescription("Part 2 of 2", substring = true)
 
     @Test
-    fun theToolbarSitsAboveTheNavigationBar() {
+    fun theToolsSitAboveTheNavigationBar() {
         openEditor()
 
-        val undo = compose.onNode(hasContentDescription("Undo")).fetchSemanticsNode().boundsInWindow
+        val tool = compose.onNode(split).fetchSemanticsNode().boundsInWindow
         var limit = 0f
-        var buttonHeight = 0f
+        var smallest = 0f
         checkNotNull(scenario).onActivity { activity ->
             val root = activity.window.decorView
             val insets = checkNotNull(ViewCompat.getRootWindowInsets(root))
             limit =
                 (root.height - insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
                     .toFloat()
-            buttonHeight = 48 * activity.resources.displayMetrics.density
+            smallest = 48 * activity.resources.displayMetrics.density
         }
-        assertTrue(undo.bottom <= limit)
-        assertEquals(buttonHeight, undo.height, 1f)
+        assertTrue(tool.bottom <= limit)
+        assertTrue(tool.height >= smallest)
     }
 
     @Test
@@ -164,21 +178,32 @@ class EditorTest {
         val editor = openEditor()
         split(editor)
 
-        tapTimeline(0.1f)
-        await { editor.canDelete }
-        compose.onNode(hasContentDescription("Delete")).performClick()
+        removeTheFirstPart(editor)
 
         compose.onNode(secondClip).assertDoesNotExist()
         assertEquals(1, editor.timeline.clips.size)
     }
 
     @Test
+    fun aRemovedPartIsPutBackFromItsMark() {
+        val editor = openEditor()
+        split(editor)
+        removeTheFirstPart(editor)
+
+        compose
+            .onNode(hasContentDescription("Removed part", substring = true))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNode(hasText("Put back") and hasClickAction()).performClick()
+
+        assertTrue(editor.timeline.isUnchanged)
+        compose.onNode(hasContentDescription("Removed part", substring = true)).assertDoesNotExist()
+    }
+
+    @Test
     fun undoRestoresTheDeletedClip() {
         val editor = openEditor()
         split(editor)
-        tapTimeline(0.1f)
-        await { editor.canDelete }
-        compose.onNode(hasContentDescription("Delete")).performClick()
+        removeTheFirstPart(editor)
 
         compose.onNode(hasContentDescription("Undo")).performClick()
 
@@ -194,9 +219,16 @@ class EditorTest {
 
         compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
 
-        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(cancel).performClick()
         compose.onNode(hasText("My Caps") and isHeading()).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+        compose.onNode(split).assertDoesNotExist()
+    }
+
+    private fun chooseEdit() {
+        compose.onNode(hasContentDescription(app.getString(R.string.cap_more))).performClick()
+        compose
+            .onNode(hasText(app.getString(R.string.cap_action_edit)) and hasClickAction())
+            .performClick()
     }
 
     @Test
@@ -204,14 +236,13 @@ class EditorTest {
         val window = app.resources.configuration
         assumeTrue(window.screenWidthDp >= 600 && window.screenHeightDp >= 480)
         openEditor()
-        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(cancel).performClick()
         compose.onNode(hasTestTag("library")).performScrollToNode(hasText(FAR_DOWN))
         compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
 
-        compose.onNode(hasText("Share") and hasClickAction()).performClick()
-        compose.onNode(hasText("Edit") and hasClickAction()).performClick()
+        chooseEdit()
         compose.onNode(hasText("My Caps") and isHeading()).assertDoesNotExist()
-        compose.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        compose.onNode(cancel).performClick()
 
         compose.onNode(hasText(FAR_DOWN)).assertIsDisplayed()
     }
@@ -220,12 +251,10 @@ class EditorTest {
     fun saveSendsTheKeptRanges() {
         val editor = openEditor()
         split(editor)
-        tapTimeline(0.1f)
-        await { editor.canDelete }
-        compose.onNode(hasContentDescription("Delete")).performClick()
+        removeTheFirstPart(editor)
         val kept = editor.timeline.keepRanges.single()
 
-        compose.onNode(hasContentDescription("Save")).performClick()
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
         await { checkNotNull(sessions.session).toasts.current.value?.message == SAVING }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
@@ -235,24 +264,25 @@ class EditorTest {
         assertEquals(1, ranges.length())
         assertEquals(kept.start, ranges.getJSONObject(0).getDouble("start"), 0.0)
         assertEquals(kept.end, ranges.getJSONObject(0).getDouble("end"), 0.0)
-        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+        compose.onNode(split).assertDoesNotExist()
     }
 
     @Test
     fun aSaveFinishesAfterTheActivityIsRecreated() {
         val editor = openEditor()
         split(editor)
+        removeTheFirstPart(editor)
         val hold = FixtureRelay.Hold()
         relay.editHold = hold
 
-        compose.onNode(hasContentDescription("Save")).performClick()
+        compose.onNode(hasText("Save") and hasClickAction()).performClick()
         await { hold.isHolding }
         checkNotNull(scenario).recreate()
         hold.release()
         await { checkNotNull(sessions.session).toasts.current.value?.message == SAVING }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+        compose.onNode(split).assertDoesNotExist()
     }
 
     @Test
@@ -274,9 +304,7 @@ class EditorTest {
 
         split(editor)
         compose.onNode(secondClip).assertExists()
-        tapTimeline(0.1f)
-        await { editor.canDelete }
-        compose.onNode(hasContentDescription("Delete")).performClick()
+        removeTheFirstPart(editor)
 
         compose.onNode(secondClip).assertDoesNotExist()
         assertEquals(1, editor.timeline.clips.size)
@@ -286,16 +314,17 @@ class EditorTest {
     fun cancelWithChangesAsksToDiscardThem() {
         val editor = openEditor()
         split(editor)
+        removeTheFirstPart(editor)
 
-        compose.onNode(hasText("Cancel")).performClick()
+        compose.onNode(cancel).performClick()
         compose.onNode(hasText("Discard your changes?")).assertIsDisplayed()
         compose.onNode(hasText("Keep editing")).performClick()
-        compose.onNode(hasContentDescription("Split")).assertIsDisplayed()
+        compose.onNode(split).assertIsDisplayed()
 
-        compose.onNode(hasText("Cancel")).performClick()
+        compose.onNode(cancel).performClick()
         compose.onNode(hasText("Discard changes")).performClick()
 
-        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+        compose.onNode(split).assertDoesNotExist()
         compose.onNode(hasText("Discard your changes?")).assertDoesNotExist()
     }
 
@@ -303,15 +332,15 @@ class EditorTest {
     fun cancelWithoutChangesClosesAtOnce() {
         openEditor()
 
-        compose.onNode(hasText("Cancel")).performClick()
+        compose.onNode(cancel).performClick()
 
         compose.onNode(hasText("Discard your changes?")).assertDoesNotExist()
-        compose.onNode(hasContentDescription("Split")).assertDoesNotExist()
+        compose.onNode(split).assertDoesNotExist()
     }
 
     private companion object {
         const val DEMO_SECONDS = 12.0
         const val FAR_DOWN = "Bug report: export stalls at 99%"
-        const val SAVING = "Saving your edit. Your Cap updates in a moment."
+        const val SAVING = "Saving your edit. You can leave, it carries on."
     }
 }

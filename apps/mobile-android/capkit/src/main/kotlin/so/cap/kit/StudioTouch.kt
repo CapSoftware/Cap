@@ -64,10 +64,13 @@ object StudioTouch {
     fun zoomAmount(amount: Double, factor: Double): Double =
         (amount * factor).coerceIn(Studio.MIN_ZOOM_AMOUNT, Studio.MAX_ZOOM_AMOUNT)
 
-    fun lift(lift: Double, dragged: Double): Double {
+    /** Captions dropped where they [rest] by themselves go back to following the camera. */
+    fun lift(
+        lift: Double,
+        dragged: Double,
+        rest: Double = CaptionSettings.DEFAULT_LIFT,
+    ): Double {
         val next = (lift - dragged).coerceIn(CaptionSettings.MIN_LIFT, CaptionSettings.MAX_LIFT)
-        return if (abs(next - CaptionSettings.DEFAULT_LIFT) < CATCH / 2)
-            CaptionSettings.DEFAULT_LIFT
-        else next
+        return if (abs(next - rest) < CATCH / 2) CaptionSettings.DEFAULT_LIFT else next
     }
 }

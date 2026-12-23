@@ -37,6 +37,7 @@ data class RecentRecording(
     val durationSeconds: Double? = null,
     val createdAt: Instant? = null,
     val title: String? = null,
+    val recovered: Boolean = false,
 )
 
 class RecordingCoordinator(
@@ -57,6 +58,7 @@ class RecordingCoordinator(
                 completions.clear()
                 afterJobId = null
                 refreshFailures()
+                recovered?.let(::showRecovered)
             }
         }
 
@@ -80,6 +82,7 @@ class RecordingCoordinator(
                 eldest: MutableMap.MutableEntry<String, CompletedUpload>?
             ) = size > KEPT
         }
+    private var recovered: RecordingJob? = null
     private var started = false
 
     private data class CompletedUpload(val durationSeconds: Double?)
@@ -132,6 +135,33 @@ class RecordingCoordinator(
         session?.refreshLibraries()
     }
 
+    // The upload can resume before anyone is signed in, so the recording waits for its session.
+    private fun showRecovered(job: RecordingJob) {
+        if (job.userId != session?.credentials?.userId) {
+            recovered = job
+            return
+        }
+        recovered = null
+        if (afterJobId != null) return
+        val now = recordings.job(job.id)
+        insert(
+            if (now?.phase == RecordingJob.Phase.FAILED) now.failedItem()
+            else
+                RecentRecording(
+                    job.id,
+                    if (now == null || now.isFinished) RecentStatus.Ready
+                    else RecentStatus.Uploading(0.0),
+                    now?.capId ?: job.capId,
+                    now?.shareUrl ?: job.shareUrl,
+                    durationSeconds = job.durationSeconds,
+                    createdAt = job.createdAt,
+                    title = job.title,
+                    recovered = true,
+                )
+        )
+        afterJobId = job.id
+    }
+
     fun deleteCap(capId: String) {
         val id = CapId.parse(capId) ?: return
         scope.launch {
@@ -163,6 +193,8 @@ class RecordingCoordinator(
         }
         afterJobId = jobId
     }
+
+    fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }
 
     fun dismissAfter() {
         afterJobId = null
@@ -265,10 +297,12 @@ class RecordingCoordinator(
             is RecordingUploadEvent.Completed -> {
                 if (recent.any { it.jobId == event.job.id }) completions.remove(event.job.id)
                 else completions[event.job.id] = CompletedUpload(event.job.durationSeconds)
+                if (recovered?.id == event.job.id) recovered = event.job
                 update(event.job.id) { it.copy(status = RecentStatus.Ready) }
                 publish(event.job, LivePhase.Done)
                 session?.refreshLibraries()
             }
+            is RecordingUploadEvent.Recovered -> showRecovered(event.job)
             is RecordingUploadEvent.Failed -> {
                 links.remove(event.job.id)
                 val job = recordings.job(event.job.id) ?: return
@@ -288,6 +322,7 @@ class RecordingCoordinator(
                 if (event.job.phase == RecordingJob.Phase.FAILED) refreshFailures()
                 links.remove(event.jobId)
                 completions.remove(event.jobId)
+                if (recovered?.id == event.jobId) recovered = null
                 recent = recent.filterNot { it.jobId == event.jobId }
                 if (afterJobId == event.jobId) afterJobId = null
                 uploadUpdates.trySend(

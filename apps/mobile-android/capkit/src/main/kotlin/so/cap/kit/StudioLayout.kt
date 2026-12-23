@@ -62,6 +62,10 @@ object StudioLayout {
     const val CAMERA_SCALE_DURING_ZOOM = 0.7
     const val ZOOM_RAMP = 0.6
     private const val BASE_HEIGHT = 1080.0
+    private const val CAPTION_WIDTH = 0.86
+    private const val CAPTION_LINE = 0.92
+    private const val CAPTION_BLOCK = 0.16
+    private const val CAPTION_GAP = 0.035
 
     fun paddingFactor(background: BackgroundConfiguration): Double =
         background.padding.coerceIn(0.0, 100.0) / 100.0 * MAX_PADDING
@@ -210,6 +214,29 @@ object StudioLayout {
             size.width,
             size.height,
         )
+    }
+
+    /** Where the captions sit. Until someone moves them they stay clear of the camera. */
+    fun captionLift(project: StudioProject, output: StudioSize): Double =
+        project.captions.lift.takeIf { it != CaptionSettings.DEFAULT_LIFT }
+            ?: captionRest(project, output)
+
+    /** The foot of the picture, or just above a camera that is in the way there. */
+    fun captionRest(project: StudioProject, output: StudioSize): Double {
+        val rest = CaptionSettings.DEFAULT_LIFT
+        val track = project.recording.camera?.takeIf { !project.camera.hide } ?: return rest
+        val camera = camera(project.camera, track, output)
+        val reach = min(output.width * CAPTION_WIDTH, output.minAxis * CAPTION_LINE) / 2
+        val bottom = output.height * (1 - rest)
+        val top = bottom - output.minAxis * CAPTION_BLOCK
+        val clear =
+            camera.right <= output.width / 2 - reach ||
+                camera.x >= output.width / 2 + reach ||
+                camera.bottom <= top ||
+                camera.y >= bottom
+        if (clear) return rest
+        val above = 1 - (camera.y - output.minAxis * CAPTION_GAP) / output.height
+        return above.coerceIn(rest, CaptionSettings.MAX_LIFT)
     }
 
     fun motion(

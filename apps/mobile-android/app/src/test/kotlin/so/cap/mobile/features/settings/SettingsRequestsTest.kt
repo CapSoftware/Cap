@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +26,7 @@ import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 
 class SettingsRequestsTest {
     @get:Rule val folder = TemporaryFolder()
@@ -69,7 +71,7 @@ class SettingsRequestsTest {
         val model = ProfileModel(session)
         val screen = screen()
 
-        val work = started(screen) { model.save("Ricardo", "", "Invalid", "Saved") }
+        val work = started(screen) { model.save("Ricardo", "", "Saved") }
         held.arrived.await()
         screen.cancel()
         held.release.complete(Unit)
@@ -96,7 +98,7 @@ class SettingsRequestsTest {
 
         val removing = model.updateImage({ session.api.removeProfileImage() }, "Removed")
         photo.arrived.await()
-        val saving = checkNotNull(model.save("Ricardo", "", "Invalid", "Saved"))
+        val saving = checkNotNull(model.save("Ricardo", "", "Saved"))
         session.api.plan()
         photo.release.complete(Unit)
         removing.join()
@@ -122,7 +124,7 @@ class SettingsRequestsTest {
         val removing =
             ProfileModel(session).updateImage({ session.api.removeProfileImage() }, "Removed")
         photo.arrived.await()
-        val saving = checkNotNull(ProfileModel(session).save("Ricardo", "", "Invalid", "Saved"))
+        val saving = checkNotNull(ProfileModel(session).save("Ricardo", "", "Saved"))
         session.api.plan()
         photo.release.complete(Unit)
         removing.join()
@@ -130,6 +132,63 @@ class SettingsRequestsTest {
 
         assertEquals(listOf("DELETE", "PATCH"), answered)
         assertEquals("Ricardo", session.bootstrap?.user?.name)
+    }
+
+    @Test
+    fun aRefusedNameGoesBackToTheOneTheServerHas() = runBlocking {
+        val refusal = HeldReply(Reply(500))
+        val session = session {
+            if (it.path == "/api/mobile/user/profile") refusal.answer() else null
+        }
+        session.start()?.join()
+
+        val work = checkNotNull(session.profile.save("Ricardo", "Smith", "Saved"))
+        refusal.arrived.await()
+        assertEquals("Ricardo Smith", session.bootstrap?.user?.displayName)
+        refusal.release.complete(Unit)
+        work.join()
+
+        assertEquals("Richie McIlroy", session.bootstrap?.user?.displayName)
+        assertEquals(Toast.Style.Error, session.toasts.current.value?.style)
+        assertFalse(session.profile.isSaving)
+    }
+
+    @Test
+    fun aRefusedNameDoesNotUndoTheOneTypedAfterIt() = runBlocking {
+        val refusal = HeldReply(Reply(500))
+        val asked = AtomicInteger()
+        val session = session {
+            when {
+                it.path != "/api/mobile/user/profile" -> null
+                asked.incrementAndGet() == 1 -> refusal.answer()
+                else -> json(user("Rick"))
+            }
+        }
+        session.start()?.join()
+
+        val first = checkNotNull(session.profile.save("Ricardo", "McIlroy", "Saved"))
+        refusal.arrived.await()
+        val second = checkNotNull(session.profile.save("Rick", "McIlroy", "Saved"))
+        refusal.release.complete(Unit)
+        first.join()
+        assertEquals("Rick", session.bootstrap?.user?.name)
+        second.join()
+
+        assertEquals("Rick", session.bootstrap?.user?.name)
+        assertEquals("Saved", session.toasts.current.value?.message)
+    }
+
+    @Test
+    fun anUnchangedOrEmptyNameIsNotSent() = runBlocking {
+        val session = session { null }
+        session.start()?.join()
+
+        assertNull(session.profile.save(" Richie ", "McIlroy", "Saved"))
+        assertNull(session.profile.save("  ", "McIlroy", "Saved"))
+        assertNull(session.profile.save("R".repeat(256), "", "Saved"))
+
+        assertEquals("Richie", session.bootstrap?.user?.name)
+        assertEquals(0, checkNotNull(server).count("PATCH", "/api/mobile/user/profile"))
     }
 
     @Test

@@ -189,28 +189,32 @@ class CapSocialTest {
     fun aCommentPastTheEndOpensPausedAndPinsTheDraftInsideTheVideo() {
         val route = Route.Cap("cap_london", commentId = "c3")
         val model = open(route.id, route.commentId)
-        await { models.player(route)?.let { it.duration == 12.0 && it.currentTime > 0.0 } == true }
+        await {
+            models.player(route)?.let { it.mediaDuration != null && it.currentTime > 0.0 } == true
+        }
         val player = checkNotNull(models.player(route))
         checkNotNull(scenario).onActivity { assertFalse(player.player.playWhenReady) }
-        assertTrue(player.currentTime in 11.0..12.0)
+        val end = checkNotNull(player.mediaDuration)
+        assertTrue(player.currentTime in end - 1..end)
         assertEquals(72.0, checkNotNull(model.threads.single { it.id == "c3" }.root.timestamp), 0.0)
 
         compose.onNode(hasSetTextAction()).performTextInput("At the end")
-        assertTrue(checkNotNull(model.composerTimestamp) in 11.0..12.0)
+        assertTrue(checkNotNull(model.composerTimestamp) in end - 1..end)
     }
 
     @Test
     fun aRestoredDraftCannotKeepAnInvalidPinOrRegainARemovedOne() {
         val route = Route.Cap("cap_london")
         val model = open(route.id)
-        await { models.player(route)?.duration == 12.0 }
+        await { models.player(route)?.mediaDuration != null }
+        val end = checkNotNull(checkNotNull(models.player(route)).mediaDuration)
         checkNotNull(scenario).onActivity {
             model.draft = "Keep this draft"
-            model.composerTimestamp = 72.0
+            model.composerTimestamp = end + 60
         }
         compose.waitForIdle()
-        assertEquals(12.0, checkNotNull(model.composerTimestamp), 0.0)
-        compose.onNode(hasContentDescription("Pinned to 12 seconds")).performClick()
+        assertEquals(end, checkNotNull(model.composerTimestamp), 0.0)
+        compose.onNode(hasContentDescription("Pinned to", substring = true)).performClick()
         checkNotNull(scenario).onActivity {
             checkNotNull(models.player(route)).seek(4.0, play = false)
         }
@@ -349,7 +353,7 @@ class CapSocialTest {
     fun tappingAChapterPlaysFromIt() {
         open("cap_stress")
         val route = Route.Cap("cap_stress")
-        await { models.player(route)?.duration != null }
+        await { models.player(route)?.mediaDuration != null }
         val player = checkNotNull(models.player(route))
 
         reveal(hasText("Summary") and hasClickAction())
