@@ -166,7 +166,7 @@ private fun AnalyticsBody(
             MetricTabs(model)
             val fontScale = LocalDensity.current.fontScale
             Lead(model, format, Modifier.height(256.dp + 24.dp * (fontScale - 1f)))
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(40.dp))
             Details(model, session, format, onOpenCap)
         }
         return
@@ -204,7 +204,7 @@ private fun CapSubject(model: AnalyticsModel, session: SessionModel) {
             scope.title.ifBlank { stringResource(R.string.cap_untitled) },
             modifier = Modifier.weight(1f),
             color = CapTheme.colors.onCanvas,
-            style = CapType.control,
+            style = CapType.rowTitle,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -390,7 +390,7 @@ private fun ColumnScope.Details(
                 format,
                 onOpenCap,
             )
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(40.dp))
         }
     }
     AudienceSections(data, format)
@@ -417,7 +417,7 @@ private fun AudienceSections(data: AnalyticsData, format: TrendFormat) {
         data.counts.views,
         format,
     )
-    Spacer(Modifier.height(36.dp))
+    Spacer(Modifier.height(40.dp))
     Audience(
         R.string.analytics_viewers_use,
         listOf(

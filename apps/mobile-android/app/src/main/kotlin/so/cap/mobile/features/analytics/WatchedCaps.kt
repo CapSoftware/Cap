@@ -138,7 +138,7 @@ internal fun WatchedRow(
             Text(
                 name,
                 color = colors.onCanvas,
-                style = CapType.control,
+                style = CapType.rowTitle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

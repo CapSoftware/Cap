@@ -193,7 +193,7 @@ internal fun TrendChart(
     val changeRange by rememberUpdatedState(onZoom)
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer(cacheSize = 0)
-    val style = CapType.secondary.monospacedDigit().copy(color = colors.onCanvasSecondary)
+    val style = CapType.label.monospacedDigit().copy(color = colors.onCanvasSecondary)
     val points = scene.trend.points
     BoxWithConstraints(
         modifier
