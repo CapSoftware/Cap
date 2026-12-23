@@ -68,7 +68,6 @@ const nextConfig = {
 			"@fortawesome/free-solid-svg-icons",
 			"@fortawesome/free-brands-svg-icons",
 			"@tanstack/react-query",
-			"recharts",
 			"@radix-ui/react-dialog",
 			"@radix-ui/react-dropdown-menu",
 			"@radix-ui/react-popover",
@@ -150,6 +149,11 @@ const nextConfig = {
 				source: "/roadmap",
 				destination:
 					"https://capso.notion.site/7aac740edeee49b5a23be901a7cb734e?v=9d4a3bf3d72d488cad9b899ab73116a1",
+				permanent: true,
+			},
+			{
+				source: "/obs-alternative",
+				destination: "/",
 				permanent: true,
 			},
 			{

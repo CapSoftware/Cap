@@ -25,18 +25,21 @@ function couldNotOpenInput(diagnostics: string) {
 	return diagnostics.includes("Error opening input");
 }
 
+// The input is a file, or the source's bytes as they arrive when a prefetch
+// checks a recording that is still uploading.
 export async function validateVideoInput(
-	inputPath: string,
+	input: string | ReadableStream<Uint8Array>,
 	abortSignal?: AbortSignal,
 	timeoutMs = PROCESS_TIMEOUT_MS,
 ): Promise<VideoInputCondition> {
 	abortSignal?.throwIfAborted();
+	const inputPath = typeof input === "string" ? input : "pipe:0";
 	const proc = registerSubprocess(
 		spawn({
 			cmd: [
 				"ffmpeg",
 				"-hide_banner",
-				"-nostdin",
+				...(typeof input === "string" ? ["-nostdin"] : []),
 				"-v",
 				"error",
 				"-xerror",
@@ -62,6 +65,7 @@ export async function validateVideoInput(
 			],
 			stdout: "ignore",
 			stderr: "pipe",
+			...(typeof input === "string" ? {} : { stdin: input }),
 		}),
 	);
 	const abort = () => {

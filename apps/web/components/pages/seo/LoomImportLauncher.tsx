@@ -15,9 +15,13 @@ import {
 
 const SOURCE_PAGE = "migrate_from_loom";
 
-const track = (location: string, extra: Record<string, unknown>) =>
+const track = (
+	sourcePage: string,
+	location: string,
+	extra: Record<string, unknown>,
+) =>
 	trackEvent("loom_import_cta_clicked", {
-		source_page: SOURCE_PAGE,
+		source_page: sourcePage,
 		cta_location: location,
 		...extra,
 	});
@@ -26,11 +30,13 @@ export const LoomImportLink = ({
 	signedIn,
 	location,
 	mode,
+	sourcePage = SOURCE_PAGE,
 	className,
 	children,
 }: {
 	signedIn: boolean;
 	location: string;
+	sourcePage?: string;
 	mode?: LoomImportMode;
 	className?: string;
 	children: ReactNode;
@@ -38,7 +44,10 @@ export const LoomImportLink = ({
 	<Link
 		href={buildLoomImportHref({ signedIn, mode })}
 		onClick={() =>
-			track(location, { mode: mode ?? "single", signed_in: signedIn })
+			track(sourcePage, location, {
+				mode: mode ?? "single",
+				signed_in: signedIn,
+			})
 		}
 		className={className}
 	>
@@ -46,7 +55,15 @@ export const LoomImportLink = ({
 	</Link>
 );
 
-export const LoomImportLauncher = ({ signedIn }: { signedIn: boolean }) => {
+export const LoomImportLauncher = ({
+	signedIn,
+	sourcePage = SOURCE_PAGE,
+	className = "mt-9",
+}: {
+	signedIn: boolean;
+	sourcePage?: string;
+	className?: string;
+}) => {
 	const router = useRouter();
 	const inputId = useId();
 	const errorId = useId();
@@ -65,14 +82,21 @@ export const LoomImportLauncher = ({ signedIn }: { signedIn: boolean }) => {
 		}
 		setError(null);
 		setSubmitting(true);
-		track("hero_paste", { has_url: Boolean(loomUrl), signed_in: signedIn });
+		track(sourcePage, "hero_paste", {
+			has_url: Boolean(loomUrl),
+			signed_in: signedIn,
+		});
 		router.push(
 			buildLoomImportHref({ signedIn, loomUrl: loomUrl || undefined }),
 		);
 	};
 
 	return (
-		<form onSubmit={submit} noValidate className="mt-9 w-full max-w-[600px]">
+		<form
+			onSubmit={submit}
+			noValidate
+			className={classNames("w-full max-w-[600px]", className)}
+		>
 			<label htmlFor={inputId} className="sr-only">
 				Loom share link
 			</label>
@@ -120,6 +144,7 @@ export const LoomImportLauncher = ({ signedIn }: { signedIn: boolean }) => {
 					signedIn={signedIn}
 					mode="csv"
 					location="hero_csv"
+					sourcePage={sourcePage}
 					className="inline-flex items-center gap-1 whitespace-nowrap text-[#111111] underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
 				>
 					Bulk import from a CSV

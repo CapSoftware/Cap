@@ -1,5 +1,6 @@
 import { recoverRecordingSpoolSession } from "@cap/recorder-core";
 import { isRecordingStatusBroadcast } from "../shared/messages";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	type FailedRecording,
@@ -421,6 +422,8 @@ const downloadRecording = async () => {
 	}
 };
 
+enablePrimaryAction();
+retryButton.setAttribute("aria-keyshortcuts", "Enter");
 retryButton.addEventListener("click", () => void retryUpload());
 downloadButton.addEventListener("click", () => void downloadRecording());
 

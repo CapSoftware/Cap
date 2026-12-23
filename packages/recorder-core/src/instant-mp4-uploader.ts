@@ -16,7 +16,7 @@ const MAX_COMPLETE_ATTEMPTS = 4;
 const COMPLETE_RETRY_BASE_DELAY_MS = 1_000;
 const COMPLETE_RETRY_MAX_DELAY_MS = 8_000;
 const MAX_PARALLEL_PART_UPLOADS = 3;
-const MAX_PENDING_UPLOAD_BYTES = 128 * 1024 * 1024;
+export const MAX_PENDING_UPLOAD_BYTES = 128 * 1024 * 1024;
 const FINAL_BLOB_PART_SIZE_BYTES = 16 * 1024 * 1024;
 const DRIVE_PART_SIZE_BYTES = 16 * 1024 * 1024;
 const PART_UPLOAD_STALL_TIMEOUT_MS = 30_000;
@@ -1088,8 +1088,27 @@ export class InstantRecordingUploader {
 		this.clearChunkStates();
 	}
 
-	async cancel() {
-		if (this.finished) return;
+	async restartSession() {
+		if (this.finished || this.fatalError) {
+			throw new Error("This upload is no longer active");
+		}
+		if (this.queuedBytes === 0) {
+			this.suspend();
+			return { uploadId: this.uploadId, provider: this.provider };
+		}
+
+		// The abort endpoint clears upload metadata by video ID, including the
+		// Drive object mapping. It must finish before opening another session.
+		await this.abortSession();
+		return initiateMultipartUpload({
+			videoId: this.videoId,
+			contentType: this.mimeType,
+			subpath: this.subpath,
+			api: this.api,
+		});
+	}
+
+	private async abortSession() {
 		this.suspend();
 		const pendingUpload = this.waitForPendingUploads().catch(() => {});
 		try {
@@ -1099,9 +1118,17 @@ export class InstantRecordingUploader {
 				this.subpath,
 				this.api,
 			);
+		} finally {
+			await pendingUpload;
+		}
+	}
+
+	async cancel() {
+		if (this.finished) return;
+		try {
+			await this.abortSession();
 		} catch (error) {
 			console.error("Failed to abort multipart upload", error);
 		}
-		await pendingUpload;
 	}
 }

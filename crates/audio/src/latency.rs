@@ -1,41 +1,3 @@
-//! Audio latency correction module for Cap.
-//!
-//! This module provides comprehensive audio latency detection and correction to maintain
-//! proper audio-video synchronization. It handles measuring hardware buffer delays and
-//! compensating for transmission latency in wireless audio devices.
-//!
-//! # Quick Start
-//!
-//! ```rust,no_run
-//! use cap_audio::{LatencyCorrector, LatencyCorrectionConfig, default_output_latency_hint};
-//!
-//! // Get initial latency hint from hardware
-//! let hint = default_output_latency_hint(48000, 512);
-//!
-//! // Create corrector with default settings
-//! let mut corrector = LatencyCorrector::new(hint, LatencyCorrectionConfig::default());
-//!
-//! // Apply initial output latency to audio playhead
-//! let base_playhead = 5.0; // Current playback position in seconds
-//! let compensated_playhead = base_playhead + corrector.initial_output_latency_secs();
-//! // audio_renderer.set_playhead(compensated_playhead);
-//!
-//! // In audio callback, update latency estimate
-//! // let current_latency = corrector.update_from_callback(&callback_info);
-//! ```
-//!
-//! # Transport Types
-//!
-//! The system automatically detects and handles different audio transports:
-//! - **Wired**: Standard audio interfaces (20-50ms typical)
-//! - **Bluetooth**: Wireless audio with encoding delays (120ms+ minimum)
-//! - **AirPlay**: Network streaming with substantial buffering (1.8s+ minimum)
-//!
-//! # Platform Support
-//!
-//! - **macOS**: Full Core Audio integration with precise device inspection
-//! - **Other platforms**: Buffer-based estimation with conservative defaults
-
 use std::time::{Duration, Instant};
 
 use cpal::OutputCallbackInfo;
@@ -111,6 +73,7 @@ impl Default for LatencyCorrectionConfig {
 #[derive(Debug)]
 pub struct LatencyCorrector {
     estimator: OutputLatencyEstimator,
+    device_hint: Option<OutputLatencyHint>,
     config: LatencyCorrectionConfig,
     last_latency_used: Option<f64>,
     last_logged_latency_ms: Option<i32>,
@@ -120,6 +83,7 @@ pub struct LatencyCorrector {
 
 impl LatencyCorrector {
     pub fn new(hint: Option<OutputLatencyHint>, config: LatencyCorrectionConfig) -> Self {
+        let hint = hint.filter(|hint| hint.latency_secs.is_finite() && hint.latency_secs > 0.0);
         let estimator = match hint {
             Some(h) => OutputLatencyEstimator::from_hint(h),
             None => OutputLatencyEstimator::new(),
@@ -128,6 +92,7 @@ impl LatencyCorrector {
         let now = Instant::now();
         Self {
             estimator,
+            device_hint: hint,
             config,
             last_latency_used: None,
             last_logged_latency_ms: None,
@@ -148,10 +113,36 @@ impl LatencyCorrector {
 
     /// Update latency estimate from audio callback and return corrected latency
     pub fn update_from_callback(&mut self, info: &OutputCallbackInfo) -> f64 {
+        let timestamp = info.timestamp();
+        self.update_output_delay(
+            timestamp.playback.duration_since(&timestamp.callback),
+            cfg!(target_os = "macos"),
+        )
+    }
+
+    fn update_output_delay(&mut self, delay: Option<Duration>, core_audio: bool) -> f64 {
+        // CPAL a8c4b41 synthesizes Core Audio's playback timestamp by adding
+        // one buffer to mHostTime. It cannot measure the wireless queue.
+        if core_audio && let Some(hint) = self.device_hint {
+            let latency = hint.latency_secs.min(MAX_LATENCY_SECS);
+            self.last_latency_used = Some(latency);
+            return latency;
+        }
+
+        let delay = delay.filter(|delay| delay.as_secs_f64() <= MAX_LATENCY_SECS);
+        if self.estimator.update_count() == 0
+            && self
+                .device_hint
+                .is_none_or(|hint| hint.transport == OutputTransportKind::Unknown)
+            && delay.is_some_and(|duration| duration.as_secs_f64() >= MIN_VALID_LATENCY_SECS)
+        {
+            self.estimator.reset();
+            self.last_latency_used = None;
+        }
         let previous_update_count = self.estimator.update_count();
         let estimated_latency_secs = self
             .estimator
-            .observe_callback(info)
+            .observe_latency(delay)
             .or(self.last_latency_used)
             .unwrap_or_default();
 
@@ -735,7 +726,9 @@ mod macos {
             OutputTransportKind::Airplay => {
                 latency_secs = latency_secs.max(AIRPLAY_MIN_LATENCY_SECS);
             }
-            OutputTransportKind::Wireless | OutputTransportKind::ContinuityWireless => {
+            OutputTransportKind::Wireless | OutputTransportKind::ContinuityWireless
+                if device_latency_frames == 0 && stream_latency_frames == 0 =>
+            {
                 latency_secs = latency_secs.max(WIRELESS_MIN_LATENCY_SECS);
             }
             _ => {}
@@ -992,6 +985,50 @@ mod windows {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn core_audio_does_not_replace_hardware_latency_with_one_callback_period() {
+        for millis in [7, 45, 85, 120, 180, 235, 340] {
+            let expected = f64::from(millis) / 1000.0;
+            let hint = OutputLatencyHint::new(expected, OutputTransportKind::Wireless);
+            let mut corrector = LatencyCorrector::new(Some(hint), Default::default());
+            for buffer_ms in [5, 10, 22, 80].into_iter().cycle().take(500) {
+                let delay = Some(Duration::from_millis(buffer_ms));
+                assert_eq!(corrector.update_output_delay(delay, true), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_core_audio_hints_allow_the_first_valid_callback_delay() {
+        for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let hint = OutputLatencyHint::new(seconds, OutputTransportKind::Wireless);
+            let mut corrector = LatencyCorrector::new(Some(hint), Default::default());
+            assert_eq!(corrector.update_output_delay(None, true), 0.0);
+            let period = Duration::from_millis(12);
+            assert_eq!(corrector.update_output_delay(Some(period), true), 0.012);
+        }
+    }
+
+    #[test]
+    fn first_valid_backend_delay_supersedes_the_fallback_even_during_warmup() {
+        for millis in [5, 22, 80, 150, 260, 400] {
+            let hint = OutputLatencyHint::new(0.03, OutputTransportKind::Unknown);
+            let mut corrector = LatencyCorrector::new(Some(hint), Default::default());
+            for delay in [None, Some(Duration::ZERO), Some(Duration::from_secs(30))] {
+                assert_eq!(corrector.update_output_delay(delay, false), 0.03);
+            }
+            let delay = Duration::from_millis(millis);
+            assert_eq!(
+                corrector.update_output_delay(Some(delay), false),
+                delay.as_secs_f64()
+            );
+            assert_eq!(
+                corrector.update_output_delay(None, false),
+                delay.as_secs_f64()
+            );
+        }
+    }
 
     #[test]
     fn latency_estimator_increases_quickly() {

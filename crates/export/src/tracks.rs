@@ -181,6 +181,7 @@ pub async fn export_tracks(
     cancel: Arc<AtomicBool>,
     mut on_progress: impl FnMut(TrackProgress) + Send,
 ) -> Result<Vec<PathBuf>, TrackExportError> {
+    let _export_activity = cap_rendering::ExportActivity::begin();
     let mut tracks = settings.tracks.clone();
     tracks.sort();
     tracks.dedup();
@@ -293,7 +294,7 @@ impl<F: FnMut(TrackProgress)> ProgressReporter<'_, F> {
     }
 }
 
-struct StagedFiles(Vec<PathBuf>);
+pub(crate) struct StagedFiles(pub(crate) Vec<PathBuf>);
 
 impl Drop for StagedFiles {
     fn drop(&mut self) {
@@ -305,7 +306,7 @@ impl Drop for StagedFiles {
 
 /// Names this export's temporary files apart from any other export writing
 /// to the same folder at the same time.
-fn export_token() -> String {
+pub(crate) fn export_token() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -321,7 +322,7 @@ fn staging_path(dir: &Path, kind: TrackKind, token: &str) -> PathBuf {
 /// Moves every staged file onto its destination, all or nothing. Files
 /// already there are set aside first and put back if any move fails, so a
 /// failed export never leaves a mix of old and new tracks.
-fn publish(files: &[(PathBuf, PathBuf)], token: &str) -> Result<(), String> {
+pub(crate) fn publish(files: &[(PathBuf, PathBuf)], token: &str) -> Result<(), String> {
     if let Some((_, folder)) = files.iter().find(|(_, destination)| destination.is_dir()) {
         return Err(format!(
             "{} is a folder, so the track cannot be saved there",
@@ -382,12 +383,17 @@ struct Prepared {
     duration: f64,
 }
 
-async fn prepare(
+pub(crate) struct PreparedTimeline {
+    pub recording_meta: RecordingMeta,
+    pub project: ProjectConfiguration,
+    pub recordings: Arc<ProjectRecordingsMeta>,
+    pub duration: f64,
+}
+
+pub(crate) fn prepare_timeline(
     project_path: &Path,
     config: Option<ProjectConfiguration>,
-    tracks: &[TrackKind],
-    force_ffmpeg_decoder: bool,
-) -> Result<Prepared, TrackExportError> {
+) -> Result<PreparedTimeline, TrackExportError> {
     let recording_meta = RecordingMeta::load_for_project(project_path)
         .map_err(|error| format!("Could not read the recording: {error}"))?;
     let studio_meta = recording_meta
@@ -403,35 +409,81 @@ async fn prepare(
             .map_err(|error| format!("Could not read the project: {error}"))?,
     };
     crate::synthesize_default_timeline(&mut project, &recordings);
-    crate::fill_clip_offsets(&mut project, &recording_meta.project_path, studio_meta);
     let recording_durations = recordings
         .segments
         .iter()
         .map(|segment| segment.display.duration)
         .collect::<Vec<_>>();
-    cap_project::clamp_timeline_to_sources(&mut project, &recording_durations);
+    crate::fill_clip_offsets(
+        &mut project,
+        &recording_meta.project_path,
+        studio_meta,
+        &recording_durations,
+    );
+    cap_project::clamp_timeline_to_sources(
+        &mut project,
+        &cap_project::late_audio_trim_limits(studio_meta, &recording_durations),
+    );
 
-    let available = available_tracks(&recordings, &project);
+    Ok(PreparedTimeline {
+        recording_meta,
+        project,
+        recordings,
+        duration: 0.0,
+    })
+}
+
+impl PreparedTimeline {
+    pub(crate) fn measured(mut self) -> Result<Self, TrackExportError> {
+        let studio_meta = self
+            .recording_meta
+            .studio_meta()
+            .ok_or(TrackExportError::NotStudio)?;
+        self.duration = cap_rendering::get_duration(
+            &self.recordings,
+            &self.recording_meta,
+            studio_meta,
+            &self.project,
+        );
+        if !self.duration.is_finite() || self.duration <= 0.0 {
+            return Err(TrackExportError::Failed(
+                "There is nothing to export: the timeline is empty".into(),
+            ));
+        }
+        if let Some(timeline) = &self.project.timeline
+            && timeline
+                .segments
+                .iter()
+                .any(|segment| segment.recording_clip as usize >= self.recordings.segments.len())
+        {
+            return Err(TrackExportError::Failed(
+                "The timeline refers to a clip this recording does not have".into(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
+async fn prepare(
+    project_path: &Path,
+    config: Option<ProjectConfiguration>,
+    tracks: &[TrackKind],
+    force_ffmpeg_decoder: bool,
+) -> Result<Prepared, TrackExportError> {
+    let timeline = prepare_timeline(project_path, config)?;
+    let available = available_tracks(&timeline.recordings, &timeline.project);
     if let Some(missing) = tracks.iter().find(|kind| !available.contains(kind)) {
         return Err(TrackExportError::Unavailable(*missing));
     }
-
-    let duration = cap_rendering::get_duration(&recordings, &recording_meta, studio_meta, &project);
-    if !duration.is_finite() || duration <= 0.0 {
-        return Err(TrackExportError::Failed(
-            "There is nothing to export: the timeline is empty".into(),
-        ));
-    }
-    if let Some(timeline) = &project.timeline
-        && timeline
-            .segments
-            .iter()
-            .any(|segment| segment.recording_clip as usize >= recordings.segments.len())
-    {
-        return Err(TrackExportError::Failed(
-            "The timeline refers to a clip this recording does not have".into(),
-        ));
-    }
+    let PreparedTimeline {
+        recording_meta,
+        project,
+        recordings,
+        duration,
+    } = timeline.measured()?;
+    let studio_meta = recording_meta
+        .studio_meta()
+        .ok_or(TrackExportError::NotStudio)?;
 
     // Media Foundation hands out GPU textures that the track encoder cannot
     // read back; the FFmpeg decoders give CPU frames on every platform.
@@ -466,9 +518,17 @@ async fn prepare(
 /// The clip and source time the rendered export reads for each output frame:
 /// the incoming clip during a transition and the frozen frame under a hold.
 pub fn frame_source(project: &ProjectConfiguration, frame: u32, fps: u32) -> Option<(u32, f64)> {
+    remaining_clip(project, frame, fps).map(|(clip, remaining)| (clip, remaining.start))
+}
+
+fn remaining_clip(
+    project: &ProjectConfiguration,
+    frame: u32,
+    fps: u32,
+) -> Option<(u32, std::ops::Range<f64>)> {
     project
         .get_segment_time(frame as f64 / fps as f64)
-        .map(|(time, segment)| (segment.recording_clip, time))
+        .map(|(time, segment)| (segment.recording_clip, time..segment.end))
 }
 
 enum VideoJob {
@@ -908,11 +968,15 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         if cancel.load(Ordering::Relaxed) {
             return Err(TrackExportError::Cancelled);
         }
-        let Some((clip, segment_time)) = frame_source(&prepared.project, frame_number, fps) else {
-            // Past the timeline's last instant (the frame count rounds up):
-            // hold the last frame so every track keeps the export's length.
+        let Some((clip, remaining)) = remaining_clip(&prepared.project, frame_number, fps) else {
+            let time = frame_number as f64 / fps as f64;
+            let tail = cap_rendering::timeline_tail_clip(&prepared.project, time).is_some();
             for writer in [screen, camera].into_iter().flatten() {
-                writer.send(VideoJob::Repeat)?;
+                writer.send(if tail {
+                    VideoJob::Black
+                } else {
+                    VideoJob::Repeat
+                })?;
             }
             reporter.advance();
             continue;
@@ -932,7 +996,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         let frames = segment
             .decoders
             .decode_for_export(
-                segment_time,
+                remaining,
                 wants_camera,
                 screen.is_some(),
                 offsets,
@@ -942,6 +1006,10 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             )
             .await
             .map_err(|error| format!("Decoding frame {frame_number} failed: {error}"))?;
+        let camera_active = wants_camera
+            && frames
+                .as_ref()
+                .is_none_or(|frames| frames.segment_has_camera);
         let (screen_frame, camera_frame) = match frames {
             Some(frames) => (frames.screen_frame, frames.camera_frame),
             None => (None, None),
@@ -951,7 +1019,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         if screen.is_some() {
             screen_misses.record(TrackKind::Screen, screen_frame.is_some(), time)?;
         }
-        if wants_camera {
+        if camera_active {
             camera_misses.record(TrackKind::Camera, camera_frame.is_some(), time)?;
         }
         if let Some(writer) = screen {
@@ -962,7 +1030,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             // only a frame the decoder failed to return repeats the last one.
             writer.send(match camera_frame {
                 Some(frame) => VideoJob::Frame(frame),
-                None if wants_camera => VideoJob::Repeat,
+                None if camera_active => VideoJob::Repeat,
                 None => VideoJob::Black,
             })?;
         }
@@ -973,7 +1041,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             "The screen recording could not be decoded".into(),
         ));
     }
-    if camera.is_some() && camera_misses.decoded == 0 {
+    if camera_misses.decoded == 0 && camera_misses.consecutive > 0 {
         return Err(TrackExportError::Failed(
             "The camera recording could not be decoded".into(),
         ));
@@ -1061,7 +1129,7 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
 
 /// Runs CPU-bound work without stalling the async workers that the video
 /// decoders and the app share, when the runtime has others to hand off to.
-fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn run_blocking<T>(work: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(work)
@@ -1199,6 +1267,7 @@ mod tests {
         let (clip, time) = frame_source(&project, 15, fps).unwrap();
         assert_eq!(clip, 1);
         assert!((time - 11.5).abs() < 1e-9);
+        assert_eq!(remaining_clip(&project, 15, fps), Some((1, 11.5..12.0)));
         assert_eq!(frame_source(&project, 20, fps), Some((0, 4.0)));
         let (clip, time) = frame_source(&project, 35, fps).unwrap();
         assert_eq!(clip, 0);
