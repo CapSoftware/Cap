@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_captures">New screenshots and recordings</string>
+    <string name="capture_card_screenshot">Your screenshot</string>
+    <string name="capture_card_recording">Your recording</string>
+    <string name="capture_card_edit">Edit the screenshot</string>
+    <string name="capture_card_open_recording">Open the recording</string>
+    <string name="capture_card_share">Share</string>
+    <string name="capture_card_copy">Copy</string>
+    <string name="capture_card_copied">Copied</string>
+    <string name="capture_card_save">Save</string>
+    <string name="capture_card_saved">Saved</string>
+    <string name="capture_card_not_saved">Failed</string>
+    <string name="capture_card_not_saved_place">Cap couldn\'t save the screenshot to your phone.</string>
+    <string name="capture_card_saved_place">Saved to Pictures/Cap</string>
+    <string name="capture_card_open">Open</string>
+    <string name="capture_card_link_copied">Link copied</string>
+    <string name="capture_card_on_phone">Saved on this phone</string>
+    <string name="capture_card_keep">Keep on screen</string>
+    <string name="capture_card_dismiss">Dismiss</string>
+</resources>

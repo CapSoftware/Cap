@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.Toast
 import so.cap.mobile.designsystem.Avatar
@@ -23,6 +24,7 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
             AccountUnavailable(session)
             return@SettingsPage
         }
+        ContentMark("settings-profile")
         key(user.id) {
             val model = session.profile
             val shownFirst = user.name.orEmpty()
@@ -64,36 +66,31 @@ fun ProfileScreen(session: SessionModel, onDelete: () -> Unit, onBack: (() -> Un
             ) {
                 Avatar(user.displayName, user.imageUrl, size = 112.dp)
             }
+            val words =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                )
+            SettingsFields {
+                SettingsField(
+                    stringResource(R.string.profile_first_name),
+                    first,
+                    words,
+                    onCommit = save,
+                )
+                SettingsField(
+                    stringResource(R.string.profile_last_name),
+                    last,
+                    words,
+                    placeholder = stringResource(R.string.profile_last_name_hint),
+                    onCommit = save,
+                )
+            }
             SettingsGroup(note = stringResource(R.string.profile_email_note)) {
-                SettingsText(
-                    title = stringResource(R.string.profile_first_name),
-                    state = first,
-                    keyboardOptions =
-                        KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Done,
-                        ),
-                    onCommit = save,
-                )
-                SettingsText(
-                    title = stringResource(R.string.profile_last_name),
-                    state = last,
-                    hint = stringResource(R.string.profile_last_name_hint),
-                    keyboardOptions =
-                        KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Done,
-                        ),
-                    onCommit = save,
-                )
-                SettingsFact(stringResource(R.string.profile_email), user.email)
+                SettingsRow(stringResource(R.string.profile_email), value = user.email)
             }
             SettingsGroup {
-                SettingsAction(
-                    stringResource(R.string.delete_account_title),
-                    destructive = true,
-                    onClick = onDelete,
-                )
+                SettingsRow(stringResource(R.string.delete_account_title), onClick = onDelete)
             }
         }
     }

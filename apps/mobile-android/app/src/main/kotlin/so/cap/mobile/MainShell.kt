@@ -28,16 +28,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -171,9 +176,12 @@ fun MainShell(
     val backStack = rememberNavBackStack(Route.Main)
     val top = backStack.lastOrNull()
     val editing = top.isEditor()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val studioRecording by StudioRecordingService.current.collectAsState()
     LaunchedEffect(studioRecording, editing) {
-        val saved = studioRecording as? StudioRecordingState.Saved ?: return@LaunchedEffect
+        val saved =
+            StudioRecordingService.current.onceOpened(lifecycle) as? StudioRecordingState.Saved
+                ?: return@LaunchedEffect
         val destination = Route.Studio(saved.projectId)
         if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
             return@LaunchedEffect
@@ -183,7 +191,9 @@ fun MainShell(
     }
     val screenshot by ScreenshotService.current.collectAsState()
     LaunchedEffect(screenshot, editing) {
-        val captured = screenshot as? ScreenshotState.Captured ?: return@LaunchedEffect
+        val captured =
+            ScreenshotService.current.onceOpened(lifecycle) as? ScreenshotState.Captured
+                ?: return@LaunchedEffect
         val destination = Route.Screenshot(captured.id)
         if (backStack.lastOrNull().isEditor() && backStack.lastOrNull() != destination) {
             return@LaunchedEffect
@@ -260,7 +270,7 @@ fun MainShell(
         }
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
@@ -350,6 +360,7 @@ fun MainShell(
             SettingsLinks(
                 openCap = { backStack.add(Route.Cap(it)) },
                 openProject = { backStack.add(Route.Studio(it)) },
+                openScreenshot = { backStack.add(Route.Screenshot(it)) },
                 signOut = { signOut() },
             )
         }
@@ -603,6 +614,13 @@ fun MainShell(
         }
         RuntimePermissionPrimeSheet(notificationPermissions)
     }
+}
+
+// Android hands over the link or notice that brought Cap back after onStart and before onResume,
+// and what it asks for comes before a capture that opens by itself.
+private suspend fun <T> StateFlow<T>.onceOpened(lifecycle: Lifecycle): T {
+    lifecycle.withResumed {}
+    return value
 }
 
 // The conversation sits beside the video on a wide page, and under it on any other.

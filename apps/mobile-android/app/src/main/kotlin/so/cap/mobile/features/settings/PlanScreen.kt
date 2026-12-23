@@ -7,6 +7,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
@@ -30,6 +31,7 @@ fun PlanScreen(session: SessionModel, onBack: (() -> Unit)?) {
                 }
             return@SettingsPage
         }
+        ContentMark("settings-plan")
         val minutes = ScreenRecordingStops.FREE_LIMIT.inWholeMinutes.toInt()
         val limit = pluralStringResource(R.plurals.plan_minutes, minutes, minutes)
         SettingsLead(

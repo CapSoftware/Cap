@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import so.cap.kit.NotificationPreferences
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.features.permissions.PermissionOutcome
@@ -83,7 +84,7 @@ fun NotificationSettingsScreen(
             }
         }
         SettingsGroup(
-            stringResource(R.string.notifications_group_phone),
+            title = stringResource(R.string.notifications_group_phone),
             note = stringResource(R.string.notifications_group_phone_note),
         ) {
             alerts.channels.forEach { channel ->
@@ -139,16 +140,18 @@ private fun AccountActivity(model: NotificationSettingsModel) {
     val preferences = model.preferences
     val failure = model.loadError
     SettingsGroup(
-        stringResource(R.string.notifications_group_account),
+        title = stringResource(R.string.notifications_group_account),
         note = model.error ?: stringResource(R.string.notifications_group_account_note),
     ) {
         when {
-            preferences != null ->
+            preferences != null -> {
+                ContentMark("settings-notifications")
                 activity.forEach { (kind, title) ->
                     SettingsSwitch(stringResource(title), preferences[kind]) {
                         model.set(kind, it)
                     }
                 }
+            }
             failure != null ->
                 SettingsFailure(
                     stringResource(R.string.notifications_unavailable),
@@ -156,7 +159,7 @@ private fun AccountActivity(model: NotificationSettingsModel) {
                 ) {
                     model.load()
                 }
-            else -> SettingsLoading(rows = activity.size)
+            else -> SettingsLoading()
         }
     }
 }

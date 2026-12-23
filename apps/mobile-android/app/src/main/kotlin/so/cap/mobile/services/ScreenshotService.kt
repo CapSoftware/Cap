@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -20,11 +21,13 @@ import android.view.Display
 import android.view.Surface
 import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
+import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +40,10 @@ import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
+import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.app.capOnScreen
+import so.cap.mobile.services.capture.LongScreenshot
 
 sealed interface ScreenshotState {
     data object Idle : ScreenshotState
@@ -45,6 +51,9 @@ sealed interface ScreenshotState {
     data class Counting(val captureAt: Long) : ScreenshotState
 
     data object Capturing : ScreenshotState
+
+    /** The person is scrolling through the page they want one tall screenshot of. */
+    data object Scrolling : ScreenshotState
 
     data class Captured(val id: String) : ScreenshotState
 }
@@ -59,12 +68,16 @@ class ScreenshotService : Service() {
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var saving: Job? = null
+    private var long: LongScreenshot? = null
+    private var scrolledOn: Pair<Int, Int>? = null
     private var statusBar = AppStatusBar(0, false)
 
     private val projectionStopped =
         object : MediaProjection.Callback() {
             override fun onStop() {
-                if (state.value is ScreenshotState.Counting) finish(failed = false)
+                val page = long
+                if (page != null) page.end(mayOpen = false)
+                else if (state.value is ScreenshotState.Counting) finish(failed = false)
             }
         }
 
@@ -77,11 +90,22 @@ class ScreenshotService : Service() {
         when (intent?.action) {
             ACTION_START -> start(intent)
             ACTION_DISCARD -> discard()
+            ACTION_DONE -> long?.end(mayOpen = false)
+            ACTION_CANCEL -> long?.cancel()
         }
         return START_NOT_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (state.value is ScreenshotState.Counting) long?.refit()
+        // The page is a different width now, so what there is of it is all there will be.
+        if (state.value == ScreenshotState.Scrolling && screenSize() != scrolledOn)
+            long?.end(mayOpen = true, atLast = false)
+    }
+
     override fun onDestroy() {
+        long?.close()
         scope.cancel()
         super.onDestroy()
     }
@@ -96,6 +120,7 @@ class ScreenshotService : Service() {
                 intent.getBooleanExtra(EXTRA_STATUS_BAR_TURNED, false),
             )
         val captureAt = System.currentTimeMillis() + delayMillis
+        val wholePage = intent.getBooleanExtra(EXTRA_WHOLE_PAGE, false)
         startForeground(
             NOTIFICATION_ID,
             services.notifications.screenshotCountdown(captureAt),
@@ -109,7 +134,90 @@ class ScreenshotService : Service() {
         started.registerCallback(projectionStopped, main)
         projection = started
         state.value = ScreenshotState.Counting(captureAt)
-        main.postDelayed(capture, delayMillis)
+        if (wholePage) scroll(started, captureAt) else main.postDelayed(capture, delayMillis)
+    }
+
+    private fun scroll(started: MediaProjection, captureAt: Long) {
+        long =
+            LongScreenshot(
+                    context = this,
+                    projection = started,
+                    folder = cacheDir,
+                    statusBar = statusBar.height,
+                    appearance = services.settings.appearance,
+                    onStart = {
+                        scrolledOn = screenSize()
+                        state.value = ScreenshotState.Scrolling
+                        services.notifications.post(
+                            NOTIFICATION_ID,
+                            services.captureNotices.scrolling(seen = true),
+                        )
+                    },
+                    onUnseen = {
+                        services.notifications.post(
+                            NOTIFICATION_ID,
+                            services.captureNotices.scrolling(seen = false),
+                        )
+                    },
+                    onEnd = ::scrolled,
+                )
+                .also { it.start(captureAt) }
+    }
+
+    private fun scrolled(end: LongScreenshot.End) {
+        val failure =
+            when (end) {
+                is LongScreenshot.End.Page -> return keep(end)
+                LongScreenshot.End.Cancelled -> null
+                LongScreenshot.End.Failed -> R.string.long_screenshot_failed
+                LongScreenshot.End.NoRoom -> R.string.long_screenshot_no_room
+            }
+        finish(failure)
+    }
+
+    private fun keep(end: LongScreenshot.End.Page) {
+        state.value = ScreenshotState.Capturing
+        services.notifications.post(NOTIFICATION_ID, services.captureNotices.joining())
+        saving = scope.launch {
+            val picture = File(cacheDir, "whole-page.png")
+            val id =
+                try {
+                    withContext(Dispatchers.IO) {
+                        end.page.use { page ->
+                            picture.outputStream().use { page.spool.save(page.top, page.end, it) }
+                            services.screenshotProjects
+                                .create(page.width, page.rows) { out ->
+                                    picture.inputStream().use { it.copyTo(out) }
+                                }
+                                .id
+                        }
+                    }
+                } catch (_: IOException) {
+                    return@launch finish(R.string.long_screenshot_no_room)
+                } finally {
+                    picture.delete()
+                }
+            state.value = ScreenshotState.Captured(id)
+            if (capOnScreen() || end.mayOpen) {
+                services.notifications.post(
+                    READY_NOTIFICATION_ID,
+                    services.notifications.screenshotReady(id),
+                )
+            } else {
+                withContext(Dispatchers.IO) { services.captureNotices.page(id) }
+            }
+            if (end.mayOpen && !capOnScreen()) {
+                startActivity(
+                    Intent(this@ScreenshotService, MainActivity::class.java)
+                        .setAction(MainActivity.OPEN_SCREENSHOT)
+                        .putExtra(MainActivity.OPEN_SCREENSHOT, id)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            release()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun capture() {
@@ -150,42 +258,37 @@ class ScreenshotService : Service() {
 
     private fun save(bitmap: Bitmap, insets: ScreenInsets?) {
         saving = scope.launch {
-            val project =
-                withContext(Dispatchers.IO) {
-                    try {
-                        val barColor =
-                            insets
-                                ?.let {
-                                    StatusBars.geometry(
-                                        it,
-                                        StudioTrack(bitmap.width, bitmap.height),
-                                    )
-                                }
-                                ?.let { ScreenInsetsProbe.barColor(bitmap, it.bar) }
-                        services.screenshotProjects.create(
-                            bitmap.width,
-                            bitmap.height,
-                            insets,
-                            barColor,
-                        ) {
-                            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                        }
-                    } catch (_: IOException) {
-                        null
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }
-            if (project == null) return@launch finish(failed = true)
-            services.notifications.post(
-                READY_NOTIFICATION_ID,
-                services.notifications.screenshotReady(project.id),
-            )
-            state.value = ScreenshotState.Captured(project.id)
+            val id = async(Dispatchers.IO) { store(bitmap, insets) }
+            val carded = services.captureCards.screenshot(bitmap, id)
+            val saved = id.await() ?: return@launch finish(failed = true)
+            if (carded || capOnScreen()) {
+                services.notifications.post(
+                    READY_NOTIFICATION_ID,
+                    services.notifications.screenshotReady(saved),
+                )
+            } else {
+                withContext(Dispatchers.IO) { services.captureNotices.screenshot(saved, bitmap) }
+            }
+            state.value = ScreenshotState.Captured(saved)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
+
+    private fun store(bitmap: Bitmap, insets: ScreenInsets?): String? =
+        try {
+            val barColor =
+                insets
+                    ?.let { StatusBars.geometry(it, StudioTrack(bitmap.width, bitmap.height)) }
+                    ?.let { ScreenInsetsProbe.barColor(bitmap, it.bar) }
+            services.screenshotProjects
+                .create(bitmap.width, bitmap.height, insets, barColor) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                .id
+        } catch (_: IOException) {
+            null
+        }
 
     private fun discard() {
         release()
@@ -202,15 +305,21 @@ class ScreenshotService : Service() {
         val screen =
             getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val mode = screen.mode
-        val turned =
-            screen.rotation == Surface.ROTATION_90 || screen.rotation == Surface.ROTATION_270
-        return if (turned) mode.physicalHeight to mode.physicalWidth
+        return if (isTurned()) mode.physicalHeight to mode.physicalWidth
         else mode.physicalWidth to mode.physicalHeight
     }
+
+    private fun isTurned(): Boolean =
+        getSystemService(DisplayManager::class.java)
+            .getDisplay(Display.DEFAULT_DISPLAY)
+            .rotation
+            .let { it == Surface.ROTATION_90 || it == Surface.ROTATION_270 }
 
     private fun release() {
         main.removeCallbacks(capture)
         main.removeCallbacks(noFrame)
+        long?.close()
+        long = null
         display?.release()
         display = null
         reader?.close()
@@ -222,13 +331,15 @@ class ScreenshotService : Service() {
         projection = null
     }
 
-    private fun finish(failed: Boolean) {
+    private fun finish(failed: Boolean) = finish(if (failed) R.string.screenshot_failed else null)
+
+    private fun finish(failure: Int?) {
         release()
         state.value = ScreenshotState.Idle
-        if (failed) {
+        if (failure != null) {
             services.notifications.post(
                 READY_NOTIFICATION_ID,
-                services.notifications.recordingFailed(getString(R.string.screenshot_failed)),
+                services.notifications.recordingFailed(getString(failure)),
             )
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -238,6 +349,9 @@ class ScreenshotService : Service() {
     companion object {
         private const val ACTION_START = "so.cap.mobile.screenshot.start"
         private const val ACTION_DISCARD = "so.cap.mobile.screenshot.discard"
+        const val ACTION_DONE = "so.cap.mobile.screenshot.done"
+        const val ACTION_CANCEL = "so.cap.mobile.screenshot.cancel"
+        private const val EXTRA_WHOLE_PAGE = "whole-page"
         private const val EXTRA_CONSENT = "consent"
         private const val EXTRA_DELAY = "delay"
         private const val EXTRA_STATUS_BAR = "status-bar"
@@ -249,7 +363,13 @@ class ScreenshotService : Service() {
         private val state = MutableStateFlow<ScreenshotState>(ScreenshotState.Idle)
         val current: StateFlow<ScreenshotState> = state.asStateFlow()
 
-        fun start(context: Context, consent: Intent, delaySeconds: Int, statusBar: AppStatusBar) {
+        fun start(
+            context: Context,
+            consent: Intent,
+            delaySeconds: Int,
+            statusBar: AppStatusBar,
+            wholePage: Boolean = false,
+        ) {
             context.startForegroundService(
                 Intent(context, ScreenshotService::class.java)
                     .setAction(ACTION_START)
@@ -257,6 +377,7 @@ class ScreenshotService : Service() {
                     .putExtra(EXTRA_DELAY, delaySeconds)
                     .putExtra(EXTRA_STATUS_BAR, statusBar.height)
                     .putExtra(EXTRA_STATUS_BAR_TURNED, statusBar.turned)
+                    .putExtra(EXTRA_WHOLE_PAGE, wholePage)
             )
         }
 
@@ -271,17 +392,22 @@ class ScreenshotService : Service() {
         }
 
         private fun ScreenshotState.isBusy(): Boolean =
-            this is ScreenshotState.Counting || this is ScreenshotState.Capturing
+            this is ScreenshotState.Counting ||
+                this is ScreenshotState.Capturing ||
+                this is ScreenshotState.Scrolling
 
         fun reopen(id: String) {
-            val canonical =
-                try {
-                    UUID.fromString(id).toString() == id
-                } catch (_: IllegalArgumentException) {
-                    false
-                }
-            if (canonical) state.compareAndSet(ScreenshotState.Idle, ScreenshotState.Captured(id))
+            if (isProjectId(id))
+                state.compareAndSet(ScreenshotState.Idle, ScreenshotState.Captured(id))
         }
+
+        // Any app can open Cap with an id of its choosing, and the id becomes a folder name.
+        internal fun isProjectId(id: String): Boolean =
+            try {
+                UUID.fromString(id).toString() == id
+            } catch (_: IllegalArgumentException) {
+                false
+            }
 
         fun opened(id: String) {
             state.compareAndSet(ScreenshotState.Captured(id), ScreenshotState.Idle)

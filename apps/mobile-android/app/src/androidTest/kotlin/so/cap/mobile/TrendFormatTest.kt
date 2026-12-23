@@ -85,6 +85,11 @@ class TrendFormatTest {
             "from 16:30–17:30",
             clock.moment(AnalyticsRange.DAY, point).replace(" – ", "–"),
         )
+        val lastHour = trend(AnalyticsRange.DAY, "2026-12-22T23:00:00Z" to 4).points[0]
+        assertEquals(
+            "from 23:00–23:59",
+            format().moment(AnalyticsRange.DAY, lastHour).replace(" – ", "–"),
+        )
         val american = format(Locale.US, ZoneId.of("America/New_York"), is24Hour = false)
         assertEquals("6 AM", american.axis(trend, AnalyticsRange.DAY, point).plain())
     }
@@ -119,7 +124,12 @@ class TrendFormatTest {
 
         assertEquals(
             listOf("", "25% of the total", "The busiest", "So far"),
-            trend.points.indices.map { format.detail(trend, it) },
+            trend.points.indices.map { format.detail(AnalyticsRange.WEEK, trend, it) },
+        )
+        val part = trend.copy(points = listOf(trend.points[1].copy(isCut = true)))
+        assertEquals(
+            listOf("Only part of the hour", "Only part of the day"),
+            listOf(AnalyticsRange.DAY, AnalyticsRange.MONTH).map { format.detail(it, part, 0) },
         )
     }
 }

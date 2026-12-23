@@ -48,22 +48,16 @@ class ScreenSize(val width: Int, val height: Int) {
     }
 }
 
-internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
+internal class FramePacer(fps: Int?) {
     private val frameNs = fps?.let { 1_000_000_000L / it }
     private val toleranceNs = frameNs?.let { min(MOST_TOLERANCE_NS, it / 4) } ?: 0
+    private val firstHoldNs = if (fps == null) LONGEST_HOLD_NS else FIRST_HOLD_NS
     private var nextNs = 0L
     private var lastNs: Long? = null
+    private var holdNs = firstHoldNs
     private var passed = 0
 
-    val repeats = repeatsStillFrames && fps != null
-
     var divisor = 1
-
-    private val intervalNs: Long?
-        get() = frameNs?.times(divisor)
-
-    private val lateNs: Long?
-        get() = if (repeats) intervalNs?.div(2) else null
 
     fun begin(timeNs: Long) {
         nextNs = timeNs
@@ -71,7 +65,7 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
     }
 
     fun admit(timeNs: Long): Boolean {
-        val interval = intervalNs
+        val interval = frameNs?.times(divisor)
         if (interval == null) {
             passed = (passed + 1) % divisor
             return passed == 0
@@ -81,49 +75,30 @@ internal class FramePacer(fps: Int?, repeatsStillFrames: Boolean = false) {
         return true
     }
 
-    fun encoded(timeNs: Long) {
+    // The display stamps a picture before it arrives. One that was on its way while the last was
+    // being held is moved just after it: left out, it would be missing until the next hold.
+    fun after(timeNs: Long): Long {
+        val last = lastNs
+        return if (frameNs == null || last == null) timeNs else max(timeNs, last + SHORTEST_NS)
+    }
+
+    // A still screen is one long picture. The first repeats come soon, so that an encoder can
+    // sharpen what a sudden change left blurred, and then further apart.
+    fun encoded(timeNs: Long, repeated: Boolean) {
         lastNs = timeNs
+        holdNs = if (repeated) min(holdNs * 2, LONGEST_HOLD_NS) else firstHoldNs
     }
 
-    fun idle(nowNs: Long): Boolean = lastNs.let { it == null || nowNs - it >= IDLE_NS }
+    fun holds(nowNs: Long): Boolean = lastNs.let { it == null || nowNs - it >= holdNs }
 
-    fun held(nowNs: Long): Long? {
-        val late = lateNs ?: return nowNs.takeIf(::idle)
-        if (lastNs == null) return null
-        val slot = nextNs
-        if (nowNs < slot + late) return null
-        admit(slot)
-        return slot
-    }
-
-    fun repeatMissed(nowNs: () -> Long, encode: (Long) -> Boolean) {
-        val wokeNs = nowNs()
-        val interval = intervalNs
-        if (
-            lateNs != null &&
-                lastNs != null &&
-                interval != null &&
-                wokeNs - nextNs > REPEAT_WINDOW_NS
-        ) {
-            nextNs += (wokeNs - nextNs - REPEAT_WINDOW_NS) / interval * interval
-        }
-        repeat((REPEAT_WINDOW_NS / (interval ?: REPEAT_WINDOW_NS)).toInt() + 1) {
-            val slot = held(nowNs()) ?: return
-            if (!encode(slot)) return
-        }
-    }
-
-    fun holdDelayMillis(nowNs: Long): Long {
-        val late = lateNs
-        if (late != null && lastNs != null)
-            return max(0, (nextNs + late - nowNs + 999_999) / 1_000_000)
-        return lastNs?.let { max(0, (it + IDLE_NS - nowNs + 999_999) / 1_000_000) } ?: IDLE_MILLIS
-    }
+    fun holdDelayMillis(nowNs: Long): Long =
+        lastNs?.let { max(0, (it + holdNs - nowNs + 999_999) / 1_000_000) } ?: LONGEST_HOLD_MILLIS
 
     companion object {
-        const val IDLE_MILLIS = 500L
-        private const val IDLE_NS = IDLE_MILLIS * 1_000_000
-        private const val REPEAT_WINDOW_NS = IDLE_NS
+        const val LONGEST_HOLD_MILLIS = 500L
+        private const val LONGEST_HOLD_NS = LONGEST_HOLD_MILLIS * 1_000_000
+        private const val FIRST_HOLD_NS = 100_000_000L
+        private const val SHORTEST_NS = 1_000_000L
         private const val MOST_TOLERANCE_NS = 8_000_000L
     }
 }
@@ -134,7 +109,6 @@ class ScreenCapture(
     densityDpi: Int,
     fps: Int,
     writer: SegmentWriter,
-    repeatsStillFrames: Boolean = false,
     onFailure: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -144,7 +118,7 @@ class ScreenCapture(
 
     init {
         renderer.encodeInto(writer, size.width, size.height)
-        renderer.attachScreen(size.width, size.height, fps, repeatsStillFrames) { surface ->
+        renderer.attachScreen(size.width, size.height, fps) { surface ->
             main.post {
                 if (stopped) return@post
                 display =

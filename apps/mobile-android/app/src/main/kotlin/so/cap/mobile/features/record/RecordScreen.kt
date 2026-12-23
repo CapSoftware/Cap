@@ -83,6 +83,7 @@ import so.cap.mobile.services.AppStatusBar
 import so.cap.mobile.services.LiveRecordings
 import so.cap.mobile.services.RecorderSurfaceAvailability
 import so.cap.mobile.services.RecordingKind
+import so.cap.mobile.services.RecordingReadiness
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenInsetsProbe
 import so.cap.mobile.services.ScreenRecordingService
@@ -326,8 +327,24 @@ internal fun RecordScreen(
             }
         }
     }
+    val resources = LocalResources.current
     val askForOverlay: (CaptureMode?) -> Unit = { mode ->
         scope.launch {
+            val kind =
+                when (mode) {
+                    CaptureMode.INSTANT -> RecordingKind.INSTANT
+                    CaptureMode.STUDIO -> RecordingKind.STUDIO
+                    else -> null
+                }
+            val blocker = kind?.let { RecordingReadiness.obstacle(context, it) }
+            if (blocker != null) {
+                session.toasts.show(
+                    resources.getString(blocker.message),
+                    CapIcons.Warning,
+                    Toast.Style.Error,
+                )
+                return@launch
+            }
             val flow =
                 OverlayPermissionFlow(
                     declined =
@@ -453,7 +470,7 @@ internal fun RecordScreen(
         model.setDisplayRotation(ContextCompat.getDisplayOrDefault(context).rotation * 90)
     }
     val activity = LocalActivity.current
-    val resources = LocalResources.current
+    var wholePage by rememberSaveable { mutableStateOf(false) }
     val screenshot by ScreenshotService.current.collectAsState()
     val screenshotConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
@@ -463,6 +480,7 @@ internal fun RecordScreen(
                     granted,
                     maxOf(delaySeconds, SHORTEST_SCREENSHOT_DELAY),
                     statusBar(),
+                    wholePage,
                 )
                 activity?.moveTaskToBack(true)
             }
@@ -751,6 +769,8 @@ internal fun RecordScreen(
                 screenshot =
                     ScreenshotControls(
                         busy = importing || screenshot != ScreenshotState.Idle,
+                        wholePage = wholePage,
+                        onWholePage = { wholePage = it },
                         onCapture = { screenshotConsent.launch(Unit) },
                         onImport = {
                             screenshotPicker.launch(

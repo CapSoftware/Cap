@@ -194,9 +194,9 @@ internal fun UploadTile(
             Modifier.fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(PictureShape)
-                .pictureProgress(progress)
+                .pictureProgress(progress.takeIf { ownFrame != null })
         ) {
-            UploadPicture(ownFrame)
+            UploadPicture(ownFrame, progress)
         }
         Text(
             job.fileName,
@@ -216,9 +216,9 @@ internal fun UploadTile(
 }
 
 @Composable
-private fun UploadPicture(ownFrame: ImageBitmap?) {
+private fun UploadPicture(ownFrame: ImageBitmap?, progress: CapProgress? = null) {
     if (ownFrame == null) {
-        BlankPicture(Modifier.fillMaxSize())
+        BlankPicture(Modifier.fillMaxSize(), progress = progress)
     } else {
         Image(
             ownFrame,

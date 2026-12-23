@@ -1,32 +1,21 @@
 package so.cap.mobile.features.analytics
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
@@ -40,14 +29,14 @@ import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
-import so.cap.mobile.designsystem.SkeletonBlock
 import so.cap.mobile.designsystem.monospacedDigit
-import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.home.copyLink
+
+private val ReadingWidth = 520.dp
 
 @Composable
 private fun Message(title: String, body: String, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier.widthIn(max = ReadingWidth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             title,
             modifier = Modifier.semantics { heading() },
@@ -88,8 +77,14 @@ internal fun NothingWatched(
     onOpenCap: (String) -> Unit,
 ) {
     val last = lastWatched(model)
-    val title = stringResource(R.string.analytics_empty_title)
     val scope = model.scope
+    val wasWatched =
+        if (scope is AnalyticsScope.Cap) (session.knownCap(scope.id.rawValue)?.viewCount ?: 0) > 0
+        else session.recentCaps.any { it.viewCount > 0 }
+    val title =
+        stringResource(
+            if (wasWatched) R.string.analytics_empty_recent else R.string.analytics_empty_title
+        )
     if (scope is AnalyticsScope.Cap) {
         val context = LocalContext.current
         val environment = LocalCapEnvironment.current
@@ -119,108 +114,67 @@ internal fun NothingWatched(
         stringResource(R.string.analytics_empty_share),
     )
     Spacer(Modifier.height(20.dp))
-    recent.forEach { cap -> WatchedRow(cap.watched(null), null, format) { onOpenCap(cap.id) } }
+    CapRows(recent.map { it.watched(null) }, null, format, onOpenCap)
 }
 
 private fun CapSummary.watched(views: Int?) = WatchedCap(id, title, views, this)
 
 @Composable
-internal fun NeedsPro(
+internal fun NeedsPro(model: AnalyticsModel) {
+    Message(
+        stringResource(R.string.analytics_pro_title),
+        stringResource(
+            if (model.scope == AnalyticsScope.Organization) R.string.analytics_pro_message
+            else R.string.analytics_pro_cap_message
+        ),
+        Modifier.padding(top = 12.dp),
+    )
+    Text(
+        stringResource(R.string.analytics_pro_where),
+        modifier = Modifier.padding(top = 12.dp).widthIn(max = ReadingWidth),
+        color = CapTheme.colors.onCanvas,
+        style = CapType.bodyText,
+    )
+}
+
+// Without a chart, the counts the library already holds are still worth showing.
+@Composable
+internal fun KnownCount(model: AnalyticsModel, session: SessionModel, format: TrendFormat) {
+    val scope = model.scope as? AnalyticsScope.Cap ?: return
+    val views = session.knownCap(scope.id.rawValue)?.viewCount ?: return
+    Column(Modifier.semantics(mergeDescendants = true) {}.padding(top = 12.dp, bottom = 20.dp)) {
+        Text(
+            format.number(views),
+            color = CapTheme.colors.onCanvas,
+            style =
+                CapType.libraryTitle
+                    .monospacedDigit()
+                    .copy(fontSize = HeadlineSize, lineHeight = HeadlineSize * 1.08f),
+        )
+        Text(
+            pluralStringResource(R.plurals.analytics_pro_views, views),
+            color = CapTheme.colors.onCanvas,
+            style = CapType.reading,
+        )
+    }
+}
+
+@Composable
+internal fun KnownCaps(
     model: AnalyticsModel,
     session: SessionModel,
     format: TrendFormat,
     onOpenCap: (String) -> Unit,
 ) {
-    val scope = model.scope
-    if (scope is AnalyticsScope.Cap) {
-        val views = session.knownCap(scope.id.rawValue)?.viewCount
-        if (views != null) {
-            Column(Modifier.semantics(mergeDescendants = true) {}.padding(vertical = 12.dp)) {
-                Text(
-                    format.number(views),
-                    color = CapTheme.colors.onCanvas,
-                    style =
-                        CapType.libraryTitle
-                            .monospacedDigit()
-                            .copy(fontSize = HeadlineSize, lineHeight = HeadlineSize * 1.08f),
-                )
-                Text(
-                    pluralStringResource(R.plurals.analytics_pro_views, views),
-                    color = CapTheme.colors.onCanvas,
-                    style = CapType.reading,
-                )
-            }
-        }
-        Message(
-            stringResource(R.string.analytics_pro_title),
-            stringResource(R.string.analytics_pro_cap_message),
-            Modifier.padding(top = 20.dp),
-        )
-        return
-    }
-    Message(
-        stringResource(R.string.analytics_pro_title),
-        stringResource(R.string.analytics_pro_message),
-        Modifier.padding(top = 12.dp),
-    )
+    if (model.scope != AnalyticsScope.Organization) return
     val counted = session.recentCaps.filter { it.viewCount > 0 }.sortedByDescending { it.viewCount }
-    if (counted.isNotEmpty()) {
-        Spacer(Modifier.height(40.dp))
-        WatchedCaps(
-            R.string.analytics_pro_recent,
-            counted.map { it.watched(it.viewCount) },
-            total = null,
-            format,
-            onOpenCap,
-        )
-    }
-}
-
-@Composable
-internal fun LeadPlaceholder(size: TextUnit) {
-    val loading = stringResource(R.string.analytics_loading)
-    val density = LocalDensity.current
-    val (number, caption, detail) =
-        with(density) { Triple((size * 1.04f).toDp(), 25.sp.toDp(), 23.sp.toDp()) }
-    Column(Modifier.padding(top = 12.dp).semantics { contentDescription = loading }.shimmering()) {
-        Box(Modifier.height(number), contentAlignment = Alignment.CenterStart) {
-            SkeletonBlock(Modifier.size(150.dp, number * 0.66f))
-        }
-        Box(Modifier.height(caption), contentAlignment = Alignment.CenterStart) {
-            SkeletonBlock(Modifier.size(180.dp, 14.dp))
-        }
-        Box(Modifier.height(detail), contentAlignment = Alignment.CenterStart) {
-            SkeletonBlock(Modifier.size(210.dp, 13.dp))
-        }
-    }
-}
-
-@Composable
-internal fun ChartPlaceholder(modifier: Modifier) {
-    val colors = CapTheme.colors
-    Canvas(modifier.fillMaxWidth().padding(top = 6.dp)) {
-        val top = 26.dp.toPx()
-        val bottom = size.height - 42.dp.toPx()
-        val right = size.width - 34.dp.toPx()
-        for (y in listOf(top, (top + bottom) / 2, bottom)) {
-            drawLine(colors.hairline, Offset(0f, y), Offset(right, y), 1.dp.toPx())
-        }
-    }
-}
-
-@Composable
-internal fun DetailsPlaceholder() {
-    Column(Modifier.shimmering(), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        SkeletonBlock(Modifier.size(150.dp, 22.dp))
-        repeat(3) {
-            Row(Modifier.height(63.dp), verticalAlignment = Alignment.CenterVertically) {
-                SkeletonBlock(Modifier.width(112.dp).fillMaxHeight())
-                Spacer(Modifier.width(14.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SkeletonBlock(Modifier.size(170.dp, 14.dp))
-                    SkeletonBlock(Modifier.size(80.dp, 12.dp))
-                }
-            }
-        }
-    }
+    if (counted.isEmpty()) return
+    WatchedCaps(
+        R.string.analytics_pro_recent,
+        counted.map { it.watched(it.viewCount) },
+        total = null,
+        format,
+        onOpenCap,
+        Modifier.padding(top = 40.dp),
+    )
 }

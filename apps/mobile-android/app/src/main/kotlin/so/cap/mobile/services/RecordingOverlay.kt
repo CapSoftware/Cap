@@ -18,6 +18,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
@@ -114,7 +115,12 @@ class RecordingOverlay(
     fun show(withCamera: Boolean): Boolean {
         if (shown || !Settings.canDrawOverlays(context)) return false
         shown = true
-        lifting = scope.launch { OverlayFloor.top.collect { relayout() } }
+        lifting = scope.launch {
+            merge(OverlayFloor.top, OverlayFloor.room).collect {
+                controls.tucked = OverlayFloor.room.value != null
+                relayout()
+            }
+        }
         context.registerComponentCallbacks(configuration)
         appOps.startWatchingMode(
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
@@ -136,9 +142,13 @@ class RecordingOverlay(
             ink.choose(choice)
             val area = area()
             // The order is the stacking order: ink under the camera, the camera under the controls.
-            val added = ink.add() && bubble.add(bubbleSpot, round, area) && target.add(area)
+            val added =
+                ink.add() &&
+                    bubble.add(bubbleSpot, round, area, OverlayFloor.room.value) &&
+                    target.add(area)
             val filming = added && withCamera && granted() && bubble.start()
             describe()
+            controls.tucked = OverlayFloor.room.value != null
             if (!added || !controls.show(dock, area, bubble.bounds)) {
                 dismiss()
                 onCamera?.invoke(false)
@@ -248,7 +258,7 @@ class RecordingOverlay(
     private fun relayout() {
         if (!shown) return
         val area = area()
-        bubble.relayout(area)
+        bubble.relayout(area, OverlayFloor.room.value)
         target.relayout(area)
         controls.relayout(area, bubble.bounds)
     }

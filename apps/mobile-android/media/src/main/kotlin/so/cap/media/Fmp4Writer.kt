@@ -37,6 +37,7 @@ internal class Fmp4Writer(
     private val track: Fmp4Track,
     private val interval: Long,
     private val trackId: Int = 1,
+    private val waitsForSync: Boolean = true,
     private val onSegment: (Fmp4Fragment) -> Unit,
 ) {
     private val pool = ArrayBlockingQueue<SampleBuffer>(POOLED)
@@ -74,7 +75,7 @@ internal class Fmp4Writer(
             nextMark = markAfter(time)
         } else {
             durations[count - 1] = time - pendingTime
-            if (sync && time >= nextMark) {
+            if ((sync || !waitsForSync) && time >= nextMark) {
                 val next = pool.poll() ?: SampleBuffer()
                 next.put(data.bytes, from, size)
                 data.size = from
