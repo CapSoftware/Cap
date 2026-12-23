@@ -87,4 +87,27 @@ class SpeechCpuTest {
             ),
         )
     }
+
+    @Test
+    fun theModelRunsOnTheFastCoresOnly() {
+        val pixel = List(4) { 1_803_000L } + List(2) { 2_253_000L } + List(2) { 2_802_000L }
+        val flagship = List(2) { 4_320_000L } + List(6) { 3_530_000L }
+
+        assertEquals(4, SpeechCpu.threads(pixel))
+        assertEquals(6, SpeechCpu.threads(flagship))
+        assertEquals(1, SpeechCpu.threads(listOf(2_000_000L)))
+    }
+
+    @Test
+    fun coresThatDoNotSayHowFastTheyAreGetAFewThreads() {
+        assertEquals(4, SpeechCpu.threads(List(8) { null }))
+        assertEquals(2, SpeechCpu.threads(List(2) { null }))
+        assertEquals(1, SpeechCpu.threads(emptyList()))
+    }
+
+    @Test
+    fun aCpuWithoutDotProductsIsNotAFastOne() {
+        assertTrue(SpeechCpu.runsWell(SpeechCpu.features(cpuinfo("emulator-api35"))))
+        assertTrue(!SpeechCpu.runsWell(SpeechCpu.features(cpuinfo("snapdragon-625"))))
+    }
 }

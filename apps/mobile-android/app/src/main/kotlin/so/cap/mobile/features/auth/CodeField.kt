@@ -80,7 +80,7 @@ fun OneTimeCodeField(
                 },
             enabled = enabled,
             inputTransformation = transformation,
-            textStyle = CapType.body.copy(color = Color.Transparent),
+            textStyle = CapType.bodyText.copy(color = Color.Transparent),
             keyboardOptions =
                 KeyboardOptions(
                     autoCorrectEnabled = false,
