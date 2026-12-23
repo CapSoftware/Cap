@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -136,7 +137,7 @@ fun StudioExportContent(
                             else stringResource(R.string.editor_retry),
                             onExport,
                             Modifier.fillMaxWidth().testTag("export-start"),
-                            icon = R.drawable.ic_download,
+                            icon = CapIcons.Download,
                             background = CapTheme.colors.action,
                         )
                     }
@@ -267,7 +268,7 @@ fun StudioExportContent(
                             stringResource(R.string.export_upload),
                             onUpload,
                             Modifier.fillMaxWidth().testTag("export-upload"),
-                            icon = R.drawable.ic_arrow_upward,
+                            icon = CapIcons.ArrowUp,
                             background = CapTheme.colors.action,
                         )
                     }
@@ -275,7 +276,7 @@ fun StudioExportContent(
                         stringResource(R.string.export_share),
                         onShare,
                         Modifier.fillMaxWidth().testTag("export-share"),
-                        icon = R.drawable.ic_cap_share,
+                        icon = CapIcons.Share,
                         background = CapTheme.colors.selectedTray,
                     )
                     EditorAction(
@@ -285,7 +286,7 @@ fun StudioExportContent(
                         ),
                         onSave,
                         Modifier.fillMaxWidth().testTag("export-save"),
-                        icon = R.drawable.ic_download,
+                        icon = CapIcons.Download,
                         foreground = CapTheme.colors.link,
                     )
                 }
@@ -315,7 +316,7 @@ private fun ExportFileRow(
         )
         Text(
             text = status,
-            color = if (current) CapTheme.colors.link else CapTheme.colors.textSecondary,
+            color = if (current) CapTheme.colors.link else CapTheme.colors.onCanvasSecondary,
             style = CapType.control.monospacedDigit(),
         )
     }

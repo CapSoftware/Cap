@@ -39,6 +39,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -62,8 +63,8 @@ internal fun FailedRecordingsButton(items: List<RecentRecording>, onOpen: (Strin
                     if (item != null) onOpen(item.jobId) else choosing = true
                 },
             color = colors.link,
-            leading = { RecorderIcon(R.drawable.ic_upload_file, colors.link) },
-            trailing = { if (!compact) RecorderIcon(R.drawable.ic_cap_chevron_right, colors.link) },
+            leading = { RecorderIcon(CapIcons.Upload, colors.link) },
+            trailing = { if (!compact) RecorderIcon(CapIcons.ChevronRight, colors.link) },
         )
     }
     RecorderDivider()
