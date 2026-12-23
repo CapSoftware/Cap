@@ -1,6 +1,6 @@
 package so.cap.mobile.app
 
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -107,7 +107,7 @@ class CapDeletions(
     }
 
     companion object {
-        val UNDO_WINDOW = 5.seconds
+        val UNDO_WINDOW = ToastCenter.ACTION_DURATION + 400.milliseconds
         private const val AT_ONCE = 4
     }
 }

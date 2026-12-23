@@ -299,6 +299,7 @@ internal fun LibraryViewMenu(
     onSelect: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    var sorting by remember { mutableStateOf(false) }
     Box {
         CapIconButton(
             CapIcons.More,
@@ -322,22 +323,34 @@ internal fun LibraryViewMenu(
                 selected = layout == LibraryLayout.LIST,
                 onClick = { change { onLayout(LibraryLayout.LIST) } },
             )
+            if (canSelect) CapMenuDivider()
             if (sorts.size > 1) {
-                CapMenuDivider()
-                sorts.forEach { option ->
-                    CapMenuItem(
-                        stringResource(option.label),
-                        selected = option == sort,
-                        onClick = { change { onSort(option) } },
-                    )
-                }
+                CapMenuItem(
+                    stringResource(R.string.library_sort_title),
+                    icon = CapIcons.Sort,
+                    detail = stringResource(sort.label),
+                    onClick = {
+                        change { sorting = true }
+                    },
+                )
             }
             if (canSelect) {
-                CapMenuDivider()
                 CapMenuItem(
                     stringResource(R.string.library_select_caps),
                     icon = R.drawable.ic_library_select,
                     onClick = { change(onSelect) },
+                )
+            }
+        }
+        CapMenu(sorting, onDismiss = { sorting = false }) {
+            sorts.forEach { option ->
+                CapMenuItem(
+                    stringResource(option.label),
+                    selected = option == sort,
+                    onClick = {
+                        sorting = false
+                        onSort(option)
+                    },
                 )
             }
         }

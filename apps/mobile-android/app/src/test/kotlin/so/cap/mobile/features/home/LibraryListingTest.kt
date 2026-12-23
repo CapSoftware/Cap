@@ -34,8 +34,11 @@ class LibraryListingTest {
     private fun groups(byTime: Boolean = true, pairs: Boolean = true, finished: Boolean = true) =
         libraryGroups(caps, timeline, byTime, pairs, finished)
 
-    private fun List<LibraryGroup>.wide() =
-        flatMap { it.entries }.filter { it.isWide }.map { it.cap.id }
+    private fun List<LibraryGroup>.wide() = flatMap {
+        it.entries
+    }
+        .filter { it.isWide }
+        .map { it.cap.id }
 
     @Test
     fun capsAreGroupedInTheOrderTheyArrive() {

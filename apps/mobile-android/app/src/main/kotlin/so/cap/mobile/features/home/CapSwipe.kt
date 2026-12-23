@@ -104,9 +104,7 @@ internal fun CapSwipe(
                     alpha = (-shown() / commit).coerceIn(0f, 1f)
                 },
         )
-        Box(
-            Modifier.graphicsLayer { translationX = shown() }.background(CapTheme.colors.canvas)
-        ) {
+        Box(Modifier.graphicsLayer { translationX = shown() }.background(CapTheme.colors.canvas)) {
             content()
         }
     }

@@ -23,8 +23,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,10 +69,9 @@ private enum class DockMode {
 
 @Composable
 internal fun LibraryDock(
-    query: String?,
+    words: TextFieldState?,
     hint: String,
-    onQuery: (String) -> Unit,
-    onEndSearch: () -> Unit,
+    onSearch: (String?) -> Unit,
     selection: LibrarySelection,
     onCopy: () -> Unit,
     onShare: () -> Unit,
@@ -82,7 +82,7 @@ internal fun LibraryDock(
     val mode =
         when {
             selection.isActive -> DockMode.CHOOSE
-            query != null -> DockMode.SEARCH
+            words != null -> DockMode.SEARCH
             else -> DockMode.REST
         }
     Row(
@@ -100,14 +100,15 @@ internal fun LibraryDock(
                 targetState = mode,
                 contentKey = { it == DockMode.CHOOSE },
                 transitionSpec = {
-                    (fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.94f))
-                        .togetherWith(fadeOut(CapMotion.fade()) + scaleOut(CapMotion.snappy(), 0.94f))
+                    (fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), 0.94f)).togetherWith(
+                        fadeOut(CapMotion.fade()) + scaleOut(CapMotion.snappy(), 0.94f)
+                    )
                 },
             ) { shown ->
                 if (shown == DockMode.CHOOSE) {
                     ChooseActions(selection.ids.isNotEmpty(), onCopy, onShare, onDelete)
                 } else {
-                    SearchField(query, hint, onQuery, onEndSearch)
+                    SearchField(words, hint, onSearch)
                 }
             }
         }
@@ -137,16 +138,19 @@ private val so.cap.mobile.designsystem.CapColors.dock: Color
 
 @Composable
 private fun SearchField(
-    query: String?,
+    words: TextFieldState?,
     hint: String,
-    onQuery: (String) -> Unit,
-    onEnd: () -> Unit,
+    onSearch: (String?) -> Unit,
 ) {
     val colors = CapTheme.colors
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val searching = query != null
-    LaunchedEffect(searching) { if (searching) focus.requestFocus() else focusManager.clearFocus() }
+    val searching = words != null
+    var opened by remember { mutableStateOf(false) }
+    LaunchedEffect(searching) {
+        if (!searching) focusManager.clearFocus() else if (opened) focus.requestFocus()
+        opened = false
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = DOCK_HEIGHT),
         verticalAlignment = Alignment.CenterVertically,
@@ -157,7 +161,7 @@ private fun SearchField(
             modifier = Modifier.padding(start = 18.dp, end = 10.dp).size(20.dp),
             tint = colors.onCanvasSecondary,
         )
-        if (query == null) {
+        if (words == null) {
             Text(
                 hint,
                 Modifier.weight(1f)
@@ -166,7 +170,8 @@ private fun SearchField(
                         indication = null,
                         role = Role.Button,
                     ) {
-                        onQuery("")
+                        opened = true
+                        onSearch("")
                     }
                     .padding(vertical = 17.dp),
                 color = colors.onCanvasSecondary,
@@ -176,20 +181,19 @@ private fun SearchField(
             )
         } else {
             BasicTextField(
-                value = query,
-                onValueChange = onQuery,
+                state = words,
                 modifier =
                     Modifier.weight(1f).focusRequester(focus).semantics {
                         contentDescription = hint
                     },
                 textStyle = CapType.bodyText.copy(color = colors.onCanvas),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                onKeyboardAction = { focusManager.clearFocus() },
                 cursorBrush = SolidColor(colors.focus),
-                decorationBox = { field ->
+                decorator = { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
+                        if (words.text.isEmpty()) {
                             Text(
                                 hint,
                                 color = colors.onCanvasSecondary,
@@ -202,15 +206,14 @@ private fun SearchField(
                     }
                 },
             )
-            CapIconButton(
-                CapIcons.Close,
-                stringResource(
-                    if (query.isEmpty()) R.string.library_close_search
-                    else R.string.library_clear_search
-                ),
-                onClick = { if (query.isEmpty()) onEnd() else onQuery("") },
-                modifier = Modifier.padding(end = 4.dp),
-            )
+            if (words.text.isNotEmpty()) {
+                CapIconButton(
+                    CapIcons.Close,
+                    stringResource(R.string.library_clear_search),
+                    onClick = { onSearch("") },
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
         }
     }
 }

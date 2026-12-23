@@ -140,8 +140,7 @@ private fun PictureLabels(cap: CapSummary, progress: CapProgress?, modifier: Mod
         if (text != null) {
             Text(
                 text,
-                modifier =
-                    Modifier.semantics { if (label != null) contentDescription = label },
+                modifier = Modifier.semantics { if (label != null) contentDescription = label },
                 color = Color.White,
                 style = CapType.label.monospacedDigit(),
             )

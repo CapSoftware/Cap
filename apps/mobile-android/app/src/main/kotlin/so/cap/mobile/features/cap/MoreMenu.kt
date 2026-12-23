@@ -56,6 +56,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapHairlineRow
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapSwitch
@@ -85,7 +86,7 @@ internal fun CapMoreActions(
     LaunchedEffect(isGone) { if (isGone) onClose() }
     if (SafeUrl.web(detail.cap.shareUrl) != null) {
         CapIconButton(
-            R.drawable.ic_link,
+            CapIcons.Link,
             stringResource(R.string.cap_action_copy_link),
             onClick = { copyCapLink(context, detail.cap, session.toasts) },
             tint = Color.White,
@@ -100,7 +101,7 @@ internal fun CapMoreActions(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            painterResource(R.drawable.ic_cap_share),
+            painterResource(CapIcons.Share),
             null,
             tint = Color.White,
             modifier = Modifier.size(20.dp),
@@ -256,7 +257,7 @@ private fun CapShareSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     CapIconButton(
-                        R.drawable.ic_cap_copy,
+                        CapIcons.Copy,
                         stringResource(R.string.cap_action_copy_link),
                         onClick = { copyCapLink(context, cap, session.toasts) },
                         tint = CapTheme.colors.link,
@@ -266,7 +267,7 @@ private fun CapShareSheet(
                     onClick = { copyCapLink(context, cap, session.toasts) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(painterResource(R.drawable.ic_link), null, modifier = Modifier.size(20.dp))
+                    Icon(painterResource(CapIcons.Link), null, modifier = Modifier.size(20.dp))
                     Text(
                         stringResource(R.string.cap_action_copy_link),
                         modifier = Modifier.padding(start = 8.dp),
@@ -287,7 +288,7 @@ private fun CapShareSheet(
                     },
                 ) {
                     Icon(
-                        painterResource(R.drawable.ic_schedule),
+                        painterResource(CapIcons.Clock),
                         null,
                         modifier = Modifier.size(20.dp),
                         tint = CapTheme.colors.link,
@@ -303,13 +304,13 @@ private fun CapShareSheet(
             if (webUrl != null) {
                 SheetRow(
                     stringResource(R.string.cap_action_share_link),
-                    icon = R.drawable.ic_share,
+                    icon = CapIcons.Share,
                 ) {
                     shareCap(context, cap)
                 }
                 SheetRow(
                     stringResource(R.string.cap_open_in_browser),
-                    icon = R.drawable.ic_open_in_new,
+                    icon = CapIcons.External,
                 ) {
                     openInBrowser(context, webUrl)
                 }
@@ -376,7 +377,7 @@ private fun CapShareSheet(
                 )
                 CapHairlineRow(minHeight = 60.dp, topHairline = false, bottomHairline = true) {
                     Icon(
-                        painterResource(R.drawable.ic_lock),
+                        painterResource(CapIcons.Lock),
                         null,
                         modifier = Modifier.padding(end = 12.dp).size(20.dp),
                     )
@@ -405,13 +406,13 @@ private fun CapShareSheet(
                         dialog = MoreDialog.Password
                     }
                 }
-                SheetRow(stringResource(R.string.cap_action_rename), icon = R.drawable.ic_edit) {
+                SheetRow(stringResource(R.string.cap_action_rename), icon = CapIcons.Edit) {
                     dialog = MoreDialog.Rename
                 }
                 if (detail.viewer.canDownload && !detail.viewer.isScreenshot) {
                     SheetRow(
                         stringResource(R.string.cap_action_download_to_phone),
-                        icon = R.drawable.ic_download,
+                        icon = CapIcons.Download,
                         enabled = !management.isSaving && !cap.isProcessing,
                     ) {
                         management.saveToDevice(videos)
@@ -429,7 +430,7 @@ private fun CapShareSheet(
                 SheetRow(stringResource(R.string.cap_action_analytics)) { onAnalytics(cap) }
                 SheetRow(
                     stringResource(R.string.cap_action_delete_this_cap),
-                    icon = R.drawable.ic_delete,
+                    icon = CapIcons.Delete,
                     destructive = true,
                 ) {
                     dialog = MoreDialog.Delete
@@ -438,7 +439,7 @@ private fun CapShareSheet(
             if (!owned && detail.viewer.canDownload && !detail.viewer.isScreenshot) {
                 SheetRow(
                     stringResource(R.string.cap_action_download_to_phone),
-                    icon = R.drawable.ic_download,
+                    icon = CapIcons.Download,
                     enabled = !management.isSaving && !cap.isProcessing,
                 ) {
                     management.saveToDevice(videos)
@@ -511,7 +512,7 @@ private fun copyCapLinkAt(context: Context, url: String, seconds: Double, toasts
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         toasts.show(
             context.getString(R.string.cap_link_at_copied, CapFormat.timestamp(seconds)),
-            R.drawable.ic_link,
+            CapIcons.Link,
         )
     }
 }

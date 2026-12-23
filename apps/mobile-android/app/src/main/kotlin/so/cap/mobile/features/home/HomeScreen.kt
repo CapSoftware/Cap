@@ -1,28 +1,27 @@
 package so.cap.mobile.features.home
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import okhttp3.OkHttpClient
 import so.cap.kit.CapId
 import so.cap.kit.Folder
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapTopBar
-import so.cap.mobile.designsystem.EmptyState
-import so.cap.mobile.designsystem.InkButton
 
 @Composable
 fun HomeScreen(

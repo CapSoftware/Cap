@@ -88,5 +88,4 @@
     <string name="library_search_link_message">Open it here instead of searching for it.</string>
     <string name="library_recent_searches">Recent searches</string>
     <string name="library_forget_searches">Clear</string>
-    <string name="library_caps_label">Caps</string>
 </resources>

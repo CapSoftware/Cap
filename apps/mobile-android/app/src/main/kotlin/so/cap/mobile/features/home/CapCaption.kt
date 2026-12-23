@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -148,8 +147,7 @@ internal fun CopyLinkButton(title: String, onCopy: () -> Unit, modifier: Modifie
                 painterResource(if (isCopied) CapIcons.Check else CapIcons.Link),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
-                tint =
-                    if (isCopied) CapTheme.colors.link else CapTheme.colors.onCanvasSecondary,
+                tint = if (isCopied) CapTheme.colors.link else CapTheme.colors.onCanvasSecondary,
             )
         }
     }

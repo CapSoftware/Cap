@@ -1,6 +1,8 @@
 package so.cap.kit
 
 class RecordingClock(startedAtMillis: Long) {
+    private var begun = false
+
     var pausedAt: Long? = null
         private set
 
@@ -9,6 +11,13 @@ class RecordingClock(startedAtMillis: Long) {
 
     val isPaused: Boolean
         get() = pausedAt != null
+
+    fun begin(atMillis: Long) {
+        if (begun) return
+        begun = true
+        startedAt = atMillis
+        if (pausedAt != null) pausedAt = atMillis
+    }
 
     fun pause(nowMillis: Long): Boolean {
         if (pausedAt != null) return false

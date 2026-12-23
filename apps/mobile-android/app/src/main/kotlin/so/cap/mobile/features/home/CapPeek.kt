@@ -299,8 +299,7 @@ private fun PeekPanel(
                 text = stringResource(action.label),
                 icon = action.icon,
                 isHovered = peek.hovered == action,
-                modifier =
-                    Modifier.onGloballyPositioned { peek.rows[action] = it.boundsInRoot() },
+                modifier = Modifier.onGloballyPositioned { peek.rows[action] = it.boundsInRoot() },
             ) {
                 onAction(action, entry.cap)
             }

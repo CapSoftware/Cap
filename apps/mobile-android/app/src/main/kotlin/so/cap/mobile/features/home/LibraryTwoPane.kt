@@ -29,7 +29,11 @@ import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 import so.cap.mobile.Route
+import so.cap.mobile.designsystem.CapNavMotion
+import so.cap.mobile.designsystem.CapSharedLayout
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.rememberCapPageDecorator
+import so.cap.mobile.designsystem.rememberCapSharedDecorator
 
 class CapSelection(
     val selected: String?,
@@ -109,17 +113,27 @@ fun LibraryDisplay(
     onBack: () -> Unit,
     entryProvider: (NavKey) -> NavEntry<NavKey>,
 ) {
-    val entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator<NavKey>())
+    val entryDecorators =
+        listOf(
+            rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+            rememberCapPageDecorator(),
+            rememberCapSharedDecorator(),
+        )
     val scope = rememberCoroutineScope()
     val path = CapsPath(backStack)
     if (!twoPane || path.trailing.any { it is Route.Edit }) {
-        NavDisplay(
-            backStack = backStack,
-            modifier = modifier,
-            entryDecorators = entryDecorators,
-            onBack = onBack,
-            entryProvider = entryProvider,
-        )
+        CapSharedLayout(modifier) {
+            NavDisplay(
+                backStack = backStack,
+                modifier = Modifier.fillMaxSize(),
+                entryDecorators = entryDecorators,
+                onBack = onBack,
+                transitionSpec = CapNavMotion.push,
+                popTransitionSpec = CapNavMotion.pop,
+                predictivePopTransitionSpec = CapNavMotion.predictivePop,
+                entryProvider = entryProvider,
+            )
+        }
         return
     }
     val cap = path.cap
@@ -146,6 +160,9 @@ fun LibraryDisplay(
                     modifier = Modifier.width(library).fillMaxHeight(),
                     entryDecorators = entryDecorators,
                     onBack = { backStack.removeAt(path.library.lastIndex) },
+                    transitionSpec = CapNavMotion.push,
+                    popTransitionSpec = CapNavMotion.pop,
+                    predictivePopTransitionSpec = CapNavMotion.predictivePop,
                     entryProvider = entryProvider,
                 )
                 BackHandler(enabled = path.handlesBack, onBack = onBack)
@@ -156,6 +173,10 @@ fun LibraryDisplay(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
+                        transitionSpec =
+                            if (path.trailing.isEmpty()) CapNavMotion.swap else CapNavMotion.push,
+                        popTransitionSpec = CapNavMotion.pop,
+                        predictivePopTransitionSpec = CapNavMotion.predictivePop,
                         entryProvider = entryProvider,
                     )
                 }

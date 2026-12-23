@@ -36,6 +36,7 @@ import so.cap.mobile.app.ImageEncoder
 import so.cap.mobile.app.ImageEncodingException
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -70,19 +71,19 @@ fun ImagePickerControl(
                             ImageEncoder.encodeForUpload(data)
                         }
                     } catch (failure: ImageEncodingException) {
-                        toasts.show(failure.description, R.drawable.ic_warning, Toast.Style.Error)
+                        toasts.show(failure.description, CapIcons.Warning, Toast.Style.Error)
                         return@launch
                     } catch (_: IOException) {
                         toasts.show(
                             ImageEncoder.UNREADABLE,
-                            R.drawable.ic_warning,
+                            CapIcons.Warning,
                             Toast.Style.Error,
                         )
                         return@launch
                     } catch (_: SecurityException) {
                         toasts.show(
                             ImageEncoder.UNREADABLE,
-                            R.drawable.ic_warning,
+                            CapIcons.Warning,
                             Toast.Style.Error,
                         )
                         return@launch
@@ -124,7 +125,7 @@ fun ImagePickerControl(
                 stringResource(
                     if (hasImage) R.string.image_picker_replace else R.string.image_picker_choose
                 ),
-                if (hasImage) R.drawable.ic_photo_library else R.drawable.ic_photo_camera,
+                if (hasImage) CapIcons.Image else CapIcons.PhotoCamera,
             ) {
                 showingOptions = false
                 choose()
@@ -132,7 +133,7 @@ fun ImagePickerControl(
             if (hasImage) {
                 SettingsLink(
                     stringResource(R.string.image_picker_remove),
-                    R.drawable.ic_delete,
+                    CapIcons.Delete,
                     destructive = true,
                 ) {
                     showingOptions = false

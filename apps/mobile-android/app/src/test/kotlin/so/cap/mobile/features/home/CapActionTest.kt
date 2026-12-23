@@ -7,6 +7,7 @@ import so.cap.mobile.features.home.CapAction.CopyLink
 import so.cap.mobile.features.home.CapAction.Delete
 import so.cap.mobile.features.home.CapAction.MakePrivate
 import so.cap.mobile.features.home.CapAction.MakePublic
+import so.cap.mobile.features.home.CapAction.Rename
 import so.cap.mobile.features.home.CapAction.Share
 
 class CapActionTest {
@@ -15,7 +16,7 @@ class CapActionTest {
     @Test
     fun theOwnerOfAPublicCapCanMakeItPrivateAndDeleteIt() {
         assertEquals(
-            listOf(CopyLink, Share, MakePrivate, Delete),
+            listOf(CopyLink, Share, Rename, MakePrivate, Delete),
             CapAction.available(cap, owned = true),
         )
     }
@@ -23,7 +24,7 @@ class CapActionTest {
     @Test
     fun theOwnerOfAPrivateCapCanMakeItPublic() {
         assertEquals(
-            listOf(CopyLink, Share, MakePublic, Delete),
+            listOf(CopyLink, Share, Rename, MakePublic, Delete),
             CapAction.available(cap.copy(isPublic = false), owned = true),
         )
     }

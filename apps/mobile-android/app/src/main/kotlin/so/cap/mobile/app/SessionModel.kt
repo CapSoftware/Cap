@@ -32,7 +32,7 @@ import so.cap.kit.Organization
 import so.cap.kit.PlanStatus
 import so.cap.kit.SnapshotCache
 import so.cap.kit.Space
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.analytics.AnalyticsModel
 import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.settings.NotificationSettingsModel
@@ -76,7 +76,7 @@ class SessionModel(
     val libraryPreferences = LibraryPreferences(cache, credentials.userId, scope)
     val deletions =
         CapDeletions(api, edits, scope, libraries::values) {
-            toasts.show(it, icon = R.drawable.ic_warning, style = Toast.Style.Error)
+            toasts.show(it, icon = CapIcons.Warning, style = Toast.Style.Error)
         }
     private val deleting = mutableSetOf<String>()
     private val visibilityWrites = mutableMapOf<String, Mutex>()
@@ -249,7 +249,7 @@ class SessionModel(
                     bootstrapGeneration += 1
                     apply(fresh, bootstrapGeneration)
                     bootstrapError = null
-                    toasts.show("Switched to ${organization.name}", icon = R.drawable.ic_domain)
+                    toasts.show("Switched to ${organization.name}", icon = CapIcons.Organization)
                     cache.write(Bootstrap.serializer(), fresh, credentials.userId, BOOTSTRAP_KEY)
                 } catch (failure: CapApiException) {
                     toasts.show(failure.error)
@@ -302,7 +302,7 @@ class SessionModel(
                     libraries[LibraryKey(organization, draft.scope, folderId = null)]?.insert(
                         folder
                     )
-                    toasts.show("Folder created", R.drawable.ic_folder)
+                    toasts.show("Folder created", CapIcons.Folder)
                     if (folderDraft === draft) folderDraft = null
                 } catch (failure: CapApiException) {
                     if (folderDraft === draft) {
@@ -360,20 +360,20 @@ class SessionModel(
                         if (restricted) {
                             toasts.show(
                                 "Only your organization's emails can view",
-                                R.drawable.ic_domain,
+                                CapIcons.Organization,
                             )
                         } else if (updated.isPublic) {
-                            toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                            toasts.show("Anyone with the link can view", CapIcons.Globe)
                         }
                     } else if (restricted) {
                         toasts.show(
                             "Only your organization's emails can view",
-                            R.drawable.ic_public,
+                            CapIcons.Globe,
                         )
                     } else if (isPublic) {
-                        toasts.show("Anyone with the link can view", R.drawable.ic_public)
+                        toasts.show("Anyone with the link can view", CapIcons.Globe)
                     } else {
-                        toasts.show("Only you and your team can view", R.drawable.ic_lock)
+                        toasts.show("Only you and your team can view", CapIcons.Lock)
                     }
                     SharingResult.Saved(updated)
                 } catch (failure: CapApiException) {
@@ -451,7 +451,7 @@ class SessionModel(
                     it.remove(cap.id)
                     it.saveSnapshot()
                 }
-                toasts.show("Cap deleted", R.drawable.ic_delete)
+                toasts.show("Cap deleted", CapIcons.Delete)
                 true
             } catch (failure: CapApiException) {
                 toasts.show(failure.error)
@@ -472,10 +472,10 @@ class SessionModel(
 
     private fun scopeKey(organizationId: String) = "scope-$organizationId"
 
-    private companion object {
+    internal companion object {
         const val BOOTSTRAP_KEY = "bootstrap"
-        const val PLAN_KEY = "plan"
-        const val MAX_TITLE = 255
+        private const val PLAN_KEY = "plan"
+        private const val MAX_TITLE = 255
     }
 }
 

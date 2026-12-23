@@ -7,97 +7,77 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import so.cap.kit.CapId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveUpdateTest {
-    private val expected =
-        mapOf(
-            LiveKind.Video to listOf("Uploading · 42%", "Uploading in the background"),
-            LiveKind.Image to listOf("Uploading photo · 42%", "Uploading photo in the background"),
-            LiveKind.Loom to
-                listOf("Importing from Loom · 42%", "Importing from Loom in the background"),
-            LiveKind.Recording to
-                listOf("Uploading recording · 42%", "Uploading recording in the background"),
+    private val moving = LiveState(LivePhase.Uploading, 0.64)
+    private val copied =
+        LiveState(
+            LivePhase.Uploading,
+            0.64,
+            capId = "cap_up0",
+            shareUrl = "https://cap.so/s/cap_up0",
+            linkCopied = true,
         )
 
     @Test
-    fun everyKindAndPhaseGivesTheIosStatusLine() {
-        for (kind in LiveKind.entries) {
-            val (moving, stale) = expected.getValue(kind)
-            for (phase in LivePhase.entries) {
-                val state = LiveState(phase, 0.42, message = "Storage said no")
-                val fresh = LiveCopy.status(kind, state, stale = false)
-                val old = LiveCopy.status(kind, state, stale = true)
-                val line =
-                    when (phase) {
-                        LivePhase.Preparing -> "Getting ready" to "Getting ready"
-                        LivePhase.Uploading,
-                        LivePhase.Importing -> moving to stale
-                        LivePhase.Finishing -> "Finishing up" to "Finishing up"
-                        LivePhase.Done -> "Ready to share" to "Ready to share"
-                        LivePhase.Failed -> "Storage said no" to "Storage said no"
-                    }
-                assertEquals("$kind $phase", line, fresh to old)
-            }
-        }
+    fun oneLineFollowsAnUploadFromStartToLink() {
+        fun line(phase: LivePhase, linkCopied: Boolean) =
+            LiveCopy.line(
+                LiveKind.Recording,
+                LiveState(phase, 0.42, message = "Storage said no", linkCopied = linkCopied),
+                stale = false,
+            )
+        assertEquals(
+            listOf(
+                "Getting ready, link copied",
+                "Waiting for a connection, link copied",
+                "42% uploaded, link copied",
+                "42% imported from Loom, link copied",
+                "Finishing up, link copied",
+                "Link copied",
+                "Storage said no",
+            ),
+            LivePhase.entries.map { line(it, linkCopied = true) },
+        )
+        assertEquals("Ready to share", line(LivePhase.Done, linkCopied = false))
         assertEquals(
             "Upload failed",
-            LiveCopy.status(LiveKind.Video, LiveState(LivePhase.Failed), stale = false),
+            LiveCopy.line(LiveKind.Video, LiveState(LivePhase.Failed), stale = false),
         )
     }
 
     @Test
-    fun anActiveCopiedUploadLeadsWithItsPercentAndSaysTheLinkIsCopied() {
-        val state =
-            LiveState(
-                LivePhase.Uploading,
-                0.64,
-                capId = "cap_up0",
-                shareUrl = "https://cap.so/s/cap_up0",
-                linkCopied = true,
-            )
-
-        assertEquals("64%", LiveCopy.headline("Checkout bug repro", state))
+    fun anUploadWithoutACopiedLinkDoesNotClaimItWasCopied() {
+        assertEquals("64% uploaded", LiveCopy.line(LiveKind.Video, moving, stale = false))
         assertEquals(
-            "Uploading Checkout bug repro. The link is already copied.",
-            LiveCopy.body("Checkout bug repro", LiveKind.Recording, state, stale = false),
+            "64% uploaded, link copied",
+            LiveCopy.line(LiveKind.Video, copied, stale = false),
         )
     }
 
     @Test
-    fun anActiveUploadWithoutACopiedLinkDoesNotClaimItWasCopied() {
-        val state = LiveState(LivePhase.Uploading, 0.64)
-
+    fun aStalledUploadDropsThePercentItCannotVouchFor() {
         assertEquals(
-            "Uploading Clip.",
-            LiveCopy.body("Clip", LiveKind.Video, state, stale = false),
+            "Uploading in the background, link copied",
+            LiveCopy.line(LiveKind.Video, copied, stale = true),
+        )
+        assertEquals(
+            "Importing from Loom in the background",
+            LiveCopy.line(LiveKind.Loom, LiveState(LivePhase.Importing, 0.3), stale = true),
         )
     }
 
     @Test
-    fun aStalledUploadStillNamesItsFile() {
-        val state = LiveState(LivePhase.Uploading, 0.64, capId = "cap_up0", linkCopied = true)
-
+    fun aLoomImportNeverClaimsACopiedLink() {
         assertEquals(
-            "Uploading Clip in the background.",
-            LiveCopy.body("Clip", LiveKind.Video, state, stale = true),
-        )
-        assertEquals(
-            "Importing Demo from Loom in the background.",
-            LiveCopy.body("Demo", LiveKind.Loom, LiveState(LivePhase.Importing, 0.3), stale = true),
-        )
-    }
-
-    @Test
-    fun aLoomImportNamesTheCapItIsImporting() {
-        assertEquals(
-            "Importing Demo from Loom.",
-            LiveCopy.body(
-                "Demo",
+            "30% imported from Loom",
+            LiveCopy.line(
                 LiveKind.Loom,
-                LiveState(LivePhase.Importing, 0.3),
+                LiveState(LivePhase.Importing, 0.3, linkCopied = true),
                 stale = false,
             ),
         )
@@ -124,11 +104,9 @@ class LiveUpdateTest {
             "Saving your recording",
             RecordingCopy.title(withCamera = true, stopping = true),
         )
-        assertEquals(
-            "Recording your screen. Stop here or from the pill.",
-            RecordingCopy.detail(stopping = false),
-        )
-        assertEquals("Saving your recording", RecordingCopy.detail(stopping = true))
+        assertEquals("Tap to stop and get your link", RecordingCopy.detail(stopping = false))
+        assertEquals("Tap to stop and edit", RecordingCopy.detail(stopping = false, studio = true))
+        assertNull(RecordingCopy.detail(stopping = true))
     }
 
     @Test
@@ -141,7 +119,11 @@ class LiveUpdateTest {
             "Paused. Nothing is being recorded.",
             RecordingCopy.detail(stopping = false, studio = true, paused = true),
         )
-        assertEquals("Saving your recording", RecordingCopy.detail(stopping = true, paused = true))
+        assertEquals(
+            "Paused at 1:24. Nothing is being recorded.",
+            RecordingCopy.detail(stopping = false, paused = true, elapsedSeconds = 84),
+        )
+        assertNull(RecordingCopy.detail(stopping = true, paused = true))
     }
 
     @Test

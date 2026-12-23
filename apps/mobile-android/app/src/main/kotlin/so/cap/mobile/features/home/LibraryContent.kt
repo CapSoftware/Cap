@@ -26,11 +26,14 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -71,6 +74,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -116,15 +120,20 @@ internal fun LibraryContent(
     val density = LocalDensity.current
     val preferences = session.libraryPreferences
     val opened = LocalCapSelection.current
-    var query by rememberSaveable { mutableStateOf<String?>(null) }
-    val searching = query != null
+    val words = rememberTextFieldState()
+    var searching by rememberSaveable { mutableStateOf(false) }
+    val query = if (searching) words.text.toString() else null
+    val search: (String?) -> Unit = { text ->
+        searching = text != null
+        words.setTextAndPlaceCursorAtEnd(text.orEmpty())
+    }
     val selection = rememberLibrarySelection()
     val peek = rememberCapPeek()
     var renaming by remember { mutableStateOf<CapSummary?>(null) }
     var visit by remember { mutableIntStateOf(0) }
     LifecycleStartEffect(library) {
         visit += 1
-        library.loadIfNeeded(resumingSearch = query != null)
+        library.loadIfNeeded(resumingSearch = searching)
         onStopOrDispose {
             library.pausePolling()
         }
@@ -149,11 +158,15 @@ internal fun LibraryContent(
     val searchState = rememberLazyGridState()
     val grid = if (searching) searchState else browseState
     val browseMorph = remember { LibraryMorph(browseState).apply { layout = preferences.layout } }
-    val searchMorph =
-        remember { LibraryMorph(searchState).apply { layout = LibraryLayout.LIST } }
+    val searchMorph = remember { LibraryMorph(searchState).apply { layout = LibraryLayout.LIST } }
     val morph = if (searching) searchMorph else browseMorph
+    LaunchedEffect(words, searchState) {
+        snapshotFlow { words.text.toString() }
+            .drop(1)
+            .collect { searchState.requestScrollToItem(0) }
+    }
 
-    BackHandler(enabled = searching && opened?.selected == null) { query = null }
+    BackHandler(enabled = searching && opened?.selected == null) { search(null) }
     BackHandler(enabled = selection.isActive) { selection.clear() }
 
     var isRefreshing by remember { mutableStateOf(false) }
@@ -185,7 +198,8 @@ internal fun LibraryContent(
                 Toast.Style.Info,
             )
         } else if (session.deletions.delete(owned)) {
-            opened?.selected
+            opened
+                ?.selected
                 ?.takeIf { id -> owned.any { it.id == id } }
                 ?.let { opened.trackDeletion(it, CompletableDeferred(true)) }
             session.toasts.show(
@@ -316,7 +330,8 @@ internal fun LibraryContent(
             val done = job?.phase as? UploadPhase.Done ?: return@LaunchedEffect
             session.toasts.show(
                 doneText,
-                action = Toast.Action(copyText) { copyLink(context, done.shareUrl, session.toasts) },
+                action =
+                    Toast.Action(copyText) { copyLink(context, done.shareUrl, session.toasts) },
             )
             uploads.dismiss(job)
         }
@@ -345,7 +360,7 @@ internal fun LibraryContent(
         ) {
             LibraryBar(
                 title = title,
-                onBack = if (searching) ({ query = null }) else folder?.onBack ?: onClose,
+                onBack = if (searching) ({ search(null) }) else folder?.onBack ?: onClose,
                 backLabel =
                     stringResource(
                         when {
@@ -378,8 +393,7 @@ internal fun LibraryContent(
                 }
             }
             val pull = rememberPullToRefreshState()
-            val dockInsets =
-                WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
+            val dockInsets = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = refresh,
@@ -413,17 +427,17 @@ internal fun LibraryContent(
                             library = library,
                             recent = preferences.searches,
                             scopeName = title,
-                            onRecent = { query = it },
+                            onRecent = { search(it) },
                             onForget = { preferences.forgetSearches() },
                             onOpenFolder = {
                                 query?.let(preferences::remember)
                                 onOpenFolder(it)
                             },
                             onOpenLink = { link ->
-                                query = null
+                                search(null)
                                 ShareLinkParser.targetFromUserInput(link)?.let { onOpenCap(it.id) }
                             },
-                            onClear = { query = "" },
+                            onClear = { search("") },
                         ) { entry ->
                             CapListItem(
                                 entry,
@@ -496,7 +510,8 @@ internal fun LibraryContent(
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
                                 onDismiss = { uploads.dismiss(waiting) },
-                                modifier = Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
+                                modifier =
+                                    Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
                             )
                         }
                     }
@@ -504,8 +519,7 @@ internal fun LibraryContent(
                         wide("empty") {
                             LibraryEmptyState(
                                 library.key,
-                                onRecord =
-                                    if (showsAdd) ({ onAdd(AddAction.Record) }) else null,
+                                onRecord = if (showsAdd) ({ onAdd(AddAction.Record) }) else null,
                                 modifier = Modifier.padding(top = 24.dp),
                             )
                         }
@@ -524,21 +538,23 @@ internal fun LibraryContent(
                             key = { it.key },
                             span = {
                                 GridItemSpan(
-                                    if (it.isWide && columns == 2 && morph.layout == LibraryLayout.GRID)
+                                    if (
+                                        it.isWide &&
+                                            columns == 2 &&
+                                            morph.layout == LibraryLayout.GRID
+                                    )
                                         maxLineSpan
                                     else 1
                                 )
                             },
                             contentType = { "cap" },
                         ) { entry ->
-                            val picture =
-                                folder?.let { inside ->
-                                    folderPictureKey(inside.id, entry.cap.id)
-                                        .takeIf { entries.indexOf(entry) < FOLDER_PEEKS }
+                            val picture = folder?.let { inside ->
+                                folderPictureKey(inside.id, entry.cap.id).takeIf {
+                                    entries.indexOf(entry) < FOLDER_PEEKS
                                 }
-                            val moves =
-                                if (morph.isAtRest) Modifier.animateItem()
-                                else Modifier
+                            }
+                            val moves = if (morph.isAtRest) Modifier.animateItem() else Modifier
                             val size = if (entry.isWide) pixels.wide else pixels.tile
                             if (morph.layout == LibraryLayout.GRID) {
                                 CapTile(
@@ -595,17 +611,13 @@ internal fun LibraryContent(
         ) {
             val chosen = { library.caps.filter { it.id in selection.ids } }
             LibraryDock(
-                query = query,
+                words = if (searching) words else null,
                 hint =
                     stringResource(
                         if (folder != null) R.string.library_search_folder
                         else R.string.library_search_all
                     ),
-                onQuery = {
-                    query = it
-                    searchState.requestScrollToItem(0)
-                },
-                onEndSearch = { query = null },
+                onSearch = search,
                 selection = selection,
                 onCopy = {
                     copyCapLinks(context, chosen(), session.toasts)
@@ -665,7 +677,10 @@ private fun pictureColumns(width: Dp): Int {
     return ((width + GAP) / (least + GAP)).toInt().coerceAtLeast(2)
 }
 
-private fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) {
+private fun LazyGridScope.wide(
+    key: String,
+    content: @Composable LazyGridItemScope.() -> Unit,
+) {
     item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key.substringBefore(':')) {
         content()
     }
@@ -689,12 +704,12 @@ private fun LoadsAhead(library: LibraryModel, grid: LazyGridState, enabled: Bool
     val on by rememberUpdatedState(enabled)
     LaunchedEffect(library, grid) {
         snapshotFlow {
-                val last =
-                    grid.layoutInfo.visibleItemsInfo.lastOrNull {
-                        (it.key as? String)?.startsWith("cap:") == true
-                    }
-                Triple(last?.key, library.refreshing || library.isLoadingMore, library.caps.size)
-            }
+            val last =
+                grid.layoutInfo.visibleItemsInfo.lastOrNull {
+                    (it.key as? String)?.startsWith("cap:") == true
+                }
+            Triple(last?.key, library.refreshing || library.isLoadingMore, library.caps.size)
+        }
             .collect { (key, busy, _) ->
                 if (!on || busy || library.refreshError != null) return@collect
                 val id = (key as? String)?.removePrefix("cap:")

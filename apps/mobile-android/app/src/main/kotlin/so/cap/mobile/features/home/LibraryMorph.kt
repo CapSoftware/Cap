@@ -30,7 +30,8 @@ internal class LibraryMorph(private val grid: LazyGridState) {
         get() = !isRunning
 
     fun pictureOf(item: LazyGridItemInfo): Rect {
-        val width = if (layout == LibraryLayout.LIST) listPictureWidth else item.size.width.toFloat()
+        val width =
+            if (layout == LibraryLayout.LIST) listPictureWidth else item.size.width.toFloat()
         val top = grid.layoutInfo.beforeContentPadding + item.offset.y.toFloat()
         val inset = if (layout == LibraryLayout.LIST) (item.size.height - width / RATIO) / 2 else 0f
         return Rect(Offset(item.offset.x.toFloat(), top + inset), Size(width, width / RATIO))

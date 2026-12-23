@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="action_save">Save</string>
-    <string name="cap_action_rename">Rename</string>
     <string name="cap_action_add_password">Add password</string>
     <string name="cap_action_analytics">Analytics</string>
     <string name="cap_action_block_owner">Block owner</string>

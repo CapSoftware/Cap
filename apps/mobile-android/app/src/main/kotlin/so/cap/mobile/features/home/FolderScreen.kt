@@ -1,14 +1,14 @@
 package so.cap.mobile.features.home
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import okhttp3.OkHttpClient
 import so.cap.kit.CapId
+import so.cap.mobile.R
 import so.cap.mobile.app.LibraryKey
 import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
