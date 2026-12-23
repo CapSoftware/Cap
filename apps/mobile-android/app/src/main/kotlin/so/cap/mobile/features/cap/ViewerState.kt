@@ -44,6 +44,8 @@ internal class ViewerState(private val scope: CoroutineScope) {
 
     var controlsAlpha by mutableFloatStateOf(0f)
 
+    var feedAtTop by mutableStateOf(true)
+
     val isOpen: Boolean by derivedStateOf { shrunk == 0f }
     val isStrip: Boolean by derivedStateOf { shrunk > 0.5f }
     val showsStrip: Boolean by derivedStateOf { shrunk > 0f && !isFull }

@@ -307,6 +307,7 @@ private fun ScrolledEffect(list: LazyListState, viewer: ViewerState) {
                 list.firstVisibleItemScrollOffset
         }
             .collect { now ->
+                viewer.feedAtTop = now == 0L
                 if (now > before && viewer.isOpen) viewer.shrink()
                 before = now
             }

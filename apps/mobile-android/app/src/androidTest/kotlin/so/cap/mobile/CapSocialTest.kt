@@ -171,10 +171,12 @@ class CapSocialTest {
     fun aCommentPastTheEndOpensPausedAndPinsTheDraftInsideTheVideo() {
         val route = Route.Cap("cap_london", commentId = "c3")
         val model = open(route.id, route.commentId)
-        await { models.player(route)?.let { it.duration != null && it.currentTime > 0.0 } == true }
+        await {
+            models.player(route)?.let { it.mediaDuration != null && it.currentTime > 0.0 } == true
+        }
         val player = checkNotNull(models.player(route))
         checkNotNull(scenario).onActivity { assertFalse(player.player.playWhenReady) }
-        val end = checkNotNull(player.duration)
+        val end = checkNotNull(player.mediaDuration)
         assertTrue(player.currentTime in end - 1..end)
         assertEquals(72.0, checkNotNull(model.threads.single { it.id == "c3" }.root.timestamp), 0.0)
 
@@ -186,8 +188,8 @@ class CapSocialTest {
     fun aRestoredDraftCannotKeepAnInvalidPinOrRegainARemovedOne() {
         val route = Route.Cap("cap_london")
         val model = open(route.id)
-        await { models.player(route)?.duration != null }
-        val end = checkNotNull(checkNotNull(models.player(route)).duration)
+        await { models.player(route)?.mediaDuration != null }
+        val end = checkNotNull(checkNotNull(models.player(route)).mediaDuration)
         checkNotNull(scenario).onActivity {
             model.draft = "Keep this draft"
             model.composerTimestamp = end + 60
@@ -275,7 +277,7 @@ class CapSocialTest {
     fun tappingAChapterPlaysFromIt() {
         open("cap_stress")
         val route = Route.Cap("cap_stress")
-        await { models.player(route)?.duration != null }
+        await { models.player(route)?.mediaDuration != null }
         val player = checkNotNull(models.player(route))
 
         reveal(hasText("Summary") and hasClickAction())

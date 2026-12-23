@@ -109,7 +109,15 @@ internal fun ViewerScaffold(
             )
         viewer.range = geometry.range
         val feedLeft = (width - geometry.feedWidth).roundToInt().takeIf { geometry.isBeside } ?: 0
-        val feedTop = if (geometry.isBeside) top else geometry.shrunkHeight.roundToInt()
+        // Under an open video the list ends at the composer, so nothing hides behind it. Once
+        // either
+        // moves the list takes its full height, and shrinking the video never measures it again.
+        val feedTop =
+            when {
+                geometry.isBeside -> top
+                viewer.isOpen && viewer.feedAtTop -> geometry.openHeight.roundToInt()
+                else -> geometry.shrunkHeight.roundToInt()
+            }
         val column = Constraints(maxWidth = width - feedLeft)
         val field = slots[1].one().measure(column)
         val feedHeight = (height - feedTop - field.height - covered).coerceAtLeast(0)
