@@ -82,6 +82,7 @@
     <string name="recorder_bubble_top_right">Move to the top right</string>
     <string name="recorder_bubble_bottom_left">Move to the bottom left</string>
     <string name="recorder_bubble_bottom_right">Move to the bottom right</string>
+    <string name="recorder_storage_full">No space left to record</string>
     <plurals name="recorder_storage_low">
         <item quantity="one">About %1$d minute of space left</item>
         <item quantity="other">About %1$d minutes of space left</item>

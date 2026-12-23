@@ -431,7 +431,8 @@ internal fun RecorderControls(
             add(
                 RecorderHint(
                     "storage",
-                    pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
+                    if (minutes == 0) stringResource(R.string.recorder_storage_full)
+                    else pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
                     CapIcons.Warning,
                     tag = "recorder-storage",
                     urgent = true,
