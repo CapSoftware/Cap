@@ -1234,17 +1234,6 @@ class StudioTest {
     }
 
     @Test
-    fun aStudioRecordingKeepsASteadyFrameCadenceWhileTheScreenIsStill() {
-        val project = record()
-        val times = videoSampleTimes(app.services.studioProjects.screen(project.id))
-        val widest = times.zipWithNext { earlier, later -> later - earlier }.max()
-        assertTrue(
-            "The widest gap between screen frames was $widest µs",
-            widest <= MAX_FRAME_GAP_US,
-        )
-    }
-
-    @Test
     fun motionBlurSoftensAZoomTransitionAndLeavesHeldFramesSharp() {
         scenario.close()
         val recorded = pageOfText()
@@ -1582,7 +1571,6 @@ class StudioTest {
         const val CHANGED = 60
         const val CAMERA_ONLY_MIN = 16.0
         const val ZOOM_START = 0.5
-        const val MAX_FRAME_GAP_US = 100_000L
         const val MIN_RAMP_FRAMES = 3
         const val HELD_AFTER = 0.3
         const val CAMERA_LAG = 0.04

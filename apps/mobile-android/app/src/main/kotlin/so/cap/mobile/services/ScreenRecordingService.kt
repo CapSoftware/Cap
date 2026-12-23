@@ -333,7 +333,6 @@ class ScreenRecordingService : Service() {
                     projection,
                     ScreenSize(format.width, format.height),
                     format.fps,
-                    repeatsStillFrames = false,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }

@@ -372,7 +372,6 @@ class StudioRecordingService : Service() {
                     projection,
                     size,
                     format.fps,
-                    repeatsStillFrames = true,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }

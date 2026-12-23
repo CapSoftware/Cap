@@ -140,7 +140,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
     private val matrix = FloatArray(16)
     private val lastMatrix = FloatArray(16)
     private val hold = Runnable {
-        pacer.repeatMissed(CaptureClock::nowNs, ::encode)
+        repeat()
         if (encoder != null) scheduleHold()
     }
     private val beginStill = Runnable { open() }
@@ -194,12 +194,11 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         width: Int,
         height: Int,
         fps: Int,
-        repeatsStillFrames: Boolean,
         ready: (Surface) -> Unit,
     ) =
         attach(
             FrameSource(width, height, 0, front = false, realtimeTimestamps = false),
-            FramePacer(fps, repeatsStillFrames),
+            FramePacer(fps),
             { FrameClock.screen(CaptureClock.nowNs() - System.nanoTime()) },
             ready,
         )
@@ -285,8 +284,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
             dropEncoder()
             encoder = output(surface, target) ?: return@post target.lost(surface)
             if (holding) return@post
-            if (pacer.repeats) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
-            else encode(CaptureClock.nowNs())
+            encode(CaptureClock.nowNs())
             if (encoder != null) scheduleHold()
         }
     }
@@ -419,7 +417,6 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         val source = source
         val clock = clock
         if (released || frames == null) return
-        if (pacer.repeats && !holding) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
         try {
             frames.updateTexImage()
         } catch (_: RuntimeException) {
@@ -443,13 +440,18 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
         if (holding) {
             val at = beginNs
             if (at != null && (time >= at + settleNs || now >= at + settleNs + STILL_NS)) open()
-        } else if (pacer.admit(time) && encode(time)) {
+        } else if (pacer.admit(time) && encode(pacer.after(time))) {
             scheduleHold()
         }
         show()
     }
 
-    private fun encode(timeNs: Long): Boolean {
+    private fun repeat() {
+        val now = CaptureClock.nowNs()
+        if (pacer.holds(now)) encode(now, repeated = true)
+    }
+
+    private fun encode(timeNs: Long, repeated: Boolean = false): Boolean {
         val output = encoder ?: return false
         val frame = frame
         if (frame == null || timeNs <= lastEncodedNs) return false
@@ -472,7 +474,7 @@ class GlFrameRenderer(awaitStart: Boolean = true) {
             return false
         }
         lastEncodedNs = timeNs
-        pacer.encoded(timeNs)
+        pacer.encoded(timeNs, repeated)
         return true
     }
 
