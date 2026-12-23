@@ -49,9 +49,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -146,6 +150,7 @@ internal fun PlayerOverlay(
     player: CapPlayer,
     viewer: ViewerState,
     title: String,
+    aspect: Float,
     hasCaptions: Boolean,
     onReply: (() -> Unit)?,
 ) {
@@ -176,9 +181,10 @@ internal fun PlayerOverlay(
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { this.alpha = alpha }
-                    .background(if (full) FullShade else Shade)
                     .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
             ) {
+                if (full) Box(Modifier.fillMaxSize().background(FullShade))
+                else Box(Modifier.fillMaxSize().shadePicture(aspect, Shade))
                 PlayButton(player, Modifier.align(Alignment.Center), enabled = visible)
                 if (full) FullscreenBar(player, title)
                 Row(
@@ -214,10 +220,25 @@ internal fun PlayerOverlay(
             Waiting(Modifier.align(Alignment.Center))
         }
         HoldBadge(player, Modifier.align(Alignment.TopCenter))
-        if (player.hasEnded && !player.isScrubbing) EndScreen(player, onReply)
+        if (player.hasEnded && !player.isScrubbing)
+            EndScreen(
+                player,
+                onReply,
+                if (full) Modifier.background(EndShade)
+                else Modifier.shadePicture(aspect, EndShade),
+            )
         ResumedChip(player, Modifier.align(Alignment.TopStart))
     }
     if (options) PlaybackOptions(player, hasCaptions) { options = false }
+}
+
+// Shades the video and not the page beside a tall one.
+private fun Modifier.shadePicture(aspect: Float, shade: Brush): Modifier = drawBehind {
+    val picture = ViewerGeometry.fitted(aspect, size.width, size.height)
+    val corner = if (picture.width < size.width - 1f) STAGE_CORNER.toPx() else 0f
+    translate(picture.left, picture.top) {
+        drawRoundRect(shade, size = picture.size, cornerRadius = CornerRadius(corner))
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -426,11 +447,8 @@ private fun HoldBadge(player: CapPlayer, modifier: Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?) {
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
-        contentAlignment = Alignment.Center,
-    ) {
+private fun EndScreen(player: CapPlayer, onReply: (() -> Unit)?, shade: Modifier) {
+    Box(Modifier.fillMaxSize().then(shade), contentAlignment = Alignment.Center) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -573,6 +591,7 @@ private val Shade =
         0.5f to Color.Black.copy(alpha = 0.16f),
         1f to Color.Black.copy(alpha = 0.16f),
     )
+private val EndShade = SolidColor(Color.Black.copy(alpha = 0.5f))
 private val FullShade =
     Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.34f),

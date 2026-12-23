@@ -1,8 +1,8 @@
 package so.cap.mobile.features.cap
 
 import android.graphics.Rect
-import android.os.Build
 import android.view.Surface
+import android.view.SurfaceControl
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +16,41 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.roundToInt
 
 /**
- * The video on its own surface under the page, which leaves a hole for it, so a playing video costs
- * the page nothing. The system moves and scales the surface with whatever layer draws this, in the
- * same frame, and anything that clips the hole clips the video.
+ * What a player draws on, for as long as the player lives. It is moved between pages instead of
+ * handing the decoder another surface: a decoder that changes surface can show black for one of its
+ * pictures over and over, and the last picture would be lost with the page.
+ */
+internal class VideoScreen {
+    private val control = SurfaceControl.Builder().setName("Cap video").setOpaque(true).build()
+    val surface = Surface(control)
+    private var host: SurfaceView? = null
+
+    fun showOn(view: SurfaceView, width: Int, height: Int) {
+        host = view
+        SurfaceControl.Transaction()
+            .reparent(control, view.surfaceControl)
+            .setBufferSize(control, width, height)
+            .setLayer(control, 1)
+            .setVisibility(control, true)
+            .apply()
+    }
+
+    fun leave(view: SurfaceView) {
+        if (host !== view) return
+        host = null
+        SurfaceControl.Transaction().reparent(control, null).apply()
+    }
+
+    fun release() {
+        surface.release()
+        control.release()
+    }
+}
+
+/**
+ * The video lies under the page, which leaves a hole for it, so playing costs the page nothing. The
+ * system moves and scales it with whatever layer draws this, in the same frame, and anything that
+ * clips the hole clips the video.
  */
 @Composable
 internal fun VideoSurface(player: CapPlayer, modifier: Modifier = Modifier) {
@@ -27,10 +59,7 @@ internal fun VideoSurface(player: CapPlayer, modifier: Modifier = Modifier) {
         AndroidView(
             factory = { context ->
                 SurfaceView(context).apply {
-                    // Otherwise the picture is lost each time the app goes to the background.
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-                        setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
-                    holder.addCallback(VideoSurfaceCallback(player))
+                    holder.addCallback(ShowsVideo(this, player.screen))
                 }
             },
             modifier =
@@ -54,18 +83,12 @@ internal fun VideoSurface(player: CapPlayer, modifier: Modifier = Modifier) {
     }
 }
 
-private class VideoSurfaceCallback(private val player: CapPlayer) : SurfaceHolder.Callback {
-    private var surface: Surface? = null
+private class ShowsVideo(private val view: SurfaceView, private val screen: VideoScreen) :
+    SurfaceHolder.Callback {
+    override fun surfaceCreated(holder: SurfaceHolder) {}
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surface = holder.surface
-        player.showOn(holder.surface)
-    }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+        screen.showOn(view, width, height)
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surface?.let(player::leave)
-        surface = null
-    }
+    override fun surfaceDestroyed(holder: SurfaceHolder) = screen.leave(view)
 }

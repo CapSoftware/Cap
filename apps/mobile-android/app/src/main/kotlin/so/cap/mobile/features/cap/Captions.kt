@@ -42,6 +42,7 @@ internal fun CaptionOverlay(
     cues: List<TranscriptCue>,
     aspect: Float,
     isFull: Boolean,
+    isHidden: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (!player.captionsEnabled) return
@@ -73,7 +74,7 @@ internal fun CaptionOverlay(
         caption?.let { last[0] = it }
         val fits = picture / 2 > PLAY_BUTTON / 2 + fontSize * TWO_LINES + margin
         AnimatedVisibility(
-            visible = caption != null && (fits || !raised),
+            visible = caption != null && !isHidden && (fits || !raised),
             modifier =
                 Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -gap.roundToPx()) },
             enter = fadeIn(CapMotion.fade()),

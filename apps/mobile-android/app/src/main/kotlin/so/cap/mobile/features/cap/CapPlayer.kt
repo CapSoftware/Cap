@@ -2,7 +2,6 @@ package so.cap.mobile.features.cap
 
 import android.media.MediaFormat
 import android.os.SystemClock
-import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -75,12 +74,13 @@ internal constructor(
 
     val player: ExoPlayer = lease.player
 
+    internal val screen = lease.screen
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
     private var presentations = 0
     private var hasPicture = false
-    private var watcher: MovementWatcher? = null
     private var released = false
     private var playsWhenPresented = autoplay
 
@@ -165,6 +165,8 @@ internal constructor(
     private var shown = start ?: 0.0
     private var inexact = false
 
+    private val watcher = MovementWatcher()
+
     private val listener =
         object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -248,6 +250,7 @@ internal constructor(
 
     init {
         player.addListener(listener)
+        player.setVideoFrameMetadataListener(watcher)
         player.setPlaybackSpeed(speed)
         val item =
             MediaItem.Builder()
@@ -336,19 +339,6 @@ internal constructor(
         }
     }
 
-    fun showOn(surface: Surface) {
-        if (released) return
-        player.setVideoSurface(surface)
-        watcher = MovementWatcher().also(player::setVideoFrameMetadataListener)
-    }
-
-    fun leave(surface: Surface) {
-        stopWatching()
-        hasFrame = false
-        hasPicture = false
-        player.clearVideoSurface(surface)
-    }
-
     // The first picture stands still until the sound starts, and so does the thumbnail over it. A
     // video that is about to play is only shown once it moves.
     private inner class MovementWatcher : VideoFrameMetadataListener {
@@ -364,17 +354,11 @@ internal constructor(
                 first = presentationTimeUs
             } else if (presentationTimeUs != first) {
                 scope.launch(Dispatchers.Main) {
-                    if (watcher !== this@MovementWatcher) return@launch
-                    stopWatching()
+                    player.clearVideoFrameMetadataListener(this@MovementWatcher)
                     hasFrame = true
                 }
             }
         }
-    }
-
-    private fun stopWatching() {
-        watcher?.let(player::clearVideoFrameMetadataListener)
-        watcher = null
     }
 
     fun togglePlay() {
@@ -503,8 +487,8 @@ internal constructor(
     fun release() {
         if (released) return
         if (duration != null) savePosition()
-        stopWatching()
         released = true
+        player.clearVideoFrameMetadataListener(watcher)
         scope.cancel()
         player.removeListener(listener)
         engine.recycle(lease)
