@@ -376,4 +376,28 @@ class TimelineTest {
     private companion object {
         const val EXACT = 1e-9
     }
+
+    @Test
+    fun aStretchOfTheRecordingIsJoinedAcrossSplitsAndPartedByCutsAndMoves() {
+        val split =
+            EditTimeline(10.0, listOf(EditRange(0.0, 4.0), EditRange(4.0, 10.0, speed = 2.0)))
+        assertEquals(listOf(EditRange(3.0, 5.0)), split.played(3.0, 6.0))
+        val moved = EditTimeline.arranged(10.0, listOf(EditRange(5.0, 10.0), EditRange(0.0, 4.0)))
+        assertEquals(
+            listOf(EditRange(0.0, 1.0), EditRange(8.0, 9.0)),
+            moved.played(3.0, 6.0),
+        )
+        assertEquals(emptyList<EditRange>(), moved.played(4.0, 5.0))
+    }
+
+    @Test
+    fun hidingSomethingHasItsOwnNamesForUndo() {
+        val plain = StudioProject("a", "", 0, StudioRecording(10.0, StudioTrack(100, 200)))
+        val area = HiddenArea("one", 1.0, 5.0, listOf(HideKey(1.0, HideBox(0.1, 0.1, 0.2, 0.1))))
+        val hidden = plain.hiding(area)
+        assertEquals(StudioChange.HIDE, StudioChange.between(plain, hidden))
+        val shorter = hidden.trimmingHidden("one", 2.0, 5.0)
+        assertEquals(StudioChange.CHANGE_HIDDEN, StudioChange.between(hidden, shorter))
+        assertEquals(StudioChange.UNHIDE, StudioChange.between(hidden, plain))
+    }
 }

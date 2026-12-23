@@ -15,7 +15,7 @@ import so.cap.kit.HiddenArea
 import so.cap.kit.HideStyle
 import so.cap.kit.Studio
 import so.cap.kit.ZoomSegment
-import so.cap.kit.spans
+import so.cap.kit.played
 import so.cap.kit.trimmingHidden
 import so.cap.mobile.R
 
@@ -198,22 +198,6 @@ private class HiddenPiece(
     val last: Boolean,
 )
 
-/** Where a stretch of the recording plays in the finished video, joined up across plain splits. */
-internal fun EditTimeline.played(start: Double, end: Double): List<EditRange> {
-    val shown = mutableListOf<EditRange>()
-    for (span in spans) {
-        val from = maxOf(span.source.start, start)
-        val to = minOf(span.source.end, end)
-        if (to <= from) continue
-        val at = span.outputAt(from)
-        val last = shown.lastOrNull()
-        if (last != null && at - last.end < JOIN)
-            shown[shown.lastIndex] = EditRange(last.start, span.outputAt(to))
-        else shown += EditRange(at, span.outputAt(to))
-    }
-    return shown
-}
-
 internal fun times(amount: Double): String =
     if (amount % 1.0 < 0.05) String.format(Locale.ROOT, "%.0f×", amount)
     else String.format(Locale.ROOT, "%.1f×", amount)
@@ -231,7 +215,6 @@ private fun cameraBlocks(
 }
 
 private const val CAMERA_SLACK = 0.25
-private const val JOIN = 0.001
 
 private class ZoomEditing(private val model: StudioEditorModel) : LaneEditing {
     override val minimum = Studio.MIN_ZOOM
