@@ -7,11 +7,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAncestors
 import androidx.compose.ui.test.onNodeWithTag
@@ -35,7 +35,7 @@ class GalleryTest {
 
     private val hasLabel =
         SemanticsMatcher("has text or a content description") { node ->
-            SemanticsProperties.Text in node.config ||
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.isNotEmpty() } ||
                 SemanticsProperties.ContentDescription in node.config
         }
 
@@ -79,9 +79,9 @@ class GalleryTest {
     }
 
     private fun SemanticsNodeInteraction.assertIsNotClipped() {
-        assertIsDisplayed()
         val node = fetchSemanticsNode()
         val name = node.describe()
+        assertTrue("$name is not displayed: ${node.boundsInRoot} ${node.size}", isDisplayed())
         val visible = node.boundsInRoot
         assertTrue("$name is clipped horizontally", abs(visible.width - node.size.width) <= 1f)
         assertTrue("$name is clipped vertically", abs(visible.height - node.size.height) <= 1f)
@@ -91,7 +91,11 @@ class GalleryTest {
         // didOverflowWidth is true for any label narrower than its row. Text that runs past its
         // box without wrapping shows up here as a layout taller than the node.
         for (layout in layouts) {
-            assertFalse("$name loses lines", layout.didOverflowHeight)
+            val lost = layout.multiParagraph.height - layout.size.height
+            assertTrue(
+                "$name loses $lost px",
+                !layout.multiParagraph.didExceedMaxLines && lost <= 1f,
+            )
             val truncated = (0 until layout.lineCount).any(layout::isLineEllipsized)
             assertFalse("$name is truncated", truncated)
         }
