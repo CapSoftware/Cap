@@ -125,8 +125,7 @@ class HidingTest {
     @Test
     fun manyCutsOffTheMillisecondGridStillLandOnTheRecordedFrame() {
         val clips = List(40) { EditRange(it * 0.5 + 0.00033, it * 0.5 + 0.20077) }
-        val hidden =
-            project.copy(clips = clips).hiding(area(placed(0.0, 0.0), found(20.0, 1.0)))
+        val hidden = project.copy(clips = clips).hiding(area(placed(0.0, 0.0), found(20.0, 1.0)))
         clips.indices.forEach { index ->
             assertEquals(index * 0.025, hidden.boxesAt(index * 0.201).single().y, 0.0001)
         }

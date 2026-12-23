@@ -256,65 +256,66 @@ internal fun HideStage(
                 }
             }
             .pointerInput(drag, display) {
-            val reach = GRIP.toPx().toDouble()
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                down.consume()
-                if (editor.isPlaying) editor.pause()
-                drag.finish()
-                val point = down.position
-                val x = (point.x - display.x) / display.width
-                val y = (point.y - display.y) / display.height
-                fun grip(box: HideBox): HideGrip? =
-                    display.placed(box).let {
-                        HideGrip.at(
-                            point.x.toDouble(),
-                            point.y.toDouble(),
-                            it.left.toDouble(),
-                            it.top.toDouble(),
-                            it.right.toDouble(),
-                            it.bottom.toDouble(),
-                            reach,
-                        )
-                    }
-                val held =
-                    latest
-                        .sortedByDescending { (area, _) -> area.id == hide.selected }
-                        .firstNotNullOfOrNull { (area, box) ->
-                            grip(box)?.let { Triple(area, box, it) }
+                val reach = GRIP.toPx().toDouble()
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    if (editor.isPlaying) editor.pause()
+                    drag.finish()
+                    val point = down.position
+                    val x = (point.x - display.x) / display.width
+                    val y = (point.y - display.y) / display.height
+                    fun grip(box: HideBox): HideGrip? =
+                        display.placed(box).let {
+                            HideGrip.at(
+                                point.x.toDouble(),
+                                point.y.toDouble(),
+                                it.left.toDouble(),
+                                it.top.toDouble(),
+                                it.right.toDouble(),
+                                it.bottom.toDouble(),
+                                reach,
+                            )
                         }
-                val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
-                if (moved == null) {
-                    if (currentEvent.changes.any { it.pressed }) return@awaitEachGesture
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    val line = HideSnapping.line(x, y, hide.lines, TAP.toPx() / display.height)
-                    when {
-                        held != null -> hide.select(held.first.id)
-                        hide.selected != null -> hide.select(null)
-                        line != null -> hide.hide(line)
+                    val held =
+                        latest
+                            .sortedByDescending { (area, _) -> area.id == hide.selected }
+                            .firstNotNullOfOrNull { (area, box) ->
+                                grip(box)?.let { Triple(area, box, it) }
+                            }
+                    val moved =
+                        awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    if (moved == null) {
+                        if (currentEvent.changes.any { it.pressed }) return@awaitEachGesture
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        val line = HideSnapping.line(x, y, hide.lines, TAP.toPx() / display.height)
+                        when {
+                            held != null -> hide.select(held.first.id)
+                            hide.selected != null -> hide.select(null)
+                            line != null -> hide.hide(line)
+                        }
+                        return@awaitEachGesture
                     }
-                    return@awaitEachGesture
+                    if (held == null) {
+                        val start = HideBox(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0), 0.0, 0.0)
+                        drag.begin(null, null, start)
+                    } else {
+                        hide.select(held.first.id)
+                        drag.begin(held.first, held.third, held.second)
+                    }
+                    fun follow(position: Offset) =
+                        drag.moveBy(
+                            (position.x - point.x) / display.width,
+                            (position.y - point.y) / display.height,
+                        )
+                    follow(moved.position)
+                    drag(moved.id) {
+                        it.consume()
+                        follow(it.position)
+                    }
+                    drag.release()
                 }
-                if (held == null) {
-                    val start = HideBox(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0), 0.0, 0.0)
-                    drag.begin(null, null, start)
-                } else {
-                    hide.select(held.first.id)
-                    drag.begin(held.first, held.third, held.second)
-                }
-                fun follow(position: Offset) =
-                    drag.moveBy(
-                        (position.x - point.x) / display.width,
-                        (position.y - point.y) / display.height,
-                    )
-                follow(moved.position)
-                drag(moved.id) {
-                    it.consume()
-                    follow(it.position)
-                }
-                drag.release()
             }
-        }
     ) {
         TextHints(hide, display, hide.areas.isEmpty() && !editor.isPlaying)
         visible.forEachIndexed { index, (area, box) ->

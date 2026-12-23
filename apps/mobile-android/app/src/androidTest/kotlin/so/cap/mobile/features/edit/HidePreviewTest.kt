@@ -89,7 +89,8 @@ class HidePreviewTest {
             { reader ->
                 reader.acquireNextImage()?.use { image ->
                     val plane = image.planes[0]
-                    val at = image.height / 2 * plane.rowStride + image.width / 2 * plane.pixelStride
+                    val at =
+                        image.height / 2 * plane.rowStride + image.width / 2 * plane.pixelStride
                     colours +=
                         name(
                             plane.buffer.get(at).toInt() and 255,

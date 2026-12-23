@@ -99,7 +99,12 @@ class HideTest {
             canvas.drawText("Person ${random.nextInt(100, 999)}", 120f, top + 40f, paint)
             paint.color = Color.DKGRAY
             paint.textSize = 24f
-            canvas.drawText("0${random.nextLong(7_000_000_000, 7_999_999_999)}", 120f, top + 74f, paint)
+            canvas.drawText(
+                "0${random.nextLong(7_000_000_000, 7_999_999_999)}",
+                120f,
+                top + 74f,
+                paint,
+            )
         }
     }
 
@@ -129,8 +134,7 @@ class HideTest {
                             colours += after[index]
                     }
                 }
-                if (style == HideStyle.SOLID)
-                    assertEquals(setOf(Color.rgb(9, 99, 199)), colours)
+                if (style == HideStyle.SOLID) assertEquals(setOf(Color.rgb(9, 99, 199)), colours)
                 assertTrue(
                     "$style shows the text through",
                     abs(likeness(before, after, left, top, right, bottom)) < 0.25,
@@ -150,16 +154,19 @@ class HideTest {
         val number = HideBox(0.25, 0.44, 0.24, 0.05)
         for (style in listOf(HideStyle.BLUR, HideStyle.PIXELATE)) {
             val covered = listOf(HideCover(area(style, number), number))
-            val known =
-                StillPainter { HideShader(ByteArray(1024) { 127 }) }.use { attacker ->
+            val known = StillPainter {
+                HideShader(ByteArray(1024) { 127 })
+            }
+                .use { attacker ->
                     guesses.map { attacker.paint(it, covered).pixels() }
                 }
             var right = 0
             repeat(ATTEMPTS) {
                 val secret = random.nextInt(10)
-                val seen =
-                    StillPainter { HideShader(HideShader.newNoise()) }
-                        .use { it.paint(guesses[secret], covered).pixels() }
+                val seen = StillPainter {
+                    HideShader(HideShader.newNoise())
+                }
+                    .use { it.paint(guesses[secret], covered).pixels() }
                 val guess =
                     known.indices.minBy { index ->
                         seen.indices.sumOf { distance(seen[it], known[index][it]).toLong() }
@@ -187,7 +194,9 @@ class HideTest {
         val projects = app.services.studioProjects
         val id = projects.create()
         val screen = projects.screen(id)
-        val scroll = { time: Double -> (420 - 420 * kotlin.math.cos(time * Math.PI / SECONDS * 2)).roundToInt() }
+        val scroll = { time: Double ->
+            (420 - 420 * kotlin.math.cos(time * Math.PI / SECONDS * 2)).roundToInt()
+        }
         val sheet = createBitmap(WIDTH, HEIGHT * 3).also { drawRows(it, Random(3)) }
         scrollingVideo(app, sheet, HEIGHT, SECONDS, scroll, screen)
         val row = 9
@@ -199,7 +208,12 @@ class HideTest {
                 72.0 / HEIGHT,
             )
         val drawn =
-            HiddenArea("a", 0.0, SECONDS.toDouble(), listOf(HideKey(0.0, place(0.0), placed = true)))
+            HiddenArea(
+                "a",
+                0.0,
+                SECONDS.toDouble(),
+                listOf(HideKey(0.0, place(0.0), placed = true)),
+            )
         val started = System.nanoTime()
         val followed = runBlocking { HideFollowing.follow(drawn, recordedFrames(screen)) }
         Log.i(TAG, "followed $SECONDS s in ${(System.nanoTime() - started) / 1_000_000} ms")
@@ -219,7 +233,12 @@ class HideTest {
                         EditRange(2.1, SECONDS.toDouble()),
                     ),
                 background =
-                    BackgroundConfiguration(BackgroundSource.None, 0.0, rounding = 0.0, shadow = 0.0),
+                    BackgroundConfiguration(
+                        BackgroundSource.None,
+                        0.0,
+                        rounding = 0.0,
+                        shadow = 0.0,
+                    ),
             )
         val open = export(project, "open.mp4")
         for (style in HideStyle.entries) {
@@ -271,7 +290,8 @@ class HideTest {
                     }
                     outside = max(outside, sum / 3.0 / count)
                     if (bottom - top > 20)
-                        likeness = max(likeness, abs(likeness(a, b, left, top, right, bottom, width)))
+                        likeness =
+                            max(likeness, abs(likeness(a, b, left, top, right, bottom, width)))
                 }
             }
         }
