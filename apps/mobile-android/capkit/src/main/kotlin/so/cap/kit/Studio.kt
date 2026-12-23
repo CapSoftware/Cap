@@ -60,6 +60,11 @@ data class CameraPosition(
     val y: CameraYPosition = CameraYPosition.BOTTOM,
 )
 
+/**
+ * Where the camera sits along the room it has to move in, 0 at the left or top and 1 at the other.
+ */
+@Serializable data class CameraPlace(val x: Double, val y: Double)
+
 @Serializable
 enum class CameraShape {
     @SerialName("square") SQUARE,
@@ -74,7 +79,20 @@ data class CameraConfiguration(
     val size: Double = Studio.DEFAULT_CAMERA_SIZE,
     val shape: CameraShape = CameraShape.SQUARE,
     val rounding: Double = Studio.ROUND_CAMERA,
-)
+    val place: CameraPlace? = null,
+) {
+    val spot: CameraPlace
+        get() =
+            place
+                ?: CameraPlace(
+                    when (position.x) {
+                        CameraXPosition.LEFT -> 0.0
+                        CameraXPosition.CENTER -> 0.5
+                        CameraXPosition.RIGHT -> 1.0
+                    },
+                    if (position.y == CameraYPosition.TOP) 0.0 else 1.0,
+                )
+}
 
 @Serializable
 data class ZoomSegment(
@@ -125,6 +143,7 @@ data class StudioProject(
     val captions: CaptionSettings = CaptionSettings(),
     val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
     val zoomsSuggested: Boolean = false,
+    val hidden: List<HiddenArea> = emptyList(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)

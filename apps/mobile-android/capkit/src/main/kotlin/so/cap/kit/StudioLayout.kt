@@ -203,18 +203,13 @@ object StudioLayout {
                     if (aspect >= 1) StudioSize(side * aspect, side)
                     else StudioSize(side, side / aspect)
             }
-        val x =
-            when (configuration.position.x) {
-                CameraXPosition.LEFT -> padding
-                CameraXPosition.CENTER -> (output.width - size.width) / 2
-                CameraXPosition.RIGHT -> output.width - size.width - padding
-            }
-        val y =
-            when (configuration.position.y) {
-                CameraYPosition.TOP -> padding
-                CameraYPosition.BOTTOM -> output.height - size.height - padding
-            }
-        return StudioRect(x, y, size.width, size.height)
+        val spot = configuration.spot
+        return StudioRect(
+            padding + (output.width - size.width - 2 * padding) * spot.x,
+            padding + (output.height - size.height - 2 * padding) * spot.y,
+            size.width,
+            size.height,
+        )
     }
 
     fun motion(
