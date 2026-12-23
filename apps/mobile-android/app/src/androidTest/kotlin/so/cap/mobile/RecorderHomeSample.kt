@@ -20,6 +20,7 @@ import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.DelayControl
 import so.cap.mobile.features.record.DialClock
 import so.cap.mobile.features.record.RecorderAction
+import so.cap.mobile.features.record.RecorderChoices
 import so.cap.mobile.features.record.RecorderDialMode
 import so.cap.mobile.features.record.RecorderHeader
 import so.cap.mobile.features.record.RecorderHint
@@ -129,13 +130,13 @@ internal class RecorderHomeSample {
                     ) {},
             choices =
                 if (mode == CaptureMode.SCREENSHOT) screenshotChoices {}
+                else if (!idle && !live) RecorderChoices("starting", emptyList())
                 else
                     recordingChoices(
                         key = "${mode.name}-$fromCamera-$live",
                         flip =
                             if (fromCamera) CameraFlip(back = false, enabled = true) {} else null,
                         source = if (mode == CaptureMode.INSTANT && !live) ({}) else null,
-                        enabled = idle || live,
                         live = live,
                         camera = if (live || fromCamera) null else true,
                         onCamera = {},

@@ -2,6 +2,7 @@ package so.cap.mobile.features.record
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -91,14 +92,16 @@ internal fun RecorderChoiceStrip(choices: RecorderChoices, modifier: Modifier = 
         contentAlignment = Alignment.Center,
         label = "recorder-choices",
     ) { shown ->
+        val leaving = transition.targetState == EnterExitState.PostExit
+        val reach = if (leaving) Modifier.outOfReach() else Modifier
         if (stacked) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+            Column(reach.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                 shown.items.forEach {
                     key(it.id) { Choice(it, stacked, Modifier.fillMaxWidth().height(row)) }
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            Row(reach.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 shown.items.forEach {
                     key(it.id) { Choice(it, stacked, Modifier.weight(1f).height(height)) }
                 }

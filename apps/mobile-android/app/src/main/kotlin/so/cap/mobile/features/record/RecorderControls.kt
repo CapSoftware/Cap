@@ -108,6 +108,7 @@ internal fun RecorderControls(
     onOpenCap: (String) -> Unit,
     failedRecordings: List<RecentRecording>,
     onOpenFailedRecording: (jobId: String) -> Unit,
+    onCloseResult: () -> Unit,
     current: Boolean,
     starting: Boolean,
     finder: @Composable (Modifier) -> Unit,
@@ -181,7 +182,7 @@ internal fun RecorderControls(
                 onRecordAnother = coordinator::dismissAfter,
                 onDiscard = coordinator::discardFailed,
             )
-    BackHandler(enabled = after != null && current, onBack = coordinator::dismissAfter)
+    BackHandler(enabled = after != null && current, onBack = onCloseResult)
     val clock =
         when {
             visualPhase == RecorderVisualPhase.Countdown -> DialClock.Counting(checkNotNull(endsAt))
@@ -364,6 +365,7 @@ internal fun RecorderControls(
             result != null -> result.choices
             saving -> RecorderChoices("saving", emptyList())
             shots -> screenshotChoices(screenshot.onImport)
+            !idle && !live -> RecorderChoices("starting", emptyList())
             else ->
                 recordingChoices(
                     key =
@@ -385,7 +387,6 @@ internal fun RecorderControls(
                                 model.choose(mode)
                             }
                         } else null,
-                    enabled = idle || live,
                     live = live,
                     camera =
                         when {
@@ -502,14 +503,25 @@ internal fun RecorderControls(
             )
         }
     var corner by remember { mutableStateOf<BubbleCorner?>(null) }
-    LaunchedEffect(capture) { if (corner == null) corner = BubbleCorner.of(capture.bubble()) }
+    var cornerPicked by remember { mutableStateOf(false) }
+    LaunchedEffect(capture, idle, current) {
+        if (idle && current) {
+            cornerPicked = false
+            corner = BubbleCorner.of(capture.bubble())
+        }
+    }
     val bubbleFacing by BubbleCamera.facing.collectAsState()
     val withCamera =
         idle &&
             ((screenMode && overlay.screenCamera) ||
                 (captureMode == CaptureMode.STUDIO && studio.camera))
     if (withCamera) {
-        SeatFloatingCamera(corner, capture, motion.space?.seat?.translate(motion.origin))
+        SeatFloatingCamera(
+            corner,
+            cornerPicked,
+            capture,
+            motion.space?.seat?.translate(motion.origin),
+        )
     }
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
@@ -541,7 +553,7 @@ internal fun RecorderControls(
                 account,
                 onOpenLibrary,
                 onOpenSettings,
-                coordinator::dismissAfter,
+                onCloseResult,
             ),
         delay =
             if (!idle || notice != null) null
@@ -564,7 +576,10 @@ internal fun RecorderControls(
             else
                 CameraSeat(
                     corner ?: BubbleCorner.BottomEnd,
-                    onCorner = { corner = it },
+                    onCorner = {
+                        corner = it
+                        cornerPicked = true
+                    },
                     onFlip = BubbleCamera::flip,
                     flipped = bubbleFacing == Facing.BACK,
                     preview = preview,
@@ -658,7 +673,6 @@ internal fun recordingChoices(
     key: String,
     flip: CameraFlip?,
     source: ((RecordMode) -> Unit)?,
-    enabled: Boolean,
     live: Boolean,
     camera: Boolean?,
     onCamera: () -> Unit,
@@ -680,7 +694,6 @@ internal fun recordingChoices(
                     ),
                     if (cameraMode) CapIcons.PhotoCamera else CapIcons.Phone,
                     opens = true,
-                    enabled = enabled,
                     description = stringResource(R.string.record_source),
                     state =
                         stringResource(
@@ -742,7 +755,6 @@ internal fun recordingChoices(
                     ),
                     if (camera) CapIcons.Camera else CapIcons.CameraOff,
                     on = camera,
-                    enabled = enabled,
                     description =
                         stringResource(
                             if (camera) R.string.recorder_camera_preview_off
@@ -765,7 +777,7 @@ internal fun recordingChoices(
                 ),
                 if (microphoneOn == true) CapIcons.Mic else CapIcons.MicOff,
                 on = microphoneOn == true,
-                enabled = enabled && microphoneOn != null,
+                enabled = microphoneOn != null,
                 description =
                     stringResource(
                         if (live && microphoneOn == true) R.string.recorder_mute_microphone

@@ -83,15 +83,22 @@ internal class CameraSeat(
 private const val SHARE = .225f
 
 /**
- * The floating camera takes over from the one on the dial, so it has to start in the same place.
- * That also keeps it off the buttons underneath.
+ * The floating camera takes over from the one on the dial, so it starts in the same place, unless
+ * someone has since put it somewhere of their own.
  */
 @Composable
-internal fun SeatFloatingCamera(corner: BubbleCorner?, capture: CapturePreferences, dial: Rect?) {
+internal fun SeatFloatingCamera(
+    corner: BubbleCorner?,
+    picked: Boolean,
+    capture: CapturePreferences,
+    dial: Rect?,
+) {
     val view = LocalView.current
     val density = LocalDensity.current.density
-    LaunchedEffect(corner, dial, density) {
+    LaunchedEffect(corner, picked, dial, density) {
         if (corner == null || dial == null) return@LaunchedEffect
+        val kept = capture.bubble()
+        if (!picked && kept != BubbleSpot.DEFAULT) return@LaunchedEffect
         val bars =
             ViewCompat.getRootWindowInsets(view)
                 ?.getInsetsIgnoringVisibility(
@@ -106,7 +113,6 @@ internal fun SeatFloatingCamera(corner: BubbleCorner?, capture: CapturePreferenc
                 root.height - bars.bottom,
                 density.toDouble(),
             )
-        val kept = capture.bubble()
         val side = if (corner.x < 0) OverlaySide.LEFT else OverlaySide.RIGHT
         val spot = BubbleLayout.at(side, corner.on(dial).y.toDouble(), kept.size, area)
         if (spot != kept) capture.setBubble(spot, capture.bubbleRound())

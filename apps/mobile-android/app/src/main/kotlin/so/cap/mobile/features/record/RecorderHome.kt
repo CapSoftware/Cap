@@ -62,6 +62,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.services.overlay.staysClearOfOverlay
 
 internal enum class RecorderVisualPhase {
     Idle,
@@ -211,7 +212,8 @@ internal fun RecorderHome(
                     strip = {
                         RecorderChoiceStrip(
                             choices,
-                            Modifier.padding(horizontal = CapTheme.compactMargin),
+                            Modifier.staysClearOfOverlay()
+                                .padding(horizontal = CapTheme.compactMargin),
                         )
                     },
                     info = { info?.invoke() },
@@ -381,18 +383,19 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
 private fun Modifier.goneWhen(gone: Boolean): Modifier {
     val shown by animateFloatAsState(if (gone) 0f else 1f, CapMotion.fade(), label = "gone")
     val faded = graphicsLayer { alpha = shown }
-    return if (!gone) faded
-    else
-        faded
-            .clearAndSetSemantics {}
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                    }
-                }
-            }
+    return if (gone) faded.outOfReach() else faded
 }
+
+/** Can't be read or touched, for what is still on its way out. */
+internal fun Modifier.outOfReach(): Modifier =
+    clearAndSetSemantics {}
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    }
 
 @Composable
 internal fun RecorderIcon(@DrawableRes resource: Int, color: Color = CapTheme.colors.onCanvas) {
