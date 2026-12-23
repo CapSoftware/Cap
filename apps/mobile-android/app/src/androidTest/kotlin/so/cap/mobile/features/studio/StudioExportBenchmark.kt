@@ -133,6 +133,7 @@ class StudioExportBenchmark {
                 250,
                 TimeUnit.MILLISECONDS,
             )
+            out.delete()
             val started = SystemClock.elapsedRealtimeNanos()
             export(project, captions, out)
             val wall = (SystemClock.elapsedRealtimeNanos() - started) / 1e9

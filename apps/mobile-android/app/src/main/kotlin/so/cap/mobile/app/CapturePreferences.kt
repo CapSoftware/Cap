@@ -73,14 +73,16 @@ class CapturePreferences(file: File) {
         }
     }
 
-    suspend fun bubble(): BubbleSpot {
+    suspend fun bubble(): BubbleSpot = keptBubble() ?: BubbleSpot.DEFAULT
+
+    suspend fun keptBubble(): BubbleSpot? {
         val stored = read()
         val side =
             stored[BUBBLE_SIDE]?.let { saved ->
                 OverlaySide.entries.firstOrNull { it.name == saved }
-            } ?: return BubbleSpot.DEFAULT
-        val along = stored[BUBBLE_ALONG] ?: return BubbleSpot.DEFAULT
-        val size = stored[BUBBLE_SIZE] ?: return BubbleSpot.DEFAULT
+            } ?: return null
+        val along = stored[BUBBLE_ALONG] ?: return null
+        val size = stored[BUBBLE_SIZE] ?: return null
         return BubbleSpot(side, along, size).held()
     }
 

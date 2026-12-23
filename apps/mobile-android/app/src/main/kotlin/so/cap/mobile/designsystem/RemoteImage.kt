@@ -31,6 +31,7 @@ data class RemoteImageRequest(val url: String, val cacheKey: String = url, val m
 fun RemoteImage(
     request: RemoteImageRequest?,
     modifier: Modifier = Modifier,
+    onError: () -> Unit = {},
     placeholder: @Composable () -> Unit,
 ) {
     val loader = LocalImageLoader.current
@@ -58,6 +59,7 @@ fun RemoteImage(
                 imageLoader = loader,
                 modifier = Modifier.matchParentSize(),
                 onSuccess = { loadedKey = request.storageKey },
+                onError = { onError() },
                 contentScale = ContentScale.Crop,
             )
         }

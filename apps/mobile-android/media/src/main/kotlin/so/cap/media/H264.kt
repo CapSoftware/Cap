@@ -3,7 +3,7 @@ package so.cap.media
 import android.media.MediaCodecInfo.CodecProfileLevel
 import java.nio.ByteBuffer
 
-internal object H264 {
+object H264 {
     const val SPS = 7
     const val PPS = 8
 
@@ -20,7 +20,7 @@ internal object H264 {
     // in
     // the track header. Encoders put four-byte start codes between units, so nothing has to move;
     // the rare other layouts go through a copy. Returns where the sample now ends.
-    fun lengthPrefix(buffer: SampleBuffer, from: Int): Int {
+    internal fun lengthPrefix(buffer: SampleBuffer, from: Int): Int {
         val bytes = buffer.bytes
         val to = buffer.size
         var inPlace = true
