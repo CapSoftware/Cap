@@ -147,7 +147,7 @@ fun CapToast(toast: Toast, onDismiss: () -> Unit, modifier: Modifier = Modifier)
             Icon(
                 painter = painterResource(toast.icon),
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(capIconSize(20.dp)),
                 tint =
                     when (toast.style) {
                         Toast.Style.Info -> DarkCapColors.link

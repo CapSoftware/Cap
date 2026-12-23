@@ -70,7 +70,11 @@ fun CapButton(
         if (loading) {
             CapSpinner()
         } else if (icon != null) {
-            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(
+                painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(capIconSize(20.dp)),
+            )
         }
         Text(
             text = text,
