@@ -67,7 +67,7 @@ class PhoneStorageTest {
         val small = project(1_000, createdAt = 2)
         val large = project(9_000, createdAt = 1)
         val unfinished = projects.create()
-        write(projects.screenSegments(unfinished).resolve("0.m4s"), 700)
+        write(projects.screen(unfinished), 700)
         write(root.resolve("uploads/clip.mp4"), 300)
         write(root.resolve("recordings/cap.so/job/video.m4s"), 500)
         write(root.resolve("models/model.bin"), 60)
@@ -114,7 +114,7 @@ class PhoneStorageTest {
     fun onlyAFinishedProjectCanBeDeleted() = runBlocking {
         val finished = project(1_000, createdAt = 1)
         val recording = projects.create()
-        write(projects.screenSegments(recording).resolve("0.m4s"), 700)
+        write(projects.screen(recording), 700)
 
         assertTrue(storage.deleteProject(finished))
         assertFalse(storage.deleteProject(recording))
