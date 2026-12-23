@@ -342,12 +342,12 @@ private fun PlaybackOptions(player: CapPlayer, hasCaptions: Boolean, onDismiss: 
         val sheet = this
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OptionTitle(stringResource(R.string.player_speed))
+                OptionTitle(stringResource(R.string.player_speed), speedName(player.rate))
                 CapSegmented(
                     options = CapViewer.PLAYBACK_SPEEDS,
                     selected = player.rate,
                     onSelect = player::changeRate,
-                    label = { speedName(it) },
+                    label = { speedNumber(it) },
                 )
             }
             if (player.qualities.isNotEmpty()) {
@@ -387,13 +387,23 @@ private fun PlaybackOptions(player: CapPlayer, hasCaptions: Boolean, onDismiss: 
 }
 
 @Composable
-private fun OptionTitle(text: String) {
-    Text(
-        text,
-        modifier = Modifier.semantics { heading() },
-        color = CapTheme.colors.onCanvasSecondary,
-        style = CapType.secondary,
-    )
+private fun OptionTitle(text: String, value: String? = null) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(
+            text,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary,
+        )
+        if (value != null) {
+            Text(
+                value,
+                modifier = Modifier.clearAndSetSemantics {},
+                color = CapTheme.colors.onCanvas,
+                style = CapType.secondary.monospacedDigit(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -580,7 +590,10 @@ internal fun SkipRipple(touch: StageTouch) {
 }
 
 internal fun speedName(rate: Float, locale: Locale = Locale.getDefault()): String =
-    DecimalFormat("0.##", DecimalFormatSymbols(locale)).format(rate.toDouble()) + "×"
+    speedNumber(rate, locale) + "×"
+
+private fun speedNumber(rate: Float, locale: Locale = Locale.getDefault()): String =
+    DecimalFormat("0.##", DecimalFormatSymbols(locale)).format(rate.toDouble())
 
 @Composable
 internal fun rememberTouchExploration(): Boolean {
