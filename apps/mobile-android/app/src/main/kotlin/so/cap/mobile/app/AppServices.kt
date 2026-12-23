@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -118,7 +119,7 @@ class AppServices(
                 capture = capture,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 studio = StudioRecordingService.current,
-                changed = { RecorderWidgetProvider.updateAll(context, it) },
+                changed = { redrawWidget() },
             )
             .also(RecorderSurfaceCenter::start)
     }
@@ -143,7 +144,14 @@ class AppServices(
                     ScreenRecordingService.uploadFailed(context, jobId, message)
                 },
             )
-            .also(uploadCenter::followRecordings)
+            .also {
+                RecordingNotices(
+                        notifications,
+                        capturing = ScreenRecordingService::isCapturing,
+                        onScreen = context::capOnScreen,
+                    )
+                    .follow(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate), it)
+            }
     }
 
     val images: ImageLoader =
@@ -157,6 +165,28 @@ class AppServices(
         withContext(Dispatchers.IO) {
             RecordingUploadWorker.enqueueIfUnfinished(context, recordingUploads)
         }
+
+    val latestCaps =
+        LatestCaps(context, environment, api, cache, images) { vault.credentials?.userId }
+
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private fun redrawWidget() {
+        background.launch { RecorderWidgetProvider.redraw(context, this@AppServices) }
+    }
+
+    fun leftCap() {
+        background.launch {
+            latestCaps.followLibrary()
+            RecorderWidgetProvider.redraw(context, this@AppServices)
+        }
+    }
+
+    suspend fun refreshLatestCaps() {
+        if (!RecorderWidgetProvider.recentsShown(context)) return
+        latestCaps.refresh()
+        RecorderWidgetProvider.redraw(context, this)
+    }
 
     suspend fun discardUnfinishedRecordings() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
@@ -178,9 +208,12 @@ class AppServices(
             recordingUploads.discardAll()
             studioProjects.removeAll()
             screenshotProjects.removeAll()
+            notifications.art.clear()
             images.memoryCache?.clear()
             imageCache.clear()
         }
+        latestCaps.forget()
+        redrawWidget()
         context.getSystemService(NotificationManager::class.java).cancelAll()
         context.stopService(Intent(context, PlaybackService::class.java))
     }

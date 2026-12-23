@@ -9,6 +9,7 @@ import so.cap.kit.CredentialSnapshot
 object LaunchArguments {
     const val API_BASE_URL = "capApiBaseUrl"
     const val DEBUG_SESSION = "capDebugSession"
+    const val REMEMBER = "capRememberApi"
 
     fun session(argument: String, environment: CapEnvironment): CredentialSnapshot? {
         val host = environment.baseUrl.toHttpUrlOrNull()?.host ?: return null

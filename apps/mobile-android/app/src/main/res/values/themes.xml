@@ -7,4 +7,13 @@
     <style name="Theme.Cap.Launch">
         <item name="android:windowBackground">@drawable/launch_window</item>
     </style>
+
+    <style name="Theme.Cap.OverOtherApps" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>

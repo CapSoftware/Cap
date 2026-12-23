@@ -7,6 +7,7 @@ import so.cap.mobile.services.TimedRecordingState
 
 enum class RecorderSurfaceStatus {
     Idle,
+    Starting,
     Live,
     Paused,
 }
@@ -45,14 +46,19 @@ fun recorderLaunchMode(value: String?): RecorderLaunchMode? = value?.let { raw -
 fun recorderSurfaceState(
     captures: List<ActiveCapture?>,
     chosenMode: String?,
+    starting: RecorderLaunchMode? = null,
 ): RecorderSurfaceState {
     val active = captures.firstOrNull { it != null }
-    val mode = active?.mode ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
+    val mode =
+        active?.mode ?: starting ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
     return RecorderSurfaceState(
         status =
-            active?.let {
-                if (it.paused) RecorderSurfaceStatus.Paused else RecorderSurfaceStatus.Live
-            } ?: RecorderSurfaceStatus.Idle,
+            when {
+                active?.paused == true -> RecorderSurfaceStatus.Paused
+                active != null -> RecorderSurfaceStatus.Live
+                starting != null -> RecorderSurfaceStatus.Starting
+                else -> RecorderSurfaceStatus.Idle
+            },
         mode = mode,
         modeChosen = recorderLaunchMode(chosenMode) != null,
         active = active,
