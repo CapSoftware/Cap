@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -363,8 +364,10 @@ private fun RetryWhenOnline(model: CapDetailModel) {
 
 @Composable
 internal fun LoadingDetails(title: String?) {
+    val loading = stringResource(R.string.cap_loading)
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
+        Modifier.semantics { contentDescription = loading }
+            .fillMaxWidth().padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (title != null) {
