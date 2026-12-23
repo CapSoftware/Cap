@@ -2,141 +2,140 @@ package so.cap.mobile.features.cap
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
 import kotlin.math.max
-import so.cap.kit.CapComment
+import so.cap.kit.CapFormat
+import so.cap.kit.Chapter
+import so.cap.kit.Scrub
 import so.cap.kit.TimelineMarker
-import so.cap.kit.TimelineMarkers
-import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.capTime
 
 @Composable
-internal fun MarkerLayer(
-    comments: List<CapComment>,
+internal fun BoxScope.MarkerFaces(
+    player: CapPlayer,
     duration: Double,
-    onSelect: (TimelineMarker) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val width = maxWidth.value
-        val coarse =
-            remember(comments, duration, width) {
-                TimelineMarkers.build(comments, duration, max(6, (width / 30).toInt()))
-            }
-        val sparse = coarse.sumOf { it.count } <= max(6, (width / 34).toInt())
-        val badges = markerPeaks(coarse, width, if (sparse) coarse.size else PEAK_BADGES)
-        for (marker in badges) {
-            val x = markerStart(width, marker)
-            MarkerBadge(
-                marker,
-                dotOffset = (width * marker.position.toFloat() - x - BADGE_SIZE / 2).dp,
-                modifier = Modifier.align(Alignment.CenterStart).offset(x = x.dp),
-                onClick = { onSelect(marker) },
-            )
-        }
-    }
-}
-
-private fun markerStart(width: Float, marker: TimelineMarker): Float =
-    (width * marker.position.toFloat() - BADGE_SIZE / 2).coerceIn(0f, max(width - BADGE_SIZE, 0f))
-
-internal fun markerPeaks(
     markers: List<TimelineMarker>,
     width: Float,
-    limit: Int,
-): List<TimelineMarker> {
-    val chosen = mutableListOf<TimelineMarker>()
-    val byWeight =
-        markers.sortedWith(compareByDescending<TimelineMarker> { it.count }.thenBy { it.time })
-    for (marker in byWeight) {
-        if (chosen.size >= limit) break
-        val x = markerStart(width, marker)
-        if (chosen.all { abs(markerStart(width, it) - x) > BADGE_SIZE + PEAK_GAP }) chosen += marker
-    }
-    return chosen.sortedBy { it.time }
-}
-
-@Composable
-private fun MarkerBadge(
-    marker: TimelineMarker,
-    dotOffset: Dp,
-    modifier: Modifier,
-    onClick: () -> Unit,
+    grow: State<Float>,
 ) {
-    val label = markerLabel(marker)
-    val accent = CapTheme.colors.viewerFocus
-    Box(
-        modifier
-            .size(BADGE_SIZE.dp)
-            .clickable(
-                onClickLabel = stringResource(R.string.marker_hint),
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .clearAndSetSemantics {
-                contentDescription = label
-                role = Role.Button
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.offset(x = dotOffset)
-                .size(8.dp)
-                .clip(CircleShape)
-                .then(
-                    if (marker.textCount > 0) {
-                        Modifier.background(accent, CircleShape)
-                    } else {
-                        Modifier.border(1.5.dp, accent, CircleShape)
+    for (marker in markers) {
+        val author = marker.authors.firstOrNull() ?: continue
+        key(marker.id) {
+            Box(
+                Modifier.align(Alignment.TopStart)
+                    .offset {
+                        IntOffset(
+                            (marker.position * width).toInt() - FACE.roundToPx() / 2,
+                            -FACE.roundToPx() - 2.dp.roundToPx(),
+                        )
                     }
-                )
-        )
+                    .graphicsLayer {
+                        val distance =
+                            (player.progress(duration) - marker.position.toFloat()) * width
+                        val lift = Scrub.lift(distance, REACH.toPx()) * grow.value
+                        alpha = (lift * 2f).coerceAtMost(1f)
+                        scaleX = 0.3f + 0.7f * lift
+                        scaleY = 0.3f + 0.7f * lift
+                        translationY = (1f - lift) * 32.dp.toPx()
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                    }
+                    .border(2.dp, Color.White, CircleShape)
+                    .clearAndSetSemantics {}
+            ) {
+                Avatar(author.name.orEmpty(), author.imageUrl, size = FACE)
+            }
+        }
     }
 }
 
+/** The time under the finger, riding above the hand and making room for a face that lifts. */
 @Composable
-private fun markerLabel(marker: TimelineMarker): String {
-    val comments =
-        marker.textCount
-            .takeIf { it > 0 }
-            ?.let {
-                pluralStringResource(R.plurals.marker_comments, it, it)
-            }
-    val reactions =
-        marker.reactionCount
-            .takeIf { it > 0 }
-            ?.let {
-                pluralStringResource(R.plurals.marker_reactions, it, it)
-            }
-    val parts =
-        if (comments != null && reactions != null) {
-            stringResource(R.string.marker_and, comments, reactions)
-        } else {
-            comments ?: reactions.orEmpty()
+internal fun BoxScope.ScrubBubble(
+    player: CapPlayer,
+    chapters: List<Chapter>,
+    duration: Double,
+    markers: List<TimelineMarker>,
+    width: Float,
+    grow: State<Float>,
+) {
+    val second by
+        remember(player) { derivedStateOf { (player.scrubTime ?: player.currentTime).toInt() } }
+    val chapter by
+        remember(player, chapters) {
+            derivedStateOf { chapterAt(chapters, player.scrubTime ?: player.currentTime) }
         }
-    return stringResource(R.string.marker_label, parts, spokenTime(marker.time))
+    Column(
+        Modifier.align(Alignment.TopStart)
+            .layout { measurable, constraints ->
+                val bubble = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                layout(0, 0) {
+                    bubble.placeWithLayer(0, -bubble.height) {
+                        val hand = player.progress(duration) * width
+                        val spill = SPILL.toPx()
+                        translationX =
+                            (hand - bubble.width / 2f).coerceIn(
+                                -spill,
+                                (width + spill - bubble.width).coerceAtLeast(-spill),
+                            )
+                        var lift = 0f
+                        for (index in markers.indices) {
+                            val away = hand - markers[index].position.toFloat() * width
+                            lift = max(lift, Scrub.lift(away, REACH.toPx()))
+                        }
+                        translationY = -4.dp.toPx() - lift * (FACE + 4.dp).toPx()
+                        alpha = grow.value
+                    }
+                }
+            }
+            .background(Color.Black.copy(alpha = 0.64f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clearAndSetSemantics {},
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            capTime(CapFormat.timestamp(second.toDouble())),
+            color = Color.White,
+            style = CapType.clock,
+        )
+        chapter?.let {
+            Text(
+                it,
+                modifier = Modifier.widthIn(max = 200.dp),
+                color = Color.White.copy(alpha = 0.86f),
+                style = CapType.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
-private const val BADGE_SIZE = 48f
-private const val PEAK_GAP = 6f
-private const val PEAK_BADGES = 3
+private val SPILL = 48.dp
+private val FACE = 32.dp
+private val REACH = 48.dp

@@ -62,7 +62,8 @@ class ClipSpan(val index: Int, val source: EditRange, val start: Double, val end
     val duration: Double
         get() = end - start
 
-    val rate: Double = if (end > start) source.duration / (end - start) else 1.0
+    val rate: Double
+        get() = source.speed
 
     fun sourceAt(output: Double): Double = source.start + (output - start) * rate
 

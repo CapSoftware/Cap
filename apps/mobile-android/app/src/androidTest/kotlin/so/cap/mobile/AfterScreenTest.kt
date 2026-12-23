@@ -101,7 +101,7 @@ class AfterScreenTest {
         }
 
         RecordingUploads.markActive(job.id, false)
-        compose.onNode(hasTestTag("afterOpenCap")).assertIsNotEnabled()
+        compose.onNode(hasTestTag("afterOpenCap")).assertDoesNotExist()
     }
 
     @Test
@@ -116,9 +116,12 @@ class AfterScreenTest {
         openFailure()
 
         relay.refusesCompletion = false
-        compose.onNode(hasTestTag("afterRetry")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("afterRetry")).performClick()
         compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Ready")).fetchSemanticsNodes().isNotEmpty()
+            compose
+                .onAllNodes(hasText("Live.", substring = true))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         assertNull(app.services.recordingUploads.job(id))
         compose.onNode(hasTestTag("afterClose")).performClick()
@@ -132,9 +135,9 @@ class AfterScreenTest {
         val other = failUpload(seconds = 7)
         compose.onNode(hasTestTag("afterClose")).performClick()
         compose.onNode(hasTestTag("failedRecordings")).performClick()
-        compose.onNode(hasText("· 0:02", substring = true)).performScrollTo().performClick()
+        compose.onNode(hasText("0:02")).performScrollTo().performClick()
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
-        compose.onNode(hasText("Cancel")).performScrollTo().performClick()
+        compose.onNode(hasTestTag("keepRecording")).performScrollTo().performClick()
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(id)?.phase)
         compose.onNode(hasTestTag("afterDiscard")).performScrollTo().performClick()
         compose.onNode(hasTestTag("confirmDiscardRecording")).performScrollTo().performClick()
@@ -144,7 +147,7 @@ class AfterScreenTest {
         assertNull(app.services.recordingUploads.job(id))
         assertEquals(RecordingJob.Phase.FAILED, app.services.recordingUploads.job(other)?.phase)
         openFailure()
-        compose.onNode(hasText("· 0:07", substring = true)).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("0:07")).performScrollTo().assertIsDisplayed()
     }
 
     private fun failUpload(seconds: Int = 2): String {
@@ -189,7 +192,7 @@ class AfterScreenTest {
 
     private fun openFailure() {
         compose.onNode(hasTestTag("failedRecordings")).assertIsDisplayed().performClick()
-        compose.onNode(hasTestTag("afterRetry")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasTestTag("afterRetry")).assertIsDisplayed()
     }
 
     @Test

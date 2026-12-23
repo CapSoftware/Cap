@@ -70,13 +70,16 @@ import so.cap.kit.Transcript
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.settings.CaptionSettingsContent
-import so.cap.mobile.features.studio.CaptionsPanel
+import so.cap.mobile.features.studio.CaptionsActions
+import so.cap.mobile.features.studio.CaptionsRow
+import so.cap.mobile.features.studio.CaptionsState
 import so.cap.mobile.features.studio.Connection
+import so.cap.mobile.features.studio.ExportActions
 import so.cap.mobile.features.studio.StageCaptions
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
-import so.cap.mobile.features.studio.StudioExportContent
 import so.cap.mobile.features.studio.StudioExportModel
+import so.cap.mobile.features.studio.StudioExportSheet
 import so.cap.mobile.features.studio.StudioPicture
 import so.cap.mobile.features.studio.StudioSlots
 import so.cap.mobile.features.studio.StudioSpeech
@@ -122,6 +125,7 @@ fun StudioEditorSample(
     words: @Composable (StudioEditorModel, Modifier) -> Unit = { model, modifier ->
         SampleWords(model, modifier)
     },
+    exportFailure: String? = null,
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
@@ -139,7 +143,7 @@ fun StudioEditorSample(
                     prepare(it)
                 }
         }
-    val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
+    val exports = remember(model) { StudioExportModel(model, SAMPLE_BYTES).also(prepareExport) }
     var stills by remember { mutableStateOf(StudioStills.NONE) }
     val screen = rememberGraphicsLayer()
     val camera = rememberGraphicsLayer()
@@ -162,16 +166,15 @@ fun StudioEditorSample(
             StudioSlots(
                 timeline = { StudioTimeline(model, it, interactive = !exports.isOpen) },
                 words = { words(model, it) },
-                captions = { captionsTray(model, it.padding(horizontal = 20.dp)) },
+                captions = { captionsTray(model, it) },
                 export = { modifier ->
-                    StudioExportContent(
-                        exports = exports,
-                        duration = "0:42",
-                        onExport = {},
-                        onUpload = {},
-                        onShare = {},
-                        onSave = {},
-                        modifier = modifier,
+                    StudioExportSheet(
+                        model,
+                        exports,
+                        stills,
+                        ExportActions({}, {}, {}, {}, {}),
+                        modifier,
+                        exportFailure,
                     )
                 },
             ),
@@ -252,6 +255,7 @@ private fun CapturedStatusBar() {
     }
 }
 
+private const val SAMPLE_BYTES = 21_000_000L
 private val SAMPLE_WIDTH = 360.dp
 
 @Composable
@@ -363,6 +367,8 @@ private val sampleTranscript =
 fun StudioCaptionsSample(
     state: StudioSpeech.State,
     transcript: Transcript?,
+    speechModel: SpeechModelStatus = SpeechModelStatus.Ready,
+    isFetching: Boolean = false,
 ) {
     StudioEditorSample(
         StudioEditorModel.Tool.CAPTIONS,
@@ -376,17 +382,17 @@ fun StudioCaptionsSample(
                 }
             },
         captionsTray = { model, modifier ->
-            CaptionsPanel(
-                model = model,
-                transcript = transcript,
-                state = state,
-                modelStatus = SpeechModelStatus.Ready,
-                modelBytes = SpeechCatalogue.BASE_EN.bytes,
-                onTranscribe = {},
-                onCancel = {},
-                onDownloadModel = {},
-                onUseMobileData = {},
-                modifier = modifier,
+            CaptionsRow(
+                model,
+                CaptionsState(
+                    transcript?.words,
+                    state,
+                    speechModel,
+                    SpeechCatalogue.BASE_EN.bytes,
+                    isFetching,
+                ),
+                CaptionsActions({}, {}, {}),
+                modifier,
             )
         },
         prepare = {
@@ -410,10 +416,16 @@ fun StudioCaptionsTranscribingSample() =
 fun StudioCaptionsReadySample() = StudioCaptionsSample(StudioSpeech.State.Idle, sampleTranscript)
 
 @Composable
-fun StudioCaptionsSmallPhoneSample() =
+fun StudioCaptionsFirstTimeSample() =
+    StudioCaptionsSample(StudioSpeech.State.Idle, null, SpeechModelStatus.Absent)
+
+@Composable
+fun StudioCaptionsFetchingSample() =
     StudioCaptionsSample(
         StudioSpeech.State.Idle,
-        sampleTranscript.copy(model = "tiny.en-q5_1"),
+        null,
+        SpeechModelStatus.Downloading(12_000_000, 42_000_000),
+        isFetching = true,
     )
 
 private val sampleSpeech =
@@ -475,6 +487,7 @@ fun CaptionSettingsSample(status: SpeechModelStatus) {
         status = status,
         mobileData = false,
         size = SpeechCatalogue.BASE_EN.bytes,
+        lighter = false,
         onDownload = {},
         onCancel = {},
         onDelete = {},

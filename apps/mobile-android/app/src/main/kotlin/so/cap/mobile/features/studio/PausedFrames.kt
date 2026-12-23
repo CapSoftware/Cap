@@ -20,6 +20,7 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,9 +60,10 @@ class PausedFrames(
 
     init {
         scope.launch {
+            val opening = async(Dispatchers.IO) { frameTimes(screen) }
             val sharp = withContext(Dispatchers.IO) { Frames.open(screen) }
-            val times = withContext(Dispatchers.IO) { frameTimes(screen) }
-            val sharpCamera = camera?.let { withContext(Dispatchers.IO) { Frames.open(it) } }
+            val times = opening.await()
+            var sharpCamera: Frames? = null
             val quick = MovingFrames(screen, recording.screen, MOVING_LONG_EDGE)
             val quickCamera =
                 recording.camera?.let { track ->
@@ -85,11 +87,17 @@ class PausedFrames(
                         }
                         continue
                     }
-                    val (screenImage, cameraImage) =
+                    val screenImage =
                         withContext(Dispatchers.IO) {
                             val shown = times?.shownAt(request.source) ?: request.source
-                            sharp?.at(shown, longEdge)?.let { StillFrame(it, shown) } to
-                                cameraTime?.let { sharpCamera?.at(it, longEdge) }
+                            sharp?.at(shown, longEdge)?.let { StillFrame(it, shown) }
+                        }
+                    if (screenStill == null && request.generation == generation)
+                        screenStill = screenImage
+                    val cameraImage =
+                        withContext(Dispatchers.IO) {
+                            if (sharpCamera == null) sharpCamera = camera?.let { Frames.open(it) }
+                            cameraTime?.let { sharpCamera?.at(it, longEdge) }
                         }
                     if (request.generation != generation) continue
                     screenStill = screenImage
@@ -115,9 +123,16 @@ class PausedFrames(
         requests.trySend(Request(source, moving = true, generation))
     }
 
-    fun hide() {
+    /** Nothing asked for so far is shown any more. What is on show stays until it is hidden. */
+    fun stop() {
         generation++
+    }
+
+    fun hideScreen() {
         screenStill = null
+    }
+
+    fun hideCamera() {
         cameraFrame = null
     }
 
@@ -130,7 +145,7 @@ class PausedFrames(
 
     private fun cameraTime(source: Double): Double? {
         val time = source - recording.cameraOffset
-        val end = recording.cameraDuration ?: Double.MAX_VALUE
+        val end = recording.cameraDuration?.plus(CAMERA_HOLD_MILLIS / 1000.0) ?: Double.MAX_VALUE
         return time.takeIf { it >= -CAMERA_HOLD_MILLIS / 1000.0 && it < end }?.coerceAtLeast(0.0)
     }
 
@@ -238,23 +253,29 @@ fun PausedStill(frame: ImageBitmap?, modifier: Modifier = Modifier) {
 /**
  * Forwards the editor's playback calls to the player and keeps [frames] on the moment that is being
  * looked at. A moving finger only ever asks [frames]: the player seeks once it rests, so the two
- * never compete for the phone's decoder.
+ * never compete for the phone's decoder. When it plays, the stills stay until the player has drawn
+ * over its last picture.
  */
 class PausedPreview(private val live: EditorPreview, private val frames: PausedFrames) :
     PreviewPlayback {
     private var timeline: EditTimeline? = null
 
+    init {
+        live.onScreenDrawn = frames::hideScreen
+        live.onCameraDrawn = frames::hideCamera
+    }
+
     override fun show(timeline: EditTimeline, output: Double) {
         this.timeline = timeline
         live.show(timeline, output)
-        frames.show(timeline.sourceTime(output))
+        if (!live.plays) frames.show(timeline.sourceTime(output))
     }
 
     override fun seek(output: Double, exact: Boolean) {
         val source = timeline?.sourceTime(output) ?: return
         if (exact) {
             live.seek(output, exact = true)
-            frames.show(source)
+            if (!live.plays) frames.show(source)
         } else frames.follow(source)
     }
 
@@ -263,7 +284,7 @@ class PausedPreview(private val live: EditorPreview, private val frames: PausedF
     }
 
     override fun play() {
-        frames.hide()
+        frames.stop()
         live.play()
     }
 

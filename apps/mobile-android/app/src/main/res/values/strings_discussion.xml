@@ -28,6 +28,7 @@
     <string name="reaction_more">choose another reaction</string>
     <string name="reaction_remove">Remove</string>
     <string name="reactions_show">see who reacted</string>
+    <string name="marker_and">%1$s and %2$s</string>
     <plurals name="reaction_people">
         <item quantity="one">%1$s, %2$s and %3$d other</item>
         <item quantity="other">%1$s, %2$s and %3$d others</item>

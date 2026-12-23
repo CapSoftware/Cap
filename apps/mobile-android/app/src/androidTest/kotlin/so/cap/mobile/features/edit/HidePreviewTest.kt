@@ -121,7 +121,6 @@ class HidePreviewTest {
 
                         override fun previewShown() = Unit
                     },
-                    duration = 4.0,
                 )
             preview.player.setVideoSurface(screen.surface)
             // A bare surface has no size for effects to draw at, where the app's views have one.
