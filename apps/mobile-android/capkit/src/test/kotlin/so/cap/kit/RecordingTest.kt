@@ -39,6 +39,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -1084,7 +1085,9 @@ class RecordingUploadTest {
             val relaunched = world.uploads(backgroundScope)
             assertEquals(3, relaunched.job(recording.id)?.segments?.size)
             relaunched.resumeAll()
-            relaunched.events.first { it is RecordingUploadEvent.Completed }
+            val told = relaunched.feed.first { it is RecordingUploadEvent.Recovered }
+            assertEquals(4.0, (told as RecordingUploadEvent.Recovered).job.durationSeconds)
+            relaunched.awaitNoUnfinishedJobs()
             val completion: RecordingCompletion =
                 CapJson.json.decodeFromJsonElement(world.completed.single())
             assertEquals(4.0, completion.durationSeconds, 0.0)
@@ -1379,6 +1382,49 @@ class RecordingUploadTest {
             assertFalse(misplaced.exists())
             assertTrue(kept.exists())
             assertEquals(listOf(waiting.id), uploads.jobs.map { it.id })
+        }
+    }
+
+    @Test
+    fun thePictureOutlivesTheUploadedSegmentsAndGoesWithTheNextRecording() = runTest {
+        world().use { world ->
+            val threads = CoroutineScope(Dispatchers.IO + Job())
+            try {
+                val uploads = world.uploads(threads)
+                val recording = recording(hasAudio = false)
+                val completed =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        uploads.events.first { it is RecordingUploadEvent.Completed }
+                    }
+                uploads.begin(recording)
+                for (index in 0..4) write(uploads, recording.id, video(index, bytes = 30L + index))
+                uploads.finish(recording.id, durationSeconds = 8.0)
+                completed.await()
+
+                assertFalse(File(world.root, recording.id).exists())
+                assertEquals(30L + 32L, checkNotNull(uploads.picture(recording.id)).length())
+
+                uploads.begin(recording(hasAudio = false))
+                assertNull(uploads.picture(recording.id))
+            } finally {
+                threads.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun discardingARecordingDiscardsItsPicture() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            write(uploads, recording.id, video(0))
+            write(uploads, recording.id, video(1))
+            assertNotNull(uploads.picture(recording.id))
+
+            uploads.discard(recording.id)
+
+            assertNull(uploads.picture(recording.id))
         }
     }
 

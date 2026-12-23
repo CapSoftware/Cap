@@ -14,9 +14,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class Appearance {
@@ -54,11 +56,16 @@ class SettingsPreferences(file: File) {
             if (failure is IOException) emit(emptyPreferences()) else throw failure
         }
 
-    val appearance: Flow<Appearance> = data.map { preferences ->
-        Appearance.entries.firstOrNull { it.name == preferences[APPEARANCE] } ?: Appearance.System
-    }
+    private val latest = data.stateIn(scope, SharingStarted.Eagerly, null)
 
-    val shareUsageAnalytics: Flow<Boolean> = data.map { it[SHARE_USAGE_ANALYTICS] ?: false }
+    val appearance: Flow<Appearance> = data.map { it.appearance() }
+
+    /** What is saved, or null while the file is still being read. */
+    val loadedAppearance: Appearance?
+        get() = latest.value?.appearance()
+
+    val loadedRecordingDefaults: RecordingDefaults?
+        get() = latest.value?.recordingDefaults()
 
     val quietWhileRecording: Flow<Boolean> = data.map { it[RECORDING_QUIET] ?: false }
 
@@ -70,10 +77,6 @@ class SettingsPreferences(file: File) {
 
     fun setAppearance(value: Appearance) {
         write { it[APPEARANCE] = value.name }
-    }
-
-    fun setShareUsageAnalytics(value: Boolean) {
-        write { it[SHARE_USAGE_ANALYTICS] = value }
     }
 
     fun setRecordingQuality(value: Int) {
@@ -111,6 +114,9 @@ class SettingsPreferences(file: File) {
         }
     }
 
+    private fun Preferences.appearance() =
+        Appearance.entries.firstOrNull { it.name == this[APPEARANCE] } ?: Appearance.System
+
     private fun Preferences.recordingDefaults() =
         RecordingDefaults(
             quality = this[RECORDING_QUALITY] ?: 1080,
@@ -122,7 +128,6 @@ class SettingsPreferences(file: File) {
 
     private companion object {
         val APPEARANCE = stringPreferencesKey("settings.appearance")
-        val SHARE_USAGE_ANALYTICS = booleanPreferencesKey("settings.share-usage-analytics")
         val RECORDING_QUALITY = intPreferencesKey("recording.quality")
         val RECORDING_FPS = intPreferencesKey("recording.fps")
         val RECORDING_COUNTDOWN = intPreferencesKey("recording.countdown")

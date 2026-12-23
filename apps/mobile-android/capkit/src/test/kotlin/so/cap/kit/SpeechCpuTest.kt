@@ -110,4 +110,11 @@ class SpeechCpuTest {
         assertTrue(SpeechCpu.runsWell(SpeechCpu.features(cpuinfo("emulator-api35"))))
         assertTrue(!SpeechCpu.runsWell(SpeechCpu.features(cpuinfo("snapdragon-625"))))
     }
+
+    @Test
+    fun leavesACoreFreeOnlyWhenItWouldTakeThemAll() {
+        assertEquals(3, SpeechCpu.sharing(threads = 4, cores = 4))
+        assertEquals(4, SpeechCpu.sharing(threads = 4, cores = 8))
+        assertEquals(1, SpeechCpu.sharing(threads = 1, cores = 1))
+    }
 }

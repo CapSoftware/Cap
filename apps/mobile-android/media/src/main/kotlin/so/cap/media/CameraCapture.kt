@@ -16,6 +16,7 @@ import android.os.HandlerThread
 import android.util.Range
 import android.view.Surface
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CameraCapture(
     context: Context,
@@ -31,7 +32,8 @@ class CameraCapture(
     }
 
     sealed interface Event {
-        class Running(val facing: Facing) : Event
+        class Running(val facing: Facing, val zoom: ClosedFloatingPointRange<Float> = 1f..1f) :
+            Event
 
         data object Interrupted : Event
 
@@ -44,12 +46,16 @@ class CameraCapture(
         val source: FrameSource,
         val frameRate: Pair<Int, Int>?,
         val stabilised: Boolean,
+        val optics: CameraOptics,
     )
 
     private class Attempt(val camera: Camera, val handler: Handler) {
         var device: CameraDevice? = null
         var running = false
         var ending = false
+        var session: CameraCaptureSession? = null
+        var request: CaptureRequest.Builder? = null
+        var zoom = 1f
     }
 
     private val manager = context.getSystemService(CameraManager::class.java)
@@ -58,6 +64,8 @@ class CameraCapture(
     private var wanted: Facing? = null
     private var attempt: Attempt? = null
     private val cameras = HashMap<Facing, Camera>()
+    private val zooming = AtomicBoolean(false)
+    @Volatile private var zoom = 1f
 
     fun open(facing: Facing) {
         want { facing }
@@ -69,6 +77,80 @@ class CameraCapture(
 
     fun close() {
         want { null }
+    }
+
+    private fun running(attempt: Attempt) =
+        Event.Running(attempt.camera.facing, attempt.camera.optics.zoom)
+
+    /** Fingers ask far more often than a camera can answer, so only the last request is sent. */
+    fun zoom(ratio: Float) {
+        zoom = ratio
+        val handler = synchronized(lock) { thread?.looper }?.let(::Handler) ?: return
+        if (!zooming.compareAndSet(false, true)) return
+        handler.post {
+            zooming.set(false)
+            adjust { mine, request ->
+                val optics = mine.camera.optics
+                mine.zoom = zoom.coerceIn(optics.zoom)
+                optics.zoom(request, mine.zoom)
+                repeat(mine, request)
+            }
+        }
+    }
+
+    /**
+     * Focuses and exposes for a point of the picture as it is shown, 0 to 1 each way from its top
+     * left, then goes back to deciding for itself.
+     */
+    fun focus(x: Float, y: Float, displayRotation: Int, shownWidth: Int, shownHeight: Int) {
+        val handler = synchronized(lock) { thread?.looper }?.let(::Handler) ?: return
+        handler.post {
+            adjust { mine, request ->
+                val source = mine.camera.source
+                val optics = mine.camera.optics
+                if (!optics.aims) return@adjust
+                val (across, down) =
+                    CameraAim.unturned(x, y, source, displayRotation, shownWidth, shownHeight)
+                val spot = optics.spot(across, down, source.width, source.height, mine.zoom)
+                optics.aim(request, spot, mine.zoom)
+                request.set(
+                    CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_START,
+                )
+                mine.session?.capture(request.build(), null, null)
+                request.set(
+                    CaptureRequest.CONTROL_AF_TRIGGER,
+                    CameraMetadata.CONTROL_AF_TRIGGER_IDLE,
+                )
+                repeat(mine, request)
+                handler.removeCallbacksAndMessages(LET_GO)
+                handler.postDelayed({ letGo(mine) }, LET_GO, AIM_MILLIS)
+            }
+        }
+    }
+
+    private fun letGo(aimed: Attempt) {
+        adjust { mine, request ->
+            if (mine !== aimed) return@adjust
+            request.set(
+                CaptureRequest.CONTROL_AF_MODE,
+                CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+            )
+            request.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+            request.set(CaptureRequest.CONTROL_AE_REGIONS, null)
+            repeat(mine, request)
+        }
+    }
+
+    private fun repeat(mine: Attempt, request: CaptureRequest.Builder) {
+        mine.session?.setRepeatingRequest(request.build(), null, null)
+    }
+
+    private fun adjust(change: (Attempt, CaptureRequest.Builder) -> Unit) {
+        val mine = attempt?.takeIf { it.running && !it.ending } ?: return
+        val request = mine.request ?: return
+        val device = mine.device ?: return
+        guarded(mine, device) { change(mine, request) }
     }
 
     private fun want(next: (Facing?) -> Facing?) {
@@ -104,7 +186,7 @@ class CameraCapture(
         if (active != null) {
             if (active.ending) return
             if (active.camera.id == camera?.id) {
-                if (active.running) onEvent(Event.Running(active.camera.facing))
+                if (active.running) onEvent(running(active))
                 return
             }
             val device = active.device ?: return
@@ -217,7 +299,9 @@ class CameraCapture(
                         }
                         session.setRepeatingRequest(request.build(), null, null)
                         mine.running = true
-                        onEvent(Event.Running(mine.camera.facing))
+                        mine.session = session
+                        mine.request = request
+                        onEvent(running(mine))
                     }
                 }
 
@@ -311,12 +395,15 @@ class CameraCapture(
             ),
             CameraChoice.frameRate(rates, frameRate),
             stabilisation?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true,
+            CameraOptics.of(characteristics),
         )
     }
 
     private companion object {
         const val UNAVAILABLE = "This device's camera isn't available."
         const val STOPPED = "The camera stopped unexpectedly."
+        const val AIM_MILLIS = 5_000L
+        val LET_GO = Any()
     }
 }
 

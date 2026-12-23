@@ -17,6 +17,8 @@ import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import java.nio.ByteBuffer
 import java.util.TreeMap
 
@@ -30,6 +32,10 @@ internal val MediaItem.clipSpeed: Float
  * Plays each media item at the speed it was given with [setClipSpeed]. The audio sink holds a few
  * hundred milliseconds of sound, so changing the player's speed when the next clip appears would be
  * late by that much. The sink here changes it on the first samples of the clip instead.
+ *
+ * The video decoder starts once the surface it draws on is there. Left to itself it starts on a
+ * stand-in and moves over later, and a decoder that had already filled its buffers by then stayed
+ * black for the whole playback.
  */
 @OptIn(UnstableApi::class)
 internal open class ClipSpeedRenderers(context: Context) : DefaultRenderersFactory(context) {
@@ -54,6 +60,37 @@ internal open class ClipSpeedRenderers(context: Context) : DefaultRenderersFacto
                 ClipSpeedSink(audioSink),
             )
     }
+
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<Renderer>,
+    ) {
+        out +=
+            videoRenderer(
+                MediaCodecVideoRenderer.Builder(context)
+                    .setCodecAdapterFactory(codecAdapterFactory)
+                    .setMediaCodecSelector(mediaCodecSelector)
+                    .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                    .setEnableDecoderFallback(enableDecoderFallback)
+                    .setEventHandler(eventHandler)
+                    .setEventListener(eventListener)
+                    .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+            )
+    }
+
+    protected open fun videoRenderer(builder: MediaCodecVideoRenderer.Builder): Renderer =
+        OwnSurfaceVideoRenderer(builder)
+}
+
+@OptIn(UnstableApi::class)
+internal open class OwnSurfaceVideoRenderer(builder: Builder) : MediaCodecVideoRenderer(builder) {
+    override fun codecNeedsSetOutputSurfaceWorkaround(name: String): Boolean = true
 }
 
 @OptIn(UnstableApi::class)

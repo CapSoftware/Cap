@@ -141,6 +141,38 @@ class RecordingCoordinatorTest {
     }
 
     @Test
+    fun aRecordingCutShortIsShownOnceItsOwnerIsBack() {
+        val coordinator =
+            coordinator(running = false, completion = { json("""{"success":true}""") })
+        val session = coordinator.session
+        coordinator.session = null
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        runBlocking {
+            coordinator.recordings.resumeAll()
+            coordinator.recordings.awaitNoUnfinishedJobs()
+        }
+        coordinator.start()
+        assertNull(coordinator.afterItem())
+
+        coordinator.session = session
+        val item = checkNotNull(coordinator.afterItem())
+        assertTrue(item.recovered)
+        assertEquals("cap_rec", item.capId)
+        assertEquals(RecentStatus.Ready, item.status)
+        assertFalse(copied.isCompleted)
+    }
+
+    @Test
     fun closingAfterDoesNotDeleteAFailedRecordingOrItsCap() {
         val coordinator = coordinator()
         val job = job()
