@@ -56,8 +56,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapChevron
 import so.cap.mobile.designsystem.CapChoiceRow
 import so.cap.mobile.designsystem.CapField
@@ -67,8 +65,6 @@ import so.cap.mobile.designsystem.CapListRow
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
 import so.cap.mobile.designsystem.CapScreen
-import so.cap.mobile.designsystem.CapSheet
-import so.cap.mobile.designsystem.CapSheetScope
 import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapSwitchRow
 import so.cap.mobile.designsystem.CapTheme
@@ -434,29 +430,6 @@ internal fun SettingsLead(
     ) {
         Text(title, style = style, color = CapTheme.colors.onCanvas)
         SettingsNote(detail)
-    }
-}
-
-@Composable
-internal fun SettingsSheet(
-    title: String,
-    onDismiss: () -> Unit,
-    content: @Composable CapSheetScope.() -> Unit,
-) {
-    CapSheet(onDismiss, title = title, closeLabel = null, content = content)
-}
-
-@Composable
-internal fun CapSheetScope.SettingsSheetActions(keep: String, act: String, onAct: () -> Unit) {
-    val sheet = this
-    Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CapButton(keep, { sheet.close() }, Modifier.fillMaxWidth(), style = CapButtonStyle.Quiet)
-        CapButton(
-            act,
-            { sheet.close(onAct) },
-            Modifier.fillMaxWidth(),
-            style = CapButtonStyle.Destructive,
-        )
     }
 }
 
