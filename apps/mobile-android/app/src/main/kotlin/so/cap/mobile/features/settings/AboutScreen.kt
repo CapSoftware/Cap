@@ -49,8 +49,8 @@ private val whatsNew =
     listOf(
         R.string.about_new_draw,
         R.string.about_new_hide,
+        R.string.about_new_cut,
         R.string.about_new_share,
-        R.string.about_new_storage,
     )
 
 private class Licence(val name: String, val terms: String, val url: String)

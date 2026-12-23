@@ -64,42 +64,44 @@ internal fun SettingsPhoto(
         Modifier.fillMaxWidth().padding(top = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier.clip(RoundedCornerShape(24.dp))
-                .clickable(enabled = !working, role = Role.Button) {
-                    if (hasPhoto) choosing = true else choose()
+        Box {
+            Column(
+                Modifier.clip(RoundedCornerShape(24.dp))
+                    .clickable(enabled = !working, role = Role.Button) {
+                        if (hasPhoto) choosing = true else choose()
+                    }
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.graphicsLayer { alpha = strength }) {
+                    preview()
+                    if (local != null)
+                        Image(
+                            local,
+                            null,
+                            Modifier.matchParentSize()
+                                .clip(if (round) CircleShape else RoundedCornerShape(ICON_PERCENT)),
+                        )
                 }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(Modifier.graphicsLayer { alpha = strength }) {
-                preview()
-                if (local != null)
-                    Image(
-                        local,
-                        null,
-                        Modifier.matchParentSize()
-                            .clip(if (round) CircleShape else RoundedCornerShape(ICON_PERCENT)),
-                    )
+                Text(label, color = CapTheme.colors.link, style = CapType.control)
             }
-            Text(label, color = CapTheme.colors.link, style = CapType.control)
-        }
-        CapMenu(choosing, { choosing = false }) {
-            CapMenuItem(
-                stringResource(R.string.photo_choose),
-                {
-                    choosing = false
-                    choose()
-                },
-            )
-            CapMenuItem(
-                stringResource(R.string.photo_remove),
-                {
-                    choosing = false
-                    onRemove()
-                },
-            )
+            CapMenu(choosing, { choosing = false }) {
+                CapMenuItem(
+                    stringResource(R.string.photo_choose),
+                    {
+                        choosing = false
+                        choose()
+                    },
+                )
+                CapMenuItem(
+                    stringResource(R.string.photo_remove),
+                    {
+                        choosing = false
+                        onRemove()
+                    },
+                )
+            }
         }
     }
     picked?.let { uri ->

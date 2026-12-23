@@ -202,6 +202,7 @@ private fun CommentRow(
     val tint = colors.focus.copy(alpha = if (CapTheme.isDark) 0.24f else 0.14f)
     val inset = if (reply) REPLY_INSET else 0.dp
     val avatar = if (reply) REPLY_AVATAR else ROOT_AVATAR
+    val foot = if (continues || reply) 0.dp else 6.dp
     Box(modifier.fillMaxWidth()) {
         SwipeToReply(
             enabled = delivery == null && model.commentsEnabled,
@@ -210,8 +211,8 @@ private fun CommentRow(
             Row(
                 Modifier.fillMaxWidth()
                     .drawBehind {
-                        drawLift(panel, lift.value, inset)
-                        drawLift(tint, glow.value, inset)
+                        drawLift(panel, lift.value, inset, foot)
+                        drawLift(tint, glow.value, inset, foot)
                         if (reply) drawElbow(line, continues, REPLY_TOP + avatar / 2)
                         else if (continues) drawStem(line, ROOT_TOP + ROOT_AVATAR + 4.dp)
                     }
@@ -600,7 +601,7 @@ private fun RulerSketch() {
     }
 }
 
-private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp) {
+private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp, foot: Dp) {
     if (amount <= 0f) return
     val start = 12.dp.toPx() + inset.toPx()
     val end = 8.dp.toPx()
@@ -610,7 +611,10 @@ private fun DrawScope.drawLift(color: Color, amount: Float, inset: Dp) {
     drawRoundRect(
         color.copy(alpha = color.alpha * amount.coerceIn(0f, 1f)),
         Offset(left + grow, top),
-        Size(size.width - start - end - grow * 2, (size.height - top - grow).coerceAtLeast(0f)),
+        Size(
+            size.width - start - end - grow * 2,
+            (size.height + foot.toPx() - top - grow).coerceAtLeast(0f),
+        ),
         CornerRadius(16.dp.toPx()),
     )
 }

@@ -363,6 +363,9 @@ class StudioEditorModel(
 
     fun changeSpeedOfEveryClip(speed: Double) = changeKeepingMoment(project.changingSpeed(speed))
 
+    /** The long pauses of the recording, in source seconds, once they are known. */
+    var quietParts: List<EditRange> by mutableStateOf(emptyList())
+
     /** Plays the pauses [silences], in source seconds, fast instead of cutting them. */
     fun speedUpQuietParts(silences: List<EditRange>, speed: Double = Studio.QUIET_SPEED) {
         val next = project.speedingUpQuietParts(silences, speed)

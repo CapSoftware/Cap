@@ -61,14 +61,12 @@ internal fun CleanStatusBarRow(
     needsConfirmation: Boolean,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
 ) {
     var preview by LocalStatusBarPreview.current
     PanelSwitchRow(
         title = stringResource(R.string.device_status_bar),
         subtitle = stringResource(R.string.device_status_bar_detail),
-        checked = checked && enabled,
-        enabled = enabled,
+        checked = checked,
         onChange = { if (it && needsConfirmation) preview = true else onChange(it) },
         modifier = modifier,
     )
@@ -105,7 +103,6 @@ internal fun CleanStatusBarRow(
                     onChange(true)
                 },
                 Modifier.fillMaxWidth().testTag("apply-status-bar"),
-                enabled = enabled,
                 background = CapTheme.colors.action,
             )
         }

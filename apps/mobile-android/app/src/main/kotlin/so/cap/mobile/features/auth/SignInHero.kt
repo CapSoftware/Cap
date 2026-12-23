@@ -2,6 +2,10 @@ package so.cap.mobile.features.auth
 
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -10,12 +14,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -23,6 +28,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -34,6 +40,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -43,6 +50,7 @@ import so.cap.mobile.designsystem.CapColors
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.drawCapHand
+import so.cap.mobile.features.record.dialPlate
 
 /** A recording made on the dial, unrolled into the ruler and link other people watch it on. */
 @Composable
@@ -77,10 +85,30 @@ internal fun HeroPicture(scene: () -> HeroScene, modifier: Modifier = Modifier) 
         }
     val description = stringResource(R.string.sign_in_sample_description)
     val line = remember { Path() }
-    Canvas(modifier.semantics { contentDescription = description }) {
-        drawHero(scene(), words, colors, line)
+    Box(modifier.semantics { contentDescription = description }, Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize(FACE)
+                .fadesWithItsShadow { faceAlpha(scene()) }
+                .dialPlate(CircleShape)
+        )
+        Canvas(Modifier.fillMaxSize()) { drawHero(scene(), words, colors, line) }
     }
 }
+
+/** Fades as one picture. A layer only the size of the dial would cut its shadow off. */
+private fun Modifier.fadesWithItsShadow(shown: () -> Float) = layout { measurable, constraints ->
+    val room = SHADOW_ROOM.roundToPx()
+    val picture = measurable.measure(constraints.offset(room * 2, room * 2))
+    layout(picture.width - room * 2, picture.height - room * 2) {
+        picture.placeWithLayer(-room, -room) {
+            alpha = shown()
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    }
+}
+    .padding(SHADOW_ROOM)
+
+private val SHADOW_ROOM = 80.dp
 
 /** The picture's words are part of the drawing, so they keep their size next to the dial's. */
 private class HeroWords(
@@ -104,19 +132,17 @@ private class HeroWords(
 
 private fun DrawScope.drawHero(scene: HeroScene, words: HeroWords, colors: CapColors, line: Path) {
     val side = size.minDimension
-    val face = side * .48f
-    val outside = face * .92f
-    val curled = 1f - scene.straight
+    val face = side * FACE / 2
+    val outside = face * .93f
     val rulerY = center.y + side * .03f
     val arc = UnrollingArc(center.x, center.y, outside, rulerY)
 
-    if (curled > 0f) drawFace(face, outside, curled, colors)
+    drawRestOfDial(face, outside, faceAlpha(scene), colors)
 
     for (second in 0..HeroScene.LENGTH.toInt()) {
         val major = second % 5 == 0
         arc.moveTo(second.toFloat(), scene.straight)
-        val sunk = mix(1f - fadeBelow(arc.y - center.y + side / 2, side), 1f, scene.straight)
-        drawTick(arc, face * if (major) .12f else .05f, major, sunk, colors)
+        drawTick(arc, face * tickLength(major), major, colors)
     }
 
     if (scene.recorded > 0f) {
@@ -147,51 +173,28 @@ private fun DrawScope.drawHero(scene: HeroScene, words: HeroWords, colors: CapCo
     )
 }
 
-private fun DrawScope.drawFace(face: Float, outside: Float, curled: Float, colors: CapColors) {
-    val alpha = (curled * 1.6f - .6f).coerceIn(0f, 1f)
+/** The ticks no recording this short reaches. They leave with the dial. */
+private fun DrawScope.drawRestOfDial(face: Float, outside: Float, alpha: Float, colors: CapColors) {
     if (alpha == 0f) return
-    drawCircle(
-        Brush.radialGradient(
-            0f to colors.canvas,
-            .53f to colors.canvas,
-            1f to colors.panel,
-            center = center,
-            radius = face,
-        ),
-        radius = face,
-        alpha = alpha,
-    )
-    drawCircle(colors.hairline, face, alpha = alpha, style = Stroke(1.dp.toPx()))
     for (second in HeroScene.LENGTH.toInt() + 1 until 60) {
         val major = second % 5 == 0
         rotate(second * 6f) {
             drawLine(
                 color = colors.onCanvasSecondary,
                 start = Offset(center.x, center.y - outside),
-                end = Offset(center.x, center.y - outside + face * if (major) .12f else .05f),
+                end = Offset(center.x, center.y - outside + face * tickLength(major)),
                 strokeWidth = tickWidth(major),
                 cap = StrokeCap.Round,
                 alpha = alpha * tickAlpha(major),
             )
         }
     }
-    val top = center.y - size.minDimension / 2
-    drawRect(
-        Brush.verticalGradient(
-            .52f to colors.canvas.copy(alpha = 0f),
-            .92f to colors.canvas.copy(alpha = .93f),
-            1f to colors.canvas,
-            startY = top,
-            endY = top + size.minDimension,
-        )
-    )
 }
 
 private fun DrawScope.drawTick(
     arc: UnrollingArc,
     length: Float,
     major: Boolean,
-    alpha: Float,
     colors: CapColors,
 ) {
     drawLine(
@@ -200,7 +203,7 @@ private fun DrawScope.drawTick(
         end = Offset(arc.x - sin(arc.angle) * length, arc.y + cos(arc.angle) * length),
         strokeWidth = tickWidth(major),
         cap = StrokeCap.Round,
-        alpha = alpha * tickAlpha(major),
+        alpha = tickAlpha(major),
     )
 }
 
@@ -219,7 +222,7 @@ private fun DrawScope.drawReadout(
     if (onDial > 0f) {
         drawWords(
             time,
-            Offset(center.x, center.y - side * .04f),
+            center,
             large * mix(.86f, 1f, onDial),
             colors.onCanvas,
             onDial,
@@ -284,12 +287,16 @@ private fun DrawScope.drawWords(
     }
 }
 
-private fun fadeBelow(y: Float, side: Float): Float =
-    ((y / side - .52f) / .4f).coerceIn(0f, 1f) * .93f
+private fun faceAlpha(scene: HeroScene) = ((1f - scene.straight) * 1.6f - .6f).coerceIn(0f, 1f)
+
+private fun tickLength(major: Boolean) = if (major) .082f else .042f
 
 private fun tickAlpha(major: Boolean) = if (major) .7f else .32f
 
-private fun DrawScope.tickWidth(major: Boolean) = if (major) 1.6.dp.toPx() else 1.dp.toPx()
+private fun DrawScope.tickWidth(major: Boolean) = if (major) 2.dp.toPx() else 1.25.dp.toPx()
+
+/** How much of the picture's square the dial fills. */
+private const val FACE = .96f
 
 /** The clock is gone before the arc reaches it, and is back once the ruler is nearly flat. */
 private const val TIME_LEAVES = 0.3f

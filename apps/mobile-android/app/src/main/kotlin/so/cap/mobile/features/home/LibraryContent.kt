@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,10 +51,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -289,6 +293,11 @@ internal fun LibraryContent(
     val showsAdd = folder == null || library.key.scope == LibraryScope.Personal
     val status = library.status
 
+    // The dock rides on the keyboard only for its own field, not for one in a dialog above it.
+    val dockEdge =
+        if (searching) WindowInsets.navigationBars.union(WindowInsets.ime)
+        else WindowInsets.navigationBars
+
     BoxWithConstraints(modifier.fillMaxSize()) {
         val margin = CapTheme.compactMargin
         val large = density.fontScale > 1.3f
@@ -299,6 +308,14 @@ internal fun LibraryContent(
                 large && maxWidth < 600.dp -> 1
                 else -> pictureColumns(maxWidth - margin * 2)
             }
+        // Items glide when the list changes. When the window does, they are simply in their new
+        // place.
+        var settledWidth by remember { mutableStateOf(maxWidth) }
+        LaunchedEffect(maxWidth) {
+            withFrameNanos {}
+            settledWidth = maxWidth
+        }
+        val glides = settledWidth == maxWidth
         val pairs = pictureColumns(maxWidth - margin * 2) == 2 && !large
         val byTime = library.sort.isByTime
         val groups =
@@ -348,6 +365,13 @@ internal fun LibraryContent(
 
         val job = uploads.visibleJob
         val jobs = uploads.jobs
+        val ownFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
+        val sent = jobs.mapNotNull { it.capId }
+        LaunchedEffect(sent) {
+            sent
+                .filter { it !in ownFrames }
+                .forEach { id -> uploads.picture(id)?.let { ownFrames[id] = it.asImageBitmap() } }
+        }
         val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
         val waiting = job?.takeIf {
             !searching &&
@@ -366,6 +390,7 @@ internal fun LibraryContent(
                 isOpen = opened?.selected == cap.id,
                 isLifted = peek.entry?.cap?.id == cap.id,
                 opensFromHere = !opensFolder,
+                ownFrame = ownFrames[cap.id],
             )
         }
 
@@ -395,12 +420,11 @@ internal fun LibraryContent(
                     if (entries.isEmpty() || selection.ids.size == entries.size) null
                     else ({ selection.selectAll(touch.order) }),
             ) {
-                if (!searching) {
+                if (!searching && library.caps.isNotEmpty()) {
                     LibraryViewMenu(
                         layout = browseMorph.layout,
                         sort = library.sort,
-                        sorts = if (library.caps.isEmpty()) emptyList() else library.availableSorts,
-                        canSelect = library.caps.isNotEmpty(),
+                        sorts = library.availableSorts,
                         onLayout = changeLayout,
                         onSort = { next ->
                             scope.launch {
@@ -413,7 +437,7 @@ internal fun LibraryContent(
                 }
             }
             val pull = rememberPullToRefreshState()
-            val dockInsets = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
+            val dockInsets = dockEdge.asPaddingValues()
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = refresh,
@@ -519,7 +543,8 @@ internal fun LibraryContent(
                                 },
                                 onOpen = openFolder,
                                 margin = margin,
-                                modifier = Modifier.bleeds(margin).padding(bottom = 8.dp),
+                                modifier =
+                                    Modifier.bleeds(margin).padding(top = 8.dp, bottom = 8.dp),
                             )
                         }
                     }
@@ -527,6 +552,7 @@ internal fun LibraryContent(
                         wide("upload:${waiting.id}") {
                             UploadTile(
                                 waiting,
+                                ownFrame = waiting.capId?.let(ownFrames::get),
                                 onChooseFile =
                                     if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
                                 onDismiss = { uploads.dismiss(waiting) },
@@ -570,7 +596,8 @@ internal fun LibraryContent(
                                     entry.key in firstKeys
                                 }
                             }
-                            val moves = if (morph.isAtRest) Modifier.animateItem() else Modifier
+                            val moves =
+                                if (glides && morph.isAtRest) Modifier.animateItem() else Modifier
                             val size = if (entry.isWide) pixels.wide else pixels.tile
                             if (layout == LibraryLayout.GRID) {
                                 CapTile(
@@ -617,9 +644,7 @@ internal fun LibraryContent(
                     )
                 }
                 .windowInsetsPadding(
-                    WindowInsets.navigationBars
-                        .union(WindowInsets.ime)
-                        .union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    dockEdge.union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 )
                 .semantics { if (peek.isOpen) hideFromAccessibility() }
                 .padding(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 12.dp),
@@ -766,8 +791,8 @@ private fun libraryDetail(
     library: LibraryModel,
     folder: LibraryFolder?,
 ): String? {
-    if (library.isEmpty && library.status != LibraryModel.Status.Loaded) return null
     if (library.sorting != null) return stringResource(R.string.library_sorting)
+    if (library.isEmpty) return null
     val count = pluralStringResource(R.plurals.folder_cap_count, library.total, library.total)
     val organizations = session.bootstrap?.organizations.orEmpty()
     val organization = organizations.firstOrNull { it.id == session.organizationId }?.name
