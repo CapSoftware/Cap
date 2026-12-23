@@ -362,7 +362,7 @@ fn calculate_word_highlight(
         .iter()
         .enumerate()
         .filter(|(index, other)| {
-            other.start > word.start || (other.start == word.start && *index > word_idx)
+            other.end > word.end || (other.end == word.end && *index > word_idx)
         })
         .map(|(_, other)| other.start)
         .min_by(f32::total_cmp);
@@ -1760,6 +1760,22 @@ mod tests {
         );
         for (time, index) in [(0.9, 1), (1.2, 1), (2.0, 1), (4.25, 0), (4.6, 0)] {
             assert_eq!(find_active_word_index(time, &words), Some(index));
+        }
+    }
+
+    #[test]
+    fn nested_highlights_fade_only_after_the_last_word_ends() {
+        let short = word(2., 2.5);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 1), ([long, short], 0)] {
+            let intensity = |time, index: usize| {
+                super::calculate_word_highlight(time, &words[index], index, &words, 0.25)
+            };
+            assert_eq!(intensity(2.5, 1 - last), 0.);
+            assert_eq!(intensity(2.625, 1 - last), 0.);
+            assert_eq!(intensity(2.625, last), 1.);
+            assert_eq!(intensity(3.125, last), 0.875);
+            assert_eq!(intensity(3.25, last), 0.);
         }
     }
 
