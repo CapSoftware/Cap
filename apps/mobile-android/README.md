@@ -93,22 +93,25 @@ If the fixture listens somewhere else, say where:
 ## Debug and release builds
 
 - Debug builds install as `so.cap.mobile.debug`, so a debug and a release build can sit on one device.
-- Only debug builds allow HTTP, and only to `localhost` and `127.0.0.1`, through `app/src/debug/res/xml/network_security_config.xml`. Release builds carry no network security config.
+- Only debug builds allow HTTP, and only to `localhost` and `127.0.0.1`, through `app/src/localServer/res/xml/network_security_config.xml`, which the two benchmark build types share. Release builds carry no network security config.
 - Release builds are unsigned by default when no signing variables are set, and R8 shrinks and obfuscates them with Android's optimising defaults and the rules the libraries ship. No app rules are needed so far. `./gradlew :app:testReleaseShrunkUnitTest` runs R8 again over the release classes with the release configuration, writing class files instead of DEX, and runs `app/src/testRelease` against the result: a Caps back stack saved and restored through Navigation 3's serialiser, which finds each route's serialiser by reflection, the iOS fixtures decoded and passed through the snapshot cache, and pending uploads written and read back.
 - To produce a signed release locally, set all four environment variables (`CAP_UPLOAD_KEYSTORE`, `CAP_UPLOAD_STORE_PASSWORD`, `CAP_UPLOAD_KEY_ALIAS` and `CAP_UPLOAD_KEY_PASSWORD`); setting only a subset fails the build. `versionCode` defaults to `1` locally and can be overridden with `CAP_ANDROID_VERSION_CODE` (falling back to `GITHUB_RUN_NUMBER`). The Google Services Gradle plugin is applied only when `app/google-services.json` is present.
 - `.github/workflows/android-release.yml` builds a signed AAB on `android-v*` tags or manual `workflow_dispatch` and uploads both `app-release.aab` and `mapping.txt` as a workflow artifact. It requires the GitHub Actions secrets `CAP_UPLOAD_KEYSTORE_BASE64`, `CAP_UPLOAD_STORE_PASSWORD`, `CAP_UPLOAD_KEY_ALIAS` and `CAP_UPLOAD_KEY_PASSWORD`. Optional secrets are `GOOGLE_SERVICES_JSON` (written to `app/google-services.json` before building) and `PLAY_SERVICE_ACCOUNT_JSON` (enables uploading to the Play internal testing track on tag pushes or when the manual `upload_to_play` input is checked).
 - minSdk is 29 and targetSdk is 37. compileSdk is 37.2 because Compose 1.13.0 only compiles against API 37.1 or later.
 - Backup is switched off (`allowBackup="false"`) and both backup rule files exclude every domain, for cloud backup and for device transfer. The saved session is a file in the no-backup directory, sealed with a key that stays in the Android Keystore, so it is neither copied off the device nor readable on it.
 
-## Baseline profile
+## Benchmarks and profiles
 
-`baselineprofile/` is a test module that drives the release app and records the classes and methods it uses at start-up. The app ships the profile it produces, and ProfileInstaller compiles it ahead of time on devices that install the app from outside the Play Store. Generating one needs a device or emulator on API 33 or later, or a rooted one on API 28 or later:
+`baselineprofile/` is a test module that drives the release code. Two build types exist only for it, both installed as `so.cap.mobile.benchmark` and never shipped:
 
-```sh
-./gradlew :app:generateBaselineProfile
-```
+- `benchmarkRelease` is the release build, minified and not debuggable. The benchmarks measure it.
+- `nonMinifiedRelease` is the same without obfuscation. The profiles are recorded from it.
 
-The profile is written to `app/src/release/generated/baselineProfiles` and is meant to be committed. The journey only starts the app, which shows the sign-in screen, because a release build cannot be pointed at the fixture server. No profile has been generated or measured yet.
+Started once with `capApiBaseUrl` and `capDebugSession`, they remember the server and stay signed in, so each measured start is the launcher's own intent. `StartupBenchmark` times cold, warm and hot starts to the first frame and to home's content, `ScreenBenchmark` times the library, scrolling, the first video frame, mode switches and the Studio editor, and `MemoryTour` keeps the app busy for three minutes.
+
+The app ships the baseline and startup profiles in `app/src/release/generated/baselineProfiles`, and ProfileInstaller compiles the baseline profile ahead of time on devices that install the app from outside the Play Store. `BaselineProfileGenerator` records them from a signed-in session: start, library, a Cap, playback, Studio and settings. It needs an API 33 or later device, or a rooted one on API 28 or later.
+
+`-PcomposeReports` writes the Compose compiler's stability report to `app/build/compose`. `app/compose-stability.conf` lists the `capkit` models that never change after they are made.
 
 ## Dependencies and licences
 
