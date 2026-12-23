@@ -417,7 +417,7 @@ private fun RootToolRow(model: StudioEditorModel) {
         } else {
             EditorTools(
                 listOf(clips) + items.values,
-                maximumColumns = 4,
+                maximumColumns = 5,
                 height = 68.dp,
                 modifier = Modifier.testTag("studio-tool-row"),
             )
