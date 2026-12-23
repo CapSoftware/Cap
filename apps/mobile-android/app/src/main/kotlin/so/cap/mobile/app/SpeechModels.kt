@@ -107,7 +107,7 @@ sealed interface SpeechModelStatus {
 class SpeechModelCheckException : Exception("The speech model failed its check and was deleted")
 
 class SpeechModels(context: Context, val preferences: SpeechPreferences) {
-    private val workManager = WorkManager.getInstance(context)
+    private val workManager by lazy { WorkManager.getInstance(context) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val activities = context.getSystemService(ActivityManager::class.java)
 
@@ -119,11 +119,12 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
         )
     }
 
-    val store =
+    val store by lazy {
         ModelStore(
             context.noBackupFilesDir.resolve("models"),
             OkHttpClient.Builder().followSslRedirects(false).build(),
         )
+    }
 
     private val installed by lazy { MutableStateFlow(store.installed(model) != null) }
 

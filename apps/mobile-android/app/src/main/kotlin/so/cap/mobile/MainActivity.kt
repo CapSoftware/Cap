@@ -175,7 +175,9 @@ class MainActivity : ComponentActivity() {
                 LocalPictureInPicture provides pictureInPicture,
             ) {
                 val appearance by
-                    services.settings.appearance.collectAsState(initial = Appearance.System)
+                    services.settings.appearance.collectAsState(
+                        initial = services.settings.loadedAppearance ?: Appearance.System
+                    )
                 val systemDark = isSystemInDarkTheme()
                 CapTheme(
                     darkTheme =

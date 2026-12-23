@@ -46,6 +46,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
+import okhttp3.OkHttpClient
 import so.cap.kit.AnalyticsPoint
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.CapApiError
@@ -107,7 +108,12 @@ class GalleryActivity : ComponentActivity() {
         val images =
             imageLoader(
                 this,
-                imageHttpClient(ImageRequestInterceptor(environment) { emptyMap() }),
+                lazy {
+                    imageHttpClient(
+                        OkHttpClient(),
+                        ImageRequestInterceptor(environment) { emptyMap() },
+                    )
+                },
                 (application as CapApplication).services.imageCache,
             )
         setContent {

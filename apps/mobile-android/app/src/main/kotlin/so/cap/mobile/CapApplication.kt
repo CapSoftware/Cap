@@ -1,6 +1,8 @@
 package so.cap.mobile
 
 import android.app.Application
+import androidx.work.Configuration
+import kotlin.concurrent.thread
 import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
 import so.cap.mobile.app.CapturePreferences
@@ -11,7 +13,7 @@ import so.cap.mobile.app.SpeechPreferences
 import so.cap.mobile.app.imageDiskCache
 import so.cap.mobile.features.cap.NowPlaying
 
-open class CapApplication : Application() {
+open class CapApplication : Application(), Configuration.Provider {
     private val imageCache by lazy { imageDiskCache(this) }
     private val playback by lazy {
         PlaybackPreferences(filesDir.resolve("datastore/playback.preferences_pb"))
@@ -37,6 +39,19 @@ open class CapApplication : Application() {
             speech,
             settings,
         )
+    }
+
+    override val workManagerConfiguration = Configuration.Builder().build()
+
+    // The activity needs the saved session, settings and mode before it can draw anything. Reading
+    // them starts here, alongside the platform's own work to launch it.
+    override fun onCreate() {
+        super.onCreate()
+        thread(name = "preferences") {
+            settings
+            capture
+        }
+        thread(name = "services") { services.prepare() }
     }
 
     val services: AppServices
