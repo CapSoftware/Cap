@@ -311,7 +311,7 @@ class ScreenRecordingTest {
     }
 
     @Test
-    fun stoppingFromTheNotificationEndsTheRecordingAndSaysItIsSaved() {
+    fun stoppingFromTheNotificationEndsTheRecordingAndHandsOverItsLink() {
         relay.createsRecordings = true
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -332,7 +332,7 @@ class ScreenRecordingTest {
         stop.click()
         runBlocking { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
-        assertNotNull(device.wait(Until.findObject(By.text(SAVED)), WAIT_MILLIS))
+        assertNotNull(device.wait(Until.findObject(By.text(LINK_READY)), WAIT_MILLIS))
         device.pressHome()
     }
 
@@ -697,7 +697,7 @@ class ScreenRecordingTest {
         const val WAIT_MILLIS = 10_000L
         const val CHOICE_MILLIS = 3_000L
         const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
-        const val SAVED = "Your recording is saved"
+        val LINK_READY: Pattern = Pattern.compile("Link copied|Ready to share")
         const val RECORDING = "Recording your screen"
         const val NOTIFICATION_ROW = "com.android.systemui:id/expandableNotificationRow"
         const val EXPAND_BUTTON = "android:id/expand_button"

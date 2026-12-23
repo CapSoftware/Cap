@@ -238,8 +238,11 @@ class StudioRecordingService : Service() {
         }
         startForeground(
             NOTIFICATION_ID,
-            if (seconds > ZERO) services.notifications.recordingCountdown(recordingAt)
-            else recordingNotification(recordingAt, withCamera),
+            if (seconds > ZERO) {
+                services.notifications.recordingCountdown(recordingAt, stopFromNotification(this))
+            } else {
+                recordingNotification(recordingAt, withCamera)
+            },
             types,
         )
         val countdown = RecordingCountdown(seconds)
@@ -548,6 +551,7 @@ class StudioRecordingService : Service() {
                 stopping = false,
                 studio = true,
                 paused = clock.isPaused,
+                pausedAtMillis = clock.pausedAt,
             ),
         )
         overlay?.update()
