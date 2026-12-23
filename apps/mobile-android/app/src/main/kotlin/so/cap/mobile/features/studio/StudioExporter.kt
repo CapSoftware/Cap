@@ -193,6 +193,7 @@ fun startStudioExport(
                                             project.captions.style,
                                             width,
                                             height,
+                                            project.captions.lift,
                                         )
                                     )
                                 ),
@@ -459,16 +460,17 @@ private fun screenSequence(
     val effects =
         Effects(
             emptyList(),
-            listOf(
-                Presentation.createForWidthAndHeight(
-                    width,
-                    height,
-                    Presentation.LAYOUT_SCALE_TO_FIT,
-                ),
-                MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
-                OverlayEffect(overlays),
-                MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
-            ) +
+            listOfNotNull(HideEffect.of(project, screen)) +
+                listOf(
+                    Presentation.createForWidthAndHeight(
+                        width,
+                        height,
+                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    ),
+                    MatrixTransformation { Matrix().apply { setScale(placement, placement) } },
+                    OverlayEffect(overlays),
+                    MatrixTransformation { timeUs -> zoomMatrix(project, output, display, timeUs) },
+                ) +
                 listOfNotNull(
                     ZoomBlur(project, output, display).takeIf { motionBlur },
                     CameraCutout(project, output, holdMs).takeIf { withCamera },
