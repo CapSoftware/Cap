@@ -54,7 +54,7 @@ internal fun Stage(
     ) {
         Box(
             Modifier.then(
-                    if (viewer.showsStrip || viewer.isFull) Modifier
+                    if (!canPull || viewer.showsStrip || viewer.isFull) Modifier
                     else Modifier.capShared("cap-thumb-${model.id.rawValue}")
                 )
                 .aspectRatio(ratio)

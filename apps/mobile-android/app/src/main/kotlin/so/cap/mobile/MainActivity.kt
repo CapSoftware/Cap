@@ -75,6 +75,7 @@ import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
 import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.LocalCapPreload
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
@@ -170,6 +171,10 @@ class MainActivity : ComponentActivity() {
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
+                LocalCapPreload provides
+                    { id ->
+                        sessions.session?.let { capModels.prepare(Route.Cap(id), it) }
+                    },
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(initial = Appearance.System)
