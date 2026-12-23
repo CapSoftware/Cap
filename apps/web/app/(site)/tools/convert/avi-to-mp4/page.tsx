@@ -6,14 +6,14 @@ import { ogImageUrl } from "@/lib/og/url";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 const ogImage = ogImageUrl({
-	title: "AVI to MP4 converter",
+	title: "Convert AVI to MP4 - free, in your browser",
 	tag: "Tools",
 });
 
 export const metadata: Metadata = {
-	title: "AVI to MP4 converter | Cap",
+	title: "AVI to MP4 Converter - Free Online Video Converter | Cap",
 	description:
-		"Convert an AVI file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+		"Convert AVI videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 	keywords: [
 		"avi to mp4 converter",
 		"convert avi to mp4 online",
@@ -24,9 +24,9 @@ export const metadata: Metadata = {
 		"convert avi video online",
 	],
 	openGraph: {
-		title: "AVI to MP4 converter | Cap",
+		title: "AVI to MP4 Converter - Free Online Video Converter | Cap",
 		description:
-			"Convert an AVI file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert AVI videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 		url: "https://cap.so/tools/convert/avi-to-mp4",
 		siteName: "Cap",
 		images: [
@@ -34,7 +34,7 @@ export const metadata: Metadata = {
 				url: ogImage,
 				width: 1200,
 				height: 630,
-				alt: "AVI to MP4 converter",
+				alt: "Convert AVI to MP4 - free, in your browser",
 			},
 		],
 		locale: "en_US",
@@ -42,9 +42,9 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "AVI to MP4 converter | Cap",
+		title: "AVI to MP4 Converter - Free Online Video Converter | Cap",
 		description:
-			"Convert an AVI file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert AVI videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 		images: [ogImage],
 	},
 	alternates: {
