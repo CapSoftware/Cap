@@ -80,6 +80,7 @@ import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.features.launch.launchMark
 
 enum class RecorderVisualPhase {
     Idle,
@@ -368,7 +369,7 @@ private fun RecorderHeader(
                 Image(
                     painterResource(CapTheme.lockup),
                     "Cap",
-                    Modifier.padding(start = 12.dp, end = 10.dp).size(106.dp, 40.dp),
+                    Modifier.padding(start = 12.dp, end = 10.dp).size(106.dp, 40.dp).launchMark(),
                 )
             }
         },
