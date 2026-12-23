@@ -44,7 +44,7 @@ internal fun Stage(
     val touch = remember(player) { StageTouch() }
     val pull = rememberPullBack()
     val ratio = aspect()
-    val title = model.cap?.title.orEmpty()
+    val title = model.knownCap?.title.orEmpty()
     if (player != null) PresentedEffect(player)
     Box(
         Modifier.fillMaxSize()

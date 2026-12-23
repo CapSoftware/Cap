@@ -107,7 +107,7 @@ class CapDetailModel(
 
     val preview: CapSummary? = session.knownCap(target.id.rawValue)
 
-    val cap: CapSummary?
+    val knownCap: CapSummary?
         get() = detail?.cap ?: preview
 
     var content: Content by mutableStateOf(Content.Loading)
@@ -444,7 +444,7 @@ class CapDetailModel(
         transcriptUrl = playback.transcriptUrl
         val url = SafeUrl.media(playback.url, api.environment) ?: return false
         mediaKind = playback.kind
-        mediaVersion = cap?.updatedAt?.toEpochMilli()
+        mediaVersion = knownCap?.updatedAt?.toEpochMilli()
         mediaUrl = url
         playbackFailed = false
         playbackAttempt += 1

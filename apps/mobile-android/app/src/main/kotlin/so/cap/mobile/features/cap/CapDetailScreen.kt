@@ -144,7 +144,7 @@ private fun Viewer(
     onBack: () -> Unit,
 ) {
     val viewer = rememberViewerState()
-    val poster = rememberPoster(model.cap)
+    val poster = rememberPoster(model.knownCap)
     val detail = model.detail
     val problem = problemFor(model.content)
     val inPane = LocalCapSelection.current != null
@@ -214,14 +214,14 @@ private fun Viewer(
         strip = {
             if (viewer.showsStrip) {
                 CapMediaTheme {
-                    ViewerStrip(playable, model.cap?.title.orEmpty(), onOpen = viewer::expand)
+                    ViewerStrip(playable, model.knownCap?.title.orEmpty(), onOpen = viewer::expand)
                 }
             }
         },
         feed = {
             when {
                 problem != null -> ProblemDetails(model, problem, onBack)
-                detail == null -> LoadingDetails(model.cap?.title)
+                detail == null -> LoadingDetails(model.knownCap?.title)
                 else -> Talk(model, playable, detail, session, viewer)
             }
         },
@@ -239,7 +239,7 @@ private fun Viewer(
 }
 
 private val CapDetailModel.expectsVideo: Boolean
-    get() = content == Content.Loading && (cap == null || cap?.durationSeconds != null)
+    get() = content == Content.Loading && (knownCap == null || knownCap?.durationSeconds != null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

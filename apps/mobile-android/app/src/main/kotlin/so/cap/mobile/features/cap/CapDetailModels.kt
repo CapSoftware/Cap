@@ -115,7 +115,7 @@ class CapDetailModels(
                         }
                         val speed = preferences.speed()
                         val captions = preferences.captionsEnabled()
-                        val cap = model.cap
+                        val cap = model.knownCap
                         val watched =
                             if (resumed != null || start != null || model.target.commentId != null)
                                 null

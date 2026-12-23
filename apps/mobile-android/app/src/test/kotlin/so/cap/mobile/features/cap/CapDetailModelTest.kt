@@ -633,7 +633,7 @@ class CapDetailModelTest {
         }
         session.library(LibraryKey("org_cap", LibraryScope.Personal, null)).refresh().join()
         val model = CapDetailModel(first.target, session.api, OkHttpClient(), session, clock.scope)
-        assertEquals("Walkthrough", model.cap?.title)
+        assertEquals("Walkthrough", model.knownCap?.title)
 
         model.load().join()
 
