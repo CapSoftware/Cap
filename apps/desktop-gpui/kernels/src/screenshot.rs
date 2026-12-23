@@ -977,37 +977,42 @@ fn pixelate_region(
     (x0, y0, width, height): (u32, u32, u32, u32),
     block: u32,
 ) -> Option<image::RgbaImage> {
+    let offsets = pixelated_samples(width, block).map(|x| x0 as usize + x);
+    let mut columns: Vec<usize> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for x in pixelated_samples(width, block) {
-        let offset = (x0 as usize + x) * 4;
-        if let Some((last, count)) = runs.last_mut()
-            && *last == offset
-        {
-            *count += 1;
-        } else {
-            runs.push((offset, 1));
+    // Downscaled exports can have runs too short to pay for grouping the samples.
+    let direct = block < 4;
+    if direct {
+        columns = offsets.collect();
+    } else {
+        for offset in offsets {
+            if let Some((last, count)) = runs.last_mut()
+                && *last == offset
+            {
+                *count += 1;
+            } else {
+                runs.push((offset, 1));
+            }
         }
     }
-    let row_bytes = width as usize * 4;
-    let mut pixels = Vec::with_capacity(row_bytes * height as usize);
+    let mut pixels = Vec::<[u8; 4]>::with_capacity(width as usize * height as usize);
     let mut previous = None;
     for y in pixelated_samples(height, block) {
-        let start = pixels.len();
         if previous == Some(y) {
-            pixels.extend_from_within(start - row_bytes..);
+            pixels.extend_from_within(pixels.len() - width as usize..);
             continue;
         }
-        let row = &rgba[(y0 as usize + y) * stride..];
-        pixels.resize(start + row_bytes, 0);
-        let mut dest = pixels[start..].as_chunks_mut::<4>().0;
-        for &(offset, count) in &runs {
-            let (span, rest) = dest.split_at_mut(count);
-            span.fill(row[offset..offset + 4].try_into().unwrap());
-            dest = rest;
+        let row = rgba[(y0 as usize + y) * stride..].as_chunks::<4>().0;
+        if direct {
+            pixels.extend(columns.iter().map(|&x| row[x]));
+        } else {
+            for &(x, count) in &runs {
+                pixels.resize(pixels.len() + count, row[x]);
+            }
         }
         previous = Some(y);
     }
-    image::RgbaImage::from_raw(width, height, pixels)
+    image::RgbaImage::from_raw(width, height, pixels.into_flattened())
 }
 
 fn pixelated_samples(size: u32, block: u32) -> impl Iterator<Item = usize> {
@@ -1865,20 +1870,22 @@ mod tests {
     fn benchmark_pixelate_bands() {
         let rgba = gradient(1920, 1080);
         let region = (11, 13, 1891, 1059);
-        let expected = reference_pixelate(&rgba, 1920, region, 16);
-        let mut samples = [0; 21];
-        for sample in &mut samples {
-            let start = std::time::Instant::now();
-            let result = std::hint::black_box(
-                mask_filter(&rgba, 1920, 1080, region, true, 16.)
-                    .unwrap()
-                    .into_raw(),
-            );
-            *sample = start.elapsed().as_micros();
-            assert!(result == expected);
+        for block in [2, 3, 4, 16] {
+            let expected = reference_pixelate(&rgba, 1920, region, block);
+            let mut samples = [0; 21];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                let result = std::hint::black_box(
+                    mask_filter(&rgba, 1920, 1080, region, true, f64::from(block))
+                        .unwrap()
+                        .into_raw(),
+                );
+                *sample = start.elapsed().as_micros();
+                assert!(result == expected, "block {block}");
+            }
+            samples.sort_unstable();
+            eprintln!("pixelate_bands block {block}: {} us", samples[10]);
         }
-        samples.sort_unstable();
-        eprintln!("pixelate_bands {} us", samples[10]);
     }
 
     #[test]
@@ -1896,7 +1903,7 @@ mod tests {
             (60, 0, 1, 47),
             (10, 11, 50, 36),
         ] {
-            for level in [1., 2., 2.6, 3., 7., 16., 40., 100.] {
+            for level in [1., 2., 2.6, 3., 3.49, 3.5, 4., 7., 16., 40., 100.] {
                 let block = (f64::round(level) as u32).max(2);
                 let actual =
                     mask_filter(&rgba, frame_width, frame_height, region, true, level).unwrap();
