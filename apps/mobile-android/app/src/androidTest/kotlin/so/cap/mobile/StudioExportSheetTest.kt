@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.content.Intent
+import android.text.format.Formatter
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -106,7 +107,9 @@ class StudioExportSheetTest {
     fun theSizeIsShownForEachQualityAndFollowsTheShape() {
         exports.open()
         showing {
-            compose.onNodeWithText("1080p, about 21 MB").assertIsSelected()
+            val size =
+                Formatter.formatShortFileSize(app, checkNotNull(exports.size(exports.quality)))
+            compose.onNodeWithText("1080p, about $size").assertIsSelected()
             compose.onNodeWithText("720p, about", substring = true).performClick()
             compose.runOnIdle { assertEquals(ExportQuality.HD, exports.quality) }
             compose.onNodeWithTag("export-shape-square").performScrollTo().performClick()

@@ -514,7 +514,10 @@ class StudioTest {
                 SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
             )
         val captioned =
-            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
+            recorded.copy(
+                camera = recorded.camera.copy(hide = true),
+                captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN),
+            )
         val plain = export(captioned, "plain.mp4")
         val burned =
             export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))

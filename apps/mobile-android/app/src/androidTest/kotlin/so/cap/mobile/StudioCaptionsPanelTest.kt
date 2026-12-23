@@ -6,11 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.MainScope
 import org.junit.Assert.assertEquals
@@ -61,14 +64,19 @@ class StudioCaptionsPanelTest {
         }
     }
 
-    private fun style(name: String) = compose.onNodeWithTag("studio-captions-style-$name")
+    private fun style(name: String) = shown("studio-captions-style-$name")
+
+    private fun shown(tag: String): SemanticsNodeInteraction {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(tag))
+        return compose.onNodeWithTag(tag)
+    }
 
     @Test
     fun choosingAStyleTurnsCaptionsOnAndStartsWritingThemOnce() {
         showCaptions()
         style("off").assertIsSelected()
 
-        style("block").performScrollTo().performClick()
+        style("block").performClick()
 
         style("block").assertIsSelected()
         compose.runOnIdle {
@@ -78,14 +86,14 @@ class StudioCaptionsPanelTest {
             state =
                 CaptionsState(transcript().words, state.speech, SpeechModelStatus.Ready, 1, false)
         }
-        style("wordbyword").performScrollTo().performClick()
+        style("wordbyword").performClick()
         compose.runOnIdle {
             assertEquals(CaptionStyle.HIGHLIGHT, editor.project.captions.style)
             assertEquals(listOf("begin"), calls)
         }
-        style("off").performScrollTo().performClick()
+        style("off").performClick()
         compose.runOnIdle { assertFalse(editor.project.captions.enabled) }
-        compose.onNodeWithTag("studio-captions-words").performScrollTo().performClick()
+        shown("studio-captions-words").performClick()
         compose.runOnIdle { assertEquals(StudioEditorModel.Tool.WORDS, editor.tool) }
     }
 
