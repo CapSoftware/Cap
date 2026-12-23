@@ -82,6 +82,8 @@ internal constructor(
 
     var isPictureInPicture by mutableStateOf(false)
 
+    internal var resumeSeen = false
+
     val controls = ControlsState(scope, visible = !autoplay)
 
     var currentTime by mutableDoubleStateOf(start ?: 0.0)
@@ -348,11 +350,12 @@ internal constructor(
         controls.show()
     }
 
-    fun hold() {
-        if (!isPlaying || heldRate != null) return
+    fun hold(): Boolean {
+        if (!isPlaying || heldRate != null) return false
         val faster = PlaybackSpeeds.whileHeld(rate)
         heldRate = faster
         player.setPlaybackSpeed(faster)
+        return true
     }
 
     fun letGo() {
