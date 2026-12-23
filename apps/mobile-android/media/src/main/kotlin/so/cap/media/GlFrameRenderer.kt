@@ -15,6 +15,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -30,8 +31,10 @@ object CaptureClock {
     fun nowUs(): Long = nowNs() / 1_000
 }
 
-internal class FrameClock(realtime: Boolean) {
-    private var offsetNs = if (realtime) 0L else null
+internal class FrameClock
+private constructor(private var offsetNs: Long?, private val farthestAheadNs: Long) {
+    constructor(realtime: Boolean) : this(if (realtime) 0L else null, Long.MAX_VALUE)
+
     var lastInputNs = Long.MIN_VALUE
         private set
 
@@ -41,14 +44,25 @@ internal class FrameClock(realtime: Boolean) {
     fun stamp(timeNs: Long, nowNs: Long): Long {
         lastInputNs = timeNs
         val known = offsetNs
+        val lateNs = known?.let { nowNs - (timeNs + it) }
         val offset =
-            if (known == null || nowNs - (timeNs + known) > STALE_NS) nowNs - timeNs else known
+            if (known == null || lateNs == null || lateNs > STALE_NS || -lateNs > farthestAheadNs) {
+                nowNs - timeNs
+            } else {
+                known
+            }
         offsetNs = offset
         return timeNs + offset
     }
 
-    private companion object {
-        const val STALE_NS = 1_000_000_000L
+    companion object {
+        private const val STALE_NS = 1_000_000_000L
+        private const val AHEAD_NS = 100_000_000L
+
+        // The display stamps its pictures on the clock that stops while the phone sleeps. Moving
+        // them to the capture clock by the difference between the two keeps sound and picture
+        // together; going by when the first one arrived would build its delay into the recording.
+        fun screen(sleptNs: Long) = FrameClock(sleptNs, AHEAD_NS)
     }
 }
 
@@ -63,21 +77,69 @@ internal class FrameSource(
 class GlFrameRenderer {
     private class Frame(val sampling: Affine, val source: FrameSource)
 
-    private class Output(
-        val surface: EGLSurface,
-        val width: Int,
-        val height: Int,
-        val relay: Relay?,
-        val failed: () -> Unit,
-    )
+    private class Target(val width: Int, val height: Int, val lost: (Surface) -> Unit)
 
-    private val thread = HandlerThread("so.cap.media.GlFrameRenderer").apply { start() }
+    private class Output(
+        val input: Surface,
+        val surface: EGLSurface,
+        val target: Target,
+        val relay: Relay?,
+    ) {
+        val framing = Framing(mirrored = false)
+    }
+
+    private class Viewfinder(val surface: EGLSurface) {
+        val framing = Framing()
+        val size = IntArray(2)
+    }
+
+    private class Framing(private val mirrored: Boolean? = null) {
+        private val matrix = FloatArray(9)
+        private var frame: Frame? = null
+        private var rotation = 0
+        private var width = 0
+        private var height = 0
+
+        fun of(frame: Frame, rotation: Int, width: Int, height: Int): FloatArray {
+            if (
+                frame !== this.frame ||
+                    rotation != this.rotation ||
+                    width != this.width ||
+                    height != this.height
+            ) {
+                val source = frame.source
+                val mirror = mirrored ?: source.front
+                val cover =
+                    FrameGeometry.cover(
+                        source.width,
+                        source.height,
+                        rotation,
+                        width,
+                        height,
+                        mirror,
+                    )
+                (frame.sampling * cover).columnMajor().copyInto(matrix)
+                this.frame = frame
+                this.rotation = rotation
+                this.width = width
+                this.height = height
+            }
+            return matrix
+        }
+    }
+
+    private val thread =
+        HandlerThread("so.cap.media.GlFrameRenderer", Process.THREAD_PRIORITY_DISPLAY).apply {
+            start()
+        }
     private val handler = Handler(thread.looper)
     private val matrix = FloatArray(16)
+    private val lastMatrix = FloatArray(16)
     private val hold = Runnable {
         pacer.repeatMissed(CaptureClock::nowNs, ::encode)
         if (encoder != null) scheduleHold()
     }
+    private val beginStill = Runnable { open() }
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var idle: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -92,9 +154,14 @@ class GlFrameRenderer {
     private var pacer = FramePacer(null)
     private var frame: Frame? = null
     private var displayRotation = 0
+    private var target: Target? = null
     private var encoder: Output? = null
+    private var holding = false
+    private var beginNs: Long? = null
+    private var settleNs = 0L
+    private var current: EGLSurface? = null
     private var lastEncodedNs = Long.MIN_VALUE
-    private var viewfinder: EGLSurface? = null
+    private var viewfinder: Viewfinder? = null
     private var released = false
 
     init {
@@ -112,7 +179,7 @@ class GlFrameRenderer {
     }
 
     internal fun attachCamera(source: FrameSource, ready: (Surface) -> Unit) =
-        attach(source, null, ready)
+        attach(source, null, { FrameClock(source.realtimeTimestamps) }, ready)
 
     fun attachScreen(
         width: Int,
@@ -124,16 +191,25 @@ class GlFrameRenderer {
         attach(
             FrameSource(width, height, 0, front = false, realtimeTimestamps = false),
             FramePacer(fps, repeatsStillFrames),
+            { FrameClock.screen(CaptureClock.nowNs() - System.nanoTime()) },
             ready,
         )
 
-    private fun attach(source: FrameSource, pacer: FramePacer?, ready: (Surface) -> Unit) {
+    private fun attach(
+        source: FrameSource,
+        pacer: FramePacer?,
+        clock: () -> FrameClock,
+        ready: (Surface) -> Unit,
+    ) {
         handler.post {
             val surface = inputSurface
             if (released || surface == null) return@post
             this.source = source
-            if (pacer != null) this.pacer = pacer
-            clock = FrameClock(source.realtimeTimestamps)
+            if (pacer != null) {
+                pacer.divisor = this.pacer.divisor
+                this.pacer = pacer
+            }
+            this.clock = clock()
             input?.setDefaultBufferSize(source.width, source.height)
             ready(surface)
         }
@@ -152,25 +228,85 @@ class GlFrameRenderer {
             if (released) return@post
             dropViewfinder()
             val window = surface?.let(::window) ?: return@post
-            viewfinder = window
-            if (EGL14.eglMakeCurrent(display, window, window, context)) {
-                EGL14.eglSwapInterval(display, 0)
-            }
+            viewfinder = Viewfinder(window)
+            if (use(window)) EGL14.eglSwapInterval(display, 0)
             show()
         }
     }
 
-    fun startEncoding(surface: Surface, width: Int, height: Int, failed: () -> Unit) {
+    fun startEncoding(surface: Surface, width: Int, height: Int, failed: () -> Unit) =
+        startEncoding(surface, Target(width, height) { failed() }, held = false)
+
+    fun encodeInto(writer: SegmentWriter, width: Int, height: Int, held: Boolean = true) {
+        writer.follow(
+            object : SegmentWriter.Input {
+                override fun encodeTo(surface: Surface) = moveEncoding(surface)
+
+                override fun pace(divisor: Int) {
+                    handler.post { pacer.divisor = divisor }
+                }
+            }
+        )
+        startEncoding(
+            writer.inputSurface,
+            Target(width, height, writer::surfaceFailed),
+            held,
+        )
+    }
+
+    private fun startEncoding(surface: Surface, target: Target, held: Boolean) {
         handler.post {
             if (released) return@post
             dropEncoder()
-            encoder = output(surface, width, height, failed) ?: return@post failed()
+            this.target = target
+            holding = held
+            beginNs = null
             lastEncodedNs = Long.MIN_VALUE
+            encoder = output(surface, target) ?: return@post target.lost(surface)
         }
+    }
+
+    private fun moveEncoding(surface: Surface) {
+        handler.post {
+            val target = target
+            if (released || target == null) return@post
+            dropEncoder()
+            encoder = output(surface, target) ?: return@post target.lost(surface)
+            if (holding) return@post
+            if (pacer.repeats) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
+            else encode(CaptureClock.nowNs())
+            if (encoder != null) scheduleHold()
+        }
+    }
+
+    fun begin(atNs: Long, settleNs: Long = 0) {
+        handler.post {
+            if (released || !holding) return@post
+            beginNs = atNs
+            this.settleNs = settleNs
+            val waitNs = atNs + STILL_NS - CaptureClock.nowNs()
+            handler.postDelayed(beginStill, max(0, waitNs / 1_000_000))
+        }
+    }
+
+    // The first picture is stamped with the moment recording was meant to begin. It is the first
+    // one drawn once a countdown has had time to leave the screen, or the newest one if nothing on
+    // the screen is moving.
+    private fun open() {
+        val at = beginNs
+        if (!holding || at == null || frame == null) return
+        handler.removeCallbacks(beginStill)
+        holding = false
+        beginNs = null
+        pacer.begin(at)
+        if (encode(at)) scheduleHold()
     }
 
     fun stopEncoding(stopped: () -> Unit) {
         val posted = handler.post {
+            handler.removeCallbacks(beginStill)
+            target = null
+            holding = false
             dropEncoder()
             stopped()
         }
@@ -224,7 +360,7 @@ class GlFrameRenderer {
                 0,
             )
         check(idle != EGL14.EGL_NO_SURFACE)
-        check(EGL14.eglMakeCurrent(display, idle, idle, context))
+        check(use(idle))
         program = program()
         GLES20.glUseProgram(program)
         transform = GLES20.glGetUniformLocation(program, "transform")
@@ -271,7 +407,7 @@ class GlFrameRenderer {
         val source = source
         val clock = clock
         if (released || frames == null) return
-        if (pacer.repeats) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
+        if (pacer.repeats && !holding) pacer.repeatMissed(CaptureClock::nowNs, ::encode)
         try {
             frames.updateTexImage()
         } catch (_: RuntimeException) {
@@ -286,9 +422,18 @@ class GlFrameRenderer {
             return show()
         }
         frames.getTransformMatrix(matrix)
-        frame = Frame(FrameGeometry.sensorSampling(Affine.fromColumnMajor(matrix)), source)
-        val time = clock.stamp(frames.timestamp, CaptureClock.nowNs())
-        if (pacer.admit(time) && encode(time)) scheduleHold()
+        if (frame?.source !== source || !matrix.contentEquals(lastMatrix)) {
+            matrix.copyInto(lastMatrix)
+            frame = Frame(FrameGeometry.sensorSampling(Affine.fromColumnMajor(matrix)), source)
+        }
+        val now = CaptureClock.nowNs()
+        val time = clock.stamp(frames.timestamp, now)
+        if (holding) {
+            val at = beginNs
+            if (at != null && (time >= at + settleNs || now >= at + STILL_NS)) open()
+        } else if (pacer.admit(time) && encode(time)) {
+            scheduleHold()
+        }
         show()
     }
 
@@ -297,13 +442,19 @@ class GlFrameRenderer {
         val frame = frame
         if (frame == null || timeNs <= lastEncodedNs) return false
         val drawn =
-            draw(frame, output.surface, output.width, output.height, mirrored = false) &&
+            draw(
+                frame,
+                output.surface,
+                output.framing,
+                output.target.width,
+                output.target.height,
+            ) &&
                 EGLExt.eglPresentationTimeANDROID(display, output.surface, timeNs) &&
                 EGL14.eglSwapBuffers(display, output.surface) &&
                 output.relay?.forward() != false
         if (!drawn) {
             dropEncoder()
-            output.failed()
+            output.target.lost(output.input)
             return false
         }
         lastEncodedNs = timeNs
@@ -312,15 +463,16 @@ class GlFrameRenderer {
     }
 
     private fun show() {
-        val surface = viewfinder ?: return
+        val viewfinder = viewfinder ?: return
         val frame = frame ?: return
-        val size = IntArray(2)
+        val surface = viewfinder.surface
+        val size = viewfinder.size
         EGL14.eglQuerySurface(display, surface, EGL14.EGL_WIDTH, size, 0)
         EGL14.eglQuerySurface(display, surface, EGL14.EGL_HEIGHT, size, 1)
         val shown =
             size[0] > 0 &&
                 size[1] > 0 &&
-                draw(frame, surface, size[0], size[1], mirrored = frame.source.front) &&
+                draw(frame, surface, viewfinder.framing, size[0], size[1]) &&
                 EGL14.eglSwapBuffers(display, surface)
         if (!shown) dropViewfinder()
     }
@@ -328,19 +480,31 @@ class GlFrameRenderer {
     private fun draw(
         frame: Frame,
         surface: EGLSurface,
+        framing: Framing,
         width: Int,
         height: Int,
-        mirrored: Boolean,
     ): Boolean {
-        if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return false
+        if (!use(surface)) return false
         val source = frame.source
         val rotation =
             FrameGeometry.rotation(source.sensorOrientation, source.front, displayRotation)
-        val cover =
-            FrameGeometry.cover(source.width, source.height, rotation, width, height, mirrored)
         GLES20.glViewport(0, 0, width, height)
-        GLES20.glUniformMatrix3fv(transform, 1, false, (frame.sampling * cover).columnMajor(), 0)
+        GLES20.glUniformMatrix3fv(
+            transform,
+            1,
+            false,
+            framing.of(frame, rotation, width, height),
+            0,
+        )
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        return true
+    }
+
+    private fun use(surface: EGLSurface): Boolean {
+        if (current === surface) return true
+        current = null
+        if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return false
+        current = surface
         return true
     }
 
@@ -357,13 +521,15 @@ class GlFrameRenderer {
             null
         }
 
-    private fun output(surface: Surface, width: Int, height: Int, failed: () -> Unit): Output? {
+    private fun output(surface: Surface, target: Target): Output? {
+        val width = target.width
+        val height = target.height
         val direct = window(surface) ?: return null
         val size = IntArray(2)
         EGL14.eglQuerySurface(display, direct, EGL14.EGL_WIDTH, size, 0)
         EGL14.eglQuerySurface(display, direct, EGL14.EGL_HEIGHT, size, 1)
         if (size[0] == width && size[1] == height) {
-            return Output(direct, width, height, null, failed)
+            return Output(surface, direct, target, null)
         }
         // Android 10's software H.264 encoder leaves its input surface without a default size, so
         // a window on it comes up 1x1 and the encoder rejects every frame. Frames are then drawn
@@ -380,7 +546,7 @@ class GlFrameRenderer {
             relay.release()
             return null
         }
-        return Output(relayed, width, height, relay, failed)
+        return Output(surface, relayed, target, relay)
     }
 
     private fun dropEncoder() {
@@ -394,17 +560,18 @@ class GlFrameRenderer {
     private fun dropViewfinder() {
         val surface = viewfinder ?: return
         viewfinder = null
-        destroy(surface)
+        destroy(surface.surface)
     }
 
     private fun destroy(surface: EGLSurface) {
-        EGL14.eglMakeCurrent(display, idle, idle, context)
+        use(idle)
         EGL14.eglDestroySurface(display, surface)
     }
 
     private fun tearDown() {
         if (released) return
         released = true
+        handler.removeCallbacks(beginStill)
         dropEncoder()
         dropViewfinder()
         frame = null
@@ -464,6 +631,8 @@ class GlFrameRenderer {
     }
 
     private companion object {
+        const val STILL_NS = 120_000_000L
+
         val QUAD =
             ByteBuffer.allocateDirect(32)
                 .order(ByteOrder.nativeOrder())
