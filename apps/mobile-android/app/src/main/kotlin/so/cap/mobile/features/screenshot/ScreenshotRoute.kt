@@ -31,9 +31,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -252,7 +250,7 @@ fun importScreenshot(
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _
                 ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val scale = kept(info.size.width, info.size.height)
+                val scale = MediaProbe.imageScale(info.size.width, info.size.height)
                 if (scale < 1.0) {
                     decoder.setTargetSize(
                         max(1, (info.size.width * scale).roundToInt()),
@@ -276,14 +274,4 @@ fun importScreenshot(
     }
 }
 
-// A long page keeps its width. Scaled to the usual limit on its longest side it could not be read.
-private fun kept(width: Int, height: Int): Double {
-    val limit = MediaProbe.SCREENSHOT_PIXEL_LIMIT.toDouble()
-    val long = height > limit && height > width * LONG_PAGE
-    val side = limit / if (long) width else max(width, height)
-    return min(1.0, min(side, sqrt(MOST_PIXELS / width / height)))
-}
-
 private const val PATIENCE_MILLIS = 250L
-private const val LONG_PAGE = 2.6
-private const val MOST_PIXELS = 40_000_000.0
