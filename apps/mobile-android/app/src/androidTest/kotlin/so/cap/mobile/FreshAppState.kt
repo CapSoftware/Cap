@@ -39,6 +39,9 @@ class FreshAppState : ExternalResource() {
             app.services.playback.setCaptionsEnabled(true)
         }
         resetSettings()
+        // Android's own dialog offering Cap's tile outlives the test that asked for it, and covers
+        // the shade in the ones after it.
+        app.services.firstRun.settleTile()
         runBlocking { app.services.capture.reset() }
         shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW default")
         stopWork()
