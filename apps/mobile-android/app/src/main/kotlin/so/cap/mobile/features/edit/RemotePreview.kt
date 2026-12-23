@@ -99,8 +99,8 @@ class RemotePreview(
     private val video = RemoteVideo(client, url, context.cacheDir.resolve(DIRECTORY))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = Channel<Request>(Channel.CONFLATED)
-    private var latest: Request? = null
-    private var stillAt = Double.NaN
+    @Volatile private var latest: Request? = null
+    @Volatile private var stillAt = Double.NaN
     private var timeline = EditTimeline(duration)
     private var output = 0.0
     private var loaded: EditTimeline? = null
@@ -148,9 +148,10 @@ class RemotePreview(
                         var isOnTheWay = false
                         val picture =
                             withContext(reading) {
-                                open.follow(time, sampler) {
+                                open.follow(time, sampler) { passed ->
                                     isOnTheWay =
-                                        SystemClock.uptimeMillis() - since >= PATIENCE_MILLIS
+                                        SystemClock.uptimeMillis() - since >= PATIENCE_MILLIS &&
+                                            isCloser(passed / MICROS.toDouble())
                                     isOnTheWay
                                 }
                             } ?: break
