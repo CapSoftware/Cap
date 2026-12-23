@@ -293,7 +293,6 @@ internal fun LibraryViewMenu(
     layout: LibraryLayout,
     sort: LibrarySort,
     sorts: List<LibrarySort>,
-    canSelect: Boolean,
     onLayout: (LibraryLayout) -> Unit,
     onSort: (LibrarySort) -> Unit,
     onSelect: () -> Unit,
@@ -323,7 +322,7 @@ internal fun LibraryViewMenu(
                 selected = layout == LibraryLayout.LIST,
                 onClick = { change { onLayout(LibraryLayout.LIST) } },
             )
-            if (canSelect) CapMenuDivider()
+            CapMenuDivider()
             if (sorts.size > 1) {
                 CapMenuItem(
                     stringResource(R.string.library_sort_title),
@@ -334,13 +333,11 @@ internal fun LibraryViewMenu(
                     },
                 )
             }
-            if (canSelect) {
-                CapMenuItem(
-                    stringResource(R.string.library_select_caps),
-                    icon = CapIcons.CheckCircle,
-                    onClick = { change(onSelect) },
-                )
-            }
+            CapMenuItem(
+                stringResource(R.string.library_select_caps),
+                icon = CapIcons.CheckCircle,
+                onClick = { change(onSelect) },
+            )
         }
         CapMenu(sorting, onDismiss = { sorting = false }) {
             sorts.forEach { option ->

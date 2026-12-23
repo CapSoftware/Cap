@@ -418,12 +418,11 @@ internal fun LibraryContent(
                     if (entries.isEmpty() || selection.ids.size == entries.size) null
                     else ({ selection.selectAll(touch.order) }),
             ) {
-                if (!searching) {
+                if (!searching && library.caps.isNotEmpty()) {
                     LibraryViewMenu(
                         layout = browseMorph.layout,
                         sort = library.sort,
-                        sorts = if (library.caps.isEmpty()) emptyList() else library.availableSorts,
-                        canSelect = library.caps.isNotEmpty(),
+                        sorts = library.availableSorts,
                         onLayout = changeLayout,
                         onSort = { next ->
                             scope.launch {
