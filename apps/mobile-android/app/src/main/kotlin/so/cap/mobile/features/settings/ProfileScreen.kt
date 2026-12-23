@@ -104,10 +104,12 @@ internal fun AccountUnavailable(session: SessionModel) {
     val error = session.bootstrapError
     if (error == null) SettingsLoading()
     else
-        SettingsFailure(
-            stringResource(R.string.settings_account_unavailable),
-            error.description,
-        ) {
-            session.reloadBootstrap()
+        SettingsGroup {
+            SettingsFailure(
+                stringResource(R.string.settings_account_unavailable),
+                error.description,
+            ) {
+                session.reloadBootstrap()
+            }
         }
 }

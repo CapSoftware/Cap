@@ -103,15 +103,15 @@
         <item quantity="one">%d Cap</item>
         <item quantity="other">%d Caps</item>
     </plurals>
-    <string name="folder_color_label">Color</string>
+    <string name="folder_color_label">Colour</string>
     <string name="folder_label">%1$s folder, %2$s</string>
     <string name="folder_name_label">Folder name</string>
     <string name="folder_new_title">New folder</string>
-    <string name="home_bootstrap_failed">Couldn\'t load Cap</string>
+    <string name="home_bootstrap_failed">Couldn\'t load your library</string>
     <string name="home_empty_space">Caps shared to this space will appear here.</string>
     <string name="home_empty_title">No Caps yet.</string>
     <string name="home_folder_empty_title">This folder is empty</string>
-    <string name="home_load_failed">Couldn\'t load Caps</string>
+    <string name="home_load_failed">Couldn\'t load your library</string>
     <string name="home_load_more_failed">Couldn\'t load more. Tap to retry.</string>
     <string name="home_loading">Loading Caps</string>
     <string name="home_title_personal">My Caps</string>

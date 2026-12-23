@@ -23,8 +23,10 @@ fun PlanScreen(session: SessionModel, onBack: (() -> Unit)?) {
         if (plan == null) {
             if (failure == null) SettingsLoading()
             else
-                SettingsFailure(stringResource(R.string.plan_error), failure.description) {
-                    session.refreshPlan()
+                SettingsGroup {
+                    SettingsFailure(stringResource(R.string.plan_error), failure.description) {
+                        session.refreshPlan()
+                    }
                 }
             return@SettingsPage
         }

@@ -291,6 +291,42 @@ class HideFollowingTest {
         }
     }
 
+    /** Rows [band] pushed [by] pixels to the left, with [next] coming in from the right. */
+    private fun LumaFrame.swept(by: Int, band: IntRange, next: LumaFrame): LumaFrame {
+        val luma =
+            ByteArray(luma.size) { index ->
+                val x = index % width + if (index / width in band) by else 0
+                val row = index / width * width
+                if (x < width) this.luma[row + x] else next.luma[row + (x - width) % width]
+            }
+        return LumaFrame(time, width, height, luma)
+    }
+
+    @Test
+    fun somethingSweptSidewaysIsCoveredOrReported() = runTest {
+        val width = WIDTH / STEP
+        val bands = listOf(0..HEIGHT, 300..350)
+        for ((band, speed) in
+            bands.flatMap { band -> listOf(1, 2, 4, 8, 20, 60).map { band to it } }) {
+            val by = { t: Double -> (speed * ((t - 1) * rate)).toInt().coerceIn(0, width) }
+            val area = area(0.0, 3.0, row(8, 300.0))
+            val frames = recording {
+                page.at(it, 300.0).swept(by(it), band, other.at(it, 700.0))
+            }
+
+            val found = area.with(HideFollowing.follow(area, frames))
+
+            val number = row(8, 300.0).let { it.copy(x = 180.0 / WIDTH, width = 290.0 / WIDTH) }
+            for (frame in 0..90) {
+                val time = frame / rate
+                val shown = number.copy(x = number.x - by(time).toDouble() / width)
+                val covered = found.boxAt(time).covers(shown, 0.008) || shown.right < 0.02
+                val reported = found.lost.any { time in it.start - 0.1..it.end + 0.1 }
+                assertTrue("uncovered at $time, $speed px a frame", covered || reported)
+            }
+        }
+    }
+
     @Test
     fun aStillRecordingNeedsOnlyAFewKeys() = runTest {
         val area = area(0.0, 6.0, row(6, 300.0))

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isPopup
@@ -45,6 +47,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.BubbleSpot
 import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionHolder
@@ -332,6 +335,8 @@ class SettingsTest {
             .assertIsDisplayed()
         val first = compose.onNode(hasContentDescription("First name"))
 
+        compose.onNode(hasText("First name") and !hasClickAction()).performClick()
+        first.assertIsFocused()
         first.performTextReplacement("")
         first.performImeAction()
         compose.onNode(hasContentDescription("First name") and hasText("Richie")).assertExists()
@@ -425,6 +430,26 @@ class SettingsTest {
     }
 
     @Test
+    fun theCornerChosenHereIsTheOneTheRecorderKeeps() {
+        launch()
+        openSettings()
+        row("Recording").scrollToAndClick()
+        choose("Camera corner", "Bottom right")
+        await { runBlocking { app.services.capture.keptBubble() == BubbleSpot.DEFAULT } }
+
+        relaunch()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasTestTag("recorder-camera")).fetchSemanticsNodes().isNotEmpty()
+        }
+        openSettings()
+        row("Recording").scrollToAndClick()
+        compose
+            .onNode(hasText("Camera corner") and hasText("Bottom right"))
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun theCameraDefaultIsScopedToScreenAndStudioRecordings() {
         launch()
         openSettings()
@@ -482,10 +507,7 @@ class SettingsTest {
 
         compose.onAllNodes(watched).onFirst().performScrollTo().performClick()
         compose.waitUntil(10_000) {
-            compose
-                .onAllNodes(hasContentDescription("Playback speed 1×"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
+            compose.onAllNodes(hasContentDescription("Video")).fetchSemanticsNodes().isNotEmpty()
         }
         Espresso.pressBack()
 

@@ -31,6 +31,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuDivider
 import so.cap.mobile.designsystem.CapMenuItem
+import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.openInBrowser
 import so.cap.mobile.features.home.DeleteCapDialog
 
@@ -59,20 +60,23 @@ internal fun CapMoreActions(
     LaunchedEffect(isGone) { if (isGone) onClose() }
     ShareButton { sharing = true }
     MoreMenu(model, player, detail, onEdit, onAnalytics) { dialog = it }
-    if (sharing) {
-        ShareSheet(
-            model,
-            player,
-            detail,
-            session.toasts,
-            onPassword = {
-                management.forgetPasswordSaved()
-                dialog = DetailDialog.Password
-            },
-            onDismiss = { sharing = false },
-        )
+    // The buttons sit on the video's dark bar. What they open belongs to the page.
+    CapTheme {
+        if (sharing) {
+            ShareSheet(
+                model,
+                player,
+                detail,
+                session.toasts,
+                onPassword = {
+                    management.forgetPasswordSaved()
+                    dialog = DetailDialog.Password
+                },
+                onDismiss = { sharing = false },
+            )
+        }
+        dialog?.let { DetailDialogs(it, model, detail.cap) { dialog = null } }
     }
-    dialog?.let { DetailDialogs(it, model, detail.cap) { dialog = null } }
 }
 
 @Composable
@@ -126,36 +130,42 @@ private fun MoreMenu(
             onClick = { open = true },
             tint = Color.White,
         )
-        CapMenu(expanded = open, onDismiss = { open = false }) {
-            if (model.isOwner) {
-                if (!detail.viewer.isScreenshot) {
-                    Item(
-                        R.string.cap_action_edit,
-                        CapIcons.Trim,
-                        enabled = !cap.isProcessing && !model.isOpeningEditor,
-                    ) {
-                        player?.player?.pause()
-                        model.openEditor(onEdit)
+        CapTheme {
+            CapMenu(expanded = open, onDismiss = { open = false }) {
+                if (model.isOwner) {
+                    if (!detail.viewer.isScreenshot) {
+                        Item(
+                            R.string.cap_action_edit,
+                            CapIcons.Trim,
+                            enabled = !cap.isProcessing && !model.isOpeningEditor,
+                        ) {
+                            player?.player?.pause()
+                            model.openEditor(onEdit)
+                        }
+                    }
+                    Item(R.string.cap_action_rename, CapIcons.Edit) {
+                        onDialog(DetailDialog.Rename)
+                    }
+                    Item(R.string.cap_action_analytics, CapIcons.Chart) { onAnalytics(cap) }
+                }
+                if (link != null) {
+                    Item(R.string.cap_open_in_browser, CapIcons.External) {
+                        openInBrowser(context, link)
                     }
                 }
-                Item(R.string.cap_action_rename, CapIcons.Edit) { onDialog(DetailDialog.Rename) }
-                Item(R.string.cap_action_analytics, CapIcons.Chart) { onAnalytics(cap) }
-            }
-            if (link != null) {
-                Item(R.string.cap_open_in_browser, CapIcons.External) {
-                    openInBrowser(context, link)
-                }
-            }
-            CapMenuDivider()
-            if (model.isOwner) {
-                Item(R.string.cap_action_delete_this_cap, CapIcons.Delete) {
-                    onDialog(DetailDialog.Delete)
-                }
-            } else {
-                Item(R.string.cap_action_report, CapIcons.Flag) { onDialog(DetailDialog.Report) }
-                if (cap.ownerId != null) {
-                    Item(R.string.cap_action_block_owner, CapIcons.Block) {
-                        onDialog(DetailDialog.Block)
+                CapMenuDivider()
+                if (model.isOwner) {
+                    Item(R.string.cap_action_delete_this_cap, CapIcons.Delete) {
+                        onDialog(DetailDialog.Delete)
+                    }
+                } else {
+                    Item(R.string.cap_action_report, CapIcons.Flag) {
+                        onDialog(DetailDialog.Report)
+                    }
+                    if (cap.ownerId != null) {
+                        Item(R.string.cap_action_block_owner, CapIcons.Block) {
+                            onDialog(DetailDialog.Block)
+                        }
                     }
                 }
             }

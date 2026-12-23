@@ -5,18 +5,26 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -152,6 +160,31 @@ class CapDetailTest {
         compose.onNode(hasContentDescription("Playback options")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Full screen")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback position")).assertIsDisplayed()
+    }
+
+    @Test
+    fun aShortScrollTucksTheVideoAwayAndATapOnItsStripBringsItBack() {
+        open("cap://s/cap_london")
+        pause(player(Route.Cap("cap_london")))
+        val step = with(compose.density) { 48.dp.toPx() }
+
+        compose.onNode(hasScrollToNodeAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
+            it(0f, step)
+        }
+
+        val opensTheVideo =
+            SemanticsMatcher("opens the video") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label ==
+                    app.getString(R.string.viewer_open_video)
+            }
+        compose.onNode(opensTheVideo).assertIsDisplayed()
+
+        val before = player(Route.Cap("cap_london")).currentTime
+        compose.onNode(opensTheVideo).performTouchInput {
+            click(Offset(width * 0.6f, height * 0.6f))
+        }
+        compose.onNode(opensTheVideo).assertIsNotDisplayed()
+        assertEquals(before, player(Route.Cap("cap_london")).currentTime, 0.0)
     }
 
     @Test
