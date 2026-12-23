@@ -336,9 +336,7 @@ internal fun RecordScreen(
                     CaptureMode.STUDIO -> RecordingKind.STUDIO
                     else -> null
                 }
-            val blocker = kind?.let {
-                withContext(Dispatchers.IO) { RecordingReadiness.obstacle(context, it) }
-            }
+            val blocker = kind?.let { RecordingReadiness.obstacle(context, it) }
             if (blocker != null) {
                 session.toasts.show(
                     resources.getString(blocker.message),

@@ -20,6 +20,7 @@ import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.DelayControl
 import so.cap.mobile.features.record.DialClock
 import so.cap.mobile.features.record.RecorderAction
+import so.cap.mobile.features.record.RecorderChoice
 import so.cap.mobile.features.record.RecorderChoices
 import so.cap.mobile.features.record.RecorderDialMode
 import so.cap.mobile.features.record.RecorderHeader
@@ -51,6 +52,16 @@ internal class RecorderHomeSample {
 
     private val idle
         get() = phase == RecorderVisualPhase.Idle
+
+    private val afterChoices =
+        RecorderChoices(
+            "after",
+            listOf(
+                RecorderChoice("copy", "Copy", CapIcons.Copy, tag = "afterCopy") {},
+                RecorderChoice("another", "Record again", CapIcons.Replay) {},
+                RecorderChoice("open", "Open", CapIcons.Play, tag = "afterOpenCap") {},
+            ),
+        )
 
     private val clock: DialClock
         get() =
@@ -130,6 +141,7 @@ internal class RecorderHomeSample {
                     ) {},
             choices =
                 if (mode == CaptureMode.SCREENSHOT) screenshotChoices {}
+                else if (phase == RecorderVisualPhase.After) afterChoices
                 else if (!idle && !live) RecorderChoices("starting", emptyList())
                 else
                     recordingChoices(
