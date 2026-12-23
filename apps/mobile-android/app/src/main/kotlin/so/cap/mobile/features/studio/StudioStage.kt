@@ -91,6 +91,7 @@ fun StudioStage(
     camera: (@Composable (Modifier) -> Unit)? = null,
     overlay: (@Composable (Modifier) -> Unit)? = null,
     insets: InsetSpan? = null,
+    stage: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     val base = StudioLayout.baseSize(project)
@@ -189,6 +190,7 @@ fun StudioStage(
                     Canvas(Modifier.fillMaxSize()) { drawPunchHole(hole) }
                 }
                 if (focus != null) ZoomWindow(output, frame.display, focus)
+                stage?.invoke(frame) { zoom }
             }
             val cameraRect = frame.camera
             if (camera != null && cameraRect != null) {

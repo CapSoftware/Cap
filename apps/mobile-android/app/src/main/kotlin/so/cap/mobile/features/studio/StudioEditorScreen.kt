@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import so.cap.kit.CapFormat
 import so.cap.kit.StatusBars
+import so.cap.kit.StudioFrame
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
@@ -68,6 +69,8 @@ fun StudioEditorScreen(
     captions: @Composable (Modifier) -> Unit,
     cleanup: @Composable (Modifier) -> Unit,
     onRetrySave: (() -> Unit)? = null,
+    hide: @Composable (Modifier) -> Unit = {},
+    stage: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     var expanded by remember(model) { mutableStateOf(false) }
@@ -133,6 +136,7 @@ fun StudioEditorScreen(
                             (model.tool == null || model.tool == StudioEditorModel.Tool.CAMERA),
                     camera = camera,
                     overlay = overlay,
+                    stage = stage.takeIf { model.tool == StudioEditorModel.Tool.HIDE && !expanded },
                     screen = screen,
                     modifier =
                         Modifier.weight(1f)
@@ -200,7 +204,7 @@ fun StudioEditorScreen(
                                 .padding(horizontal = 20.dp, vertical = 8.dp)
                                 .testTag("studio-panel")
                         ) {
-                            StudioPanel(model, tool, onSuggestZooms, captions, cleanup)
+                            StudioPanel(model, tool, onSuggestZooms, captions, cleanup, hide)
                         }
                     model.activeClip != null -> ClipActions(model)
                     else -> RootToolRow(model)
@@ -217,6 +221,7 @@ private fun PreviewFrame(
     cameraMovable: Boolean,
     camera: (@Composable (Modifier) -> Unit)?,
     overlay: (@Composable (Modifier) -> Unit)?,
+    stage: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)?,
     screen: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -231,7 +236,9 @@ private fun PreviewFrame(
         project =
             if (previewBar) project.copy(background = project.background.withCleanStatusBar())
             else project,
-        zoom = if (selectedZoom == null && !previewBar) model.zoom else StudioZoom.NONE,
+        zoom =
+            if (selectedZoom == null && !previewBar && stage == null) model.zoom
+            else StudioZoom.NONE,
         modifier = modifier,
         focus = selectedZoom,
         onTapScreen = if (selectedZoom != null) model::focusZoom else null,
@@ -242,9 +249,10 @@ private fun PreviewFrame(
                 { model.changeShown(project.copy(camera = project.camera.copy(position = it))) }
             } else null,
         highlightCamera = !expanded && model.tool == StudioEditorModel.Tool.CAMERA,
-        camera = camera,
+        camera = camera.takeIf { stage == null },
         overlay = overlay,
         insets = model.insets,
+        stage = stage,
         screen = screen,
     )
 }
@@ -356,6 +364,7 @@ private fun RootToolRow(model: StudioEditorModel) {
             StudioEditorModel.Tool.FRAME,
             StudioEditorModel.Tool.REFRAME,
             StudioEditorModel.Tool.CLEANUP,
+            StudioEditorModel.Tool.HIDE,
         )
     val clips =
         EditorTool(
@@ -400,6 +409,7 @@ private fun RootToolRow(model: StudioEditorModel) {
                         items.getValue(StudioEditorModel.Tool.BACKGROUND),
                         items.getValue(StudioEditorModel.Tool.REFRAME),
                         items.getValue(StudioEditorModel.Tool.CLEANUP),
+                        items.getValue(StudioEditorModel.Tool.HIDE),
                     ),
                 columns = 3,
                 tag = "studio",
@@ -485,6 +495,7 @@ private fun StudioPanel(
     onSuggestZooms: () -> Unit,
     captions: @Composable (Modifier) -> Unit,
     cleanup: @Composable (Modifier) -> Unit,
+    hide: @Composable (Modifier) -> Unit,
 ) {
     if (tool == StudioEditorModel.Tool.CLEANUP) {
         cleanup(Modifier.fillMaxWidth())
@@ -531,6 +542,7 @@ private fun StudioPanel(
                 )
             StudioEditorModel.Tool.REFRAME -> ReframePanel(model, Modifier.fillMaxWidth())
             StudioEditorModel.Tool.CAPTIONS -> captions(Modifier.fillMaxWidth())
+            StudioEditorModel.Tool.HIDE -> hide(Modifier.fillMaxWidth())
             StudioEditorModel.Tool.CLEANUP -> Unit
         }
     }
@@ -546,6 +558,7 @@ private fun toolLabel(tool: StudioEditorModel.Tool): String =
         StudioEditorModel.Tool.REFRAME -> stringResource(R.string.studio_tool_reframe)
         StudioEditorModel.Tool.CAPTIONS -> stringResource(R.string.studio_tool_captions)
         StudioEditorModel.Tool.CLEANUP -> stringResource(R.string.studio_tool_cleanup)
+        StudioEditorModel.Tool.HIDE -> stringResource(R.string.studio_tool_hide)
     }
 
 @DrawableRes
@@ -558,4 +571,5 @@ private fun toolIcon(tool: StudioEditorModel.Tool): Int =
         StudioEditorModel.Tool.REFRAME -> R.drawable.ic_studio_reframe
         StudioEditorModel.Tool.CAPTIONS -> R.drawable.ic_studio_captions
         StudioEditorModel.Tool.CLEANUP -> R.drawable.ic_studio_cleanup
+        StudioEditorModel.Tool.HIDE -> R.drawable.ic_studio_hide
     }

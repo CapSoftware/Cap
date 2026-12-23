@@ -145,7 +145,7 @@ private fun StudioSession(
             camera?.let { Uri.fromFile(it).toString() },
             initial.recording.cameraOffset,
             initial.recording.cameraDuration,
-        )
+        ).apply { hidden = initial.hidden }
     }
     val frames = remember {
         PausedFrames(
@@ -164,6 +164,16 @@ private fun StudioSession(
             preview.release()
         }
     }
+    val screenFile = remember { projects.screen(initial.id) }
+    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
+    val stills = remember { HideStills(scope) }
+    val hidden = model.project.hidden
+    LaunchedEffect(hidden) {
+        hide.follow()
+        preview.hidden = withContext(Dispatchers.IO) { hidden.onWholeFrames(screenFile) }
+    }
+    LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
+    LaunchedEffect(frames.screenStill, hidden) { stills.show(frames.screenStill, hidden) }
     val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
         findZooms(projects.screen(initial.id), initial.recording.duration, report)
     }
@@ -201,6 +211,10 @@ private fun StudioSession(
                         }
                         is StudioBatchResult.Done -> exports.finished(result.files)
                     }
+                },
+                ready = {
+                    hide.followed()
+                    model.project
                 },
             )
         }
@@ -370,6 +384,8 @@ private fun StudioSession(
                     modifier = modifier,
                 )
         },
+        hide = { modifier -> HideRow(model, hide, modifier) },
+        stage = { frame, _ -> HideStage(model, hide, frame) },
         screen = { modifier ->
             Box(modifier) {
                 PlayerSurface(player = preview.player, modifier = Modifier.fillMaxSize())
@@ -380,7 +396,7 @@ private fun StudioSession(
                         surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                     )
                 }
-                PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
+                PausedStill(stills.shown.takeUnless { model.isPlaying })
             }
         },
     )

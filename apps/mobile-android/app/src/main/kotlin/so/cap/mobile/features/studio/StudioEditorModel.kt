@@ -40,6 +40,7 @@ class StudioEditorModel(
         REFRAME,
         CAPTIONS,
         CLEANUP,
+        HIDE,
     }
 
     sealed interface ZoomAnalysis {
@@ -156,6 +157,13 @@ class StudioEditorModel(
 
     fun adjust(next: StudioProject) {
         draft = next
+    }
+
+    /** Fills in something that was worked out, in every step of the history rather than as one. */
+    fun amend(change: (StudioProject) -> StudioProject) {
+        history = history.mapping(change)
+        draft = draft?.let(change)
+        onChange(history.current)
     }
 
     fun showReframe(aspect: SocialAspect?) {

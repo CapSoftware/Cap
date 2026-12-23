@@ -459,6 +459,7 @@ private fun screenSequence(
     val effects =
         Effects(
             emptyList(),
+            listOfNotNull(HideEffect.of(project, screen)) +
             listOf(
                 Presentation.createForWidthAndHeight(
                     width,
