@@ -126,16 +126,17 @@ private class SoundPiece(
         if (frames <= 0) return
         val piece = samples.slice().order(ByteOrder.nativeOrder())
         piece.limit(frames * decoder.frameBytes)
-        if (
+        val nearCut =
             range.cutBefore && written < fade ||
                 range.cutAfter && written + frames > range.length - fade
-        )
-            fade(piece, frames)
-        encoder.write(piece)
+        encoder.write(if (nearCut) faded(piece, frames) else piece)
         written += frames
     }
 
-    private fun fade(piece: ByteBuffer, frames: Int) {
+    /** A decoder's own buffers can't be written to. */
+    private fun faded(sound: ByteBuffer, frames: Int): ByteBuffer {
+        val piece = ByteBuffer.allocateDirect(sound.remaining()).order(ByteOrder.nativeOrder())
+        piece.put(sound).flip()
         for (frame in 0 until frames) {
             val at = written + frame
             var level = 1f
@@ -147,6 +148,7 @@ private class SoundPiece(
                 piece.putShort(offset, (piece.getShort(offset) * level).toInt().toShort())
             }
         }
+        return piece
     }
 }
 

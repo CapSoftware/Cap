@@ -81,7 +81,7 @@ class ExportEngineTest {
         val out = export(project(clips), "trimmed")
 
         assertEquals(5.3, seconds(out, "video/"), 0.001)
-        assertEquals(5.3, seconds(out, "audio/"), 1024 / 48_000.0)
+        assertEquals(5.3, seconds(out, "audio/"), ENCODER_DELAY)
         assertMoments(out, clips)
         val recorded = samples(recording, "video/").map { it.second }.toSet()
         val kept = samples(out, "video/").count { it.second in recorded }
@@ -103,7 +103,7 @@ class ExportEngineTest {
         val out = export(project(clips), "speeds")
 
         assertEquals(4.0, seconds(out, "video/"), 0.001)
-        assertEquals(4.0, seconds(out, "audio/"), 1024 / 48_000.0)
+        assertEquals(4.0, seconds(out, "audio/"), ENCODER_DELAY)
         assertMoments(out, clips)
         val sound = decode(out)
         assertEquals(440.0, pitch(sound, 0.3, 1.7), 6.0)
@@ -184,7 +184,7 @@ class ExportEngineTest {
             createdAt = 0,
             recording = StudioRecording(SECONDS.toDouble(), StudioTrack(360, 800)),
             clips = clips,
-            background = BackgroundConfiguration(padding = padding),
+            background = BackgroundConfiguration(padding = padding, rounding = 0.0),
         )
 
     private fun export(project: StudioProject, name: String): File {
@@ -300,5 +300,8 @@ class ExportEngineTest {
     private companion object {
         const val SECONDS = 8
         const val RATE = 48_000
+
+        /** An extractor counts the silence an AAC encoder starts with; players skip it. */
+        const val ENCODER_DELAY = 0.05
     }
 }
