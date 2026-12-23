@@ -55,10 +55,12 @@ class FreshAppState : ExternalResource() {
         settings.setRecordingCountdownSeconds(defaults.countdownSeconds)
         settings.setRecordingCameraOn(defaults.cameraOn)
         settings.setRecordingMicrophoneOn(defaults.microphoneOn)
+        settings.setQuietWhileRecording(false)
         awaitUntil("The settings to return to a fresh install's", SAVE_MILLIS) {
             settings.recordingDefaults.first() == defaults &&
                 settings.appearance.first() == Appearance.System &&
-                !settings.shareUsageAnalytics.first()
+                !settings.shareUsageAnalytics.first() &&
+                !settings.quietWhileRecording.first()
         }
     }
 
