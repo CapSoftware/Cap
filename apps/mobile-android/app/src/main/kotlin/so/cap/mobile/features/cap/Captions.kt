@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -74,9 +75,11 @@ internal fun CaptionOverlay(
         caption?.let { last[0] = it }
         val fits = picture / 2 > PLAY_BUTTON / 2 + fontSize * TWO_LINES + margin
         AnimatedVisibility(
-            visible = caption != null && !isHidden && (fits || !raised),
+            visible = caption != null && (fits || !raised),
             modifier =
-                Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -gap.roundToPx()) },
+                Modifier.align(Alignment.BottomCenter)
+                    .offset { IntOffset(0, -gap.roundToPx()) }
+                    .graphicsLayer { alpha = if (isHidden) 0f else 1f },
             enter = fadeIn(CapMotion.fade()),
             exit = fadeOut(CapMotion.fade()),
         ) {

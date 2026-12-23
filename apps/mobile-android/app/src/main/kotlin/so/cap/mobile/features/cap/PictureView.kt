@@ -76,32 +76,44 @@ internal class PictureView(
 
     /** The room the picture has in a stage of [width] by [height] once nothing moves. */
     fun frame(width: Float, height: Float): PictureFrame {
-        if (viewer.isFull) return PictureFrame(width, height, aspect, isPage)
+        if (viewer.isFull) return PictureFrame(width, height, aspect, isPage, viewer.openTop)
         val box = ViewerGeometry.fitted(ratio, width, height)
         return PictureFrame(box.width, box.height, aspect, isPage)
     }
 
     fun frameFor(full: Boolean): PictureFrame =
-        if (full) PictureFrame(window.width.toFloat(), window.height.toFloat(), aspect, isPage)
+        if (full)
+            PictureFrame(
+                window.width.toFloat(),
+                window.height.toFloat(),
+                aspect,
+                isPage,
+                viewer.openTop,
+            )
         else PictureFrame(viewer.openWidth, viewer.openWidth / ratio, aspect, isPage)
 
     fun canMove(frame: PictureFrame, down: Boolean): Boolean =
         viewer.zoom.isZoomed ||
             (isPage &&
-                if (down) viewer.zoom.y < 0f
-                else viewer.zoom.y > frame.height - frame.pictureHeight * viewer.zoom.scale)
+                if (down) viewer.zoom.y < 0f else viewer.zoom.y > -frame.spare(viewer.zoom.scale))
 
     private fun box(): Rect =
         if (viewer.isFull) ViewerGeometry.fitted(ratio, size.width, size.height) else size.toRect()
+
+    private fun whole(): Rect =
+        ViewerGeometry.fitted(ratio, window.width.toFloat(), window.height.toFloat())
+
+    private fun scale(box: Rect): Float =
+        lerp(viewer.openWidth, whole().width, viewer.fullness) / box.width
 
     /** What can be seen of the picture. The page scales what is drawn here, so that is undone. */
     fun frameNow(): Rect {
         val box = box()
         val full = viewer.fullness
         if (full == 0f || box.width <= 0f) return box
-        val whole = ViewerGeometry.fitted(ratio, window.width.toFloat(), window.height.toFloat())
+        val whole = whole()
         val open = viewer.openWidth
-        val scale = lerp(open, whole.width, full) / box.width
+        val scale = scale(box)
         val left = box.left - full * whole.left / scale
         val top = box.top - full * whole.top / scale
         return Rect(
@@ -122,7 +134,8 @@ internal class PictureView(
             // The thumbnail it grows out of shows the middle.
             val box = size.width / size.height
             val wide = if (viewer.isFull) 0f else ((box - ratio) / (WIDE - ratio)).coerceIn(0f, 1f)
-            val top = frame.top + zoom.y * factor - (height - frame.height) / 2f * wide
+            val inset = viewer.openTop * viewer.fullness / scale(box())
+            val top = frame.top + inset + zoom.y * factor - (height - frame.height) / 2f * wide
             return Rect(left, top, left + width, top + height)
         }
         val box = box()

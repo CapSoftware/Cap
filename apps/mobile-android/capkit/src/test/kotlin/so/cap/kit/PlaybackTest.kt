@@ -142,6 +142,15 @@ class PlaybackTest {
     }
 
     @Test
+    fun aPageStartsUnderTheBarAndStillReachesItsEnd() {
+        val under = page.copy(inset = 100f)
+        assertEquals(100f, under.anchor)
+        assertEquals(0f, PictureZoom(1f, 0f, 90f).within(under).y)
+        assertEquals(-3300f, PictureZoom(1f, 0f, -9_000f).within(under).y)
+        assertEquals(0f, phone.copy(inset = 100f).spare(1f))
+    }
+
+    @Test
     fun aPageKeepsItsPlaceWhenItIsMadeSmallAgain() {
         assertEquals(PictureZoom(y = -500f), PictureZoom(2f, 40f, -1_000f).whole(page))
         assertEquals(-3200f, PictureZoom(1.02f, 0f, -3_280f).settled(page).y, 0.01f)

@@ -123,7 +123,7 @@ data class PictureZoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 
 
     fun within(frame: PictureFrame): PictureZoom {
         val limitX = max(0f, (frame.pictureWidth * scale - frame.width) / 2f)
-        val spareY = max(0f, frame.pictureHeight * scale - frame.height)
+        val spareY = frame.spare(scale)
         val lowest = if (frame.isPage) -spareY else -spareY / 2f
         return copy(x = x.coerceIn(-limitX, limitX), y = y.coerceIn(lowest, lowest + spareY))
     }
@@ -149,18 +149,20 @@ data class PictureZoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 
 
 /**
  * The room a picture has. A page is as wide as its room and runs on below it, so it is placed from
- * its top. Any other picture is shown whole and placed from the middle.
+ * its top, [inset] below the top of the room, and runs under that as it moves up. Any other picture
+ * is shown whole and placed from the middle.
  */
 data class PictureFrame(
     val width: Float,
     val height: Float,
     val aspect: Float,
     val isPage: Boolean = false,
+    val inset: Float = 0f,
 ) {
     private val wide = !isPage && width > height * aspect
 
     val anchor: Float
-        get() = if (isPage) 0f else height / 2f
+        get() = if (isPage) inset else height / 2f
 
     val pictureWidth: Float
         get() = if (wide) height * aspect else width
@@ -172,6 +174,10 @@ data class PictureFrame(
         get() =
             if (pictureWidth <= 0f || pictureHeight <= 0f) 1f
             else max(width / pictureWidth, height / pictureHeight).coerceIn(1f, PictureZoom.MAX)
+
+    /** How far the picture can move from one end to the other. */
+    fun spare(scale: Float): Float =
+        max(0f, pictureHeight * scale - height + if (isPage) inset else 0f)
 
     companion object {
         /** Thinner than any phone's screen, so it can only be read from the top down. */

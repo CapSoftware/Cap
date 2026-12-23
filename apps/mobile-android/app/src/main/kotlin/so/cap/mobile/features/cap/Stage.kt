@@ -1,6 +1,11 @@
 package so.cap.mobile.features.cap
 
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Box
@@ -9,13 +14,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.onSizeChanged
@@ -31,13 +39,14 @@ import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.verticalScrollAxisRange
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.max as maxDp
+import kotlin.math.max
 import so.cap.kit.CapDetail
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapSharedScope
-import so.cap.mobile.designsystem.capShared
+import so.cap.mobile.designsystem.LocalCapSharedVisibility
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -67,6 +76,7 @@ internal fun Stage(
     var stageWidth by remember { mutableIntStateOf(0) }
     // Pictures that fly between pages are drawn over everything, the captions too.
     val flying = LocalCapSharedScope.current?.isTransitionActive == true
+    val leaving = pageLeaving()
     Box(
         Modifier.fillMaxSize()
             .onSizeChanged { stageWidth = it.width }
@@ -77,7 +87,7 @@ internal fun Stage(
         Box(
             Modifier.then(
                     if (!canPull || viewer.showsStrip || viewer.isFull) Modifier
-                    else Modifier.capShared("cap-thumb-${model.id.rawValue}")
+                    else Modifier.stageShared("cap-thumb-${model.id.rawValue}")
                 )
                 .then(
                     when {
@@ -91,8 +101,11 @@ internal fun Stage(
             if (player != null) VideoSurface(player)
             if (picture != null) {
                 PictureCanvas(picture, poster, viewer, { stageWidth })
-            } else if (covered) {
-                PosterImage(poster, Modifier.graphicsLayer { alpha = cover.value })
+            } else if (covered || leaving.value > 0f) {
+                PosterImage(
+                    poster,
+                    Modifier.graphicsLayer { alpha = max(cover.value, leaving.value) },
+                )
             }
         }
         val captions = model.captions
@@ -158,9 +171,45 @@ private fun Modifier.stagePicture(viewer: ViewerState, stageWidth: () -> Int): M
         if (viewer.showsStrip || beside) {
             val corner = if (beside) STAGE_CORNER * (1f - viewer.fullness) else 0.dp
             clip = true
-            shape = RoundedCornerShape(max(corner, (28 * viewer.shrunk).dp))
+            shape = RoundedCornerShape(maxDp(corner, (28 * viewer.shrunk).dp))
         }
     }
+
+/**
+ * The picture that is playing stays on top of the thumbnail it flies to, and melts into it on the
+ * way.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun Modifier.stageShared(key: Any): Modifier {
+    val shared = LocalCapSharedScope.current ?: return this
+    val visibility = LocalCapSharedVisibility.current ?: return this
+    val shape = RoundedCornerShape(STAGE_CORNER)
+    return with(shared) {
+        this@stageShared.sharedBounds(
+            sharedContentState = rememberSharedContentState(key),
+            animatedVisibilityScope = visibility,
+            enter = EnterTransition.None,
+            exit = ExitTransition.None,
+            boundsTransform = { _, _ -> CapMotion.smooth(Rect(1f, 1f, 1f, 1f)) },
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+            clipInOverlayDuringTransition = OverlayClip(shape),
+            zIndexInOverlay = 1f,
+        )
+    }
+}
+
+/** 0 on the page and 1 once it has gone, moved by the finger that pulls it away. */
+@Composable
+private fun pageLeaving(): State<Float> {
+    val visibility = LocalCapSharedVisibility.current ?: return rememberUpdatedState(0f)
+    return visibility.transition.animateFloat(
+        transitionSpec = { CapMotion.smooth(0.001f) },
+        label = "leaving",
+    ) {
+        if (it == EnterExitState.PostExit) 1f else 0f
+    }
+}
 
 private fun SemanticsPropertyReceiver.reads(
     picture: PictureView,
@@ -181,7 +230,7 @@ private fun SemanticsPropertyReceiver.reads(
     verticalScrollAxisRange =
         ScrollAxisRange(
             { -viewer.zoom.y },
-            { (frame.pictureHeight * viewer.zoom.scale - frame.height).coerceAtLeast(0f) },
+            { frame.spare(viewer.zoom.scale) },
         )
     scrollBy { _, distance ->
         val before = viewer.zoom.y

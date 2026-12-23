@@ -44,6 +44,9 @@ internal class ViewerState(
     var range = 0f
     var openWidth = 0f
 
+    /** Where the picture starts under the bar. */
+    var openTop = 0f
+
     /** Full screen for a still picture, which has no player to ask for it. */
     var isReading by mutableStateOf(false)
 
