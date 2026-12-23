@@ -54,6 +54,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -305,6 +306,26 @@ class ScreenshotEditorTest {
         canvas.performTouchInput { up() }
         compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
         compose.onNodeWithTag("screenshot-delete").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPictureThatStandsSmallIsShrunkWithoutLosingRows() = runBlocking {
+        val stripes = createBitmap(400, 400)
+        for (y in 0 until 400) for (x in 0 until 400) {
+            stripes[x, y] = if (x % 2 == 0) Color.BLACK else Color.WHITE
+        }
+        val images = ScreenshotImages.of(stripes)
+        assertEquals(0, images.halvings(0.5f))
+        assertEquals(2, images.halvings(0.2f))
+
+        images.halve(2)
+
+        val small = images.onScreen(0.0, 400.0).single()
+        assertEquals(100, small.bitmap.width)
+        assertEquals(400, small.rows)
+        for (x in 0 until 100) assertEquals(127.0, Color.red(small.bitmap[x, 50]).toDouble(), 2.0)
+        images.halve(0)
+        assertEquals(400, images.onScreen(0.0, 400.0).single().bitmap.width)
     }
 
     @Test

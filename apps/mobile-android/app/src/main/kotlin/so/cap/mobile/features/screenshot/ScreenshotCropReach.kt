@@ -96,8 +96,9 @@ private fun BoxScope.Reach(
                 .height(REACH)
                 .background(
                     Brush.verticalGradient(
-                        if (upwards) listOf(stage, stage.copy(alpha = 0f))
-                        else listOf(stage.copy(alpha = 0f), stage)
+                        (if (upwards) 1f else 0f) to stage.copy(alpha = 0f),
+                        0.5f to stage,
+                        (if (upwards) 0f else 1f) to stage,
                     )
                 ),
             if (upwards) Alignment.TopCenter else Alignment.BottomCenter,

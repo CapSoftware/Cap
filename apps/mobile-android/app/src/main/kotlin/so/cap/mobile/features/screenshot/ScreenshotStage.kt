@@ -44,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.BackgroundConfiguration
@@ -77,7 +78,13 @@ fun ScreenshotStage(
     val frame = rememberFrameMotion(still.background, held = changing)
     fun scene(background: BackgroundConfiguration): ScreenshotScene {
         val framed = still.copy(background = background)
-        return ScreenshotScene(framed, images, framed.wallpaper(context), text)
+        return ScreenshotScene(
+            framed,
+            images,
+            framed.wallpaper(context),
+            text,
+            whole = images::onScreen,
+        )
     }
     val rested = remember(still) { scene(still.background) }
     val content = rested.content
@@ -105,6 +112,10 @@ fun ScreenshotStage(
     val typing = model.editingText != null
     LaunchedEffect(content, size, margin, typing) {
         viewport.show(content, size, margin, typing)
+    }
+
+    LaunchedEffect(images) {
+        snapshotFlow { images.halvings(viewport.scale) }.collectLatest { images.halve(it) }
     }
 
     if (images.sample > 1) {

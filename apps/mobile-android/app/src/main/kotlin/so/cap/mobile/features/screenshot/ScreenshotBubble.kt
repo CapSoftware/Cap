@@ -50,7 +50,7 @@ fun bubblePlace(
     val y = within(mark.center.y - long / 2, long, stage.height)
     val x = within(mark.center.x - long / 2, long, stage.width)
     fun beside(room: Float) = min(edge * 2, (room - short) / 2)
-    val needed = short + edge * 1.5f
+    val needed = short + edge / 4
     val left = picture.left
     val right = stage.width - picture.right
     if (max(left, right) >= needed) {

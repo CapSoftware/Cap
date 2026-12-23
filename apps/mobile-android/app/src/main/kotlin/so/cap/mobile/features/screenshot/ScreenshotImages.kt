@@ -5,7 +5,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
@@ -52,12 +55,9 @@ class ScreenshotImages(
         val canvas = Canvas(target)
         val scale = SMALL_WIDTH.toFloat() / width
         for (slice in slices) {
-            var part = slice.bitmap
-            while (part.width > SMALL_WIDTH * 2) {
-                val half = part.scale(part.width / 2, max(1, part.height / 2))
-                if (part !== slice.bitmap) part.recycle()
-                part = half
-            }
+            var times = 0
+            while (slice.bitmap.width shr times > SMALL_WIDTH * 2) times++
+            val part = slice.bitmap.halved(times)
             val top = slice.top * scale
             canvas.drawBitmap(
                 part,
@@ -75,7 +75,39 @@ class ScreenshotImages(
 
     fun cover(type: MaskType): HiddenPicture = covers.getValue(type)
 
+    private var halves: List<PlacedSlice>? by mutableStateOf(null)
+    private var halvings = 0
+
     fun picture(slice: PictureSlice): Bitmap = sharp[slice.top] ?: slice.bitmap
+
+    /** What the screen draws: a halved picture when it stands small enough to need one. */
+    fun onScreen(top: Double, bottom: Double): List<PlacedSlice> =
+        halves?.filter { it.top < bottom && it.top + it.rows > top }
+            ?: slices(top, bottom).map { PlacedSlice(picture(it), it.top, it.rows) }
+
+    // Shrinking to less than half in one go skips whole rows, and text breaks up.
+    fun halvings(scale: Float): Int {
+        var left = scale * sample
+        var times = 0
+        while (left > 0f && left < 0.5f) {
+            left *= 2
+            times++
+        }
+        return times
+    }
+
+    suspend fun halve(times: Int) {
+        if (times < halvings) {
+            halves = null
+            halvings = 0
+        }
+        if (times == halvings) return
+        halves =
+            withContext(Dispatchers.Default) {
+                slices.map { PlacedSlice(it.bitmap.halved(times), it.top, it.rows) }
+            }
+        halvings = times
+    }
 
     fun slices(top: Double, bottom: Double): List<PictureSlice> = slices.filter {
         it.top < bottom && it.top + it.rows > top
@@ -93,6 +125,16 @@ class ScreenshotImages(
                 }
             if (whole != null) sharp[slice.top] = whole
         }
+    }
+
+    private fun Bitmap.halved(times: Int): Bitmap {
+        var part = this
+        repeat(times) {
+            val half = part.scale(max(1, part.width / 2), max(1, part.height / 2))
+            if (part !== this) part.recycle()
+            part = half
+        }
+        return part
     }
 
     private fun Cover.picture(): HiddenPicture =

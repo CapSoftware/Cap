@@ -81,6 +81,7 @@ class ScreenshotScene(
     private val text: TextMeasurer,
     val geometry: ScreenshotGeometry = ScreenshotGeometry.exact(project),
     private val picture: PictureSource = images.source(),
+    private val whole: PictureSource = picture,
 ) {
     private val marks = MarkPainter(text, project, images)
     private val order = project.drawingOrder
@@ -202,13 +203,13 @@ class ScreenshotScene(
         val shift = visible.y - display.y / geometry.scale
         val top = max(visible.y, seen.top / geometry.scale + shift)
         val bottom = min(visible.bottom, seen.bottom / geometry.scale + shift)
-        drawSlices(top, bottom)
+        drawSlices(whole, top, bottom)
         drawCleanBar()
     }
 
-    private fun DrawScope.drawSlices(top: Double, bottom: Double) {
+    private fun DrawScope.drawSlices(source: PictureSource, top: Double, bottom: Double) {
         drawIntoCanvas { canvas ->
-            for (slice in picture(top, bottom)) {
+            for (slice in source(top, bottom)) {
                 canvas.nativeCanvas.drawBitmap(
                     slice.bitmap,
                     null,
@@ -312,7 +313,7 @@ class ScreenshotScene(
                     visible.right.toFloat(),
                     visible.bottom.toFloat(),
                 ) {
-                    drawSlices(centre.y - reach - 1.0, centre.y + reach + 1.0)
+                    drawSlices(picture, centre.y - reach - 1.0, centre.y + reach + 1.0)
                     drawCleanBar()
                     drawMarks(order.filter { it.type == AnnotationType.MASK })
                 }
