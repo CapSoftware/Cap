@@ -58,7 +58,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -151,7 +150,7 @@ internal fun rememberResult(
         form = if (opened) StageForm.Picture else StageForm.Ring,
         clock =
             DialClock.Filling(
-                (item.durationSeconds ?: 0.0).roundToLong(),
+                (item.durationSeconds ?: 0.0).toLong(),
                 when (status) {
                     is RecentStatus.Uploading -> status.fraction.toFloat().coerceIn(0f, 1f)
                     RecentStatus.Ready -> 1f
@@ -436,4 +435,4 @@ private fun ConnectivityManager.connected(): Boolean =
     getNetworkCapabilities(activeNetwork)
         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
-internal fun formatDuration(seconds: Double): String = recordingClock(seconds.roundToLong())
+internal fun formatDuration(seconds: Double): String = recordingClock(seconds.toLong())

@@ -151,6 +151,7 @@ internal fun RecordScreen(
     launches: RecorderLaunchRequests?,
     surfaces: RecorderSurfaceCenter,
     current: Boolean,
+    onDark: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenCap: (String) -> Unit,
@@ -489,6 +490,11 @@ internal fun RecordScreen(
             model.isRecording ||
             model.screen is ScreenRecordingState.Recording ||
             studio is StudioRecordingState.Recording
+    val showDark by rememberUpdatedState(onDark)
+    DisposableEffect(recorderDark) {
+        showDark(recorderDark)
+        onDispose { showDark(false) }
+    }
     DisposableEffect(recording) {
         val insets = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (recording) {

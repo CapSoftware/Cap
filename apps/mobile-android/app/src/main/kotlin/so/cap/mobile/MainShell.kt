@@ -226,12 +226,12 @@ fun MainShell(
     val waitingForInput = loomSheetOpen || session.folderDraft != null
     val surface by surfaces.state.collectAsState()
     val screenRecording by ScreenRecordingService.current.collectAsState()
-    val capturing by remember(surfaces) { derivedStateOf { surface.active != null } }
+    var recorderDark by remember { mutableStateOf(false) }
     val captureBlocksShare by
         remember(surfaces) {
             derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
         }
-    val darkBars = CapTheme.isDark || editing || (afterItem == null && capturing && recorderInFront)
+    val darkBars = CapTheme.isDark || editing || (recorderDark && recorderInFront)
     SystemBarIcons(
         darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
         darkNavigationBar = darkBars,
@@ -356,6 +356,7 @@ fun MainShell(
                             screenshotProjects = screenshotProjects,
                             surfaces = surfaces,
                             current = current,
+                            onDark = { recorderDark = it },
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == route) {
                                     backStack.add(Route.Settings)

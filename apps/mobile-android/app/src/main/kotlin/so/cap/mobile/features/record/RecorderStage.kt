@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -193,6 +194,14 @@ internal fun RecorderStage(
                         clip = true
                     }
             )
+            // A dark recording has no edge of its own on a dark screen.
+            if (CapTheme.isDark) {
+                val edge = remember(motion) { MovingShape { motion.pose()?.pictureRadius ?: 0f } }
+                Box(
+                    Modifier.at { motion.pose()?.picture }
+                        .border(CapTheme.hairline, colors.onCanvas.copy(alpha = .16f), edge)
+                )
+            }
         }
         val overPicture = finder != null || picture != null
         val ink = if (overPicture) Color.White else colors.onCanvas

@@ -409,6 +409,7 @@ internal fun RecorderControls(
     if (choosingFailure) {
         FailedRecordingsSheet(
             failedRecordings,
+            coordinator.recordings,
             onDismiss = { choosingFailure = false },
             onOpen = {
                 choosingFailure = false
