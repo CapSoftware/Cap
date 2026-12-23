@@ -873,7 +873,7 @@ class ScreenshotEditorModel(
                     snap.apply(at),
                     cropRatio,
                     whole,
-                    max(Screenshots.MIN_CROP, unit * SMALLEST * 2),
+                    smallestCrop,
                 )
             )
     }
@@ -909,6 +909,22 @@ class ScreenshotEditorModel(
         cropRatio = null
         change(project.cropping(rect), Edit.CROP)
     }
+
+    /** Takes a little off one side, for people who don't use a finger to point. */
+    fun trim(edge: BoxHandle) {
+        val rect = project.visible
+        val step = unit * TRIM
+        val at =
+            AnnotationPoint(
+                rect.centre.x + edge.x * (rect.width / 2 - step),
+                rect.centre.y + edge.y * (rect.height / 2 - step),
+            )
+        val trimmed = rect.recropped(edge, at, cropRatio, project.whole, smallestCrop)
+        change(project.cropping(trimmed), Edit.CROP)
+    }
+
+    private val smallestCrop: Double
+        get() = max(Screenshots.MIN_CROP, unit * SMALLEST * 2)
 
     fun resetCrop() {
         cropRatio = null
@@ -1035,5 +1051,6 @@ class ScreenshotEditorModel(
         const val STRIP = 18.0
         const val EDGE = 8.0
         const val STEP_ASIDE = 14.0
+        const val TRIM = 20.0
     }
 }

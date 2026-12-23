@@ -414,7 +414,14 @@ fun MarkNodes(
         }
     val kind = model.taste.kind(model.tool)
     val name = kind?.let { stringResource(it.label).lowercase() }
-    val add = name?.let { stringResource(R.string.screenshot_add_middle, it) }
+    val actions: List<Pair<String, () -> Unit>> =
+        when {
+            name != null ->
+                listOf(stringResource(R.string.screenshot_add_middle, name) to model::addInMiddle)
+            model.tool == Tool.CROP ->
+                Trims.map { (label, edge) -> stringResource(label) to { model.trim(edge) } }
+            else -> emptyList()
+        }
     val described =
         pluralStringResource(
             R.plurals.screenshot_described,
@@ -428,14 +435,7 @@ fun MarkNodes(
             Box(
                 Modifier.testTag("screenshot-canvas").semantics {
                     contentDescription = described
-                    if (add != null)
-                        customActions =
-                            listOf(
-                                CustomAccessibilityAction(add) {
-                                    model.addInMiddle()
-                                    true
-                                }
-                            )
+                    customActions = actions.map { (label, act) -> action(label, act) }
                 }
             )
             for (mark in marks) key(mark.id) { MarkNode(model, mark) }
@@ -526,6 +526,20 @@ private fun MarkNode(model: ScreenshotEditorModel, mark: Annotation) {
         }
     )
 }
+
+private fun action(label: String, act: () -> Unit) =
+    CustomAccessibilityAction(label) {
+        act()
+        true
+    }
+
+private val Trims =
+    listOf(
+        R.string.screenshot_trim_left to BoxHandle(-1, 0),
+        R.string.screenshot_trim_right to BoxHandle(1, 0),
+        R.string.screenshot_trim_top to BoxHandle(0, -1),
+        R.string.screenshot_trim_bottom to BoxHandle(0, 1),
+    )
 
 // A long page is far taller than the screen, so its edge carries a grip to run along it.
 @Composable

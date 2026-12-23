@@ -62,6 +62,10 @@
     <string name="screenshot_action_right">Move right</string>
     <string name="screenshot_action_up">Move up</string>
     <string name="screenshot_action_down">Move down</string>
+    <string name="screenshot_trim_left">Crop from the left</string>
+    <string name="screenshot_trim_right">Crop from the right</string>
+    <string name="screenshot_trim_top">Crop from the top</string>
+    <string name="screenshot_trim_bottom">Crop from the bottom</string>
     <string name="screenshot_action_bigger">Make bigger</string>
     <string name="screenshot_action_smaller">Make smaller</string>
     <plurals name="screenshot_described">

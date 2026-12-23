@@ -12,6 +12,7 @@ import org.junit.Test
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
+import so.cap.kit.BoxHandle
 import so.cap.kit.MaskType
 import so.cap.kit.PictureScanner
 import so.cap.kit.Rgb
@@ -417,6 +418,16 @@ class ScreenshotEditorModelTest {
         strip.stroke(at(0.0, 0.0), at(10.0, 500.0))
         assertNull(strip.project.crop)
         assertFalse(strip.canUndo)
+    }
+
+    @Test
+    fun aSideCanBeTrimmedWithoutTouchingThePicture() {
+        model.choose(Tool.CROP)
+
+        model.trim(BoxHandle(0, -1))
+        model.trim(BoxHandle(1, 0))
+
+        assertEquals(ScreenshotRect(0.0, 20.0, 380.0, 780.0), model.project.crop)
     }
 
     @Test

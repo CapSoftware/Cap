@@ -180,6 +180,7 @@ private fun Header(
                     output.onShare,
                     Modifier.testTag("screenshot-share").padding(vertical = 6.dp),
                     size = CapButtonSize.Medium,
+                    loading = output.busy,
                 )
             } else {
                 CapIconButton(

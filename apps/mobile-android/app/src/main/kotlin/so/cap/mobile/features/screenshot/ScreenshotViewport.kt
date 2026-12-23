@@ -23,6 +23,7 @@ class ScreenshotViewport {
     private val view = Animatable(ShotView(0f, 0f, 1f), CONVERTER, THRESHOLD)
     private var content = Rect.Zero
     private var margin = 0f
+    private var zoomed = false
 
     var stage by mutableStateOf(Size.Zero)
         private set
@@ -67,16 +68,22 @@ class ScreenshotViewport {
     val portion: Float
         get() = stage.height / (content.height * scale + 2 * margin)
 
-    suspend fun show(content: Rect, stage: Size, margin: Float) {
+    // Typing keeps the picture at the size it has, and so does a person's own zoom. Only a picture
+    // that was resting follows the space it is given.
+    suspend fun show(content: Rect, stage: Size, margin: Float, typing: Boolean = false) {
         val first = this.stage == Size.Zero || this.content.isEmpty
-        val resized = this.stage != stage
+        val moved = this.content != content || this.margin != margin
+        val followed = !first && !moved && value == rest()
         this.content = content
         this.margin = margin
         this.stage = stage
         if (content.isEmpty || stage.minDimension <= 0f) return
-        if (first) view.snapTo(rest())
-        else if (resized && !view.isRunning) view.snapTo(rest())
-        else view.animateTo(rest(), CapMotion.smooth(THRESHOLD))
+        if (moved) zoomed = false
+        when {
+            first || followed && !typing -> view.snapTo(rest())
+            typing || zoomed -> view.snapTo(clamped(value))
+            else -> view.animateTo(rest(), CapMotion.smooth(THRESHOLD))
+        }
     }
 
     // A long page opens as wide as the screen with its top in view. Shrunk to fit it would be a
@@ -151,6 +158,7 @@ class ScreenshotViewport {
                     scale,
                 )
             )
+        zoomed = abs(scale / rest().scale - 1) > 0.02f
         if (thrown == value) return
         view.animateTo(
             thrown,
