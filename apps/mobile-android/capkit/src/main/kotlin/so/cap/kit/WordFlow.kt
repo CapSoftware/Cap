@@ -33,6 +33,8 @@ class WordFlow(val boxes: List<FlowBox>, val lines: Int, val rightToLeft: Boolea
         return boxes.getOrNull(index)
     }
 
+    fun on(line: Int): List<FlowBox> = boxes.filter { it.line == line }
+
     fun nearest(line: Int, x: Float): FlowBox? {
         val on = line.coerceIn(0, (lines - 1).coerceAtLeast(0))
         return boxes

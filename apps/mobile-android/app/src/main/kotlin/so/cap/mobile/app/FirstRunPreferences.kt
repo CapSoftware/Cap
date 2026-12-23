@@ -40,6 +40,8 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { putBoolean(TILE_SETTLED, true) }
     }
 
+    fun hasSaid(what: String): Boolean = preferences.getBoolean("$SAID.$what", false)
+
     /** True the first time it is asked, for something worth saying once. */
     fun first(what: String): Boolean {
         val key = "$SAID.$what"

@@ -6,10 +6,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsRange
 import so.cap.kit.AnalyticsSnapshot
@@ -45,26 +49,37 @@ class AnalyticsModel(
 
     data class Key(val organizationId: String?, val range: AnalyticsRange, val spaceId: String?)
 
-    data class Shown(val range: AnalyticsRange, val snapshot: AnalyticsSnapshot)
+    // What is on screen, whole: the numbers and the longer range they are compared with. It is
+    // replaced in one piece, so no line of it is ever about anything else.
+    data class Shown(
+        val range: AnalyticsRange,
+        val snapshot: AnalyticsSnapshot,
+        val wider: AnalyticsSnapshot? = null,
+    )
 
     var metric by mutableStateOf(AnalyticsMetric.VIEWS)
 
-    var range by mutableStateOf(AnalyticsRange.WEEK)
-        private set
-
-    var spaceId: String? by mutableStateOf(null)
-    var organizationId: String? by mutableStateOf(null)
-        private set
-
-    private var previousRange by mutableStateOf(AnalyticsRange.WEEK)
+    private var place by mutableStateOf(Key(null, AnalyticsRange.WEEK, null))
+    private var presented by mutableStateOf<Pair<Key, Shown>?>(null)
     private val states = mutableStateMapOf<Key, State>()
     private val problems = mutableStateMapOf<Key, CapApiError>()
     private val refreshing = mutableStateMapOf<Key, Unit>()
-    private val loads = mutableMapOf<Key, Job>()
+    private val requests = mutableMapOf<Key, Job>()
+    private var loading: Pair<Key, Job>? = null
     private var spaceOrganizationId: String? = null
 
     val key: Key
-        get() = Key(organizationId, range, spaceId)
+        get() = place
+
+    val range: AnalyticsRange
+        get() = place.range
+
+    val organizationId: String?
+        get() = place.organizationId
+
+    var spaceId: String?
+        get() = place.spaceId
+        set(value) = goTo(place.copy(spaceId = value))
 
     val state: State
         get() = states[key] ?: State.Loading
@@ -75,51 +90,87 @@ class AnalyticsModel(
     val problem: CapApiError?
         get() = problems[key]
 
-    // The range left behind stays up, under its own name, until the chosen one has numbers.
+    // The range left behind stays up, under its own name, until the chosen one is complete.
     val shown: Shown?
-        get() =
-            loaded(range)?.let { Shown(range, it) }
-                ?: loaded(previousRange)
-                    ?.takeIf { state == State.Loading }
-                    ?.let { Shown(previousRange, it) }
+        get() {
+            val (from, shown) = presented ?: return null
+            val isHere = from.copy(range = range) == key
+            return shown.takeIf { isHere && (state is State.Loaded || state == State.Loading) }
+        }
 
-    fun loaded(range: AnalyticsRange): AnalyticsSnapshot? =
-        (states[key.copy(range = range)] as? State.Loaded)?.snapshot
+    fun loaded(range: AnalyticsRange): AnalyticsSnapshot? = snapshot(key.copy(range = range))
 
-    fun isLoading(range: AnalyticsRange): Boolean = key.copy(range = range) in refreshing
+    private fun snapshot(key: Key): AnalyticsSnapshot? = (states[key] as? State.Loaded)?.snapshot
 
-    fun select(next: AnalyticsRange) {
-        if (next == range) return
-        if (state is State.Loaded) previousRange = range
-        range = next
+    fun select(next: AnalyticsRange) = goTo(place.copy(range = next))
+
+    private fun goTo(next: Key) {
+        if (next == place) return
+        place = next
+        presentIfWhole(next)
+    }
+
+    private fun presentIfWhole(key: Key) {
+        val wider = wider(key)
+        if (wider == null || snapshot(wider) != null) present(key)
     }
 
     fun organizationChanged(id: String?) {
         if (id == organizationId) return
-        loads.values.toList().forEach { it.cancel() }
-        organizationId = id
-        if (id != null && id != spaceOrganizationId) {
-            spaceId = null
-            spaceOrganizationId = id
-        }
+        loading?.second?.cancel()
+        loading = null
+        requests.values.toList().forEach { it.cancel() }
+        presented = null
+        val space = spaceId.takeIf { id == null || id == spaceOrganizationId }
+        if (id != null) spaceOrganizationId = id
+        place = Key(id, range, space)
     }
 
     fun load(force: Boolean = false): Job? {
         val key = key
         if (key.organizationId == null) return null
-        loads[key]?.let {
-            return it
-        }
-        if (!force && isFresh(key)) {
+        loading?.let { (loadingKey, job) -> if (loadingKey == key && job.isActive) return job }
+        val wider = wider(key)
+        if (!force && isFresh(key) && (wider == null || isFresh(wider))) {
+            present(key)
             prefetchAround(key)
             return null
         }
         if (states[key] is State.Failed) states.remove(key)
-        return start(key, force)
+        val job =
+            coroutineScope.launch(start = CoroutineStart.LAZY) {
+                restore(key)
+                wider?.let { restore(it) }
+                presentIfWhole(key)
+                val request = request(key, force)
+                val comparison = wider?.let { request(it, force = false) }
+                request.join()
+                if (snapshot(key) == null) return@launch
+                withTimeoutOrNull(COMPARISON_PATIENCE) { comparison?.join() }
+                present(key)
+                if (key == this@AnalyticsModel.key) prefetchAround(key)
+            }
+        loading = key to job
+        job.start()
+        return job
+    }
+
+    private fun wider(key: Key): Key? =
+        when (key.range) {
+            AnalyticsRange.DAY -> AnalyticsRange.WEEK
+            AnalyticsRange.WEEK -> AnalyticsRange.MONTH
+            AnalyticsRange.MONTH -> AnalyticsRange.LIFETIME
+            AnalyticsRange.LIFETIME -> null
+        }?.let { key.copy(range = it) }
+
+    private fun present(key: Key) {
+        if (key != this.key) return
+        val snapshot = snapshot(key) ?: return
+        presented = key to Shown(key.range, snapshot, wider(key)?.let(::snapshot))
     }
 
     private fun isFresh(key: Key): Boolean {
-        val snapshot = (states[key] as? State.Loaded)?.snapshot ?: return false
+        val snapshot = snapshot(key) ?: return false
         return Duration.between(snapshot.fetchedAt, now()) < FRESH_FOR
     }
 
@@ -127,11 +178,14 @@ class AnalyticsModel(
         val ranges = AnalyticsRange.entries
         for (step in listOf(1, -1)) {
             val neighbour = key.copy(range = ranges.getOrNull(key.range.ordinal + step) ?: continue)
-            if (neighbour !in loads && !isFresh(neighbour)) start(neighbour, force = false)
+            if (!isFresh(neighbour)) request(neighbour, force = false)
         }
     }
 
-    private fun start(key: Key, force: Boolean): Job {
+    private fun request(key: Key, force: Boolean): Job {
+        requests[key]?.let {
+            return it
+        }
         refreshing[key] = Unit
         val job =
             coroutineScope.launch(start = CoroutineStart.LAZY) {
@@ -140,13 +194,10 @@ class AnalyticsModel(
                     if (force || !isFresh(key)) fetch(key)
                 } finally {
                     refreshing.remove(key)
-                    loads.remove(key)
-                }
-                if (key == this@AnalyticsModel.key && states[key] is State.Loaded) {
-                    prefetchAround(key)
+                    requests.remove(key)
                 }
             }
-        loads[key] = job
+        requests[key] = job
         job.start()
         return job
     }
@@ -187,16 +238,38 @@ class AnalyticsModel(
         val snapshot = AnalyticsSnapshot(data, now())
         states[key] = State.Loaded(snapshot)
         cacheKey(key)?.let { cache.write(AnalyticsSnapshot.serializer(), snapshot, userId, it) }
+        (scope as? AnalyticsScope.Cap)?.let { keep(it.id) }
+    }
+
+    private suspend fun keep(cap: CapId) {
+        val serializer = ListSerializer(String.serializer())
+        val kept = cache.read(serializer, userId, KEPT_CAPS_KEY).orEmpty()
+        if (kept.firstOrNull() == cap.rawValue) return
+        val recent = listOf(cap.rawValue) + (kept - cap.rawValue)
+        cache.write(serializer, recent.take(KEPT_CAPS), userId, KEPT_CAPS_KEY)
+        for (id in recent.drop(KEPT_CAPS)) {
+            AnalyticsRange.entries.forEach { cache.remove(userId, capKey(id, it)) }
+        }
     }
 
     private fun cacheKey(key: Key): String? {
-        if (scope != AnalyticsScope.Organization) return null
         val organization = key.organizationId ?: return null
-        return listOf("analytics", organization, key.spaceId ?: "all", key.range.rawValue)
-            .joinToString("-")
+        return when (scope) {
+            AnalyticsScope.Organization ->
+                listOf("analytics", organization, key.spaceId ?: "all", key.range.rawValue)
+                    .joinToString("-")
+            is AnalyticsScope.Cap -> capKey(scope.id.rawValue, key.range)
+        }
     }
 
-    private companion object {
-        val FRESH_FOR: Duration = Duration.ofMinutes(5)
+    private fun capKey(id: String, range: AnalyticsRange) = "cap-analytics-$id-${range.rawValue}"
+
+    internal companion object {
+        const val KEPT_CAPS = 50
+        private const val KEPT_CAPS_KEY = "cap-analytics"
+        private val FRESH_FOR: Duration = Duration.ofMinutes(5)
+
+        // Numbers don't wait longer than this for the ones they are compared with.
+        val COMPARISON_PATIENCE = 400.milliseconds
     }
 }

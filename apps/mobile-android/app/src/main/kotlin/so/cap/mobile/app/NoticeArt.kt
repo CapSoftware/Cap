@@ -10,6 +10,8 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -20,6 +22,11 @@ class NoticeArt(private val directory: File) {
 
     fun of(key: String): Bitmap? =
         recent[key] ?: BitmapFactory.decodeFile(file(key).path)?.also { recent.put(key, it) }
+
+    /** The picture for [key] once every segment handed over so far has been looked at. */
+    suspend fun latest(key: String): Bitmap? = suspendCoroutine { waiting ->
+        decoding.execute { waiting.resume(of(key)) }
+    }
 
     fun saveImage(key: String, source: File) {
         val picture =
