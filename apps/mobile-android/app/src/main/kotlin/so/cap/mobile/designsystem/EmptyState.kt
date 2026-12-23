@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
@@ -28,33 +27,33 @@ fun EmptyState(
     actions: (@Composable () -> Unit)? = null,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             painter = painterResource(icon),
             contentDescription = null,
-            modifier = Modifier.padding(bottom = 8.dp).size(52.dp),
+            modifier = Modifier.padding(bottom = 8.dp).size(32.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             text = title,
             modifier = Modifier.semantics { heading() },
             textAlign = TextAlign.Center,
-            style = CapType.heading.copy(fontWeight = FontWeight.Medium),
+            style = CapType.heading,
         )
         if (description != null) {
             Text(
                 text = description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                style = CapType.secondary,
+                style = CapType.bodyText,
             )
         }
         if (actions != null) {
             Column(
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
