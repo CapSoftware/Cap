@@ -480,6 +480,7 @@ class OverlayTest {
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
         save("overlay-sheet")
         compose.onNode(hasText("Not now")).performClick()
+        compose.onNode(hasText(SHEET_TITLE)).assertDoesNotExist()
         acceptCaptureConsent()
         waitFor {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
@@ -516,11 +517,10 @@ class OverlayTest {
         compose.onNode(hasText("Source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
-        compose.onNode(hasText("Continue")).performClick()
+        compose.onNode(hasText("Open Settings")).performClick()
 
         assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
         overlay(allowed = true)
-        device.pressBack()
         acceptCaptureConsent()
         waitFor {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }
@@ -537,7 +537,7 @@ class OverlayTest {
         compose.onNode(hasText("Source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
-        compose.onNode(hasText("Continue")).performClick()
+        compose.onNode(hasText("Open Settings")).performClick()
 
         assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
         device.pressBack()
@@ -680,11 +680,10 @@ class OverlayTest {
         compose.onNode(hasText("Source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
-        compose.onNode(hasText("Continue")).performClick()
+        compose.onNode(hasText("Open Settings")).performClick()
         assertTrue(device.wait(Until.hasObject(By.pkg(SETTINGS)), WAIT_MILLIS))
         overlay(allowed = true)
 
-        device.pressBack()
         assertNotNull(device.wait(Until.findObject(By.text(START)), WAIT_MILLIS))
         acceptCaptureConsent()
         waitFor {

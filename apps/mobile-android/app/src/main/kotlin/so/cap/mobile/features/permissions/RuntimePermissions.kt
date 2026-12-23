@@ -323,7 +323,8 @@ internal fun PermissionContextSheet(
     onDismiss: () -> Unit,
     picture: (@Composable () -> Unit)? = null,
 ) {
-    CapSheet(onDismiss = onDismiss) {
+    var declined by remember { mutableStateOf(false) }
+    CapSheet(onDismiss = { if (declined) onNotNow() else onDismiss() }) {
         AnimatedContent(
             targetState = title to detail,
             transitionSpec = { fadeIn(CapMotion.smooth()) togetherWith fadeOut(CapMotion.fade()) },
@@ -350,7 +351,10 @@ internal fun PermissionContextSheet(
         CapButton(action, onAllow, Modifier.fillMaxWidth().padding(top = 24.dp))
         CapButton(
             stringResource(R.string.permission_not_now),
-            { close(onNotNow) },
+            {
+                declined = true
+                close()
+            },
             Modifier.fillMaxWidth().padding(top = 4.dp),
             style = CapButtonStyle.Plain,
             size = CapButtonSize.Medium,
