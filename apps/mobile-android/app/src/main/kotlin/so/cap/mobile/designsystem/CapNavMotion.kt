@@ -74,6 +74,25 @@ object CapNavMotion {
                     slideOutVertically(followFinger()) { it }
             }
 
+    // For a Cap, whose picture flies between its thumbnail and the player. A page that slid would
+    // carry the picture off its path, and two half-faded pages would print text over text, so one
+    // page is gone before the other appears and the picture holds the gap.
+    val open: Map<String, Any> =
+        NavDisplay.transitionSpec {
+            appear() togetherWith disappear() + scaleOut(CapMotion.smooth(), OPENED_SCALE)
+        } +
+            NavDisplay.popTransitionSpec {
+                appear() + scaleIn(CapMotion.smooth(), OPENED_SCALE) togetherWith disappear()
+            } +
+            NavDisplay.predictivePopTransitionSpec {
+                appear() + scaleIn(followFinger(), OPENED_SCALE) togetherWith disappear()
+            }
+
+    private fun disappear() = fadeOut(tween(AWAY_MILLIS, easing = LinearEasing))
+
+    private fun appear() =
+        fadeIn(tween(FOLLOW_MILLIS - AWAY_MILLIS, AWAY_MILLIS, easing = LinearEasing))
+
     private fun page() = CapMotion.smooth(IntOffset(1, 1))
 
     private fun <T> followFinger(): FiniteAnimationSpec<T> =
@@ -82,7 +101,9 @@ object CapNavMotion {
     private const val PARALLAX = 4
     private const val COVERED_ALPHA = 0.55f
     private const val COVERED_SCALE = 0.94f
+    private const val OPENED_SCALE = 0.97f
     private const val FOLLOW_MILLIS = 300
+    private const val AWAY_MILLIS = 100
 }
 
 // Pages share one canvas colour, so without an edge the page on top has no visible boundary while

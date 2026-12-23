@@ -37,13 +37,22 @@ import so.cap.kit.FilmstripPlan
  * takes to cancel. Frames are kept in [store] and are there at once the next time.
  */
 class FilmFrames(
-    private val source: File,
+    private val source: VideoSource,
     private val store: File,
     private val duration: Double,
     private val width: Int,
     private val height: Int,
     private val scope: CoroutineScope,
 ) {
+    constructor(
+        source: File,
+        store: File,
+        duration: Double,
+        width: Int,
+        height: Int,
+        scope: CoroutineScope,
+    ) : this(source.asVideoSource(), store, duration, width, height, scope)
+
     class Frame(val image: ImageBitmap, val arrived: Long)
 
     data class View(

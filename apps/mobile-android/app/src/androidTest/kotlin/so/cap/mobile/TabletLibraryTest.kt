@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
@@ -26,6 +27,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -74,7 +77,7 @@ class TabletLibraryTest {
         }
         compose.waitUntil(UI_TIMEOUT) { library.caps.isNotEmpty() }
         compose.onNode(hasText(library.caps.first().title)).performClick()
-        compose.onNode(hasText("Pick a Cap")).assertDoesNotExist()
+        assertTrue(isBesideACap())
     }
 
     @After
@@ -89,7 +92,7 @@ class TabletLibraryTest {
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
 
         heading("Launch").assertIsDisplayed()
-        compose.onNode(hasText("Pick a Cap")).assertDoesNotExist()
+        assertTrue(isBesideACap())
     }
 
     @Test
@@ -101,14 +104,15 @@ class TabletLibraryTest {
 
         heading("Launch").assertDoesNotExist()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
-        compose.onNode(hasText("Pick a Cap")).assertDoesNotExist()
+        assertTrue(isBesideACap())
     }
 
     @Test
     fun deletingTheSelectedSearchResultClearsOnlyTheDetail() {
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
-        compose.onNode(hasContentDescription("Search this folder")).performClick()
-        val field = compose.onNode(hasContentDescription("Cap titles") and hasSetTextAction())
+        compose.onNode(hasText("Search this folder")).performClick()
+        val field =
+            compose.onNode(hasContentDescription("Search this folder") and hasSetTextAction())
         field.performTextInput("Walkthrough")
         field.performImeAction()
         val result =
@@ -121,18 +125,17 @@ class TabletLibraryTest {
         compose.onNode(result).performClick().assertIsSelected()
 
         field.performTextReplacement("not a matching title")
-        compose.onNode(hasText("No matches")).assertIsDisplayed()
-        compose.onNode(hasText("Pick a Cap")).assertDoesNotExist()
+        compose
+            .onNode(hasText("Nothing called \u201Cnot a matching title\u201D"))
+            .assertIsDisplayed()
+        assertTrue(isBesideACap())
         field.performTextReplacement("Walkthrough")
         compose.onNode(result).assertIsSelected().performTouchInput { longClick() }
         compose.onNode(hasText("Delete")).performClick()
-        compose.onNode(hasText("Delete Cap")).performClick()
 
-        compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasText("Pick a Cap")).fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.waitUntil(UI_TIMEOUT) { !isBesideACap() }
         compose.onNode(result).assertDoesNotExist()
-        compose.onNode(hasText("Pick a Cap")).assertIsDisplayed()
+        assertFalse(isBesideACap())
         compose.onNode(hasText("Walkthrough") and hasSetTextAction()).assertIsDisplayed()
         compose.onNode(hasContentDescription("Close search")).performClick()
         heading("Launch").assertIsDisplayed()
@@ -151,7 +154,7 @@ class TabletLibraryTest {
         }
         try {
             runBlocking { switch.join() }
-            compose.onNode(hasText("Pick a Cap")).assertIsDisplayed()
+            assertFalse(isBesideACap())
         } finally {
             var restore: Job? = null
             scenario.onActivity {
@@ -169,7 +172,7 @@ class TabletLibraryTest {
     @Test
     fun backClearsTheSelectionAndThenReturnsToTheRecorder() {
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNode(hasText("Pick a Cap")).assertIsDisplayed()
+        assertFalse(isBesideACap())
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.onNode(hasContentDescription("Open the library")).assertIsDisplayed()
     }
@@ -180,6 +183,11 @@ class TabletLibraryTest {
 
         compose.onNode(hasContentDescription("Open the library")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertDoesNotExist()
+    }
+
+    private fun isBesideACap(): Boolean {
+        val library = compose.onNode(hasTestTag("library")).fetchSemanticsNode()
+        return library.size.width < compose.onNode(isRoot()).fetchSemanticsNode().size.width * 0.9f
     }
 
     private fun heading(text: String): SemanticsNodeInteraction =
