@@ -11,7 +11,8 @@ import org.junit.Test
 class ScreenshotBubbleTest {
     private val stage = Size(400f, 700f)
 
-    private fun place(mark: Rect, picture: Rect) = bubblePlace(mark, picture, stage, 104f, 48f, 8f)
+    private fun place(mark: Rect, picture: Rect, shot: Rect = picture) =
+        bubblePlace(mark, picture, shot, stage, 104f, 48f, 8f)
 
     private fun BubblePlace.box() = Rect(at, if (upright) Size(48f, 104f) else Size(104f, 48f))
 
@@ -34,6 +35,17 @@ class ScreenshotBubbleTest {
         assertFalse(below.upright)
         assertTrue(below.box().top >= picture.bottom)
         assertTrue(place(Rect(200f, 210f, 240f, 230f), picture).box().bottom <= picture.top)
+    }
+
+    @Test
+    fun aFramedPictureThatFillsTheStageHasItOnTheBackdrop() {
+        val picture = Rect(40f, 10f, 360f, 690f)
+        val shot = Rect(80f, 60f, 320f, 640f)
+
+        val box = place(Rect(100f, 300f, 140f, 340f), picture, shot).box()
+
+        assertTrue(box.right <= shot.left)
+        assertTrue(box.left >= 0f)
     }
 
     @Test

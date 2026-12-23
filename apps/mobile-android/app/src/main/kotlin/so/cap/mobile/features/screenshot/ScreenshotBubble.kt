@@ -34,12 +34,14 @@ import so.cap.mobile.designsystem.CapTheme
 data class BubblePlace(val at: Offset, val upright: Boolean)
 
 /**
- * Beside the picture when the stage has room there, next to the mark it belongs to. Only a picture
- * that fills the stage has the buttons on it, clear of the mark.
+ * Beside the picture when the stage has room there, next to the mark it belongs to, or else on its
+ * backdrop beside the [shot]. Only a shot that fills the stage has the buttons on it, clear of the
+ * mark.
  */
 fun bubblePlace(
     mark: Rect,
     picture: Rect,
+    shot: Rect,
     stage: Size,
     long: Float,
     short: Float,
@@ -51,19 +53,21 @@ fun bubblePlace(
     val x = within(mark.center.x - long / 2, long, stage.width)
     fun beside(room: Float) = min(edge * 2, (room - short) / 2)
     val needed = short + edge / 4
-    val left = picture.left
-    val right = stage.width - picture.right
-    if (max(left, right) >= needed) {
-        val onLeft = left >= needed && (right < needed || mark.center.x < picture.center.x)
-        val at = if (onLeft) left - beside(left) - short else picture.right + beside(right)
-        return BubblePlace(Offset(at, y), upright = true)
-    }
-    val above = picture.top
-    val below = stage.height - picture.bottom
-    if (max(above, below) >= needed) {
-        val onTop = above >= needed && (below < needed || mark.center.y < picture.center.y)
-        val at = if (onTop) above - beside(above) - short else picture.bottom + beside(below)
-        return BubblePlace(Offset(x, at), upright = false)
+    for (kept in listOf(picture, shot)) {
+        val left = kept.left
+        val right = stage.width - kept.right
+        if (max(left, right) >= needed) {
+            val onLeft = left >= needed && (right < needed || mark.center.x < kept.center.x)
+            val at = if (onLeft) left - beside(left) - short else kept.right + beside(right)
+            return BubblePlace(Offset(at, y), upright = true)
+        }
+        val above = kept.top
+        val below = stage.height - kept.bottom
+        if (max(above, below) >= needed) {
+            val onTop = above >= needed && (below < needed || mark.center.y < kept.center.y)
+            val at = if (onTop) above - beside(above) - short else kept.bottom + beside(below)
+            return BubblePlace(Offset(x, at), upright = false)
+        }
     }
     val gap = edge * 2
     val over = mark.top - gap - short
@@ -119,15 +123,16 @@ fun MarkBubble(
             val stage = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
             layout(constraints.maxWidth, constraints.maxHeight) {
                 val held = last ?: return@layout
-                val picture =
+                fun onStage(box: Rect) =
                     Rect(
-                        viewport.toStage(content.left.toDouble(), content.top.toDouble()),
-                        viewport.toStage(content.right.toDouble(), content.bottom.toDouble()),
+                        viewport.toStage(box.left.toDouble(), box.top.toDouble()),
+                        viewport.toStage(box.right.toDouble(), box.bottom.toDouble()),
                     )
                 val place =
                     bubblePlace(
                         viewport.space(held),
-                        picture,
+                        onStage(content),
+                        onStage(model.finished.visible.toRect()),
                         stage,
                         long.toFloat(),
                         button.toFloat(),
