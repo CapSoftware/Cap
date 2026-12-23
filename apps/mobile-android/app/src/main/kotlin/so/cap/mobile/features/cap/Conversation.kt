@@ -382,10 +382,6 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
                 style = CapType.secondary,
             )
         }
-        val upload = cap.upload
-        if (upload != null && cap.isProcessing) {
-            Text(upload.statusText, color = colors.onCanvasSecondary, style = CapType.secondary)
-        }
     }
 }
 

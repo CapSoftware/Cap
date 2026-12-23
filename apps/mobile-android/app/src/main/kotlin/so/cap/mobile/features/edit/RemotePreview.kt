@@ -60,7 +60,7 @@ class RemotePreview(
     client: OkHttpClient,
     url: String,
     private val name: String,
-    private val duration: Double,
+    private var duration: Double,
     private val listener: PreviewListener,
 ) : PreviewPlayback {
     /** The picture while nothing plays, and until the player's first one is on screen. */
@@ -85,7 +85,7 @@ class RemotePreview(
 
     private class Request(val source: Double, val moving: Boolean)
 
-    private class Shape(val width: Int, val height: Int) {
+    private class Shape(val width: Int, val height: Int, val length: Double?) {
         fun sampler(longEdge: Int): FrameSampler {
             val scale = (longEdge.toFloat() / maxOf(width, height)).coerceAtMost(1f)
             return FrameSampler(
@@ -133,6 +133,10 @@ class RemotePreview(
                     aspect = shape.width.toFloat() / shape.height
                     quick = shape.sampler(MOVING_EDGE)
                     sharp = shape.sampler(SHARP_EDGE)
+                    shape.length?.let {
+                        duration = it
+                        listener.previewMeasured(it)
+                    }
                 }
                 val time = (request.source * MICROS).roundToLong().coerceAtLeast(0)
                 val small = checkNotNull(quick)
@@ -177,8 +181,13 @@ class RemotePreview(
         val extractor = MediaExtractor()
         return try {
             video.source(extractor)
-            (0 until extractor.trackCount)
-                .map(extractor::getTrackFormat)
+            val tracks = (0 until extractor.trackCount).map(extractor::getTrackFormat)
+            val length =
+                tracks
+                    .filter { it.containsKey(MediaFormat.KEY_DURATION) }
+                    .maxOfOrNull { it.getLong(MediaFormat.KEY_DURATION) / MICROS.toDouble() }
+                    ?.takeIf { it > 0 }
+            tracks
                 .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
                 ?.let { format ->
                     val width = format.getInteger(MediaFormat.KEY_WIDTH)
@@ -186,7 +195,7 @@ class RemotePreview(
                     val turned =
                         format.containsKey(MediaFormat.KEY_ROTATION) &&
                             format.getInteger(MediaFormat.KEY_ROTATION) % 180 != 0
-                    if (turned) Shape(height, width) else Shape(width, height)
+                    if (turned) Shape(height, width, length) else Shape(width, height, length)
                 }
         } catch (_: IOException) {
             null

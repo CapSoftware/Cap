@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +74,7 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
+import so.cap.mobile.features.edit.EditorMotion
 import so.cap.mobile.features.edit.EditorOutcome
 import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
@@ -482,7 +484,7 @@ fun MainShell(
                             onClose = { backStack.remove(route) },
                         )
                     }
-                    entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                    entry<Route.Edit>(metadata = EditorMotion.page) { route ->
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
@@ -495,28 +497,15 @@ fun MainShell(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
                             poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
+                            around = EditorMotion.words(LocalNavAnimatedContentScope.current),
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =
                                     backStack.filterIsInstance<Route.Cap>().lastOrNull {
                                         it.id == route.id
                                     }
-                                when (outcome) {
-                                    EditorOutcome.Cancelled -> {}
-                                    EditorOutcome.Saved -> {
-                                        session.toasts.show(
-                                            "Saving your edit. You can leave, it carries on.",
-                                            CapIcons.Cut,
-                                        )
-                                        cap?.let(capModels::newVersion)
-                                    }
-                                    EditorOutcome.Restored -> {
-                                        session.toasts.show(
-                                            "Restoring the original. You can leave, it carries on.",
-                                            CapIcons.History,
-                                        )
-                                        cap?.let(capModels::newVersion)
-                                    }
+                                if (outcome != EditorOutcome.Cancelled) {
+                                    cap?.let(capModels::newVersion)
                                 }
                             },
                         )

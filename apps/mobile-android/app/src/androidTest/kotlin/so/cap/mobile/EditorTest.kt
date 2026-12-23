@@ -28,6 +28,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -63,7 +64,7 @@ class EditorTest {
     fun forgetEverything() {
         app.services.vault.clear()
         runBlocking { app.services.cache.removeAll() }
-        relay.editDuration = DEMO_SECONDS
+        relay.editDuration = STORED_SECONDS
     }
 
     @After
@@ -110,7 +111,8 @@ class EditorTest {
         await { models.editorPreview(id) != null }
         lateinit var editor: EditorModel
         checkNotNull(scenario).onActivity {
-            val state = CapEditState(CapEditState.Status.AVAILABLE, DEMO_SECONDS, hasEdits = false)
+            val state =
+                CapEditState(CapEditState.Status.AVAILABLE, STORED_SECONDS, hasEdits = false)
             editor = models.editor(id, "", state)
         }
         await { editor.phase == EditorModel.Phase.Ready }
@@ -185,6 +187,20 @@ class EditorTest {
     }
 
     @Test
+    fun theTotalIsTheLengthOfTheFileMinusTheCuts() {
+        val editor = openEditor()
+        await { editor.timeline.sourceDuration < STORED_SECONDS }
+        assertEquals(FILE_SECONDS, editor.timeline.sourceDuration, 0.05)
+        split(editor)
+
+        removeTheFirstPart(editor)
+
+        assertEquals(FILE_SECONDS - 4, editor.timeline.outputDuration, 0.05)
+        compose.onNode(hasContentDescription("Edited length 1:06")).assertExists()
+        compose.onNode(hasText("4.0 s shorter", substring = true)).assertExists()
+    }
+
+    @Test
     fun aRemovedPartIsPutBackFromItsMark() {
         val editor = openEditor()
         split(editor)
@@ -255,11 +271,12 @@ class EditorTest {
         val kept = editor.timeline.keepRanges.single()
 
         compose.onNode(hasText("Save") and hasClickAction()).performClick()
-        await { checkNotNull(sessions.session).toasts.current.value?.message == SAVING }
+        await { checkNotNull(sessions.session).editSaves.progress(id) != null }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
+        assertNull(checkNotNull(sessions.session).toasts.current.value)
         val body = JSONObject(checkNotNull(relay.bodies["POST /api/mobile/caps/cap_london/edit"]))
-        assertEquals(DEMO_SECONDS, body.getDouble("sourceDuration"), 0.0)
+        assertEquals(FILE_SECONDS, body.getDouble("sourceDuration"), 0.05)
         val ranges = body.getJSONArray("keepRanges")
         assertEquals(1, ranges.length())
         assertEquals(kept.start, ranges.getJSONObject(0).getDouble("start"), 0.0)
@@ -279,9 +296,10 @@ class EditorTest {
         await { hold.isHolding }
         checkNotNull(scenario).recreate()
         hold.release()
-        await { checkNotNull(sessions.session).toasts.current.value?.message == SAVING }
+        await { checkNotNull(sessions.session).editSaves.progress(id) != null }
 
         compose.onNode(hasText(SAVING)).assertIsDisplayed()
+        assertNull(checkNotNull(sessions.session).toasts.current.value)
         compose.onNode(split).assertDoesNotExist()
     }
 
@@ -339,8 +357,10 @@ class EditorTest {
     }
 
     private companion object {
-        const val DEMO_SECONDS = 12.0
+        /** The fixture stores a length its file doesn't have. */
+        const val STORED_SECONDS = 312.0
+        const val FILE_SECONDS = 70.0
         const val FAR_DOWN = "Bug report: export stalls at 99%"
-        const val SAVING = "Saving your edit. You can leave, it carries on."
+        const val SAVING = "Applying your edit"
     }
 }

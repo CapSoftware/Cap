@@ -4,7 +4,11 @@ import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -17,8 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
@@ -58,6 +60,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,13 +101,17 @@ private enum class EditorSheet {
     Facts,
 }
 
-/** [poster] stands where the video goes until its first frame is there. */
+/**
+ * [poster] stands where the video goes until its first frame is there. [around] is for everything
+ * but the video.
+ */
 @Composable
 fun EditorScreen(
     model: EditorModel,
     preview: RemotePreview?,
     onFinished: (EditorOutcome) -> Unit,
     poster: @Composable () -> Unit = {},
+    around: Modifier = Modifier,
 ) {
     LaunchedEffect(model) { model.load() }
     DisposableEffect(model) { onDispose { model.close() } }
@@ -120,7 +127,7 @@ fun EditorScreen(
     BackHandler(onBack = cancel)
     CapMediaTheme {
         Column(Modifier.fillMaxSize().background(CapTheme.colors.canvas).safeDrawingPadding()) {
-            TopBar(model, cancel)
+            TopBar(model, cancel, around)
             when (val phase = model.phase) {
                 is EditorModel.Phase.Failed ->
                     ViewerMessage(
@@ -130,7 +137,7 @@ fun EditorScreen(
                     ) {
                         CapButton(stringResource(R.string.home_try_again), { model.load() })
                     }
-                else -> Editor(model, preview, poster, onSheet = { sheet = it })
+                else -> Editor(model, preview, poster, around, onSheet = { sheet = it })
             }
         }
         when (sheet) {
@@ -177,49 +184,64 @@ fun EditorPoster(cap: CapSummary) {
 }
 
 @Composable
-private fun TopBar(model: EditorModel, onCancel: () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val roomy = maxWidth >= 380.dp * LocalDensity.current.fontScale
-        val steady = !model.isSaving && !model.isTrimming && !model.isScrubbing
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 4.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CapIconButton(
-                CapIcons.Close,
-                stringResource(R.string.action_cancel),
-                onCancel,
-                enabled = !model.isSaving,
-            )
-            Text(
-                if (roomy) stringResource(R.string.remote_edit_title) else "",
-                Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
-                style = CapType.heading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            CapIconButton(
-                CapIcons.Undo,
-                stringResource(R.string.editor_undo),
-                model::undo,
-                enabled = steady && model.canUndo,
-            )
-            CapIconButton(
-                CapIcons.Redo,
-                stringResource(R.string.editor_redo),
-                model::redo,
-                enabled = steady && model.canRedo,
-            )
-            CapButton(
-                stringResource(R.string.editor_save),
-                { model.save() },
-                Modifier.padding(start = 8.dp),
-                size = CapButtonSize.Medium,
-                enabled =
-                    steady && model.hasChanges && model.problem != EditorModel.Problem.Changed,
-                loading = model.isSaving,
-            )
-        }
+private fun TopBar(model: EditorModel, onCancel: () -> Unit, modifier: Modifier) {
+    val steady = !model.isSaving && !model.isTrimming && !model.isScrubbing
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 4.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CapIconButton(
+            CapIcons.Close,
+            stringResource(R.string.action_cancel),
+            onCancel,
+            enabled = !model.isSaving,
+        )
+        Title(Modifier.weight(1f).padding(horizontal = 4.dp))
+        CapIconButton(
+            CapIcons.Undo,
+            stringResource(R.string.editor_undo),
+            model::undo,
+            enabled = steady && model.canUndo,
+        )
+        CapIconButton(
+            CapIcons.Redo,
+            stringResource(R.string.editor_redo),
+            model::redo,
+            enabled = steady && model.canRedo,
+        )
+        CapButton(
+            stringResource(R.string.editor_save),
+            { model.save() },
+            Modifier.padding(start = 8.dp),
+            size = CapButtonSize.Medium,
+            enabled = steady && model.hasChanges && model.problem != EditorModel.Problem.Changed,
+            loading = model.isSaving,
+        )
+    }
+}
+
+/** The title in the largest form that fits: smaller, then shorter, and never missing. */
+@Composable
+private fun Title(modifier: Modifier) {
+    val full = stringResource(R.string.remote_edit_title)
+    val short = stringResource(R.string.remote_edit_title_short)
+    val forms = listOf(full to CapType.heading, full to CapType.rowTitle, short to CapType.heading)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
+        val (text, style) =
+            forms.firstOrNull { (text, style) ->
+                measurer.measure(text, style, maxLines = 1).size.width <= constraints.maxWidth
+            } ?: (short to CapType.rowTitle)
+        Text(
+            text,
+            Modifier.semantics {
+                heading()
+                contentDescription = full
+            },
+            style = style,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -228,6 +250,7 @@ private fun Editor(
     model: EditorModel,
     preview: RemotePreview?,
     poster: @Composable () -> Unit,
+    around: Modifier,
     onSheet: (EditorSheet) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -235,7 +258,7 @@ private fun Editor(
         val tallest = maxHeight * 0.75f
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(
-                modifier.verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                modifier.then(around).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Transport(model)
@@ -249,7 +272,7 @@ private fun Editor(
                     reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() },
                 )
                 Tools(model)
-                Consequences(model, onSheet)
+                Guidance(model, onSheet)
             }
         }
         if (sideways) {
@@ -463,79 +486,88 @@ private fun RowScope.Tool(
     }
 }
 
-/** One line that always says what saving will do, or why it didn't. */
-@OptIn(ExperimentalLayoutApi::class)
+/** The next step, and under it what saving will do. Both keep their place whatever they say. */
 @Composable
-private fun Consequences(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
-    val problem = model.problem
-    Box(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = CapTheme.compactMargin),
-        contentAlignment = Alignment.Center,
+private fun Guidance(model: EditorModel, onSheet: (EditorSheet) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        when {
-            problem != null -> ProblemLine(model, problem)
-            !model.hasChanges ->
-                FlowRow(
-                    horizontalArrangement =
-                        Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
+        AnimatedContent(
+            model.problem to model.nextStep,
+            Modifier.fillMaxWidth(),
+            transitionSpec = { takeTurns() },
+            contentAlignment = Alignment.Center,
+            label = "next step",
+        ) { (problem, step) ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), Alignment.Center) {
+                if (problem != null) ProblemLine(model, problem)
+                else
                     Text(
-                        stringResource(
-                            when {
-                                model.timeline.clips.size < 2 -> R.string.remote_edit_hint
-                                model.selection == null -> R.string.remote_edit_hint_split
-                                else -> R.string.remote_edit_hint_part
-                            }
-                        ),
+                        stringResource(step.message),
                         style = CapType.secondary,
                         color = CapTheme.colors.onCanvasSecondary,
                         textAlign = TextAlign.Center,
                     )
-                    if (model.state.hasEdits) {
-                        CapButton(
-                            stringResource(R.string.editor_restore),
-                            { onSheet(EditorSheet.Restore) },
-                            style = CapButtonStyle.Plain,
-                            size = CapButtonSize.Medium,
-                            enabled = !model.isSaving,
-                        )
-                    }
-                }
-            else ->
+            }
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min = CapTheme.touchTarget), Alignment.Center) {
+            if (model.hasChanges) {
                 CapButton(
                     { onSheet(EditorSheet.Facts) },
                     style = CapButtonStyle.Plain,
                     size = CapButtonSize.Medium,
                     enabled = !model.isSaving,
                 ) {
-                    val removed =
-                        model.displayedTimeline.sourceDuration -
-                            model.displayedTimeline.outputDuration
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            stringResource(R.string.remote_edit_shorter, length(removed)) +
-                                " · " +
-                                stringResource(R.string.remote_edit_same_link),
-                            textAlign = TextAlign.Center,
-                        )
-                        AnimatedVisibility(model.lostMoments > 0) {
-                            Text(
-                                pluralStringResource(
-                                    R.plurals.remote_edit_lost,
-                                    model.lostMoments.coerceAtLeast(1),
-                                    model.lostMoments.coerceAtLeast(1),
-                                ),
-                                style = CapType.secondary,
-                                color = CapTheme.colors.onCanvasSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    Text(
+                        summary(model),
+                        Modifier.weight(1f, fill = false),
+                        textAlign = TextAlign.Center,
+                    )
                     Icon(painterResource(CapIcons.Info), null, Modifier.size(18.dp))
                 }
+            } else if (model.state.hasEdits) {
+                CapButton(
+                    stringResource(R.string.editor_restore),
+                    { onSheet(EditorSheet.Restore) },
+                    style = CapButtonStyle.Plain,
+                    size = CapButtonSize.Medium,
+                    enabled = !model.isSaving,
+                )
+            }
         }
     }
+}
+
+/** One line is gone before the next is there, so two are never printed over each other. */
+private fun AnimatedContentTransitionScope<*>.takeTurns(): ContentTransform =
+    fadeIn(tween(TURN_MILLIS, TURN_MILLIS)) togetherWith
+        fadeOut(tween(TURN_MILLIS)) using
+        SizeTransform(clip = false) { _, _ -> snap() }
+
+@Composable
+private fun summary(model: EditorModel): String {
+    val timeline = model.displayedTimeline
+    val shorter =
+        stringResource(
+            R.string.remote_edit_shorter,
+            CapFormat.length(timeline.sourceDuration - timeline.outputDuration),
+        )
+    return "$shorter · ${lost(model) ?: stringResource(R.string.remote_edit_same_link)}"
+}
+
+/** What comments and reactions lose, or null when every one keeps its place. */
+@Composable
+private fun lost(model: EditorModel): String? {
+    val count = model.lostComments + model.lostReactions
+    if (count == 0) return null
+    val words =
+        when (count) {
+            model.lostComments -> R.plurals.remote_edit_lost_comments
+            model.lostReactions -> R.plurals.remote_edit_lost_reactions
+            else -> R.plurals.remote_edit_lost
+        }
+    return pluralStringResource(words, count, count)
 }
 
 @Composable
@@ -611,11 +643,9 @@ private fun Facts(model: EditorModel, onRestore: () -> Unit, onDismiss: () -> Un
             stringResource(R.string.remote_edit_fact_wait),
             stringResource(R.string.remote_edit_fact_wait_body),
         )
-        val lost = model.lostMoments
         Fact(
             CapIcons.Comment,
-            if (lost == 0) stringResource(R.string.remote_edit_fact_comments)
-            else pluralStringResource(R.plurals.remote_edit_lost, lost, lost),
+            lost(model) ?: stringResource(R.string.remote_edit_fact_comments),
             stringResource(R.string.remote_edit_fact_comments_body),
         )
         Fact(
@@ -652,3 +682,5 @@ private fun ColumnScope.Fact(@DrawableRes icon: Int, title: String, body: String
         }
     }
 }
+
+private const val TURN_MILLIS = 90
