@@ -50,6 +50,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
     private var x = originX
     private var y = originY
     private var speed = 0.0
+    private var sideways = 0.0
 
     var state = State.FOLLOWING
         private set
@@ -64,6 +65,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         }
         val page = scroll.add(frame)
         val before = y
+        val beside = x
         state =
             when {
                 state == State.LOST -> if (search(frame)) State.FOLLOWING else State.LOST
@@ -77,15 +79,19 @@ class HideTracker(first: LumaFrame, box: HideBox) {
                 else -> State.LOST
             }
         speed = if (state == State.LOST) 0.0 else y - before
+        sideways = if (state == State.FOLLOWING) x - beside else 0.0
         previous = frame
         return state
     }
 
     private fun follow(frame: LumaFrame, page: Double?): Boolean {
         val guesses = listOfNotNull(0.0, page, speed).map { it.roundToInt() }.distinct()
+        val columns = listOf(0, sideways.roundToInt()).distinct().map { x.roundToInt() + it }
         val near = { patch: Patch ->
             guesses
-                .map { best(frame, patch, x.roundToInt(), y.roundToInt() + it, REACH_X, REACH_Y) }
+                .flatMap { row ->
+                    columns.map { best(frame, patch, it, y.roundToInt() + row, REACH_X, REACH_Y) }
+                }
                 .minByOrNull { it.error }
         }
         val same = if (page == null) FOUND else SAME
@@ -320,7 +326,7 @@ class HideTracker(first: LumaFrame, box: HideBox) {
         const val MARGIN = 2
         const val MAX_MARGIN = 16
         const val MIN_CONTRAST = 2.0
-        const val REACH_X = 2
+        const val REACH_X = 4
         const val REACH_Y = 4
         const val COARSE = 700
         const val FINE = 6000

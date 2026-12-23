@@ -113,7 +113,7 @@ private fun FolderPocket(
     val back = folder.color.pocket(0.34f)
     Box(
         modifier
-            .size(POCKET_WIDTH, front + POCKET_RISE)
+            .size(POCKET_WIDTH * scale.coerceAtMost(1.3f), front + POCKET_RISE)
             .clickable(role = Role.Button, onClick = onOpen)
             .clearAndSetSemantics { contentDescription = label }
     ) {
