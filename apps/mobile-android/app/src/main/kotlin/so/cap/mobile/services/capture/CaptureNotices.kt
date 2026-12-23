@@ -42,6 +42,8 @@ class CaptureNotices(
         )
     }
 
+    suspend fun picture(jobId: String): Bitmap? = notifications.art.latest(jobId)
+
     /** Copies the picture to where other apps can read it, so call it off the main thread. */
     fun screenshot(id: String, picture: Bitmap) {
         val file =

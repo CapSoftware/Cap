@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.compose.foundation.layout.Box
@@ -17,18 +18,24 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import so.cap.kit.CapSummary
 import so.cap.kit.RecorderLaunchMode
+import so.cap.mobile.app.LatestCap
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.record.ActiveCapture
+import so.cap.mobile.features.record.RecorderSurfaceState
 import so.cap.mobile.features.record.recorderSurfaceState
 import so.cap.mobile.services.ModeChoice
 import so.cap.mobile.services.RecorderSurfaceAvailability
-import so.cap.mobile.services.RecorderWidgetProvider
+import so.cap.mobile.services.RecorderWidget
+import so.cap.mobile.services.WidgetLayout
+import so.cap.mobile.services.WidgetShape
 import so.cap.mobile.services.title
 
 class RecorderSurfaceUiTest {
@@ -77,45 +84,114 @@ class RecorderSurfaceUiTest {
     }
 
     @Test
-    fun resizingAndRecordingReplaceTheWidgetActionsAndRestoreThemWhenIdle() {
+    fun recordingReplacesTheWidgetStartsAndTheyComeBackWhenIdle() {
         compose.runOnIdle {
             val context = compose.activity
+            val row = WidgetShape(WidgetLayout.Row, starts = 3, details = true)
+            fun widget(state: RecorderSurfaceState) =
+                RecorderWidget(context, state, emptyList(), signedIn = true).views(row)
             val idle = recorderSurfaceState(emptyList(), RecorderLaunchMode.INSTANT.name)
-            val root =
-                RecorderWidgetProvider.views(context, idle, 96).apply(context, FrameLayout(context))
-            val modes = root.requireViewById<View>(R.id.widget_modes)
-            val shortcuts = root.requireViewById<View>(R.id.widget_shortcuts)
-            val action = root.requireViewById<View>(R.id.widget_record)
-            assertEquals(View.GONE, modes.visibility)
-            assertEquals("Start Instant", action.contentDescription.toString())
-
-            RecorderWidgetProvider.views(context, idle, 176).reapply(context, root)
-            assertEquals(View.VISIBLE, modes.visibility)
-            assertEquals(View.GONE, shortcuts.visibility)
-            assertEquals(
-                if (RecorderSurfaceAvailability.available(RecorderLaunchMode.STUDIO)) View.VISIBLE
-                else View.GONE,
-                root.requireViewById<View>(R.id.widget_mode_studio).visibility,
-            )
+            val root = widget(idle).apply(context, FrameLayout(context))
+            val starts = root.requireViewById<View>(R.id.widget_starts)
+            val live = root.requireViewById<View>(R.id.widget_progress)
+            val instant = root.requireViewById<View>(R.id.widget_instant)
+            assertEquals(View.VISIBLE, starts.visibility)
+            assertEquals(View.GONE, live.visibility)
+            assertEquals("Start Instant", instant.contentDescription.toString())
+            assertTrue(instant.hasOnClickListeners())
 
             val capture =
-                ActiveCapture(RecorderLaunchMode.INSTANT, true, 8000, System.currentTimeMillis())
+                ActiveCapture(RecorderLaunchMode.STUDIO, true, 8000, System.currentTimeMillis())
             for (paused in listOf(false, true)) {
                 val active = recorderSurfaceState(listOf(capture.copy(paused = paused)), null)
-                RecorderWidgetProvider.views(context, active, 352).reapply(context, root)
-                assertEquals(View.GONE, modes.visibility)
-                assertEquals(View.GONE, shortcuts.visibility)
-                assertEquals("Open recorder", action.contentDescription.toString())
+                widget(active).reapply(context, root)
+                assertEquals(View.GONE, starts.visibility)
+                assertEquals(View.VISIBLE, live.visibility)
                 assertEquals(
                     if (paused) "Paused" else "Recording",
                     root.requireViewById<TextView>(R.id.widget_state).text.toString(),
                 )
+                assertEquals(
+                    if (paused) "Resume" else "Pause",
+                    root.requireViewById<TextView>(R.id.widget_pause).text.toString(),
+                )
+                assertTrue(root.requireViewById<View>(R.id.widget_stop).hasOnClickListeners())
             }
             assertEquals("0:08", root.requireViewById<TextView>(R.id.widget_clock).text.toString())
-            RecorderWidgetProvider.views(context, idle, 352).reapply(context, root)
-            assertEquals(View.VISIBLE, modes.visibility)
-            assertEquals(View.VISIBLE, shortcuts.visibility)
-            assertEquals("Start Instant", action.contentDescription.toString())
+
+            widget(idle).reapply(context, root)
+            assertEquals(View.VISIBLE, starts.visibility)
+            assertEquals(View.GONE, live.visibility)
         }
     }
+
+    @Test
+    fun aCameraRecordingInsideCapOffersNoButtonsTheWidgetCannotKeep() {
+        compose.runOnIdle {
+            val context = compose.activity
+            val capture =
+                ActiveCapture(RecorderLaunchMode.INSTANT, false, 0, System.currentTimeMillis())
+            val root =
+                RecorderWidget(
+                        context,
+                        recorderSurfaceState(listOf(capture), null),
+                        emptyList(),
+                        signedIn = true,
+                    )
+                    .views(WidgetShape(WidgetLayout.Row, starts = 3))
+                    .apply(context, FrameLayout(context))
+            assertEquals(View.GONE, root.requireViewById<View>(R.id.widget_pause).visibility)
+            assertEquals(View.GONE, root.requireViewById<View>(R.id.widget_stop).visibility)
+        }
+    }
+
+    @Test
+    fun theWidgetListsOnlyAsManyCapsAsFitAndEachCanBeCopied() {
+        compose.runOnIdle {
+            val context = compose.activity
+            val caps = List(4) { LatestCap(cap("cap_$it", "Standup $it"), picture = null) }
+            val idle = recorderSurfaceState(emptyList(), null)
+            val shape = WidgetShape(WidgetLayout.Recents, starts = 3, details = true, caps = 2)
+            val root =
+                RecorderWidget(context, idle, caps, signedIn = true)
+                    .views(shape)
+                    .apply(context, FrameLayout(context))
+            val rows = root.requireViewById<ViewGroup>(R.id.widget_caps)
+            assertEquals(2, rows.childCount)
+            assertEquals(
+                "Copy the link to Standup 0",
+                rows
+                    .getChildAt(0)
+                    .requireViewById<View>(R.id.widget_cap_copy)
+                    .contentDescription
+                    .toString(),
+            )
+
+            RecorderWidget(context, idle, emptyList(), signedIn = false)
+                .views(shape)
+                .reapply(context, root)
+            assertEquals(View.GONE, rows.visibility)
+            assertEquals(
+                "Sign in to see your Caps here.",
+                root.requireViewById<TextView>(R.id.widget_no_caps).text.toString(),
+            )
+        }
+    }
+
+    private fun cap(id: String, title: String) =
+        CapSummary(
+            id = id,
+            shareUrl = "https://cap.so/s/$id",
+            title = title,
+            createdAt = Instant.EPOCH,
+            updatedAt = Instant.EPOCH,
+            ownerId = null,
+            durationSeconds = 61.0,
+            thumbnailUrl = null,
+            thumbnailCacheKey = null,
+            folderId = null,
+            isPublic = true,
+            upload = null,
+            ownedByCurrentUser = true,
+        )
 }

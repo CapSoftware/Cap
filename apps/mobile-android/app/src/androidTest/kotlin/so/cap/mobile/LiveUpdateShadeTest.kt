@@ -36,7 +36,7 @@ import so.cap.mobile.app.LiveState
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
-import so.cap.mobile.app.preparingTag
+import so.cap.mobile.app.capOnScreen
 
 @RunWith(AndroidJUnit4::class)
 class LiveUpdateShadeTest {
@@ -127,7 +127,7 @@ class LiveUpdateShadeTest {
         val hold = FixtureRelay.Hold()
         relay.uploadHold = hold
         val capId = "cap_persisted"
-        val saved = preparingTag(capId)
+        val saved = "cap_saved"
         val notifications = app.services.notifications
         fun upload(state: LiveState) =
             notifications.upload("Photo", LiveKind.Image, state, stale = false)
@@ -172,8 +172,15 @@ class LiveUpdateShadeTest {
     }
 
     @Test
-    fun aFinishedUploadSaysReadyToShareInTheShade() {
+    fun anUploadThatFinishesOutsideCapSaysReadyToShareInTheShade() {
+        val hold = FixtureRelay.Hold()
+        relay.uploadHold = hold
         enqueuePhoto()
+        await { hold.isHolding }
+        device.pressHome()
+        await { !app.capOnScreen() }
+        hold.release()
+        relay.uploadHold = null
         val uploads = app.services.uploadCenter
         await { uploads.visibleJob?.phase is UploadPhase.Done }
 
@@ -207,9 +214,12 @@ class LiveUpdateShadeTest {
         )
 
         val posted = posted(capId)
-        assertEquals("64%", posted.notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(
-            "Uploading Checkout bug repro. The link is already copied.",
+            "Checkout bug repro",
+            posted.notification.extras.getString(Notification.EXTRA_TITLE),
+        )
+        assertEquals(
+            "64% uploaded, link copied",
             posted.notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
         )
         assertEquals(
@@ -218,15 +228,14 @@ class LiveUpdateShadeTest {
         )
 
         device.openNotification()
-        assertNotNull(device.wait(Until.findObject(By.text("64%")), SHADE_OPENS))
-        val body = "Uploading Checkout bug repro. The link is already copied."
-        if (device.findObject(By.text(body)) == null) {
+        val body = "64% uploaded, link copied"
+        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
+        if (device.findObject(By.text("Cancel upload")) == null) {
             device
-                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text("64%")))
+                .findObject(By.res(NOTIFICATION_ROW).hasDescendant(By.text(body)))
                 ?.findObject(By.res(EXPAND_BUTTON))
                 ?.click()
         }
-        assertNotNull(device.wait(Until.findObject(By.text(body)), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Share")), SHADE_OPENS))
         assertNotNull(device.wait(Until.findObject(By.text("Cancel upload")), SHADE_OPENS))
     }

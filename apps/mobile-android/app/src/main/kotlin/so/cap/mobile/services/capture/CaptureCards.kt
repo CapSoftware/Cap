@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -33,7 +32,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +43,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.designsystem.CapHaptics
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
@@ -147,31 +146,9 @@ class CaptureCards(
         }
     }
 
-    @Volatile private var beginning: Pair<String, Deferred<Bitmap?>>? = null
-
-    /**
-     * Takes the first frame of recording [jobId] out of its first [segment]s while they are still
-     * on the phone: they go as soon as they are uploaded.
-     */
-    fun keepFirstFrame(jobId: String, index: Int, segment: File) {
-        if (index > 1) return
-        val start = File(context.cacheDir, "first-frame.mp4")
-        try {
-            FileOutputStream(start, index == 1).use { out ->
-                segment.inputStream().use { it.copyTo(out) }
-            }
-        } catch (_: IOException) {
-            return
-        }
-        if (index == 1) {
-            val frame = scope.async(Dispatchers.IO) { firstFrame(start).also { start.delete() } }
-            beginning = jobId to frame
-        }
-    }
-
     /** An Instant recording. It has a [link] unless the phone was offline. */
     suspend fun recording(jobId: String, seconds: Double, capId: String?, link: String?): Boolean =
-        recording(beginning?.takeIf { it.first == jobId }?.second?.await(), seconds, capId, link)
+        recording(notices.picture(jobId), seconds, capId, link)
 
     /** A recording that stays on the phone, in [video]. */
     suspend fun recording(video: File, seconds: Double): Boolean =
@@ -247,7 +224,7 @@ class CaptureCards(
                     onOpen = openIt,
                 )
             }
-        if (!shown && !capOnScreen()) notice()
+        if (!shown && !context.capOnScreen()) notice()
         return shown
     }
 
@@ -263,7 +240,7 @@ class CaptureCards(
     }
 
     private fun show(state: CardState, text: (Shown) -> CardText): Boolean {
-        val overlay = if (capOnScreen()) null else overlayContext(context)
+        val overlay = if (context.capOnScreen()) null else overlayContext(context)
         if (overlay == null) return false
         current?.close()
         val card = Shown(overlay, state, text)

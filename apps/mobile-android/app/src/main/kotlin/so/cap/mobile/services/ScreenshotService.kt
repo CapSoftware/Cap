@@ -42,8 +42,8 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.services.capture.LongScreenshot
-import so.cap.mobile.services.capture.capOnScreen
 
 sealed interface ScreenshotState {
     data object Idle : ScreenshotState

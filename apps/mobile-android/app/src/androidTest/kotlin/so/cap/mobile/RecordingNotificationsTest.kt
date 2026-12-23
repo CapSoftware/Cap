@@ -104,7 +104,7 @@ class RecordingNotificationsTest {
         val notifications = app.services.notifications
         val active = notifications.recording(0, withCamera = false, stopping = false)
         assertEquals(
-            "Recording your screen. Stop here or from the pill.",
+            "Tap to stop and get your link",
             active.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
         )
         assertEquals(listOf("Pause", "Stop"), active.actions?.map { it.title.toString() })
@@ -115,6 +115,19 @@ class RecordingNotificationsTest {
             paused.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
         )
         assertEquals(listOf("Resume", "Stop"), paused.actions?.map { it.title.toString() })
+
+        val timed =
+            notifications.recording(
+                0,
+                withCamera = false,
+                stopping = false,
+                paused = true,
+                pausedAtMillis = 84_000,
+            )
+        assertEquals(
+            "Paused at 1:24. Nothing is being recorded.",
+            timed.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString(),
+        )
     }
 
     @Test

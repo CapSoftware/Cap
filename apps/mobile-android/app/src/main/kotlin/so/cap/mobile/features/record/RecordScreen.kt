@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.ReportDrawn
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -184,6 +185,7 @@ internal fun RecordScreen(
             value = settings.recordingDefaults() to capture.selection()
         }
     val (defaults, selection) = initial ?: return
+    ReportDrawn()
     val countdown = remember(scope) { RecordingCountdown(scope) }
     val cancelCountdown: () -> Unit = {
         countdown.cancel()

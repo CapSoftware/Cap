@@ -242,4 +242,5 @@ val StudioProject.leavesPictureAlone: Boolean
             !background.device.line &&
             !(background.device.cleanStatusBar && recording.insets.isNotEmpty()) &&
             zoomSegments.isEmpty() &&
+            hidden.isEmpty() &&
             !showsCamera
