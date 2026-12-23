@@ -23,6 +23,7 @@ import so.cap.kit.StudioChange
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
+import so.cap.kit.StudioZoom
 import so.cap.kit.TrimEdge
 import so.cap.kit.ZoomSegment
 import so.cap.kit.reframed
@@ -124,6 +125,17 @@ class StudioEditorModelTest {
         model.select(TimelineSelection.Nothing)
         model.select(TimelineSelection.Zoom(0))
         assertEquals(6.0, model.outputTime, 0.0)
+    }
+
+    @Test
+    fun selectingAZoomRemembersWhatWasOnScreen() {
+        val model = model(ZoomSegment(4.0, 8.0, amount = 2.0))
+
+        model.select(TimelineSelection.Zoom(0))
+
+        assertEquals(StudioZoom.NONE, model.zoomBefore)
+        model.select(TimelineSelection.Nothing)
+        assertNull(model.zoomBefore)
     }
 
     @Test

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -167,6 +168,15 @@ class StudioToolsTest {
             assertEquals(before, model.project)
             assertFalse(model.canUndo)
         }
+    }
+
+    @Test
+    fun aSwipeThatMissesTheCameraDoesNotPlay() = editing {
+        val picture = compose.onNodeWithTag("studio-touch")
+        picture.performTouchInput { swipe(Offset(width * 0.3f, height * 0.3f), center) }
+        compose.runOnIdle { assertFalse(model.isPlaying) }
+        picture.performTouchInput { click(Offset(width * 0.3f, height * 0.3f)) }
+        compose.runOnIdle { assertTrue(model.isPlaying) }
     }
 
     @Test
