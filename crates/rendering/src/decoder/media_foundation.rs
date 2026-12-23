@@ -13,16 +13,12 @@ use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, Vide
 
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
-// A request this long after the previous one ends an idle spell.
-const DECODER_IDLE_GAP: Duration = Duration::from_secs(2);
-
 struct DecoderHealthMonitor {
     consecutive_errors: u32,
     total_frames_decoded: u64,
     total_errors: u64,
     last_successful_decode: Instant,
-    last_request_time: Instant,
-    // When requests last resumed after an idle spell. The decoder had nothing to decode
+    // When a request last arrived with none waiting. The decoder had nothing to decode
     // before then, so time without a decode counts from here, not from its last decode or
     // from when it was created.
     busy_since: Instant,
@@ -39,7 +35,6 @@ impl DecoderHealthMonitor {
             total_frames_decoded: 0,
             total_errors: 0,
             last_successful_decode: now,
-            last_request_time: now,
             busy_since: now,
             last_unhealthy_warning: None,
             frame_decode_times: [Duration::ZERO; 32],
@@ -48,11 +43,12 @@ impl DecoderHealthMonitor {
         }
     }
 
-    fn record_request(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.last_request_time) > DECODER_IDLE_GAP {
+    // `none_waiting`: no earlier request was still waiting for an answer. A request that
+    // queued behind a slow seek or read is not one, however long it took to be taken.
+    fn record_request(&mut self, now: Instant, none_waiting: bool) {
+        if none_waiting {
             self.busy_since = now;
         }
-        self.last_request_time = now;
     }
 
     fn record_success(&mut self, decode_time: Duration, now: Instant) {
@@ -240,11 +236,14 @@ impl MFDecoder {
                     }
 
                     let frame = super::request_frame(time, fps);
+                    let none_waiting = requests.waiting.iter().all(
+                        |(_, waiting): &(u32, oneshot::Sender<DecodedFrame>)| waiting.is_closed(),
+                    );
                     match requests.request(frame, sender) {
                         Some((sender, cached)) => answer(sender, cached),
                         None => {
                             let now = Instant::now();
-                            health.record_request(now);
+                            health.record_request(now, none_waiting);
                             if health.should_warn_unhealthy(now) {
                                 warn!(
                                     name = name,
@@ -501,49 +500,67 @@ mod tests {
         Duration::from_secs_f64(secs)
     }
 
+    // Requests at `times` (seconds after `created`), the first with none waiting and the rest
+    // queued behind it, and the ones that warned.
+    fn warned_at(health: &mut DecoderHealthMonitor, created: Instant, times: &[f64]) -> Vec<f64> {
+        let mut warned = Vec::new();
+        for (index, &at) in times.iter().enumerate() {
+            let now = created + secs(at);
+            health.record_request(now, index == 0);
+            if health.should_warn_unhealthy(now) {
+                warned.push(at);
+            }
+        }
+        warned
+    }
+
     #[test]
     fn a_decoder_first_asked_long_after_it_was_created_is_healthy() {
         // An export creates every segment's decoders up front and asks the second
         // segment's several frames at once when it gets there.
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
-        for at in [7.5, 7.5001, 7.5002] {
-            let now = created + secs(at);
-            health.record_request(now);
-            assert!(!health.should_warn_unhealthy(now), "warned at {at} s");
-        }
+        assert!(warned_at(&mut health, created, &[7.5, 7.5001, 7.5002]).is_empty());
     }
 
     #[test]
     fn requests_after_a_pause_are_healthy() {
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
-        health.record_request(created);
+        health.record_request(created, true);
         health.record_success(secs(0.01), created + secs(0.01));
-        for at in [20.0, 20.0001, 20.0002] {
-            let now = created + secs(at);
-            health.record_request(now);
-            assert!(!health.should_warn_unhealthy(now), "warned at {at} s");
-        }
+        assert!(warned_at(&mut health, created, &[20.0, 20.0001, 20.0002]).is_empty());
+    }
+
+    #[test]
+    fn time_without_a_decode_counts_from_the_first_request_not_from_creation() {
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        assert_eq!(
+            warned_at(&mut health, created, &[1.9, 3.5, 5.1, 6.95]),
+            [6.95]
+        );
+    }
+
+    #[test]
+    fn a_request_queued_behind_a_slow_seek_still_warns() {
+        // The first request's seek blocks the decoder thread for six seconds, so the next
+        // request is only taken after it, while the first still waits for its sample.
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        assert_eq!(warned_at(&mut health, created, &[0.0, 6.0]), [6.0]);
     }
 
     #[test]
     fn requests_without_a_decode_for_five_seconds_warn_at_most_every_five_seconds() {
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
-        let mut warned = Vec::new();
-        for at in 0..=12 {
-            let now = created + secs(f64::from(at));
-            health.record_request(now);
-            if health.should_warn_unhealthy(now) {
-                warned.push(at);
-            }
-        }
-        assert_eq!(warned, [5, 11]);
+        let times: Vec<f64> = (0..=12).map(f64::from).collect();
+        assert_eq!(warned_at(&mut health, created, &times), [5.0, 11.0]);
 
         let now = created + secs(12.5);
         health.record_success(secs(0.01), now);
-        health.record_request(now);
+        health.record_request(now, false);
         assert!(!health.should_warn_unhealthy(now));
     }
 
@@ -555,7 +572,7 @@ mod tests {
             health.record_error();
         }
         let now = created + secs(30.0);
-        health.record_request(now);
+        health.record_request(now, true);
         assert!(health.should_warn_unhealthy(now));
     }
 
