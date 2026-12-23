@@ -13,6 +13,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -170,7 +173,10 @@ fun StudioEditorScreen(
                                 slots,
                                 full,
                                 Modifier.fillMaxSize()
-                                    .padding(horizontal = if (full) 0.dp else 16.dp),
+                                    .padding(
+                                        horizontal = if (full) 0.dp else 16.dp,
+                                        vertical = if (full) 0.dp else 4.dp,
+                                    ),
                             )
                             Notes(
                                 model,
@@ -245,12 +251,27 @@ private fun Header(
             )
             Spacer(Modifier.width(8.dp))
             if (open)
-                EditorAction(
-                    stringResource(R.string.studio_export),
-                    onExport,
-                    Modifier.testTag("studio-export"),
-                    background = CapTheme.colors.action,
-                )
+                Box(
+                    Modifier.height(48.dp)
+                        .testTag("studio-export")
+                        .clickable(
+                            remember { MutableInteractionSource() },
+                            null,
+                            role = Role.Button,
+                            onClick = onExport,
+                        )
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CapTheme.colors.action)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.studio_export),
+                        style = CapType.control,
+                        color = Color.White,
+                    )
+                }
         }
     }
 }

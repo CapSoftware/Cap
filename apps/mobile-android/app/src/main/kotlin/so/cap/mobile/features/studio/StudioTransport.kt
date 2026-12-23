@@ -56,6 +56,8 @@ internal fun StudioTransport(
             { model.step(-1) },
             Modifier.graphicsLayer { alpha = steps.value },
             enabled = !model.isPlaying && !model.previewUnavailable,
+            size = 20.dp,
+            tint = CapTheme.colors.onCanvasSecondary,
         )
         val play = !model.isPlaying
         TransportButton(
@@ -72,6 +74,8 @@ internal fun StudioTransport(
             { model.step(1) },
             Modifier.graphicsLayer { alpha = steps.value },
             enabled = !model.isPlaying && !model.previewUnavailable,
+            size = 20.dp,
+            tint = CapTheme.colors.onCanvasSecondary,
         )
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
             TransportButton(
@@ -111,6 +115,7 @@ private fun TransportButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     size: Dp = 22.dp,
+    tint: Color = Color.White,
 ) {
     val alpha by animateFloatAsState(if (enabled) 1f else 0.35f, label = "studio transport")
     Box(
@@ -125,7 +130,7 @@ private fun TransportButton(
             painterResource(icon),
             null,
             Modifier.size(size).graphicsLayer { this.alpha = alpha },
-            tint = Color.White,
+            tint = tint,
         )
     }
 }

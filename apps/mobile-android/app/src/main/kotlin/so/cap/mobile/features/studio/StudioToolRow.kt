@@ -74,15 +74,12 @@ internal fun StudioToolRow(
             }
         }
     BoxWithConstraints(modifier.testTag("studio-tool-row")) {
-        val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
-        val fitted = (maxWidth - 16.dp) / tools.size
-        val natural = 74.dp * scale
-        val width =
-            if (fitted >= natural) fitted else (maxWidth - 8.dp) / showing(maxWidth, natural)
         Row(
-            Modifier.fillMaxSize()
+            Modifier.fillMaxHeight()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 8.dp)
+                .widthIn(min = maxWidth - 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tools.forEach { tool ->
@@ -94,7 +91,7 @@ internal fun StudioToolRow(
                     ) {
                         model.choose(tool)
                     },
-                    width,
+                    width = null,
                     count = zooms.takeIf { tool == StudioEditorModel.Tool.ZOOM && it > 0 },
                 )
             }
@@ -102,28 +99,24 @@ internal fun StudioToolRow(
     }
 }
 
-/** Leaves half a tool at the edge, so it is plain that the row goes on. */
-private fun showing(width: Dp, natural: Dp): Float =
-    ((width - 8.dp) / natural - 0.5f).roundToInt().coerceAtLeast(2) + 0.5f
-
 @Composable
 internal fun ActionButton(
     action: StudioAction,
-    width: Dp = ActionWidth,
+    width: Dp? = ActionWidth,
     modifier: Modifier = Modifier,
     count: Int? = null,
 ) {
     val tint = if (action.selected) CapTheme.colors.link else Color.White
     Column(
         modifier
-            .width(width)
+            .then(if (width != null) Modifier.width(width) else Modifier.widthIn(min = ActionWidth))
             .fillMaxHeight()
             .testTag(action.tag)
             .clip(RoundedCornerShape(12.dp))
             .semantics { if (action.selected) selected = true }
             .clickable(enabled = action.enabled, role = Role.Button, onClick = action.onClick)
             .graphicsLayer { alpha = if (action.enabled) 1f else 0.35f }
-            .padding(horizontal = 2.dp),
+            .padding(horizontal = if (width != null) 2.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
     ) {
@@ -257,7 +250,7 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
     return listOf(
         StudioAction(
             stringResource(shape.label),
-            R.drawable.ic_crop_square,
+            shape.icon,
             "studio-camera-shape",
             onClick = { change(camera.with(shape.next())) },
         ),
@@ -277,10 +270,10 @@ private fun cameraActions(model: StudioEditorModel): List<StudioAction> {
     )
 }
 
-private enum class CameraLook(val label: Int) {
-    Circle(R.string.camera_shape_circle),
-    Square(R.string.camera_shape_square),
-    Source(R.string.camera_shape_source);
+private enum class CameraLook(val label: Int, @DrawableRes val icon: Int) {
+    Circle(R.string.camera_shape_circle, R.drawable.ic_studio_circle),
+    Square(R.string.camera_shape_square, R.drawable.ic_crop_square),
+    Source(R.string.camera_shape_source, R.drawable.ic_studio_upright);
 
     fun next() = entries[(ordinal + 1) % entries.size]
 }

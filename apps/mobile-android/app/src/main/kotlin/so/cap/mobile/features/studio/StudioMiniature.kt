@@ -1,6 +1,7 @@
 package so.cap.mobile.features.studio
 
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -58,14 +59,18 @@ class StudioStills(val screen: ImageBitmap?, val camera: ImageBitmap?) {
             withContext(Dispatchers.Default) { StudioStills(screen?.small(), camera?.small()) }
 
         private fun ImageBitmap.small(): ImageBitmap {
-            val fit = LONG_EDGE.toFloat() / maxOf(width, height)
-            if (fit >= 1f) return this
+            val fit = minOf(1f, LONG_EDGE.toFloat() / maxOf(width, height))
             val size =
                 IntSize(
                     (width * fit).roundToInt().coerceAtLeast(1),
                     (height * fit).roundToInt().coerceAtLeast(1),
                 )
-            return asAndroidBitmap().scale(size.width, size.height).asImageBitmap()
+            val pixels = asAndroidBitmap()
+            val drawable =
+                if (pixels.config == Bitmap.Config.HARDWARE)
+                    pixels.copy(Bitmap.Config.ARGB_8888, false)
+                else pixels
+            return drawable.scale(size.width, size.height).asImageBitmap()
         }
     }
 }

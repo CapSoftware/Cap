@@ -191,11 +191,16 @@ class StudioEditorModel(
         tool = null
     }
 
+    /** A paused zoom is shown where it is fully in, so the picture says what it does. */
     fun select(next: TimelineSelection) {
         chosen = next
         if (next != TimelineSelection.Nothing) tool = null
         val range = loop ?: return
-        if (outputTime < range.start || outputTime >= range.end) seek(range.start)
+        if (next is TimelineSelection.Zoom && !isPlaying) {
+            val settled = range.start + minOf(range.duration / 2, StudioLayout.ZOOM_RAMP)
+            if (outputTime < settled || outputTime > range.end - (settled - range.start))
+                seek(settled)
+        } else if (outputTime < range.start || outputTime >= range.end) seek(range.start)
     }
 
     fun dismissNote() {
@@ -242,16 +247,7 @@ class StudioEditorModel(
         val next = project.addingZoom(outputTime) ?: return
         change(next)
         val added = next.zoomSegments.indexOfFirst { it.contains(outputTime) }
-        if (added >= 0) showZoom(added)
-    }
-
-    /** Selects a zoom and moves to where it is fully in, so the picture shows what it does. */
-    fun showZoom(index: Int) {
-        val zoom = project.zoomSegments.getOrNull(index) ?: return
-        chosen = TimelineSelection.Zoom(index)
-        tool = null
-        val full = minOf(zoom.duration / 2, StudioLayout.ZOOM_RAMP)
-        if (outputTime < zoom.start + full || outputTime > zoom.end - full) seek(zoom.start + full)
+        if (added >= 0) select(TimelineSelection.Zoom(added))
     }
 
     fun suggestZooms(find: suspend (report: (Float) -> Unit) -> List<ZoomSegment>) =

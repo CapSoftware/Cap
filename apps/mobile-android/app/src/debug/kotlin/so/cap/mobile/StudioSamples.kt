@@ -149,7 +149,7 @@ fun StudioEditorSample(
                 camera = { SampleCamera(it.recordedBy(camera)) },
                 captions = captions,
                 stills = stills,
-                frameAt = { stills.screen },
+                frameAt = remember(stills) { { stills.screen } },
             ),
         slots =
             StudioSlots(

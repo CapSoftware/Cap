@@ -261,20 +261,40 @@ fun StudioStage(
             if (place != null && rect != null) CameraGuides(place, rect)
         }
         if (touch != null) {
+            val aims = aim?.let { aimActions(it, touch) }.orEmpty()
             Box(
-                Modifier.fillMaxSize().testTag("studio-touch").pointerInput(touch) {
-                    stageGestures(
-                        { geometry },
-                        shownZoom,
-                        touch,
-                        { guide = it },
-                        { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
-                    )
-                }
+                Modifier.fillMaxSize()
+                    .testTag("studio-touch")
+                    .semantics { if (aims.isNotEmpty()) customActions = aims }
+                    .pointerInput(touch) {
+                        stageGestures(
+                            { geometry },
+                            shownZoom,
+                            touch,
+                            { guide = it },
+                            { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+                        )
+                    }
             )
         }
     }
 }
+
+@Composable
+private fun aimActions(zoom: ZoomSegment, touch: StageTouch) =
+    listOf(
+            Triple(R.string.zoom_focus_left, -AIM_STEP, 0.0),
+            Triple(R.string.zoom_focus_right, AIM_STEP, 0.0),
+            Triple(R.string.zoom_focus_up, 0.0, -AIM_STEP),
+            Triple(R.string.zoom_focus_down, 0.0, AIM_STEP),
+        )
+        .map { (label, x, y) ->
+            CustomAccessibilityAction(stringResource(label)) {
+                touch.aim((zoom.x + x).coerceIn(0.0, 1.0), (zoom.y + y).coerceIn(0.0, 1.0))
+                touch.finish()
+                true
+            }
+        }
 
 private suspend fun PointerInputScope.stageGestures(
     geometry: () -> StageGeometry,
@@ -403,6 +423,7 @@ private suspend fun PointerInputScope.stageGestures(
 
 private val CAPTION_SLACK = 12.dp
 private const val PINCH_SLOP = 0.03f
+private const val AIM_STEP = 0.1
 
 private fun geometryLift(geometry: StageGeometry) = geometry.project.captions.lift
 

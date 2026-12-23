@@ -29,8 +29,14 @@ internal class StudioPlan(
     val filmBesidePicture = beside && height < 600.dp
     val header = if (full) 0.dp else if (tight) 48.dp else 56.dp
     val transport = if (tight) 48.dp else 52.dp
-    val timeline = if (tight) 96.dp else 120.dp
     val row = (if (tight) 64.dp else 72.dp) * fontScale.coerceIn(1f, 1.4f)
+    val timeline =
+        if (beside) 96.dp
+        else
+            (height - header - transport - row - screen / 2).coerceIn(
+                64.dp,
+                if (tight) 96.dp else 120.dp,
+            )
     val pane = if (beside) (width * 0.42f).coerceIn(300.dp, 440.dp) else 0.dp
     private val bench = timeline + row
     val bottom =
