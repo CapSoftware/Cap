@@ -124,7 +124,7 @@ internal fun RecordingThumbnail(
                 maxPixelSize = thumbnailBucket(with(density) { size.toPx() }),
             )
         }
-    RemoteImage(request, modifier, fallback)
+    RemoteImage(request, modifier, placeholder = fallback)
 }
 
 @Composable

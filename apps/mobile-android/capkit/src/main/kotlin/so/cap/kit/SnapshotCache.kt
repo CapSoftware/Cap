@@ -51,7 +51,7 @@ class SnapshotCache(private val root: File) {
                 Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } catch (_: IOException) {
                 temporary?.delete()
-                file.deleteRecursively()
+                if (file.isDirectory) file.deleteRecursively() else file.delete()
             }
         }
     }
