@@ -51,8 +51,10 @@ fun startStudioBatch(
     scope: CoroutineScope,
     onProgress: (index: Int, fraction: Float) -> Unit,
     onFinished: (StudioBatchResult) -> Unit,
+    ready: suspend () -> StudioProject = { project },
 ): StudioBatch {
     val batch = StudioBatch(items)
+    var edit = project
     fun run(index: Int) {
         if (!batch.running) return
         if (!scope.isActive) {
@@ -69,7 +71,7 @@ fun startStudioBatch(
         batch.current =
             startStudioExport(
                 context,
-                project.reframed(item.aspect),
+                edit.reframed(item.aspect),
                 screen,
                 camera,
                 quality,
@@ -97,6 +99,9 @@ fun startStudioBatch(
             batch.cancel()
         }
     }
-    run(0)
+    scope.launch {
+        edit = ready()
+        run(0)
+    }
     return batch
 }

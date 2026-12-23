@@ -122,7 +122,7 @@ class StudioPreviewTest {
         awaitPreview("with a panel open", Color.YELLOW)
 
         compose
-            .onNode(hasText("Done") and hasAnyAncestor(hasTestTag("studio-panel")))
+            .onNode(hasTestTag("studio-back") and hasAnyAncestor(hasTestTag("studio-panel")))
             .performClick()
         awaitPreview("after the panel closed", Color.YELLOW)
     }
@@ -137,7 +137,8 @@ class StudioPreviewTest {
         )
         val apply = compose.onNode(hasTestTag("apply-status-bar"))
         apply.assertDoesNotExist()
-        compose.onNode(hasTestTag("studio-tool-frame")).performClick()
+        compose.onNode(hasTestTag("studio-tool-background")).performClick()
+        compose.onNode(hasTestTag("studio-background-frame")).performClick()
         val clean = compose.onNode(hasTestTag("studio-frame-status-row"))
         clean.performScrollTo().assertIsOff().performClick()
         apply.assertExists()

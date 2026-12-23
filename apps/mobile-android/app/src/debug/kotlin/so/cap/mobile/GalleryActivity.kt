@@ -97,6 +97,7 @@ import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioEditorModel
+import so.cap.mobile.features.studio.TimelineSelection
 
 class GalleryActivity : ComponentActivity() {
     private val imageServer = GalleryImageServer()
@@ -301,7 +302,7 @@ enum class GallerySection(
                     )
                     model.seek(15.0)
                     model.addZoom()
-                    model.selectZoom(index)
+                    model.select(TimelineSelection.Zoom(index))
                 }
             }
             StudioEditorSample(StudioEditorModel.Tool.ZOOM, prepare = prepare)
@@ -367,21 +368,7 @@ enum class GallerySection(
                 StudioEditorModel.Tool.ZOOM,
                 prepare = { model ->
                     suggestSampleZooms(model)
-                    model.selectZoom(1)
-                },
-            )
-        },
-    ),
-    StudioZoomKept(
-        "Studio editor, a kept suggestion",
-        true,
-        {
-            StudioEditorSample(
-                StudioEditorModel.Tool.ZOOM,
-                prepare = { model ->
-                    suggestSampleZooms(model)
-                    model.selectZoom(1)
-                    model.keepZoom()
+                    model.select(TimelineSelection.Zoom(1))
                 },
             )
         },
@@ -394,7 +381,7 @@ enum class GallerySection(
                 StudioEditorModel.Tool.ZOOM,
                 prepare = { model ->
                     suggestSampleZooms(model)
-                    model.selectZoom(1)
+                    model.select(TimelineSelection.Zoom(1))
                     model.deleteZoom()
                 },
             )
