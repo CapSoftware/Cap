@@ -41,7 +41,9 @@ object HideFollowing {
         val placed = area.placedKeys
         val first = placed.first()
         val last = placed.last()
-        val total = max(1e-6, area.end - min(area.start, first.time))
+        val looksBack = first.time - area.start < Hiding.SAME_MOMENT
+        val before = if (looksBack) min(LOOK_BACK, area.start) else 0.0
+        val total = max(1e-6, area.end - min(area.start, first.time) + before)
         var done = 0.0
         suspend fun run(from: HideKey, to: Double, share: Boolean = true): List<Sample> {
             val length = abs(to - from.time)
@@ -58,7 +60,10 @@ object HideFollowing {
         if (last.time < area.end) found += run(last, area.end)
         val path = path(found, placed)
         val earlier =
-            if (first.time - area.start < Hiding.SAME_MOMENT) earlier(first, area.start, frames)
+            if (looksBack)
+                earlier(first, area.start, frames) { reached ->
+                    report(((done + area.start - reached) / total).toFloat().coerceAtMost(1f))
+                }
             else null
         report(1f)
         return HideFollowed(path, earlier)
@@ -125,10 +130,12 @@ object HideFollowing {
         first: HideKey,
         start: Double,
         frames: HideFrames,
+        report: (Double) -> Unit,
     ): HideEarlier? {
         val samples = mutableListOf<Sample>()
         var tracker: HideTracker? = null
         frames.read(max(0.0, start - LOOK_BACK), start, true) { frame ->
+            report(frame.time)
             val following = tracker
             if (following == null) {
                 tracker = HideTracker(frame, first.box)
