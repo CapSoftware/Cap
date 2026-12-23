@@ -28,7 +28,7 @@ data class StitchStep(
  * covers it. Page rows count from the first frame's top and go negative if the page is scrolled up
  * past where it began.
  */
-class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROWS) {
+class ScrollStitcher(val usable: Int, private val maxRows: Int = MAX_ROWS) {
     private val page = PageRows(usable * 4)
     private val matcher = ScrollMatcher(page)
     private var frame: ScrollFrame? = null
@@ -42,7 +42,10 @@ class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROW
     private var footer = usable
     private var clearFrames = 0
     private var lost = false
-    private var scrolled = false
+
+    /** Whether the page has moved since its first frame. */
+    var scrolled = false
+        private set
 
     val top: Int
         get() = page.top
@@ -95,19 +98,21 @@ class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROW
         if (at == null) {
             return if (scrolled) StitchStep(StitchStep.Outcome.LOST) else restart(last, last.rows)
         }
+        offset = at
+        val cleared = if ((match as? ScrollMatch.At)?.exact == true) clearSides(last) else listOf()
         val from =
             if (at + usable >= page.end)
                 maxOf(header, minOf(usable * 2 / 5, page.end - at), page.top - at)
             else {
                 val known = page.end - at
                 val shows = known < last.rows && matcher.agreement(last, footer, known, at) >= SAME
-                if (!shows) return StitchStep(StitchStep.Outcome.PLACED)
+                if (!shows) return StitchStep(StitchStep.Outcome.PLACED, cleared)
                 known
             }
-        if (at + from > page.end) return StitchStep(StitchStep.Outcome.LOST)
+        if (at + from > page.end) return StitchStep(StitchStep.Outcome.LOST, cleared)
         val copy = PageCopy(from, last.rows - from, at + from)
         page.put(last, copy)
-        return StitchStep(StitchStep.Outcome.PLACED, listOf(copy))
+        return StitchStep(StitchStep.Outcome.PLACED, cleared + copy)
     }
 
     private fun restart(first: ScrollFrame, rows: Int = minOf(usable, first.rows)): StitchStep {
@@ -148,6 +153,7 @@ class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROW
             findFixed(next, before, moved)
             copies += repair(next, before, moved)
         }
+        if (match.exact) copies += clearSides(next)
         if (match.exact || !isBlurred(next)) copies += extend(next, moved)
         val outcome = if (rows >= maxRows) StitchStep.Outcome.FULL else StitchStep.Outcome.PLACED
         return StitchStep(outcome, copies)
@@ -273,6 +279,31 @@ class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROW
         return copies
     }
 
+    /**
+     * The scroll bar passes over every row on its way up the screen. The same row seen without it
+     * has less going on at the sides.
+     */
+    private fun clearSides(current: ScrollFrame): List<PageCopy> {
+        val copies = mutableListOf<PageCopy>()
+        var run = 0
+        val end = minOf(footer, page.end - offset)
+        for (y in maxOf(header, page.top - offset)..end) {
+            val clearer =
+                y < end &&
+                    current.sides[y] + SIDE_DETAIL <= page.sides(offset + y) &&
+                    (0 until ScrollFrame.ZONES).all {
+                        current.cells[y * ScrollFrame.ZONES + it] == page.cell(offset + y, it)
+                    }
+            if (clearer) run++
+            else if (run > 0) {
+                copies += PageCopy(y - run, run, offset + y - run)
+                run = 0
+            }
+        }
+        copies.forEach { page.put(current, it) }
+        return copies
+    }
+
     private fun isSharper(
         current: ScrollFrame,
         before: ScrollFrame,
@@ -318,5 +349,6 @@ class ScrollStitcher(private val usable: Int, private val maxRows: Int = MAX_ROW
         private const val SETTLED = 5
         private const val BLOCK = 24
         private const val PLAIN_DETAIL = 16
+        private const val SIDE_DETAIL = 8
     }
 }

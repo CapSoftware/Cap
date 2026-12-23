@@ -238,6 +238,23 @@ class ScrollStitcherTest {
     }
 
     @Test
+    fun aScrollBarIsNotLeftDownTheSide() {
+        val page = article(5_000, seed = 6)
+        var bar = false
+        val phone =
+            Phone(page) { offset, _ ->
+                if (bar) box(WIDTH - 5, offset * USABLE / 5_000 + 20, 4, 90, -0x666667)
+            }
+        phone.show(0)
+        bar = true
+        phone.scroll(0, 5_000 - HEIGHT, 33)
+        bar = false
+        phone.show(5_000 - HEIGHT)
+
+        assertSame(page, phone.done(5_000 - HEIGHT))
+    }
+
+    @Test
     fun rowsThatAllLookAlikeAreNotSkippedOrDoubled() {
         val page = Picture(WIDTH, 6_000)
         for (row in 0 until 6_000 / 72) {

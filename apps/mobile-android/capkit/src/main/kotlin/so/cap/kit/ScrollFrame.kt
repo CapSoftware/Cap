@@ -9,8 +9,8 @@ fun interface PixelRows {
 
 /**
  * A captured screen reduced to what finding its place on a page needs: for every row, a hash of its
- * exact pixels in each of [ZONES] columns, a coarse brightness profile and how much detail it
- * holds.
+ * exact pixels in each of [ZONES] columns, a coarse brightness profile, how much detail it holds
+ * and how much of that is at the very sides, where a scroll bar would be.
  */
 class ScrollFrame
 internal constructor(
@@ -18,6 +18,7 @@ internal constructor(
     internal val cells: IntArray,
     internal val luma: ByteArray,
     internal val detail: IntArray,
+    internal val sides: IntArray,
 ) {
     internal fun edge(row: Int, zone: Int): Boolean =
         row > 0 && cells[row * ZONES + zone] != cells[(row - 1) * ZONES + zone]
@@ -36,12 +37,21 @@ internal constructor(
         // Scroll bars live at the edge and move at their own speed.
         private const val MARGIN_DIVISOR = 48
 
+        private fun side(row: IntArray, from: Int, to: Int): Int {
+            var sum = 0
+            for (x in from + 1 until to) {
+                sum += abs((row[x] shr 8 and 0xFF) - (row[x - 1] shr 8 and 0xFF))
+            }
+            return sum
+        }
+
         fun of(width: Int, rows: Int, pixels: PixelRows): ScrollFrame {
             val margin = width / MARGIN_DIVISOR
             val perBin = maxOf(1, (width - 2 * margin) / BINS / STEP)
             val cells = IntArray(rows * ZONES)
             val luma = ByteArray(rows * BINS)
             val detail = IntArray(rows)
+            val sides = IntArray(rows)
             val row = IntArray(width)
             for (y in 0 until rows) {
                 pixels.read(y, row)
@@ -70,8 +80,9 @@ internal constructor(
                     cells[y * ZONES + zone] = hash
                 }
                 detail[y] = gradient
+                sides[y] = side(row, 0, margin) + side(row, width - margin, width)
             }
-            return ScrollFrame(rows, cells, luma, detail)
+            return ScrollFrame(rows, cells, luma, detail, sides)
         }
     }
 }
@@ -88,6 +99,7 @@ internal class PageRows(rows: Int) {
     private var cells = IntArray(rows * ScrollFrame.ZONES)
     private var luma = ByteArray(rows * ScrollFrame.BINS)
     private var detail = IntArray(rows)
+    private var sides = IntArray(rows)
 
     fun cell(row: Int, zone: Int): Int = cells[(row - base) * ScrollFrame.ZONES + zone]
 
@@ -96,6 +108,8 @@ internal class PageRows(rows: Int) {
     fun luma(row: Int, bin: Int): Int = luma[(row - base) * ScrollFrame.BINS + bin].toInt() and 0xFF
 
     fun detail(row: Int): Int = detail[row - base]
+
+    fun sides(row: Int): Int = sides[row - base]
 
     fun clear() {
         top = 0
@@ -125,6 +139,7 @@ internal class PageRows(rows: Int) {
             (copy.frameTop + copy.rows) * ScrollFrame.BINS,
         )
         frame.detail.copyInto(detail, at, copy.frameTop, copy.frameTop + copy.rows)
+        frame.sides.copyInto(sides, at, copy.frameTop, copy.frameTop + copy.rows)
         top = from
         end = to
     }
@@ -156,6 +171,7 @@ internal class PageRows(rows: Int) {
                 )
             }
         detail = IntArray(size).also { detail.copyInto(it, target, source, source + kept) }
+        sides = IntArray(size).also { sides.copyInto(it, target, source, source + kept) }
         base = nextBase
     }
 }
