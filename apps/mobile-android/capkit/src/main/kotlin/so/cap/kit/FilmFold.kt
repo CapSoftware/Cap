@@ -72,8 +72,13 @@ private constructor(
         return at + hand.beyond
     }
 
-    /** The fold to [next], starting from how this one looks at [progress]. */
-    fun towards(next: EditTimeline, time: Double, progress: Double): FilmFold {
+    /** The fold to [next], from how this one looks at [progress] with the hand at [from]. */
+    fun towards(
+        next: EditTimeline,
+        time: Double,
+        progress: Double,
+        from: Double = hand(progress),
+    ): FilmFold {
         val edges = sortedSetOf<Double>()
         for (piece in pieces) {
             edges += piece.source.start
@@ -88,11 +93,11 @@ private constructor(
             val middle = (start + end) / 2
             val before = pieces.firstOrNull { middle > it.source.start && middle < it.source.end }
             val part = next.clips.indexOfFirst { middle > it.start && middle < it.end }
-            val from = before?.presence(progress) ?: 0.0
+            val was = before?.presence(progress) ?: 0.0
             val to = if (part >= 0) 1.0 else 0.0
-            if (from > 0 || to > 0) folded += Piece(EditRange(start, end), part, from, to)
+            if (was > 0 || to > 0) folded += Piece(EditRange(start, end), part, was, to)
         }
-        return FilmFold(next, folded, handAt(hand(progress), progress), next.hand(time))
+        return FilmFold(next, folded, handAt(from, progress), next.hand(time))
     }
 
     private fun handAt(position: Double, progress: Double): Hand {

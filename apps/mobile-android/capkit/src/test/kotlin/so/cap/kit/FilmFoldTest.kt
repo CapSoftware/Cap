@@ -55,4 +55,13 @@ class FilmFoldTest {
         assertEquals(-2.5, fold.hand(0.5), 1e-9)
         assertEquals(0.0, fold.hand(1.0), 1e-9)
     }
+
+    @Test
+    fun aFilmThatWasMovedSinceStartsFromWhereItIs() {
+        val split = checkNotNull(whole.splitting(20.0))
+        val fold = FilmFold(whole, 0.0).towards(split, 20.0, 1.0, from = 20.0)
+        assertEquals(20.0, fold.hand(0.0), 1e-9)
+        assertEquals(20.0, fold.hand(0.5), 1e-9)
+        assertEquals(20.0, fold.hand(1.0), 1e-9)
+    }
 }

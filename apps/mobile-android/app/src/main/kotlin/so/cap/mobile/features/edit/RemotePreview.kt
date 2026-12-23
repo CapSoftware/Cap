@@ -232,13 +232,19 @@ class RemotePreview(
         val request = Request(source, moving)
         latest = request
         if (moving && abs(source - stillAt) > STALE) {
-            val slot = FilmstripPlan.slot(source, 1)
-            film?.frame(slot, 1)?.let {
+            film?.before(source)?.let {
                 still = it.image
                 stillAt = source
             }
         }
         requests.trySend(request)
+    }
+
+    /** The last picture of the film at or just before [time], so it never shows what is to come. */
+    private fun FilmFrames.before(time: Double): FilmFrames.Frame? {
+        val last = (time * FilmstripPlan.SLOTS_PER_SECOND).toInt()
+        val first = maxOf(0, last - (REACH * FilmstripPlan.SLOTS_PER_SECOND).toInt())
+        return (last downTo first).firstNotNullOfOrNull(::exact)
     }
 
     override fun show(timeline: EditTimeline, output: Double) {
@@ -379,6 +385,7 @@ class RemotePreview(
         private const val MOVING_EDGE = 800
         private const val SHARP_EDGE = 1440
         private const val STALE = 0.4
+        private const val REACH = 2.0
         private const val FILL_LIMIT = 96L shl 20
         private const val METERED_FILL_LIMIT = 24L shl 20
 

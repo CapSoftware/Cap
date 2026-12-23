@@ -156,8 +156,9 @@ private class CutFilm(
 
     /** Starts from what is on screen, so an undo in the middle of a cut turns it around. */
     fun changeTo(next: EditTimeline) {
-        val from = if (model.isTrimming) return else fold
-        fold = from.towards(next, model.outputTime, progress)
+        if (model.isTrimming) return
+        val hand = if (progress < 1.0) fold.hand(progress) else model.leftAt
+        fold = fold.towards(next, model.outputTime, progress, hand)
         progress = 0.0
     }
 
@@ -165,7 +166,7 @@ private class CutFilm(
         get() = fold.timeline != model.timeline && !model.isTrimming
 
     fun settle(timeline: EditTimeline, time: Double) {
-        fold = FilmFold(timeline, time).towards(model.timeline, model.outputTime, 1.0)
+        fold = FilmFold(timeline, time).towards(model.timeline, model.outputTime, 1.0, time)
         progress = 0.0
     }
 
@@ -571,7 +572,8 @@ private fun DrawScope.drawPiece(
         while (true) {
             val at = x(tile * seconds)
             if (at >= to) break
-            film.frame(FilmstripPlan.slot(tile * seconds, step), step)?.let { frame ->
+            val slot = FilmstripPlan.slot(tile * seconds, step)
+            (film.exact(slot) ?: film.coarser(slot, step))?.let { frame ->
                 drawImage(
                     frame.image,
                     srcSize = IntSize(frame.image.width, frame.image.height),

@@ -385,7 +385,7 @@ private fun Tools(model: EditorModel) {
                 ToolSet.Playhead -> {
                     Tool(
                         stringResource(R.string.remote_edit_start_here),
-                        R.drawable.ic_cut_start,
+                        CapIcons.CutStart,
                         steady && model.canStartHere,
                         acting(model::startHere),
                     )
@@ -397,7 +397,7 @@ private fun Tools(model: EditorModel) {
                     )
                     Tool(
                         stringResource(R.string.remote_edit_end_here),
-                        R.drawable.ic_cut_end,
+                        CapIcons.CutEnd,
                         steady && model.canEndHere,
                         acting(model::endHere),
                     )

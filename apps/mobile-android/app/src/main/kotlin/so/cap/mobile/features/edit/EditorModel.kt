@@ -107,6 +107,10 @@ class EditorModel(
     var outputTime by mutableDoubleStateOf(start.coerceIn(0.0, timeline.outputDuration))
         private set
 
+    /** Where the hand was in the version before this one. */
+    var leftAt = outputTime
+        private set
+
     var isPlaying by mutableStateOf(false)
         private set
 
@@ -433,6 +437,7 @@ class EditorModel(
     }
 
     private fun show(next: EditTimeline, previous: EditTimeline, seekTo: Double) {
+        leftAt = outputTime
         outputTime = seekTo.coerceIn(0.0, next.outputDuration)
         if (next.playsSame(previous)) {
             if (!isPlaying) preview?.seek(outputTime, exact = true)
