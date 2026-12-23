@@ -13,12 +13,19 @@ use super::{DecodedFrame, DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, Vide
 
 const MAX_FRAME_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+// A request this long after the previous one ends an idle spell.
+const DECODER_IDLE_GAP: Duration = Duration::from_secs(2);
+
 struct DecoderHealthMonitor {
     consecutive_errors: u32,
     total_frames_decoded: u64,
     total_errors: u64,
     last_successful_decode: Instant,
     last_request_time: Instant,
+    // When requests last resumed after an idle spell. The decoder had nothing to decode
+    // before then, so time without a decode counts from here, not from its last decode or
+    // from when it was created.
+    busy_since: Instant,
     last_unhealthy_warning: Option<Instant>,
     frame_decode_times: [Duration; 32],
     frame_decode_index: usize,
@@ -26,13 +33,14 @@ struct DecoderHealthMonitor {
 }
 
 impl DecoderHealthMonitor {
-    fn new() -> Self {
+    fn new(now: Instant) -> Self {
         Self {
             consecutive_errors: 0,
             total_frames_decoded: 0,
             total_errors: 0,
-            last_successful_decode: Instant::now(),
-            last_request_time: Instant::now(),
+            last_successful_decode: now,
+            last_request_time: now,
+            busy_since: now,
             last_unhealthy_warning: None,
             frame_decode_times: [Duration::ZERO; 32],
             frame_decode_index: 0,
@@ -40,14 +48,17 @@ impl DecoderHealthMonitor {
         }
     }
 
-    fn record_request(&mut self) {
-        self.last_request_time = Instant::now();
+    fn record_request(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.last_request_time) > DECODER_IDLE_GAP {
+            self.busy_since = now;
+        }
+        self.last_request_time = now;
     }
 
-    fn record_success(&mut self, decode_time: Duration) {
+    fn record_success(&mut self, decode_time: Duration, now: Instant) {
         self.consecutive_errors = 0;
         self.total_frames_decoded += 1;
-        self.last_successful_decode = Instant::now();
+        self.last_successful_decode = now;
 
         self.frame_decode_times[self.frame_decode_index] = decode_time;
         self.frame_decode_index = (self.frame_decode_index + 1) % 32;
@@ -63,7 +74,7 @@ impl DecoderHealthMonitor {
         self.total_errors += 1;
     }
 
-    fn is_healthy(&self) -> bool {
+    fn is_healthy(&self, now: Instant) -> bool {
         const MAX_CONSECUTIVE_ERRORS: u32 = 10;
         const MAX_TIME_SINCE_SUCCESS: Duration = Duration::from_secs(5);
 
@@ -71,25 +82,21 @@ impl DecoderHealthMonitor {
             return false;
         }
 
-        let idle_duration = self.last_request_time.elapsed();
-        if idle_duration > Duration::from_secs(2) {
-            return true;
-        }
-
-        self.last_successful_decode.elapsed() < MAX_TIME_SINCE_SUCCESS
+        let progress = self.last_successful_decode.max(self.busy_since);
+        now.saturating_duration_since(progress) < MAX_TIME_SINCE_SUCCESS
     }
 
-    fn should_warn_unhealthy(&mut self) -> bool {
-        if self.is_healthy() {
+    fn should_warn_unhealthy(&mut self, now: Instant) -> bool {
+        if self.is_healthy(now) {
             return false;
         }
 
         let should_warn = self
             .last_unhealthy_warning
-            .is_none_or(|last| last.elapsed() > Duration::from_secs(5));
+            .is_none_or(|last| now.saturating_duration_since(last) > Duration::from_secs(5));
 
         if should_warn {
-            self.last_unhealthy_warning = Some(Instant::now());
+            self.last_unhealthy_warning = Some(now);
         }
 
         should_warn
@@ -169,7 +176,7 @@ impl MFDecoder {
             let video_width = decoder.width();
             let video_height = decoder.height();
 
-            let mut health = DecoderHealthMonitor::new();
+            let mut health = DecoderHealthMonitor::new(Instant::now());
 
             let init_result = DecoderInitResult {
                 width: video_width,
@@ -236,8 +243,9 @@ impl MFDecoder {
                     match requests.request(frame, sender) {
                         Some((sender, cached)) => answer(sender, cached),
                         None => {
-                            health.record_request();
-                            if health.should_warn_unhealthy() {
+                            let now = Instant::now();
+                            health.record_request(now);
+                            if health.should_warn_unhealthy(now) {
                                 warn!(
                                     name = name,
                                     consecutive_errors = health.consecutive_errors,
@@ -269,7 +277,7 @@ impl MFDecoder {
                         let decode_start = Instant::now();
                         match decoder.read_nv12() {
                             Ok(Some(sample)) => {
-                                health.record_success(decode_start.elapsed());
+                                health.record_success(decode_start.elapsed(), Instant::now());
                                 let bytes = sample.data.data.len();
                                 let answers = requests.decoded(
                                     pts_100ns_to_frame(sample.pts, fps),
@@ -488,6 +496,68 @@ impl<T: Clone, R> FrameRequests<T, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn secs(secs: f64) -> Duration {
+        Duration::from_secs_f64(secs)
+    }
+
+    #[test]
+    fn a_decoder_first_asked_long_after_it_was_created_is_healthy() {
+        // An export creates every segment's decoders up front and asks the second
+        // segment's several frames at once when it gets there.
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        for at in [7.5, 7.5001, 7.5002] {
+            let now = created + secs(at);
+            health.record_request(now);
+            assert!(!health.should_warn_unhealthy(now), "warned at {at} s");
+        }
+    }
+
+    #[test]
+    fn requests_after_a_pause_are_healthy() {
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        health.record_request(created);
+        health.record_success(secs(0.01), created + secs(0.01));
+        for at in [20.0, 20.0001, 20.0002] {
+            let now = created + secs(at);
+            health.record_request(now);
+            assert!(!health.should_warn_unhealthy(now), "warned at {at} s");
+        }
+    }
+
+    #[test]
+    fn requests_without_a_decode_for_five_seconds_warn_at_most_every_five_seconds() {
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        let mut warned = Vec::new();
+        for at in 0..=12 {
+            let now = created + secs(f64::from(at));
+            health.record_request(now);
+            if health.should_warn_unhealthy(now) {
+                warned.push(at);
+            }
+        }
+        assert_eq!(warned, [5, 11]);
+
+        let now = created + secs(12.5);
+        health.record_success(secs(0.01), now);
+        health.record_request(now);
+        assert!(!health.should_warn_unhealthy(now));
+    }
+
+    #[test]
+    fn ten_read_errors_in_a_row_are_unhealthy_even_after_a_pause() {
+        let created = Instant::now();
+        let mut health = DecoderHealthMonitor::new(created);
+        for _ in 0..10 {
+            health.record_error();
+        }
+        let now = created + secs(30.0);
+        health.record_request(now);
+        assert!(health.should_warn_unhealthy(now));
+    }
 
     #[test]
     fn sample_times_round_to_their_frame() {
