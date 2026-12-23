@@ -35,7 +35,9 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
+import so.cap.kit.HiddenArea
 import so.cap.mobile.features.cap.FailedDecoderTracker
+import so.cap.mobile.features.studio.HidePreview
 
 @OptIn(UnstableApi::class)
 class EditorPreview(
@@ -53,10 +55,14 @@ class EditorPreview(
             DefaultDataSource.Factory(context, OkHttpDataSource.Factory(client))
         )
 
-    val player: ExoPlayer = previewPlayer(context, listener::previewFailed)
+    private val cover = HidePreview(context)
+    private val sourceCover = HidePreview(context)
+
+    val player: ExoPlayer = previewPlayer(context, cover, listener::previewFailed)
 
     private val source = lazy {
-        previewPlayer(context).apply {
+        previewPlayer(context, sourceCover).apply {
+            if (covering) setVideoEffects(listOf(sourceCover.effect))
             setMediaItem(MediaItem.fromUri(url))
             prepare()
         }
@@ -64,8 +70,20 @@ class EditorPreview(
 
     val sourcePlayer: ExoPlayer by source
 
+    /** What to cover, in source seconds. Nothing is drawn through effects until there is any. */
+    var hidden: List<HiddenArea> = emptyList()
+        set(value) {
+            val first = !covering && value.isNotEmpty()
+            field = value
+            cover.areas = value
+            sourceCover.areas = value
+            if (first) startCovering()
+        }
+
+    private var covering = false
+
     val cameraPlayer: ExoPlayer? = cameraUrl?.let {
-        previewPlayer(context).apply { volume = 0f }
+        previewPlayer(context, ClipSpeedRenderers(context)).apply { volume = 0f }
     }
 
     var videoAspect by mutableFloatStateOf(9f / 16f)
@@ -127,15 +145,33 @@ class EditorPreview(
         )
     }
 
-    private fun previewPlayer(context: Context, onFailure: () -> Unit = {}): ExoPlayer {
+    /** Effects only take hold when a player prepares, so both start again where they were. */
+    private fun startCovering() {
+        covering = true
+        val covers = buildList {
+            add(player to cover)
+            if (source.isInitialized()) add(sourcePlayer to sourceCover)
+        }
+        for ((player, cover) in covers) {
+            val clip = player.currentMediaItemIndex
+            val position = player.currentPosition
+            player.setVideoEffects(listOf(cover.effect))
+            if (player.mediaItemCount == 0) continue
+            player.stop()
+            player.seekTo(clip, position)
+            player.prepare()
+        }
+    }
+
+    private fun previewPlayer(
+        context: Context,
+        renderers: ClipSpeedRenderers,
+        onFailure: () -> Unit = {},
+    ): ExoPlayer {
         val failed = FailedDecoderTracker()
-        val renderers =
-            ClipSpeedRenderers(context).setEnableDecoderFallback(true).setMediaCodecSelector {
-                mime,
-                secure,
-                tunnelling ->
-                failed.filter(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnelling))
-            }
+        renderers.setEnableDecoderFallback(true).setMediaCodecSelector { mime, secure, tunnelling ->
+            failed.filter(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnelling))
+        }
         val preview = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).build()
         preview.addListener(
             object : Player.Listener {

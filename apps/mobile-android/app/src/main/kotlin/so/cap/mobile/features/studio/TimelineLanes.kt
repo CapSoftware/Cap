@@ -7,11 +7,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import so.cap.kit.BlockDrag
 import so.cap.kit.CaptionTrack
 import so.cap.kit.EditRange
+import so.cap.kit.EditTimeline
+import so.cap.kit.HiddenArea
+import so.cap.kit.HideStyle
 import so.cap.kit.Studio
 import so.cap.kit.ZoomSegment
 import so.cap.kit.spans
+import so.cap.kit.trimmingHidden
 import so.cap.mobile.R
 
 /** Something placed on the finished video's time axis, below the film. */
@@ -22,6 +27,10 @@ class TimelineBlock(
     val label: String?,
     val description: String,
     val look: Look = Look.SOLID,
+    /** What a finger can take hold of, in a lane that can be edited. */
+    val parts: Set<BlockDrag.Part> = BlockDrag.Part.entries.toSet(),
+    /** Stretches of it that need another look. */
+    val doubts: List<EditRange> = emptyList(),
 ) {
     enum class Look {
         SOLID,
@@ -132,9 +141,77 @@ internal fun timelineLanes(
                     selection = { TimelineSelection.Camera },
                 )
         }
-    return remember(zooms, captionLane, cameraLane) {
-        listOfNotNull(zooms, captionLane, cameraLane).filter { it.blocks.isNotEmpty() }
+    val hiddenLane = hiddenLane(model)
+    return remember(zooms, hiddenLane, captionLane, cameraLane) {
+        listOfNotNull(zooms, hiddenLane, captionLane, cameraLane).filter { it.blocks.isNotEmpty() }
     }
+}
+
+@Composable
+private fun hiddenLane(model: StudioEditorModel): TimelineLane {
+    val areas = model.project.hidden
+    val timeline = model.timeline
+    val name = stringResource(R.string.timeline_hidden)
+    val label = stringResource(R.string.timeline_hidden_label)
+    val styles = HideStyle.entries.associateWith { hideStyleLabel(it) }
+    return remember(model, areas, timeline.clips, name, label) {
+        val pieces = areas.flatMapIndexed { index, area ->
+            timeline.played(area.start, area.end).let { all ->
+                all.mapIndexed { at, range ->
+                    HiddenPiece(index, area, range, at == 0, at == all.lastIndex)
+                }
+            }
+        }
+        TimelineLane(
+            name,
+            22.dp,
+            pieces.map { piece ->
+                val style = styles.getValue(piece.area.style)
+                TimelineBlock(
+                    piece.range.start,
+                    piece.range.end,
+                    style,
+                    String.format(label, style),
+                    parts =
+                        buildSet {
+                            if (piece.first) add(BlockDrag.Part.START)
+                            if (piece.last) add(BlockDrag.Part.END)
+                        },
+                    doubts =
+                        piece.area.lost
+                            .flatMap { timeline.played(it.start, it.end) }
+                            .filter { it.start < piece.range.end && it.end > piece.range.start },
+                )
+            },
+            HiddenEditing(model, pieces),
+        ) {
+            TimelineSelection.Hidden(pieces[it].index)
+        }
+    }
+}
+
+private class HiddenPiece(
+    val index: Int,
+    val area: HiddenArea,
+    val range: EditRange,
+    val first: Boolean,
+    val last: Boolean,
+)
+
+/** Where a stretch of the recording plays in the finished video, joined up across plain splits. */
+internal fun EditTimeline.played(start: Double, end: Double): List<EditRange> {
+    val shown = mutableListOf<EditRange>()
+    for (span in spans) {
+        val from = maxOf(span.source.start, start)
+        val to = minOf(span.source.end, end)
+        if (to <= from) continue
+        val at = span.outputAt(from)
+        val last = shown.lastOrNull()
+        if (last != null && at - last.end < JOIN)
+            shown[shown.lastIndex] = EditRange(last.start, span.outputAt(to))
+        else shown += EditRange(at, span.outputAt(to))
+    }
+    return shown
 }
 
 internal fun times(amount: Double): String =
@@ -144,25 +221,17 @@ internal fun times(amount: Double): String =
 private fun cameraBlocks(
     offset: Double,
     duration: Double?,
-    timeline: so.cap.kit.EditTimeline,
+    timeline: EditTimeline,
     name: String,
 ): List<TimelineBlock> {
     val end = duration?.let { offset + it } ?: Double.MAX_VALUE
-    val shown = mutableListOf<EditRange>()
-    for (span in timeline.spans) {
-        val from = maxOf(span.source.start, offset - CAMERA_SLACK)
-        val to = minOf(span.source.end, end + CAMERA_SLACK)
-        if (to <= from) continue
-        val start = span.outputAt(from)
-        val last = shown.lastOrNull()
-        if (last != null && start - last.end < CAMERA_SLACK)
-            shown[shown.lastIndex] = EditRange(last.start, span.outputAt(to))
-        else shown += EditRange(start, span.outputAt(to))
+    return timeline.played(offset - CAMERA_SLACK, end + CAMERA_SLACK).map {
+        TimelineBlock(it.start, it.end, null, name, TimelineBlock.Look.LINE)
     }
-    return shown.map { TimelineBlock(it.start, it.end, null, name, TimelineBlock.Look.LINE) }
 }
 
 private const val CAMERA_SLACK = 0.25
+private const val JOIN = 0.001
 
 private class ZoomEditing(private val model: StudioEditorModel) : LaneEditing {
     override val minimum = Studio.MIN_ZOOM
@@ -176,6 +245,29 @@ private class ZoomEditing(private val model: StudioEditorModel) : LaneEditing {
         zooms.getOrNull(index + 1)?.start ?: model.timeline.outputDuration
 
     override fun drag(index: Int, start: Double, end: Double) = model.dragZoom(index, start, end)
+
+    override fun finish() = model.finishAdjusting()
+}
+
+/** Only the two ends move: what is covered in between belongs to the recording. */
+private class HiddenEditing(
+    private val model: StudioEditorModel,
+    private val pieces: List<HiddenPiece>,
+) : LaneEditing {
+    override val minimum = Studio.MIN_ZOOM
+
+    override fun earliest(index: Int): Double = 0.0
+
+    override fun latest(index: Int): Double = model.timeline.outputDuration
+
+    override fun drag(index: Int, start: Double, end: Double) {
+        val piece = pieces[index]
+        val area = piece.area
+        val timeline = model.timeline
+        val from = if (start == piece.range.start) area.start else timeline.sourceTime(start)
+        val to = if (end == piece.range.end) area.end else timeline.sourceTime(end)
+        if (from < to) model.adjust(model.project.trimmingHidden(area.id, from, to))
+    }
 
     override fun finish() = model.finishAdjusting()
 }

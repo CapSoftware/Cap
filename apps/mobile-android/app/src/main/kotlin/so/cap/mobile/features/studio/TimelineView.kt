@@ -208,7 +208,9 @@ internal class TimelineView(
             is Hit.Handle -> true
             is Hit.Block ->
                 shownLanes.getOrNull(hit.lane)?.let {
-                    it.editing != null && it.selection(hit.index) == model.selection
+                    it.editing != null &&
+                        it.selection(hit.index) == model.selection &&
+                        hit.part in it.blocks[hit.index].parts
                 } == true
             else -> false
         }
@@ -230,11 +232,8 @@ internal class TimelineView(
 
     private fun blockAt(laneAt: Int, x: Float): Hit? {
         val lane = shownLanes[laneAt]
-        val held =
-            lane.blocks.indices.firstOrNull {
-                lane.editing != null && lane.selection(it) == model.selection
-            }
-        if (held != null) {
+        for (held in lane.blocks.indices) {
+            if (lane.editing == null || lane.selection(held) != model.selection) continue
             val start = position(lane.blocks[held].start)
             val end = position(lane.blocks[held].end)
             val inside = min(BLOCK_REACH_IN * density, (end - start) / 3)
@@ -276,6 +275,11 @@ internal class TimelineView(
                 val block = lane.blocks.getOrNull(hit.index) ?: return
                 val next = lane.selection(hit.index)
                 pick(next)
+                val doubt = block.doubts.firstOrNull { timeAt(x) in it.start..it.end }
+                if (model.selection == next && doubt != null) {
+                    model.seek(doubt.start)
+                    return
+                }
                 if (model.selection == next && block.end - block.start < duration - EPSILON)
                     show(block)
             }
@@ -424,6 +428,7 @@ internal class TimelineView(
     fun hold(hit: Hit.Block, x: Float): Boolean {
         val lane = shownLanes[hit.lane]
         val editing = lane.editing ?: return false
+        if (hit.part !in lane.blocks[hit.index].parts) return false
         val picked = lane.selection(hit.index)
         if (model.selection != picked) model.select(picked)
         haptics.detent()

@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
 import kotlin.math.roundToInt
+import so.cap.kit.BlockDrag
 import so.cap.kit.CapFormat
 import so.cap.kit.ClipSpan
 import so.cap.kit.EditTimeline
@@ -231,21 +232,28 @@ private fun LaneAccess(view: TimelineView, laneAt: Int, lane: TimelineLane) {
                         editing.finish()
                         return true
                     }
-                    customActions =
-                        listOf(
-                            CustomAccessibilityAction(earlier) {
-                                nudge(block.start - STEP, block.end - STEP)
-                            },
-                            CustomAccessibilityAction(later) {
-                                nudge(block.start + STEP, block.end + STEP)
-                            },
-                            CustomAccessibilityAction(longer) {
-                                nudge(block.start, block.end + STEP)
-                            },
-                            CustomAccessibilityAction(shorter) {
-                                nudge(block.start, block.end - STEP)
-                            },
-                        )
+                    customActions = buildList {
+                        if (BlockDrag.Part.BODY in block.parts) {
+                            this +=
+                                CustomAccessibilityAction(earlier) {
+                                    nudge(block.start - STEP, block.end - STEP)
+                                }
+                            this +=
+                                CustomAccessibilityAction(later) {
+                                    nudge(block.start + STEP, block.end + STEP)
+                                }
+                        }
+                        if (BlockDrag.Part.END in block.parts) {
+                            this +=
+                                CustomAccessibilityAction(longer) {
+                                    nudge(block.start, block.end + STEP)
+                                }
+                            this +=
+                                CustomAccessibilityAction(shorter) {
+                                    nudge(block.start, block.end - STEP)
+                                }
+                        }
+                    }
                 }
         )
     }

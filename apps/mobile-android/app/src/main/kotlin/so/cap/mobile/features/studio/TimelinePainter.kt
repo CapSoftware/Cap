@@ -20,6 +20,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import so.cap.kit.AudioPeaks
+import so.cap.kit.BlockDrag
 import so.cap.kit.CapFormat
 import so.cap.kit.ClipSpan
 import so.cap.kit.FilmstripPlan
@@ -371,12 +372,16 @@ internal class TimelinePainter(
                 )
             }
             val blocks = lane.blocks
-            var held = -1
+            val selection = view.model.selection
             for (at in blocks.indices) {
-                if (lane.selection(at) == view.model.selection) held = at
-                else drawBlock(canvas, blocks[at], top, bottom, shown, false)
+                if (lane.selection(at) != selection)
+                    drawBlock(canvas, blocks[at], top, bottom, shown, false)
             }
-            if (held >= 0) drawBlock(canvas, blocks[held], top, bottom, shown, true)
+            if (selection == TimelineSelection.Nothing) continue
+            for (at in blocks.indices) {
+                if (lane.selection(at) == selection)
+                    drawBlock(canvas, blocks[at], top, bottom, shown, true)
+            }
         }
     }
 
@@ -413,6 +418,17 @@ internal class TimelinePainter(
                     .toInt()
             canvas.drawRoundRect(to, radius, radius, fill)
         }
+        for (doubt in block.doubts) {
+            fill.color = ground
+            fill.alpha = (DOUBT * shown).toInt()
+            canvas.drawRect(
+                max(left, view.position(doubt.start)),
+                to.top,
+                min(right, max(view.position(doubt.end), view.position(doubt.start) + 3 * d)),
+                to.bottom,
+                fill,
+            )
+        }
         if (label != null) {
             val x = max(left, 0f) + 8 * d
             val width = right - 6 * d - x
@@ -427,16 +443,24 @@ internal class TimelinePainter(
         }
         if (held && !isLine && block.look != TimelineBlock.Look.QUIET) {
             val handle = TimelineView.BLOCK_HANDLE * d
+            val starts = BlockDrag.Part.START in block.parts
+            val ends = BlockDrag.Part.END in block.parts
+            val plain = 1.5f * d
             fill.color = WHITE
             fill.alpha = (255 * shown).toInt()
-            to.set(left - handle, top, right + handle, bottom)
+            to.set(
+                left - if (starts) handle else plain,
+                top,
+                right + if (ends) handle else plain,
+                bottom,
+            )
             inner.set(left, top + 1.5f * d, right, bottom - 1.5f * d)
             outerRadii.fill(6 * d)
             innerRadii.fill(2 * d)
             canvas.drawDoubleRoundRect(to, outerRadii, inner, innerRadii, fill)
             fill.color = ground
-            grip(canvas, left - handle / 2, (top + bottom) / 2, 5 * d)
-            grip(canvas, right + handle / 2, (top + bottom) / 2, 5 * d)
+            if (starts) grip(canvas, left - handle / 2, (top + bottom) / 2, 5 * d)
+            if (ends) grip(canvas, right + handle / 2, (top + bottom) / 2, 5 * d)
         }
     }
 
@@ -524,6 +548,7 @@ internal class TimelinePainter(
         const val LN2 = 0.6931471805599453
         const val MOST_BARS = 1024
         const val FADED = 130f
+        const val DOUBT = 150f
         const val FADE_MILLIS = 160f
         const val LABEL_SPACING = 72f
         const val RULER_MIDDLE = 11f

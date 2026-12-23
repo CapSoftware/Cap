@@ -44,11 +44,6 @@ private constructor(
     }
 
     /** When the frame on show at [time] appeared. A still screen is one long frame. */
-    fun shown(time: Long): Long {
-        val sync = group(time)
-        return if (sync < 0) time else shown(time, sync)
-    }
-
     private fun shown(time: Long, sync: Long): Long {
         val shown = longArrayOf(sync)
         shownAt(index, longArrayOf(time), 0, sync, shown)

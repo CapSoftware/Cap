@@ -14,6 +14,9 @@ enum class StudioChange {
     KEEP_ZOOM,
     CHANGE_ZOOM,
     DELETE_ZOOM,
+    HIDE,
+    CHANGE_HIDDEN,
+    UNHIDE,
     CAMERA,
     CAPTIONS,
     BACKGROUND,
@@ -27,6 +30,9 @@ enum class StudioChange {
                 before.clips != after.clips -> clips(before.clips, after.clips)
                 before.zoomSegments != after.zoomSegments ->
                     zooms(before.zoomSegments, after.zoomSegments)
+                before.hidden.size != after.hidden.size ->
+                    if (after.hidden.size > before.hidden.size) HIDE else UNHIDE
+                before.hidden != after.hidden -> CHANGE_HIDDEN
                 before.camera != after.camera -> CAMERA
                 before.captions != after.captions -> CAPTIONS
                 before.background.device != after.background.device -> FRAME

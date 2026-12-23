@@ -143,6 +143,7 @@ data class StudioProject(
     val captions: CaptionSettings = CaptionSettings(),
     val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
     val zoomsSuggested: Boolean = false,
+    val hidden: List<HiddenArea> = emptyList(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline.arranged(recording.duration, clips)

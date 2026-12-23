@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import java.io.File
+import java.io.IOException
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
@@ -28,9 +29,6 @@ import so.cap.kit.StudioTrack
 import so.cap.mobile.features.edit.CAMERA_HOLD_MILLIS
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.edit.PreviewPlayback
-
-/** A picture of the recording, and when in the recording that picture appeared. */
-class StillFrame(val image: ImageBitmap, val time: Double)
 
 /**
  * The preview while nothing plays, decoded on its own rather than read back from the player's
@@ -62,6 +60,7 @@ class PausedFrames(
     init {
         scope.launch {
             val sharp = withContext(Dispatchers.IO) { Frames.open(screen) }
+            val times = withContext(Dispatchers.IO) { frameTimes(screen) }
             val sharpCamera = camera?.let { withContext(Dispatchers.IO) { Frames.open(it) } }
             val quick = MovingFrames(screen, recording.screen, MOVING_LONG_EDGE)
             val quickCamera =
@@ -88,9 +87,9 @@ class PausedFrames(
                     }
                     val (screenImage, cameraImage) =
                         withContext(Dispatchers.IO) {
-                            sharp?.at(request.source, longEdge)?.let {
-                                StillFrame(it, quick.shown(request.source))
-                            } to cameraTime?.let { sharpCamera?.at(it, longEdge) }
+                            val shown = times?.shownAt(request.source) ?: request.source
+                            sharp?.at(shown, longEdge)?.let { StillFrame(it, shown) } to
+                                cameraTime?.let { sharpCamera?.at(it, longEdge) }
                         }
                     if (request.generation != generation) continue
                     screenStill = screenImage
@@ -99,6 +98,7 @@ class PausedFrames(
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) {
                     sharp?.release()
+                    times?.close()
                     sharpCamera?.release()
                     quick.release()
                     quickCamera?.release()
@@ -120,6 +120,13 @@ class PausedFrames(
         screenStill = null
         cameraFrame = null
     }
+
+    private fun frameTimes(file: File): FrameTimes? =
+        try {
+            FrameTimes.open(file)
+        } catch (_: IOException) {
+            null
+        }
 
     private fun cameraTime(source: Double): Double? {
         val time = source - recording.cameraOffset
@@ -150,12 +157,6 @@ class PausedFrames(
         }
 
         fun at(time: Double): StillFrame? = reading { it.follow(micros(time), sampler) }
-
-        fun shown(time: Double): Double {
-            var shown = time
-            using { shown = it.shown(micros(time)).toDouble() / MICROS }
-            return shown
-        }
 
         private fun reading(read: (FrameDecoder) -> Bitmap?): StillFrame? = using { open ->
             read(open)?.let { StillFrame(it.asImageBitmap(), open.position.toDouble() / MICROS) }
