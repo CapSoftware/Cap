@@ -153,10 +153,10 @@ class ScreenshotProjects(
         synchronized(WRITES) {
             val old = cover(id)
             val number = old?.nameWithoutExtension?.substringAfter(COVER)?.toIntOrNull() ?: 0
-            val next = File(directory(id), "$COVER${number + 1}.webp")
+            val next = File(directory(id), "$COVER${number + 1}.jpg")
             if (!directory(id).isDirectory) throw IOException("The screenshot was deleted")
             next.outputStream().use {
-                picture.compress(Bitmap.CompressFormat.WEBP_LOSSY, COVER_QUALITY, it)
+                picture.compress(Bitmap.CompressFormat.JPEG, COVER_QUALITY, it)
             }
             old?.delete()
             counted.update { it + 1 }

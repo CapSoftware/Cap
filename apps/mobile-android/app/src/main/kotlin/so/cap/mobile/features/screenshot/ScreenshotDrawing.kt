@@ -399,6 +399,7 @@ fun screenshotCover(
     val scale = width / scene.size.width
     val height = min(scene.size.height * scale, width * COVER_LENGTH)
     val bitmap = createBitmap(max(1, width.toInt()), max(1, height.toInt()))
+    bitmap.eraseColor(android.graphics.Color.WHITE)
     val canvas = Canvas(bitmap.asImageBitmap())
     canvas.scale(scale, scale)
     canvas.drawScreenshot(scene.size) {
