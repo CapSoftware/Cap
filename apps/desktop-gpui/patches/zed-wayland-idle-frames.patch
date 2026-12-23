@@ -1,0 +1,534 @@
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -1640,24 +1640,24 @@
+     }
+ }
+ 
+-impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
++impl Dispatch<WlCallback, super::window::FrameCallback> for WaylandClientStatePtr {
+     fn event(
+         state: &mut WaylandClientStatePtr,
+         _: &wl_callback::WlCallback,
+         event: wl_callback::Event,
+-        surface_id: &ObjectId,
++        callback: &super::window::FrameCallback,
+         _: &Connection,
+         _: &QueueHandle<Self>,
+     ) {
+         let client = state.get_client();
+         let mut state = client.borrow_mut();
+-        let Some(window) = get_window(&mut state, surface_id) else {
++        let Some(window) = get_window(&mut state, &callback.surface) else {
+             return;
+         };
+         drop(state);
+ 
+         if let wl_callback::Event::Done { .. } = event {
+-            window.frame();
++            window.frame_callback_done(callback);
+         }
+     }
+ }
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -36,11 +36,11 @@
+ };
+ use crate::linux::{Globals, Output, WaylandClientStatePtr, get_window};
+ use gpui::{
+-    AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, GpuSpecs, Modifiers, Pixels,
+-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+-    PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
+-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+-    WindowDecorations, WindowKind, WindowParams,
++    AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, ForegroundExecutor,
++    FrameRequests, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
++    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
++    ResizeEdge, Scene, Size, Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
++    WindowControlArea, WindowControls, WindowDecorations, WindowKind, WindowParams,
+     layer_shell::{Anchor, LayerShellNotSupportedError},
+     popup::PopupOptions,
+     px, size,
+@@ -229,6 +229,120 @@
+     }
+ }
+ 
++/// Decides whether a window runs a frame when its frame callback arrives.
++///
++/// The compositor only sends a callback for a commit, and every frame commits
++/// and asks for the next callback, so the loop runs at the display's refresh
++/// rate until a callback is left unanswered. That is how a window with nothing
++/// to draw stops ([`PlatformWindow::frame_request_toggle`]).
++#[derive(Clone, Copy, Debug, Default)]
++struct FrameLoop {
++    paused: bool,
++    /// A frame has to run even though the loop is paused.
++    owed: bool,
++    /// A frame is queued on the executor instead of waiting for a callback.
++    scheduled: bool,
++    running: bool,
++    generation: u64,
++    awaited: Option<AwaitedCallback>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum AwaitedCallback {
++    /// Requested with a commit that changed no pixels. Some compositors do not
++    /// repaint for one, and then the callback never comes.
++    EmptyCommit,
++    /// Requested with a new buffer: it arrives once the compositor is ready for
++    /// the next one, which for a window out of view is when it is seen again.
++    Buffer,
++}
++
++impl FrameLoop {
++    fn begin_frame(&mut self) -> u64 {
++        self.owed = false;
++        self.running = true;
++        self.generation = self.generation.wrapping_add(1);
++        self.awaited = Some(AwaitedCallback::EmptyCommit);
++        self.generation
++    }
++
++    fn end_frame(&mut self) {
++        self.running = false;
++    }
++
++    fn buffer_committed(&mut self) {
++        if self.awaited.is_some() {
++            self.awaited = Some(AwaitedCallback::Buffer);
++        }
++    }
++
++    /// Only the newest callback counts, so a frame that did not wait for one
++    /// cannot leave two loops running.
++    fn callback_done(&mut self, generation: u64) -> bool {
++        if generation != self.generation || self.awaited.take().is_none() {
++            return false;
++        }
++        !self.paused || self.owed
++    }
++
++    fn pause(&mut self) {
++        self.paused = true;
++    }
++
++    /// These return whether the caller has to schedule a frame.
++    fn resume(&mut self) -> bool {
++        self.paused = false;
++        self.schedule()
++    }
++
++    fn request_frame(&mut self) -> bool {
++        self.owed = true;
++        self.schedule()
++    }
++
++    /// Has the next callback run a frame, for a retry that keeps to the pace of
++    /// the display.
++    fn owe_frame(&mut self) {
++        self.owed = true;
++    }
++
++    /// Surface state is waiting for a commit. The running frame ends with one.
++    fn request_commit(&mut self) -> bool {
++        !self.running && self.request_frame()
++    }
++
++    fn schedule(&mut self) -> bool {
++        !std::mem::replace(&mut self.scheduled, true) && {
++            self.scheduled = self.due();
++            self.scheduled
++        }
++    }
++
++    fn scheduled_frame_due(&mut self) -> bool {
++        self.scheduled = false;
++        self.due()
++    }
++
++    fn due(&self) -> bool {
++        match self.awaited {
++            None => !self.paused || self.owed,
++            Some(AwaitedCallback::EmptyCommit) => self.paused && self.owed,
++            Some(AwaitedCallback::Buffer) => false,
++        }
++    }
++
++    /// The compositor may never answer a callback of an unmapped surface.
++    fn unmapped(&mut self) {
++        self.awaited = None;
++    }
++}
++
++#[derive(Clone, Debug)]
++pub(crate) struct FrameCallback {
++    pub surface: ObjectId,
++    generation: u64,
++}
++
+ #[derive(Clone, Debug)]
+ pub(crate) struct VisibilitySync {
+     pub surface: ObjectId,
+@@ -692,6 +806,7 @@
+ pub struct WaylandWindowStatePtr {
+     state: Rc<RefCell<WaylandWindowState>>,
+     callbacks: Rc<RefCell<Callbacks>>,
++    frame_loop: Rc<Cell<FrameLoop>>,
+ }
+ 
+ impl WaylandWindowState {
+@@ -1059,6 +1174,7 @@
+                 target_output,
+             )?)),
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
++            frame_loop: Rc::default(),
+         });
+ 
+         // Kick things off
+@@ -1184,6 +1300,7 @@
+                 state.surface.attach(None, 0, 0);
+                 state.surface.commit();
+                 state.buffer_attached = false;
++                window.update_frame_loop(FrameLoop::unmapped);
+                 state.visibility.phase = VisibilityPhase::Unmapping(transition);
+                 Self::visibility_sync(&state, transition, false);
+             })
+@@ -1316,6 +1433,38 @@
+         self.advance_visibility();
+     }
+ 
++    fn update_frame_loop<R>(&self, update: impl FnOnce(&mut FrameLoop) -> R) -> R {
++        let mut frame_loop = self.frame_loop.get();
++        let result = update(&mut frame_loop);
++        self.frame_loop.set(frame_loop);
++        result
++    }
++
++    fn schedule_frame(self, executor: &ForegroundExecutor) {
++        executor
++            .spawn(async move {
++                if self.update_frame_loop(FrameLoop::scheduled_frame_due) {
++                    self.frame();
++                }
++            })
++            .detach();
++    }
++
++    /// Runs a frame, even while the frame loop is paused, to commit surface
++    /// state that nothing else would.
++    fn request_commit(&self) {
++        if self.update_frame_loop(FrameLoop::request_commit) {
++            let executor = self.state.borrow().globals.executor.clone();
++            self.clone().schedule_frame(&executor);
++        }
++    }
++
++    pub(crate) fn frame_callback_done(&self, callback: &FrameCallback) {
++        if self.update_frame_loop(|frame_loop| frame_loop.callback_done(callback.generation)) {
++            self.frame();
++        }
++    }
++
+     pub fn frame(&self) {
+         let mut state = self.state.borrow_mut();
+         if !state
+@@ -1325,7 +1474,11 @@
+         {
+             return;
+         }
+-        state.surface.frame(&state.globals.qh, state.surface.id());
++        let callback = FrameCallback {
++            surface: state.surface.id(),
++            generation: self.update_frame_loop(FrameLoop::begin_frame),
++        };
++        state.surface.frame(&state.globals.qh, callback);
+         state.resize_throttle = false;
+         let force_render = state.force_render_after_recovery;
+         state.force_render_after_recovery = false;
+@@ -1339,6 +1492,7 @@
+             });
+             self.update_ime_enabled();
+         }
++        self.update_frame_loop(FrameLoop::end_frame);
+     }
+ 
+     fn update_ime_enabled(&self) {
+@@ -1401,6 +1555,9 @@
+                     // Limit interactive resizes to once per vblank
+                     if configure.resizing && state.resize_throttle {
+                         state.surface_state.ack_configure(serial);
++                        drop(state);
++                        // The throttle lasts until the next frame.
++                        self.request_commit();
+                         return;
+                     } else if configure.resizing {
+                         state.resize_throttle = true;
+@@ -1490,6 +1647,10 @@
+                 state.acknowledged_first_configure = true;
+                 drop(state);
+                 self.frame();
++            } else {
++                drop(state);
++                // The acknowledgement and the geometry apply on a commit.
++                self.request_commit();
+             }
+         }
+     }
+@@ -1839,6 +2000,7 @@
+                     .set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
+             }
+         }
++        self.request_commit();
+     }
+ 
+     pub fn resize(&self, size: Size<Pixels>) {
+@@ -2068,7 +2230,10 @@
+         state
+             .globals
+             .executor
+-            .spawn(async move { state_ptr.resize(size) })
++            .spawn(async move {
++                state_ptr.resize(size);
++                state_ptr.request_commit();
++            })
+             .detach();
+     }
+ 
+@@ -2264,6 +2429,7 @@
+         state.acknowledged_first_configure = false;
+         state.surface.attach(None, 0, 0);
+         state.surface.commit();
++        self.0.update_frame_loop(FrameLoop::unmapped);
+         true
+     }
+ 
+@@ -2297,6 +2463,7 @@
+         let mut state = self.borrow_mut();
+         state.background_appearance = background_appearance;
+         update_window(state);
++        self.0.request_commit();
+     }
+ 
+     fn background_appearance(&self) -> WindowBackgroundAppearance {
+@@ -2349,6 +2516,35 @@
+         self.0.callbacks.borrow_mut().request_frame = Some(callback);
+     }
+ 
++    fn frame_request_toggle(&self) -> Option<Box<dyn Fn(FrameRequests)>> {
++        let executor = self.borrow().globals.executor.clone();
++        let state = self.0.state.clone();
++        let frame_loop = self.0.frame_loop.clone();
++        // The frame callback owns this closure.
++        let callbacks = Rc::downgrade(&self.0.callbacks);
++        Some(Box::new(move |request| {
++            let Some(callbacks) = callbacks.upgrade() else {
++                return;
++            };
++            let window = WaylandWindowStatePtr {
++                state: state.clone(),
++                callbacks,
++                frame_loop: frame_loop.clone(),
++            };
++            let schedule = window.update_frame_loop(|frame_loop| match request {
++                FrameRequests::Stop => {
++                    frame_loop.pause();
++                    false
++                }
++                FrameRequests::Start => frame_loop.resume(),
++                FrameRequests::Once => frame_loop.request_frame(),
++            });
++            if schedule {
++                window.schedule_frame(&executor);
++            }
++        }))
++    }
++
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
+         self.0.callbacks.borrow_mut().input = Some(callback);
+     }
+@@ -2417,11 +2613,15 @@
+             }
+ 
+             state.force_render_after_recovery = true;
++            self.0.update_frame_loop(FrameLoop::owe_frame);
+             return;
+         }
+ 
+         state.renderer_presented = state.renderer.draw(scene);
+         state.buffer_attached |= state.renderer_presented;
++        if state.renderer_presented {
++            self.0.update_frame_loop(FrameLoop::buffer_committed);
++        }
+         if state.renderer_presented
+             && let VisibilityPhase::Configuring(transition) = state.visibility.phase
+         {
+@@ -2429,12 +2629,12 @@
+             WaylandWindowStatePtr::visibility_sync(&state, transition, true);
+         }
+ 
+-        // A draw that found the device lost presented nothing: the next frame
+-        // recovers and has to render even if nothing else changed.
+-        if state.renderer.needs_redraw()
+-            || (!state.renderer_presented && state.renderer.device_lost())
+-        {
++        // A draw that presented nothing, for example because it found the device
++        // lost, left the window stale: the next frame has to render even if
++        // nothing else changed.
++        if state.renderer.needs_redraw() || !state.renderer_presented {
+             state.force_render_after_recovery = true;
++            self.0.update_frame_loop(FrameLoop::owe_frame);
+         }
+     }
+ 
+@@ -2612,6 +2812,7 @@
+                 update_window(state);
+             }
+         }
++        self.0.request_commit();
+     }
+ 
+     fn window_controls(&self) -> WindowControls {
+@@ -2624,6 +2825,7 @@
+             state.client_inset = Some(inset);
+             state.update_size_constraints();
+             update_window(state);
++            self.0.request_commit();
+         }
+     }
+ 
+@@ -2941,6 +3143,133 @@
+     }
+ }
+ 
++#[cfg(test)]
++mod frame_loop_tests {
++    use super::FrameLoop;
++
++    /// A window that drew, then went idle and let its last callback go by.
++    fn idle() -> FrameLoop {
++        let mut frame_loop = FrameLoop::default();
++        let callback = frame_loop.begin_frame();
++        frame_loop.pause();
++        frame_loop.end_frame();
++        assert!(!frame_loop.callback_done(callback));
++        frame_loop
++    }
++
++    fn frame(frame_loop: &mut FrameLoop, presents: bool) -> u64 {
++        let callback = frame_loop.begin_frame();
++        if presents {
++            frame_loop.buffer_committed();
++        }
++        frame_loop.end_frame();
++        callback
++    }
++
++    #[test]
++    fn an_active_window_draws_on_every_callback() {
++        let mut frame_loop = FrameLoop::default();
++        for presents in [true, false, true] {
++            let callback = frame(&mut frame_loop, presents);
++            assert!(frame_loop.callback_done(callback));
++        }
++    }
++
++    #[test]
++    fn a_paused_window_runs_one_frame_per_request() {
++        let mut frame_loop = idle();
++        assert!(frame_loop.request_frame());
++        assert!(!frame_loop.request_frame());
++        assert!(frame_loop.scheduled_frame_due());
++        let callback = frame(&mut frame_loop, true);
++        assert!(!frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn resuming_starts_an_idle_loop_and_leaves_a_waiting_one_alone() {
++        let mut frame_loop = idle();
++        assert!(frame_loop.resume());
++        assert!(frame_loop.scheduled_frame_due());
++        let callback = frame_loop.begin_frame();
++        assert!(!frame_loop.resume());
++        assert!(frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn a_change_right_after_a_drawn_frame_waits_for_the_compositor() {
++        let mut frame_loop = idle();
++        let callback = frame(&mut frame_loop, true);
++        assert!(!frame_loop.request_frame());
++        assert!(frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn a_change_does_not_wait_for_the_callback_of_an_empty_commit() {
++        let mut frame_loop = idle();
++        let unanswered = frame(&mut frame_loop, false);
++        assert!(frame_loop.request_frame());
++        assert!(frame_loop.scheduled_frame_due());
++        frame(&mut frame_loop, true);
++        assert!(!frame_loop.callback_done(unanswered));
++    }
++
++    #[test]
++    fn a_callback_that_beats_a_scheduled_frame_replaces_it() {
++        let mut frame_loop = idle();
++        let callback = frame(&mut frame_loop, false);
++        assert!(frame_loop.request_frame());
++        assert!(frame_loop.callback_done(callback));
++        frame(&mut frame_loop, true);
++        assert!(!frame_loop.scheduled_frame_due());
++    }
++
++    #[test]
++    fn a_superseded_callback_does_not_start_a_second_loop() {
++        let mut frame_loop = FrameLoop::default();
++        let old = frame(&mut frame_loop, true);
++        let new = frame(&mut frame_loop, true);
++        assert!(!frame_loop.callback_done(old));
++        assert!(frame_loop.callback_done(new));
++        assert!(!frame_loop.callback_done(new));
++    }
++
++    #[test]
++    fn a_paused_window_still_commits_changed_surface_state() {
++        let mut frame_loop = idle();
++        assert!(frame_loop.request_commit());
++        assert!(frame_loop.scheduled_frame_due());
++    }
++
++    #[test]
++    fn state_changed_by_a_running_frame_goes_out_with_its_commit() {
++        let mut frame_loop = idle();
++        let callback = frame_loop.begin_frame();
++        assert!(!frame_loop.request_commit());
++        frame_loop.end_frame();
++        assert!(!frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn a_draw_that_presented_nothing_is_retried_on_the_next_callback() {
++        let mut frame_loop = idle();
++        let callback = frame_loop.begin_frame();
++        frame_loop.owe_frame();
++        frame_loop.pause();
++        frame_loop.end_frame();
++        assert!(frame_loop.callback_done(callback));
++    }
++
++    #[test]
++    fn an_unmapped_window_does_not_wait_for_its_last_callback() {
++        let mut frame_loop = idle();
++        let lost = frame(&mut frame_loop, true);
++        frame_loop.unmapped();
++        assert!(!frame_loop.callback_done(lost));
++        assert!(frame_loop.request_frame());
++        assert!(frame_loop.scheduled_frame_due());
++    }
++}
++
+ #[cfg(test)]
+ mod retained_visibility_tests {
+     use super::{RetainedVisibility, VisibilityPhase};
