@@ -53,6 +53,7 @@ internal class TimelineView(
     private val scope: CoroutineScope,
     private val decay: DecayAnimationSpec<Float>,
     private val haptics: CapHaptics,
+    private val length: (Double) -> String,
     val density: Float,
     /** The widest a picture on the film gets, for a film [REFERENCE_FILM] high. */
     val tile: Float,
@@ -440,6 +441,7 @@ internal class TimelineView(
     fun lift(clip: Int, x: Float): Boolean {
         if (spans.size < 2) return false
         if (model.isPlaying) model.pause()
+        model.hold(clip)
         haptics.detent()
         take(LiftGrip(clip, x), x)
         return true
@@ -502,11 +504,11 @@ internal class TimelineView(
 
         abstract fun end()
 
-        protected fun say(seconds: Double) {
+        protected fun say(seconds: Double, how: (Double) -> String) {
             val tenths = Math.round(seconds * 10)
             if (tenths == labelled) return
             labelled = tenths
-            label = CapFormat.precise(tenths / 10.0)
+            label = how(tenths / 10.0)
         }
     }
 
@@ -548,7 +550,7 @@ internal class TimelineView(
             if (snap.landed) haptics.detent()
             model.trim(clip, edge, at)
             time = origin + drag.shift(model.displayedTimeline)
-            say(spans[clip].duration)
+            say(spans[clip].duration, length)
         }
 
         override fun frame(seconds: Double, pushed: Double) {
@@ -600,7 +602,8 @@ internal class TimelineView(
                 editing.drag(index, next.start, next.end)
                 model.peek(if (part == BlockDrag.Part.END) next.end else next.start)
             }
-            say(if (part == BlockDrag.Part.BODY) now.start else now.end - now.start)
+            if (part == BlockDrag.Part.BODY) say(now.start, CapFormat::precise)
+            else say(now.end - now.start, length)
         }
 
         override fun frame(seconds: Double, pushed: Double) {

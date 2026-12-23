@@ -42,7 +42,7 @@ class FilmFrames(
     private val duration: Double,
     private val width: Int,
     private val height: Int,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     class Frame(val image: ImageBitmap, val arrived: Long)
 
@@ -105,15 +105,15 @@ class FilmFrames(
                 val disk = FrameStore(store, width, height)
                 val sampler = FrameSampler(width, height)
                 var decoder: FrameDecoder? = null
-                var reported = 0
+                var reported = false
                 try {
                     while (true) {
                         ensureActive()
                         val now = view.first { it != null } ?: continue
                         val slots = missing(now, disk)
                         if (slots.isEmpty()) {
-                            if (!now.busy && reported < 2) {
-                                reported = 2
+                            if (!now.busy && !reported) {
+                                reported = true
                                 log("film", started)
                             }
                             view.first { it != now }
@@ -122,7 +122,7 @@ class FilmFrames(
                         val (stored, unread) = slots.partition { it in disk }
                         for (slot in stored) {
                             val image = disk.read(slot)
-                            if (image == null) failed += slot else show(slot, image)
+                            if (image == null) failed += slot else show(slot, image, started)
                         }
                         if (unread.isNotEmpty()) {
                             val reader =
@@ -131,11 +131,7 @@ class FilmFrames(
                                         decoder = it
                                     }
                                     ?: return@withContext
-                            decode(reader, unread.sorted(), now, sampler, disk)
-                        }
-                        if (reported == 0) {
-                            reported = 1
-                            log("first frames", started)
+                            decode(reader, unread.sorted(), now, sampler, disk, started)
                         }
                     }
                 } finally {
@@ -162,12 +158,13 @@ class FilmFrames(
             stored = { it in disk || it in failed },
         )
 
-    private suspend fun decode(
+    private fun decode(
         reader: FrameDecoder,
         slots: List<Int>,
         now: View,
         sampler: FrameSampler,
         disk: FrameStore,
+        started: Long,
     ) {
         val times = LongArray(slots.size) { micros(FilmstripPlan.time(slots[it])) }
         val overview = FilmstripPlan.overview(duration)
@@ -176,12 +173,12 @@ class FilmFrames(
         val tolerance = micros(FilmstripPlan.time(spacing)) / 2
         reader.read(times, tolerance, sampler, { view.value?.moved(now) != true }) { index, frame ->
             fetched[index] = frame
+            show(slots[index], frame, started)
         }
         val current = view.value?.moved(now) != true
         slots.forEachIndexed { index, slot ->
             val image = fetched[index]
             if (image != null) {
-                show(slot, image)
                 disk.write(slot, image)
             } else if (current) {
                 failed += slot
@@ -195,11 +192,12 @@ class FilmFrames(
     private fun EditRange.near(other: EditRange) =
         start - duration < other.end && end + duration > other.start
 
-    private suspend fun show(slot: Int, image: Bitmap) {
+    private fun show(slot: Int, image: Bitmap, started: Long) {
         image.prepareToDraw()
+        if (held.isEmpty()) log("first frame", started)
         held += slot
         val frame = Frame(image.asImageBitmap(), SystemClock.uptimeMillis())
-        withContext(Dispatchers.Main) {
+        scope.launch(Dispatchers.Main) {
             frames[slot] = frame
             if (frames.size > most) forget()
             revision++
