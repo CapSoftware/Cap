@@ -72,6 +72,7 @@ internal fun CapPicture(
     modifier: Modifier = Modifier,
     progress: CapProgress? = null,
     showsLabels: Boolean = true,
+    labels: Modifier = Modifier,
 ) {
     val environment = LocalCapEnvironment.current
     val request =
@@ -91,7 +92,7 @@ internal fun CapPicture(
             BlankPicture(showsDial = request == null)
         }
         Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
-        if (showsLabels) PictureLabels(cap, progress, Modifier.align(Alignment.BottomEnd))
+        if (showsLabels) PictureLabels(cap, progress, labels.align(Alignment.BottomEnd))
     }
 }
 

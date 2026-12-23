@@ -129,7 +129,11 @@ private fun FolderPocket(
                 )
             }
         )
-        FolderPictures(folder, inside, Modifier.padding(top = 2.dp))
+        FolderPictures(
+            folder,
+            inside,
+            Modifier.padding(top = 2.dp + POCKET_STEP * (FOLDER_PEEKS - inside.size)),
+        )
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -163,7 +167,8 @@ private fun FolderColor.pocket(strength: Float): Color =
         strength,
     )
 
-// The newest lies in front, whole; the ones behind it only show their top edge.
+// The newest lies in front; the ones behind it only show their top edge. A picture ends just inside
+// the pocket, so one that flies home never covers the folder's name.
 @Composable
 private fun FolderPictures(folder: Folder, inside: List<CapSummary>, modifier: Modifier) {
     val pixels = with(LocalDensity.current) { thumbnailBucket(POCKET_PICTURE.toPx()) }
@@ -177,7 +182,7 @@ private fun FolderPictures(folder: Folder, inside: List<CapSummary>, modifier: M
                 cap = cap,
                 pixels = pixels,
                 modifier =
-                    Modifier.padding(top = POCKET_STEP * (FOLDER_PEEKS - 1 - index))
+                    Modifier.padding(top = POCKET_STEP * (inside.lastIndex - index))
                         .drawBehind {
                             val edge = 1.5.dp.toPx()
                             drawRoundRect(
@@ -187,7 +192,7 @@ private fun FolderPictures(folder: Folder, inside: List<CapSummary>, modifier: M
                                 CornerRadius(CapTheme.thumbnailRadius.toPx()),
                             )
                         }
-                        .size(width, width * 9 / 16)
+                        .size(width, POCKET_SHOWN)
                         .then(if (index < FOLDER_FLIGHTS) Modifier.capShared(key) else Modifier),
                 showsLabels = false,
             )
@@ -199,6 +204,7 @@ private val POCKET_WIDTH = 152.dp
 private val POCKET_FRONT = 54.dp
 private val POCKET_RISE = 56.dp
 private val POCKET_PICTURE = 128.dp
+private val POCKET_SHOWN = 48.dp
 private val POCKET_STEP = 6.dp
 
 @Composable

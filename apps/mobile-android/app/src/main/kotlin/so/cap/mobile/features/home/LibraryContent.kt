@@ -141,7 +141,7 @@ internal fun LibraryContent(
         }
     }
     // A Cap in a folder is also in the library. Only the folder's own pictures fly to its page.
-    var opensFolder by remember { mutableStateOf(false) }
+    var opensFolder by rememberSaveable { mutableStateOf(false) }
     LifecycleResumeEffect(library) {
         opensFolder = false
         onPauseOrDispose {}
@@ -547,7 +547,7 @@ internal fun LibraryContent(
                                 key = "period:${group.period}",
                                 contentType = "period",
                             ) {
-                                PeriodHeader(group, isSolid = morph.isAtRest)
+                                PeriodHeader(group, morph)
                             }
                         }
                         items(
@@ -736,7 +736,7 @@ private fun LoadsAhead(library: LibraryModel, grid: LazyGridState, enabled: Bool
 }
 
 @Composable
-private fun PeriodHeader(group: LibraryGroup, isSolid: Boolean) {
+private fun PeriodHeader(group: LibraryGroup, morph: LibraryMorph) {
     val name =
         group.name
             ?: stringResource(
@@ -749,7 +749,8 @@ private fun PeriodHeader(group: LibraryGroup, isSolid: Boolean) {
     Text(
         name,
         Modifier.fillMaxWidth()
-            .then(if (isSolid) Modifier.background(CapTheme.colors.canvas) else Modifier)
+            .fadesWith(morph)
+            .background(CapTheme.colors.canvas)
             .padding(top = 10.dp, bottom = 8.dp)
             .semantics { heading() },
         color = CapTheme.colors.onCanvasSecondary,

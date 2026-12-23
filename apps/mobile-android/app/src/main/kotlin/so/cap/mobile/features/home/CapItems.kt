@@ -135,7 +135,13 @@ internal fun CapListItem(
                         .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
                 marks = marks,
             )
-            CopyLink(cap, state, actions, Modifier.offset(x = 14.dp))
+            CopyLink(
+                cap,
+                state,
+                actions,
+                Modifier.offset(x = 14.dp)
+                    .then(if (morph == null) Modifier else Modifier.fadesWith(morph)),
+            )
         }
     }
 }
@@ -190,6 +196,7 @@ private fun PictureFrame(
                         else Modifier.capShared("cap-thumb-${entry.cap.id}")
                     ),
             progress = state.progress,
+            labels = if (morph == null) Modifier else Modifier.fadesWith(morph),
         )
         if (state.isChosen || state.isOpen) {
             Box(Modifier.matchParentSize().border(3.dp, focus, PictureShape))
@@ -205,10 +212,14 @@ private fun ChoiceMark(isChosen: Boolean, modifier: Modifier) {
             modifier
                 .size(24.dp)
                 .background(
-                    if (isChosen) CapTheme.colors.action else Color.Black.copy(alpha = 0.32f),
+                    if (isChosen) CapTheme.colors.action else Color.White.copy(alpha = 0.86f),
                     CircleShape,
                 )
-                .border(2.dp, Color.White, CircleShape),
+                .border(
+                    if (isChosen) 2.dp else 1.5.dp,
+                    if (isChosen) Color.White else Color.Black.copy(alpha = 0.4f),
+                    CircleShape,
+                ),
         contentAlignment = Alignment.Center,
     ) {
         if (isChosen) {
