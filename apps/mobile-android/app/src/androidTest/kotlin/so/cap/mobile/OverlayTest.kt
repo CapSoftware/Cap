@@ -44,6 +44,7 @@ import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -66,6 +67,7 @@ import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlaySide
 import so.cap.media.CameraCapture
+import so.cap.media.TrackFile
 import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
@@ -166,10 +168,12 @@ class OverlayTest {
         val bounds = bubble.visibleBounds
         await { relay.stored.containsKey("segments/video/segment_004.m4s") }
 
-        val frame =
-            frame("segments/video/init.mp4", "segments/video/segment_004.m4s") {
-                relay.stored.getValue(it)
-            }
+        val joined = File(app.cacheDir, "overlay-instant.mp4")
+        joined.outputStream().use { out ->
+            out.write(relay.stored.getValue("segments/video/init.mp4"))
+            out.write(relay.stored.getValue("segments/video/segment_004.m4s"))
+        }
+        val frame = frame(joined)
         File(app.cacheDir, "frame-instant-${Build.VERSION.SDK_INT}.png").outputStream().use {
             frame.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -186,7 +190,12 @@ class OverlayTest {
     fun thePillPausesResumesAndStopsTheRecordingAndThePauseIsLeftOut() {
         overlay(allowed = true)
         startInstant()
-        val started = SystemClock.elapsedRealtime()
+        val started = waitFor {
+            ScreenRecordingService.current
+                .filterIsInstance<ScreenRecordingState.Recording>()
+                .first()
+        }
+            .startedAt
         device.pressHome()
 
         openControls()
@@ -209,7 +218,7 @@ class OverlayTest {
         val paused = SystemClock.elapsedRealtime() - pausedAt
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
-        val total = SystemClock.elapsedRealtime() - started
+        val total = System.currentTimeMillis() - started
 
         assertNull(device.findObject(By.desc(BUBBLE)))
         val completion = JSONObject(waitFor { relay.completed.await() })
@@ -239,9 +248,10 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
         assertNull(device.findObject(By.desc(HANDLE)))
         save("overlay-studio-pill")
-        val segments = studioSegments()
-        await { File(segments, "video_000004.m4s").exists() }
-        val frame = frame("video_init.mp4", "video_000004.m4s") { File(segments, it).readBytes() }
+        val screen = app.services.studioProjects.screen(studioRecording())
+        repeat(3) { awaitMore(screen) }
+        val copy = screen.copyTo(File(app.cacheDir, "overlay-studio.mp4"), overwrite = true)
+        val frame = frame(copy, at = TrackFile.finish(copy).videoSeconds)
         File(app.cacheDir, "frame-studio-${Build.VERSION.SDK_INT}.png").outputStream().use {
             frame.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -251,7 +261,12 @@ class OverlayTest {
     fun aPausedStudioRecordingLeavesThePauseOutOfItsProject() {
         overlay(allowed = true)
         startStudio()
-        val started = SystemClock.elapsedRealtime()
+        val started = waitFor {
+            StudioRecordingService.current
+                .filterIsInstance<StudioRecordingState.Recording>()
+                .first()
+        }
+            .startedAt
         device.pressHome()
 
         openControls()
@@ -277,7 +292,7 @@ class OverlayTest {
             StudioRecordingService.current.first { it is StudioRecordingState.Saved }
                 as StudioRecordingState.Saved
         }
-        val total = SystemClock.elapsedRealtime() - started
+        val total = System.currentTimeMillis() - started
 
         val project = app.services.studioProjects.load(saved.projectId)
         assertNotNull(project)
@@ -297,9 +312,9 @@ class OverlayTest {
         startStudio()
         device.pressHome()
 
+        val recordingTo = app.services.studioProjects.screen(studioRecording())
         repeat(3) { pause ->
-            val segments = screenSegmentCount()
-            await { screenSegmentCount() > segments }
+            awaitMore(recordingTo)
             tap(PAUSE)
             waitFor {
                 StudioRecordingService.current.first {
@@ -644,11 +659,9 @@ class OverlayTest {
         overlay(allowed = true)
         startStudio()
         device.pressHome()
-        val root = app.services.studioProjects.directory("x").parentFile!!
-        val camera = File(root.listFiles()!!.single { it.isDirectory }, "camera-segments")
-        val atHome = camera.list().orEmpty().count { it.endsWith(".m4s") }
+        val camera = app.services.studioProjects.camera(studioRecording())
 
-        await { camera.list().orEmpty().count { it.endsWith(".m4s") } >= atHome + 3 }
+        repeat(3) { awaitMore(camera) }
 
         assertTrue(StudioRecordingService.current.value is StudioRecordingState.Recording)
     }
@@ -1098,8 +1111,10 @@ class OverlayTest {
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
     }
 
-    private fun screenSegmentCount(): Int =
-        studioSegments().listFiles { file -> file.name.endsWith(".m4s") }?.size ?: 0
+    private fun awaitMore(track: File) {
+        val written = track.length()
+        await { track.length() > written }
+    }
 
     private fun trackDuration(file: File): Double {
         val extractor = MediaExtractor()
@@ -1112,24 +1127,22 @@ class OverlayTest {
         return format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
     }
 
-    private fun studioSegments(): File {
+    private fun studioRecording(): String {
         val root = app.services.studioProjects.directory("x").parentFile!!
-        return File(root.listFiles()!!.single { it.isDirectory }, "screen-segments")
+        return root.listFiles()!!.single { it.isDirectory }.name
     }
 
-    private fun frame(init: String, segment: String, read: (String) -> ByteArray): Bitmap {
-        val joined = File(app.cacheDir, "overlay-frame.mp4")
-        joined.outputStream().use { out ->
-            out.write(read(init))
-            out.write(read(segment))
-        }
+    private fun frame(video: File, at: Double = 0.0): Bitmap {
         val extractor = MediaExtractor()
-        extractor.setDataSource(joined.path)
+        extractor.setDataSource(video.path)
         val track =
             (0 until extractor.trackCount).first {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/")
             }
         extractor.selectTrack(track)
+        if (at > 0) {
+            extractor.seekTo((at * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        }
         val format = extractor.getTrackFormat(track)
         format.setInteger(
             MediaFormat.KEY_COLOR_FORMAT,
