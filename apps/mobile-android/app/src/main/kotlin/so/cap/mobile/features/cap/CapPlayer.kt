@@ -123,8 +123,6 @@ internal constructor(
     var hasFrame by mutableStateOf(false)
         private set
 
-    private var pictures = 0
-
     var videoAspect by mutableFloatStateOf(aspect ?: DEFAULT_ASPECT)
         private set
 
@@ -176,7 +174,6 @@ internal constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 wantsToPlay = playWhenReady
-                if (!playWhenReady && pictures > 0) hasFrame = true
                 isBuffering = playWhenReady && player.playbackState == Player.STATE_BUFFERING
                 updateControls()
             }
@@ -331,16 +328,11 @@ internal constructor(
 
     fun leave(surface: Surface) {
         hasFrame = false
-        pictures = 0
         player.clearVideoSurface(surface)
     }
 
-    // A codec's first few buffers can reach the screen black before the picture is in them. While
-    // the video is moving the poster can wait them out; a paused video only ever sends one.
     fun pictureShown() {
-        if (hasFrame) return
-        pictures += 1
-        hasFrame = pictures >= SETTLED_PICTURES || !player.playWhenReady
+        hasFrame = true
     }
 
     fun togglePlay() {
@@ -479,7 +471,6 @@ internal constructor(
     }
 
     companion object {
-        private const val SETTLED_PICTURES = 4
         internal const val SKIP_MILLIS = 10_000L
         internal const val SKIP_SECONDS = SKIP_MILLIS / 1000.0
         private const val TICK_MILLIS = 250L
