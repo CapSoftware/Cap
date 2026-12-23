@@ -382,12 +382,12 @@ class ScrollStitcherTest {
         phone.show(0)
         phone.scroll(0, 1_000, 40)
         phone.show(4_000)
-        assertTrue(phone.stitcher.hurried)
+        assertFalse(phone.stitcher.hurried)
 
         phone.show(1_000)
-        phone.show(1_000)
+        phone.show(1_040)
         phone.show(4_000)
-        assertFalse(phone.stitcher.hurried)
+        assertTrue(phone.stitcher.hurried)
     }
 
     @Test
