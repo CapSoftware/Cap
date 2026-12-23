@@ -76,6 +76,7 @@ internal constructor(
     private var ticker: Job? = null
 
     private var presentations = 0
+    private var lastPicture = 0L
     private var released = false
     private var playsWhenPresented = autoplay
 
@@ -178,6 +179,7 @@ internal constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 wantsToPlay = playWhenReady
+                if (!playWhenReady && lastPicture != 0L) hasFrame = true
                 isBuffering = playWhenReady && player.playbackState == Player.STATE_BUFFERING
                 updateControls()
             }
@@ -334,11 +336,16 @@ internal constructor(
 
     fun leave(surface: Surface) {
         hasFrame = false
+        lastPicture = 0L
         player.clearVideoSurface(surface)
     }
 
-    fun pictureShown() {
-        hasFrame = true
+    // The first picture stands still until the sound starts, and so does the thumbnail over it. A
+    // video that is about to play is only shown once it moves.
+    fun pictureShown(stamp: Long) {
+        val moved = lastPicture != 0L && stamp != lastPicture
+        lastPicture = stamp
+        if (moved || !wantsToPlay) hasFrame = true
     }
 
     fun togglePlay() {

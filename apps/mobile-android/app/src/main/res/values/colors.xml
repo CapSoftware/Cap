@@ -2,6 +2,7 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="window_background">#FFFFFF</color>
+    <color name="notice_live">#141922</color>
     <color name="widget_surface">#F3F6FB</color>
     <color name="widget_text">#0A0C10</color>
     <color name="widget_text_secondary">#5B6472</color>

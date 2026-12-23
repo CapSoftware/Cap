@@ -154,18 +154,31 @@ internal object Journeys {
         device.waitForIdle()
     }
 
+    fun MacrobenchmarkScope.resumeStudio() {
+        openStudioMode()
+        tapResume()
+        // Home stays in the tree while the editor opens over it.
+        check(device.wait(Until.gone(By.res("recorder-library")), CONTENT_TIMEOUT)) {
+            "The Studio project didn't open"
+        }
+        device.waitForIdle()
+    }
+
     fun MacrobenchmarkScope.returnHome() {
+        // The library's own title also reads "Library", so only the tag tells home apart.
+        val home = By.res("recorder-library")
         repeat(MOST_BACKS) {
-            // The library's own title also reads "Library", so only the tag tells home apart.
-            if (device.hasObject(By.res("recorder-library"))) return
+            if (device.hasObject(home)) return
             device.pressBack()
-            device.waitForIdle()
+            // Pressing again while home is still sliding in would leave the app.
+            if (device.wait(Until.hasObject(home), BACK_TIMEOUT)) return
         }
         find(library)
     }
 
     private const val FLING_STEPS = 8
     private const val MOST_BACKS = 4
+    private const val BACK_TIMEOUT = 2_000L
 }
 
 /** A page that opens from the settings front page, with the marks of its tap and its content. */

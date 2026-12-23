@@ -5,8 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -86,6 +88,7 @@ internal fun CapPicture(
 }
 
 private const val CAPS_AT_FIRST = 5
+private val TwoColumns = 560.dp
 
 @Composable
 internal fun WatchedCaps(
@@ -99,9 +102,35 @@ internal fun WatchedCaps(
     var isOpen by rememberSaveable { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SectionTitle(title, Modifier.padding(bottom = 6.dp))
-        val shown = if (isOpen) caps else caps.take(CAPS_AT_FIRST)
-        shown.forEach { cap -> WatchedRow(cap, total, format) { onOpen(cap.id) } }
-        if (caps.size > CAPS_AT_FIRST) ShowMore(caps.size, isOpen) { isOpen = it }
+        BoxWithConstraints {
+            val atFirst = if (maxWidth >= TwoColumns) CAPS_AT_FIRST + 1 else CAPS_AT_FIRST
+            Column {
+                CapRows(if (isOpen) caps else caps.take(atFirst), total, format, onOpen)
+                if (caps.size > atFirst) ShowMore(caps.size, isOpen) { isOpen = it }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CapRows(
+    caps: List<WatchedCap>,
+    total: Int?,
+    format: TrendFormat,
+    onOpen: (String) -> Unit,
+) {
+    BoxWithConstraints {
+        val columns = if (maxWidth >= TwoColumns) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            caps.chunked(columns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                    row.forEach { cap ->
+                        WatchedRow(cap, total, format, Modifier.weight(1f)) { onOpen(cap.id) }
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 }
 
@@ -110,6 +139,7 @@ internal fun WatchedRow(
     cap: WatchedCap,
     total: Int?,
     format: TrendFormat,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = CapTheme.colors
@@ -118,7 +148,8 @@ internal fun WatchedRow(
     val description =
         if (views == null) name else stringResource(R.string.analytics_top_cap, name, views)
     Row(
-        Modifier.fillMaxWidth()
+        modifier
+            .fillMaxWidth()
             .clickable(onClick = onClick)
             .heightIn(min = 76.dp)
             .padding(vertical = 6.dp)

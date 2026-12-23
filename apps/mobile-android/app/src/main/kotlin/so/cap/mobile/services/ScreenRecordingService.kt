@@ -600,6 +600,7 @@ class ScreenRecordingService : Service() {
                 (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
                     SegmentWriterException.Reason.UNFINISHED
             saved(finished, reason, duration.takeIf { unfinished })
+            services.captureCards.recording(job.id, duration, finished?.capId, finished?.shareUrl)
         } else if (
             capOnScreen() &&
                 (reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION)
