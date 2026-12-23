@@ -125,6 +125,7 @@ data class StudioProject(
     val captions: CaptionSettings = CaptionSettings(),
     val reframes: Map<SocialAspect, ReframeOverride> = emptyMap(),
     val zoomsSuggested: Boolean = false,
+    val wordFixes: List<WordFix> = emptyList(),
 ) {
     val timeline: EditTimeline
         get() = EditTimeline(recording.duration, clips)
@@ -176,6 +177,37 @@ data class StudioProject(
         val after = EditTimeline(recording.duration, clips.flatMap { subtract(it, sorted) })
         if (after.clips.isEmpty()) return this
         return editing(after)
+    }
+
+    /** Puts back what was cut out of [range], beside the footage it was cut from. */
+    fun restoring(range: EditRange): StudioProject {
+        val whole = EditRange(maxOf(0.0, range.start), minOf(recording.duration, range.end))
+        if (whole.duration <= 0) return this
+        val missing = subtract(whole, clips.sortedBy { it.start })
+        if (missing.isEmpty()) return this
+        return editing(EditTimeline(recording.duration, missing.fold(clips, ::joining)))
+    }
+
+    private fun joining(clips: List<EditRange>, gap: EditRange): List<EditRange> {
+        val before = clips.indexOfFirst { it.end == gap.start }
+        val after = clips.indexOfFirst { it.start == gap.end }
+        val next = clips.toMutableList()
+        when {
+            before >= 0 &&
+                after == before + 1 &&
+                clips[after].copy(start = 0.0, end = 0.0) ==
+                    clips[before].copy(start = 0.0, end = 0.0) -> {
+                next[before] = clips[before].copy(end = clips[after].end)
+                next.removeAt(after)
+            }
+            before >= 0 -> next[before] = clips[before].copy(end = gap.end)
+            after >= 0 -> next[after] = clips[after].copy(start = gap.start)
+            else -> {
+                val place = clips.indexOfFirst { it.start > gap.start }
+                next.add(if (place < 0) next.size else place, gap)
+            }
+        }
+        return next
     }
 
     private fun subtract(clip: EditRange, ranges: List<EditRange>): List<EditRange> {

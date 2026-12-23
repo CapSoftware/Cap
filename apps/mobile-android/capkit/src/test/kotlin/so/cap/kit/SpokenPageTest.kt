@@ -281,4 +281,56 @@ class SpokenPageTest {
 
         assertEquals(false, words.fixedWith(listOf(WordFix(1.0, "um", "Tom"))).single().filler)
     }
+
+    @Test
+    fun aFixKeepsWhatWasSaidSoItCanBeFixedAgain() {
+        val words = listOf(word("cap,", 1.0, 1.2), word("the", 1.3, 1.4), word("Cap", 1.5, 1.8))
+        val page = SpokenPage.build(words, emptyList(), 10.0)
+
+        val once = page.fixing(0, " Kap ", everywhere = false, emptyList())
+        assertEquals(listOf(WordFix(1.0, "cap,", "Kap")), once)
+
+        val fixed = SpokenPage.build(words, emptyList(), 10.0, fixes = once)
+        assertEquals("Kap", fixed.tokens[0].text)
+        assertEquals(1.0 to 1.2, fixed.tokens[0].start to fixed.tokens[0].end)
+        assertEquals(
+            listOf(WordFix(1.0, "cap,", "Cape,")),
+            fixed.fixing(0, "Cape,", everywhere = false, once),
+        )
+        assertEquals(emptyList<WordFix>(), fixed.fixing(0, "cap,", everywhere = false, once))
+        assertEquals(once, fixed.fixing(0, "  ", everywhere = false, once))
+    }
+
+    @Test
+    fun aRepeatedWordIsFixedEverywhereAndKeepsItsPunctuation() {
+        val page =
+            page(
+                word("Hotel", 0.0, 0.4),
+                word("cap.", 0.5, 0.8),
+                word("\"Cap,", 1.0, 1.3),
+                word("caps", 1.4, 1.8),
+                word("cap", 2.0, 2.3),
+            )
+
+        assertEquals(listOf(1, 2, 4), page.sameWords(4))
+        assertEquals(
+            listOf("Kap.", "\"Kap,", "Kap"),
+            page.fixing(4, "Kap", everywhere = true, emptyList()).map { it.text },
+        )
+    }
+
+    @Test
+    fun cutsAndBringingBackMeetAgainWithoutASeam() {
+        val whole = project(sentence.duration)
+        val nothing = sentence.nothingGone
+        val first = whole.cutting(sentence.plan(listOf(1..1), nothing))
+        val gone = sentence.gone(first.timeline)
+        val second = first.cutting(sentence.plan(listOf(2..3), gone))
+        val both = sentence.gone(second.timeline)
+        assertEquals(listOf(1, 2, 3), both.indices.filter { both[it] })
+
+        val back = second.restoring(sentence.restoring(sentence.goneRun(2, both), both))
+
+        assertEquals(whole.clips, back.clips)
+    }
 }

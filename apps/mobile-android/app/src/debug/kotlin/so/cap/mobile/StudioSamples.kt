@@ -41,8 +41,6 @@ import so.cap.kit.AspectRatio
 import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
 import so.cap.kit.CaptionTrack
-import so.cap.kit.Cut
-import so.cap.kit.CutKind
 import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
@@ -52,6 +50,7 @@ import so.cap.kit.InsetSpan
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenInsets
 import so.cap.kit.SocialAspect
+import so.cap.kit.SpeechAnalysis
 import so.cap.kit.SpeechCatalogue
 import so.cap.kit.SpokenWord
 import so.cap.kit.StudioProject
@@ -62,12 +61,14 @@ import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.features.settings.CaptionSettingsContent
 import so.cap.mobile.features.studio.CaptionPreview
 import so.cap.mobile.features.studio.CaptionsPanel
-import so.cap.mobile.features.studio.CleanupPanel
+import so.cap.mobile.features.studio.Connection
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
 import so.cap.mobile.features.studio.StudioExportContent
 import so.cap.mobile.features.studio.StudioExportModel
 import so.cap.mobile.features.studio.StudioSpeech
+import so.cap.mobile.features.studio.WordsModel
+import so.cap.mobile.features.studio.WordsPanel
 
 fun sampleStudioProject(): StudioProject =
     StudioProject(
@@ -103,7 +104,7 @@ fun StudioEditorSample(
     device: DeviceStyle = DeviceStyle(),
     overlay: (@Composable (Modifier) -> Unit)? = null,
     captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
-    cleanup: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    words: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
@@ -142,7 +143,7 @@ fun StudioEditorSample(
         camera = { SampleCamera(it) },
         overlay = overlay,
         captions = { captions(model, it) },
-        cleanup = { cleanup(model, it) },
+        words = { words(model, it) },
         screen = { SampleScreen(it) },
     )
 }
@@ -378,38 +379,47 @@ fun StudioCaptionsSmallPhoneSample() =
         sampleTranscript.copy(model = "tiny.en-q5_1"),
     )
 
-private val sampleCleanupCuts =
-    listOf(
-        Cut(4.0, 4.7, CutKind.FILLER, "um", remove = true),
-        Cut(11.0, 12.8, CutKind.SILENCE, "", remove = true),
-        Cut(19.0, 19.5, CutKind.FILLER, "um", remove = false),
+private val sampleSpeech =
+    SpeechAnalysis(
+        silences = listOf(EditRange(3.5, 5.9), EditRange(8.4, 10.9)),
+        speech = listOf(EditRange(0.4, 3.4), EditRange(6.0, 8.3), EditRange(11.0, 12.2)),
+        transcript = sampleTranscript,
     )
 
 @Composable
-fun StudioCleanupSample(fillersUnavailable: Boolean) {
+fun StudioWordsSample(
+    state: StudioSpeech.State = StudioSpeech.State.Idle,
+    modelStatus: SpeechModelStatus = SpeechModelStatus.Ready,
+    analysis: SpeechAnalysis = sampleSpeech,
+) {
     StudioEditorSample(
-        StudioEditorModel.Tool.CLEANUP,
-        cleanup = { _, modifier ->
-            CleanupPanel(
-                cuts =
-                    if (fillersUnavailable) sampleCleanupCuts.filter { it.kind == CutKind.SILENCE }
-                    else sampleCleanupCuts,
-                fillersUnavailable = fillersUnavailable,
-                state = StudioSpeech.State.Idle,
-                modelStatus = SpeechModelStatus.Ready,
+        StudioEditorModel.Tool.WORDS,
+        words = { model, modifier ->
+            WordsPanel(
+                words = remember(model) { WordsModel(model) },
+                editor = model,
+                analysis = analysis,
+                state = state,
+                modelStatus = modelStatus,
                 modelBytes = SpeechCatalogue.BASE_EN.bytes,
-                onTranscribe = {},
-                onCancel = {},
-                onDownloadModel = {},
+                connection = Connection.FREE,
+                onShowWords = {},
                 onUseMobileData = {},
-                onPlay = {},
-                onApply = {},
-                onClose = {},
+                onTryAgain = {},
+                onDone = {},
                 modifier = modifier,
             )
         },
+        prepare = { it.seek(6.4) },
     )
 }
+
+@Composable
+fun StudioWordsUnreadSample() =
+    StudioWordsSample(
+        modelStatus = SpeechModelStatus.Absent,
+        analysis = sampleSpeech.copy(transcript = null, heardUntil = 0.0),
+    )
 
 @Composable
 fun CaptionSettingsSample(status: SpeechModelStatus) {

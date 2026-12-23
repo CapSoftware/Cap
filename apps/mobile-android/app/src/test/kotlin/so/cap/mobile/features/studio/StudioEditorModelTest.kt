@@ -399,21 +399,81 @@ class StudioEditorModelTest {
     }
 
     @Test
-    fun playingACutFromCleanUpPlaysItAndStopsAtItsEnd() {
+    fun aCutIsHeardAcrossTheJoinAsSoonAsItIsMade() {
         val model = model()
-        model.choose(StudioEditorModel.Tool.CLEANUP)
+        model.seek(12.0)
 
-        model.playSource(6.0, 7.5)
+        model.cut(listOf(EditRange(6.0, 8.0)))
 
+        assertEquals(listOf(EditRange(0.0, 6.0), EditRange(8.0, 20.0)), model.timeline.clips)
         assertTrue(model.isPlaying)
-        assertEquals(6.0, model.outputTime, 0.0)
-        model.played(7.0)
+        assertEquals(4.8, model.outputTime, 1e-9)
+        model.played(7.1)
         assertTrue(model.isPlaying)
-        model.played(7.5)
+        model.played(7.2)
         assertFalse(model.isPlaying)
-        model.togglePlay()
-        model.played(9.0)
+
+        model.undo()
+        assertEquals(listOf(EditRange(0.0, 20.0)), model.timeline.clips)
+        assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun tryingACutChangesNothing() {
+        val model = model()
+
+        model.tryCutting(listOf(EditRange(6.0, 8.0)))
+        assertEquals(18.0, model.timeline.outputDuration, 1e-9)
+        model.played(6.5)
+        assertEquals(8.5, model.playheadSource, 1e-9)
+
+        model.pause()
+        assertFalse(model.isTrying)
+        assertEquals(20.0, model.timeline.outputDuration, 1e-9)
+        assertEquals(8.5, model.outputTime, 1e-9)
+        assertFalse(model.canUndo)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun cuttingWhatIsBeingHeardDoesNotInterruptIt() {
+        val model = model()
+        model.tryCutting(listOf(EditRange(6.0, 8.0)))
+        model.played(5.5)
+
+        model.cut(listOf(EditRange(6.0, 8.0)))
+
+        assertFalse(model.isTrying)
         assertTrue(model.isPlaying)
+        assertEquals(5.5, model.outputTime, 1e-9)
+        assertEquals(18.0, model.timeline.outputDuration, 1e-9)
+        assertEquals(1, saved.size)
+    }
+
+    @Test
+    fun anotherChangeEndsTheTrial() {
+        val model = model()
+        model.tryCutting(listOf(EditRange(6.0, 8.0)))
+
+        model.change(model.history.current.copy(title = "New"))
+
+        assertFalse(model.isTrying)
+        assertEquals(20.0, model.timeline.outputDuration, 1e-9)
+        assertEquals("New", model.project.title)
+    }
+
+    @Test
+    fun whatIsBroughtBackIsShown() {
+        val model = model()
+        model.cut(listOf(EditRange(6.0, 8.0)))
+        model.pause()
+
+        model.restore(EditRange(5.9, 8.1))
+
+        assertEquals(listOf(EditRange(0.0, 20.0)), model.timeline.clips)
+        assertEquals(5.9, model.outputTime, 1e-9)
+        model.undo()
+        assertEquals(18.0, model.timeline.outputDuration, 1e-9)
     }
 
     private companion object {

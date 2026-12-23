@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import so.cap.kit.Cut
 import so.cap.kit.EditRange
 import so.cap.kit.EditTimeline
 import so.cap.kit.InsetSpan
@@ -41,7 +40,7 @@ class StudioEditorModel(
         FRAME,
         REFRAME,
         CAPTIONS,
-        CLEANUP,
+        WORDS,
     }
 
     sealed interface ZoomAnalysis {
@@ -63,7 +62,11 @@ class StudioEditorModel(
         get() = draft ?: history.current
 
     override val timeline: EditTimeline
-        get() = history.current.timeline
+        get() = (draft?.takeIf { isTrying } ?: history.current).timeline
+
+    /** Whether the video plays with cuts that aren't made yet. */
+    var isTrying by mutableStateOf(false)
+        private set
 
     var tool by mutableStateOf<Tool?>(null)
         private set
@@ -147,16 +150,19 @@ class StudioEditorModel(
     }
 
     fun closePanel() {
+        stopTrying()
         tool = null
         selectedZoom = null
     }
 
     fun change(next: StudioProject) {
+        stopTrying()
         draft = null
         commit(next)
     }
 
     fun adjust(next: StudioProject) {
+        stopTrying()
         draft = next
     }
 
@@ -173,6 +179,7 @@ class StudioEditorModel(
     fun adjustShown(next: StudioProject) = adjust(project.editingReframe(reframe, next))
 
     fun finishAdjusting() {
+        if (isTrying) return
         val next = draft ?: return
         draft = null
         commit(next)
@@ -270,12 +277,74 @@ class StudioEditorModel(
         edit(next.timeline, next.timeline.outputTime(source))
     }
 
-    fun applyCuts(cuts: List<Cut>) {
-        val next = project.cutting(cuts.map { it.range })
+    /** Plays across the cuts [ranges] would make, in source seconds, without making them. */
+    fun tryCutting(ranges: List<EditRange>) {
+        stopTrying()
+        val next = project.cutting(ranges)
         if (next == project) return
+        val previous = timeline
+        draft = next
+        isTrying = true
+        playAcross(ranges, previous)
+    }
+
+    fun stopTrying() {
+        if (!isTrying) return
+        val previous = timeline
+        val source = playheadSource
+        isTrying = false
+        draft = null
+        stopAt = null
+        if (isPlaying) {
+            playback?.pause()
+            isPlaying = false
+        }
+        show(timeline, previous, timeline.outputTime(source))
+    }
+
+    /** Cuts [ranges], in source seconds, and lets the join be heard straight away. */
+    fun cut(ranges: List<EditRange>) {
+        val next = history.current.cutting(ranges)
+        if (next == history.current) return
         selectedClip = null
         selectedZoom = null
-        change(next)
+        if (isTrying && draft == next) {
+            isTrying = false
+            draft = null
+            keep(next)
+            return
+        }
+        stopTrying()
+        val previous = timeline
+        val source = playheadSource
+        draft = null
+        keep(next)
+        if (isPlaying) show(timeline, previous, timeline.outputTime(source))
+        else playAcross(ranges, previous)
+    }
+
+    /** Brings back whatever was cut out of [range], in source seconds. */
+    fun restore(range: EditRange) {
+        stopTrying()
+        val next = history.current.restoring(range)
+        if (next == history.current) return
+        val previous = timeline
+        val source = if (isPlaying) playheadSource else range.start
+        selectedClip = null
+        selectedZoom = null
+        draft = null
+        keep(next)
+        show(timeline, previous, timeline.outputTime(source))
+    }
+
+    private fun playAcross(ranges: List<EditRange>, previous: EditTimeline) {
+        val first = timeline.outputTime(ranges.minOf { it.start })
+        val last = timeline.outputTime(ranges.maxOf { it.end })
+        show(timeline, previous, maxOf(0.0, first - HEARD_AROUND_A_CUT))
+        if (previewUnavailable) return
+        stopAt = last + HEARD_AROUND_A_CUT
+        playback?.play()
+        isPlaying = true
     }
 
     fun focusZoom(x: Double, y: Double) {
@@ -306,8 +375,9 @@ class StudioEditorModel(
     }
 
     override fun ended() {
+        val tried = isTrying
         pause()
-        outputTime = timeline.outputDuration
+        if (!tried) outputTime = timeline.outputDuration
     }
 
     override fun togglePlay() {
@@ -322,16 +392,10 @@ class StudioEditorModel(
     }
 
     fun pause() {
+        stopTrying()
         stopAt = null
         playback?.pause()
         isPlaying = false
-    }
-
-    fun playSource(start: Double, end: Double) {
-        seekSource(start)
-        stopAt = timeline.outputTime(end)
-        playback?.play()
-        isPlaying = true
     }
 
     fun seek(output: Double) {
@@ -431,19 +495,23 @@ class StudioEditorModel(
     private fun edit(next: EditTimeline, seekTo: Double) {
         val previous = timeline
         draft = null
-        history = history.applying(history.current.editing(next))
-        onChange(history.current)
+        keep(history.current.editing(next))
         show(next, previous, seekTo)
     }
 
     private fun commit(next: StudioProject) {
         val previous = timeline
-        history = history.applying(next)
-        onChange(history.current)
+        keep(next)
         show(timeline, previous, outputTime)
     }
 
+    private fun keep(next: StudioProject) {
+        history = history.applying(next)
+        onChange(next)
+    }
+
     private fun restore(next: UndoHistory<StudioProject>) {
+        stopTrying()
         val current = timeline
         val source = current.sourceTime(outputTime)
         draft = null
@@ -472,6 +540,7 @@ class StudioEditorModel(
     private companion object {
         const val END_SLACK = 0.05
         const val FRAME = 1.0 / 30
+        const val HEARD_AROUND_A_CUT = 1.2
         val SETTLE_DELAY = 120.milliseconds
     }
 }

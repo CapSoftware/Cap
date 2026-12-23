@@ -69,6 +69,7 @@ import so.cap.mobile.designsystem.CapType
 internal enum class EditorTray {
     TOOLS,
     PANEL,
+    WORDS,
     OUTPUT,
     PREVIEW,
 }
@@ -91,12 +92,12 @@ internal class EditorLayout(
         when {
             !controls -> 0.dp
             short -> 52.dp
-            tray == EditorTray.PANEL || tray == EditorTray.OUTPUT -> 64.dp
+            tray != EditorTray.TOOLS && tray != EditorTray.PREVIEW -> 64.dp
             else -> 70.dp
         }
     val timeline =
         when {
-            !controls || expanded -> 0.dp
+            !controls || expanded || tray == EditorTray.WORDS -> 0.dp
             short -> 72.dp
             tray == EditorTray.PANEL || tray == EditorTray.OUTPUT -> 85.dp
             else -> 102.dp
@@ -106,6 +107,7 @@ internal class EditorLayout(
         when {
             expanded -> 0.dp
             side -> height - bar
+            tray == EditorTray.WORDS -> (height - bar - transport) * WORDS_SHARE
             tray == EditorTray.OUTPUT && !controls -> maxOf(320.dp, height * 0.5f)
             tray == EditorTray.PANEL && !video -> height * if (fontScale > 1.3f) 0.7f else 0.48f
             tray == EditorTray.PANEL || tray == EditorTray.OUTPUT ->
@@ -119,6 +121,8 @@ internal class EditorLayout(
             else (height - bar - transport - timeline - 88.dp).coerceAtLeast(0.dp),
         )
 }
+
+private const val WORDS_SHARE = 0.6f
 
 @Composable
 internal fun EditorWorkspace(

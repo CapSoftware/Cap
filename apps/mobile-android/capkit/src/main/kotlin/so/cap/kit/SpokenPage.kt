@@ -11,7 +11,7 @@ data class PageToken(
     val start: Double,
     val end: Double,
     val filler: Boolean = false,
-    val heard: String = text,
+    val said: SpokenWord? = null,
 ) {
     enum class Kind {
         WORD,
@@ -176,6 +176,46 @@ class SpokenPage(
         return found
     }
 
+    /** Every place the word at [token] is written the same way, [token] included. */
+    fun sameWords(token: Int): List<Int> {
+        val wanted = searchable(tokens[token].text)
+        if (wanted.isEmpty()) return listOf(token)
+        return tokens.indices.filter {
+            it == token ||
+                (tokens[it].kind == PageToken.Kind.WORD && searchable(tokens[it].text) == wanted)
+        }
+    }
+
+    /**
+     * Writes the word at [token] as [text] without moving it in time. [everywhere] also changes the
+     * other places it is written the same way, which keep their own punctuation.
+     */
+    fun fixing(
+        token: Int,
+        text: String,
+        everywhere: Boolean,
+        fixes: List<WordFix>,
+    ): List<WordFix> {
+        val typed = text.trim().replace(Regex("\\s+"), " ")
+        if (typed.isEmpty()) return fixes
+        val changed =
+            (if (everywhere) sameWords(token) else listOf(token)).mapNotNull { index ->
+                val said = tokens[index].said ?: return@mapNotNull null
+                WordFix(said.start, said.text, if (index == token) typed else dressed(typed, index))
+            }
+        val replaced = changed.mapTo(mutableSetOf()) { it.start to it.heard }
+        return (fixes.filter { (it.start to it.heard) !in replaced } +
+                changed.filter { it.text != it.heard })
+            .sortedBy { it.start }
+    }
+
+    private fun dressed(typed: String, token: Int): String {
+        val now = tokens[token].text
+        return now.takeWhile { !it.isLetterOrDigit() } +
+            typed.trim { !it.isLetterOrDigit() } +
+            now.takeLastWhile { !it.isLetterOrDigit() }
+    }
+
     fun text(run: IntRange): String {
         val text = StringBuilder()
         var previous: PageToken? = null
@@ -200,7 +240,7 @@ class SpokenPage(
     private fun fits(room: Double, words: Int, previous: PageToken?, next: PageToken?): Boolean =
         previous?.timed != false &&
             next?.timed != false &&
-            room in EditTimeline.MINIMUM_CLIP..words * CutList.LONGEST_UNTIMED_FILLER
+            room in EditTimeline.MINIMUM_CLIP..words * LONGEST_UNTIMED
 
     companion object {
         const val REST = 0.3
@@ -208,6 +248,7 @@ class SpokenPage(
         const val LONG_PAUSE = 0.8
         const val PAUSE_KEPT = 0.1
         const val SHORTEST_KEPT = 0.12
+        private const val LONGEST_UNTIMED = 1.0
         private const val NEW_THOUGHT = 1.2
         private const val SCENE_CHANGE = 6.0
         private const val FULL_PARAGRAPH = 25
@@ -220,13 +261,14 @@ class SpokenPage(
             duration: Double,
             speech: List<EditRange> = emptyList(),
             heardUntil: Double = duration,
+            fixes: List<WordFix> = emptyList(),
         ): SpokenPage {
             val pauses = silences.filter { pause ->
                 pause.duration >= LONG_PAUSE &&
                     words.none { it.start > pause.start && it.end < pause.end }
             }
             val tokens =
-                (words.map { word(it, pauses) } +
+                (words.zip(words.fixedWith(fixes)) { said, shown -> word(said, shown, pauses) } +
                         pauses.map { pause ->
                             PageToken(
                                 PageToken.Kind.PAUSE,
@@ -249,14 +291,25 @@ class SpokenPage(
             return SpokenPage(tokens, paragraphs(tokens), duration)
         }
 
-        private fun word(word: SpokenWord, pauses: List<EditRange>): PageToken {
+        private fun word(
+            word: SpokenWord,
+            shown: SpokenWord,
+            pauses: List<EditRange>,
+        ): PageToken {
             var start = word.start
             var end = word.end
             for (pause in pauses) {
                 if (pause.end <= start || pause.start >= end) continue
                 if (start <= pause.start) end = pause.start else start = pause.end
             }
-            return PageToken(PageToken.Kind.WORD, word.text, start, maxOf(start, end), word.filler)
+            return PageToken(
+                PageToken.Kind.WORD,
+                shown.text,
+                start,
+                maxOf(start, end),
+                shown.filler,
+                word,
+            )
         }
 
         private fun paragraphs(tokens: List<PageToken>): List<IntRange> {

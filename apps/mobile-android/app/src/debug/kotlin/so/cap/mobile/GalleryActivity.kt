@@ -309,12 +309,8 @@ enum class GallerySection(
         true,
         { StudioCaptionsSmallPhoneSample() },
     ),
-    StudioTidy("Studio clean up", true, { StudioCleanupSample(fillersUnavailable = false) }),
-    StudioTidySmallPhone(
-        "Studio clean up on a small phone",
-        true,
-        { StudioCleanupSample(fillersUnavailable = true) },
-    ),
+    StudioWords("Studio editor, words", true, { StudioWordsSample() }),
+    StudioWordsUnread("Studio editor, words not read yet", true, { StudioWordsUnreadSample() }),
     CaptionSettings(
         "Caption settings",
         true,
