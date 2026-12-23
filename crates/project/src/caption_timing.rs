@@ -538,6 +538,7 @@ impl ProjectConfiguration {
                 clip_index: base.clip_index,
                 left: base.start - start,
                 right: base.end - end,
+                split_padding: None,
                 applied: None,
             });
         true
@@ -570,6 +571,7 @@ impl ProjectConfiguration {
             clip_index: offset.clip_index,
             left: track.start - base.start,
             right: track.end - base.end,
+            split_padding: None,
             applied: None,
         })
     }
@@ -657,11 +659,22 @@ pub fn derive_caption_track_segments(
             let mut display_offsets = offsets.get(&(source, segment.clip_index)).copied();
             if let (Some(offset), Some(duration)) = (&mut display_offsets, duration) {
                 let (start, end) = (segment.start, segment.end);
-                segment.apply_display_offsets(
-                    [offset.left, offset.right],
-                    duration,
-                    offset.right == 0.,
-                );
+                let mut edges = [offset.left, offset.right];
+                if let Some([before, after]) = offset.split_padding {
+                    let (lo, hi) = segment.clip_window.unwrap_or((0., duration));
+                    let first = start + offset.left - before;
+                    let last = end + offset.right + after;
+                    let clipped = first.max(lo);
+                    let limit = last.min(hi);
+                    if clipped < limit && (first < lo || last > hi) {
+                        let scale = (limit - clipped) / (last - first);
+                        edges = [
+                            clipped + before * scale - start,
+                            limit - after * scale - end,
+                        ];
+                    }
+                }
+                segment.apply_display_offsets(edges, duration, offset.right == 0.);
                 offset.applied = Some([segment.start - start, segment.end - end]);
             }
             CaptionTrackSegment {

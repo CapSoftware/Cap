@@ -1978,24 +1978,67 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 
 #[test]
 fn refining_a_gap_after_a_caption_moved_before_it_keeps_the_edit() {
-    let durations = [5.16];
-    let mut cut = project(&FIRST_PASS, &durations);
-    let input = cut.captions.as_ref().unwrap().segments.clone();
-    let mut words = REFINED;
-    words[5] = ("very", 2.0, 2.04);
-    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&words).segments);
-    cut_words(&mut cut, &durations, &[(3, 4)]);
-    cap_project::synchronize_captions(&mut cut, &durations);
-    let track = &mut timeline_mut(&mut cut).caption_segments[1];
-    (track.start, track.end) = (0.1, 0.6);
-    assert!(cut.save_caption_display_timing(1, &durations));
-    let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
-    assert_eq!(landing.land(&mut cut), Some(1));
-    let track = timeline(&cut)
-        .caption_segments
-        .iter()
-        .find(|t| t.text == "works very")
-        .unwrap();
+    for (filler, first_kept) in [
+        (("uh", 1.32, 1.46), 0.),
+        (REFINED[3], (1.78 - 1.62) / (2.04 - 1.62)),
+    ] {
+        let durations = [5.16];
+        let mut cut = project(&FIRST_PASS, &durations);
+        let input = cut.captions.as_ref().unwrap().segments.clone();
+        let mut words = REFINED;
+        words[3] = filler;
+        words[5] = ("very", 2.0, 2.04);
+        let refined = crate::transcription::RefinedCaptions::new(&input, captions(&words).segments);
+        cut_words(&mut cut, &durations, &[(3, 4)]);
+        cap_project::synchronize_captions(&mut cut, &durations);
+        let track = &mut timeline_mut(&mut cut).caption_segments[1];
+        (track.start, track.end) = (0.1, 0.6);
+        assert!(cut.save_caption_display_timing(1, &durations));
+        let saved = timeline(&cut).caption_segments[1].display_offsets.unwrap();
+        let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+        assert_eq!(landing.land(&mut cut), Some(1));
+        let track = timeline(&cut)
+            .caption_segments
+            .iter()
+            .find(|t| t.text == "works very")
+            .unwrap();
+        let offset = track.display_offsets.unwrap();
+        assert_eq!(offset.clip_index, 1);
+        assert!(
+            close(offset.left, saved.at(first_kept)),
+            "{offset:?} != {saved:?}"
+        );
+        assert!(close(offset.right, saved.right));
+    }
+}
+
+#[test]
+fn restoring_a_gap_shifts_a_caption_start_rounded_below_the_join() {
+    let durations = &[6.];
+    let mut p = project(&[("after", 2.6, 2.8)], durations);
+    let timeline = timeline_mut(&mut p);
+    assert_eq!(
+        apply_source_cuts(timeline, durations, std::slice::from_ref(&(2.1..2.6))).applied,
+        1
+    );
+    cap_project::synchronize_captions(&mut p, durations);
+    let track = &mut timeline_mut(&mut p).caption_segments[0];
+    assert!(track.start < 2.1);
+    track.start += 0.25;
+    track.end += 0.25;
+    assert!(p.save_caption_display_timing(0, durations));
+    let timeline = timeline_mut(&mut p);
+    super::cuts::restore_hole(timeline, durations, &[], 2.1..2.6, 2.3).unwrap();
+    let track = &timeline.caption_segments[0];
+    assert!(close(track.start, 2.85), "{track:?}");
+    assert!(close(f64::from(track.words[0].start), 2.85));
+    assert_eq!(
+        apply_source_cuts(timeline, durations, std::slice::from_ref(&(2.08..2.55))).applied,
+        1
+    );
+    cap_project::synchronize_captions(&mut p, durations);
+    let track = &p.timeline.as_ref().unwrap().caption_segments[0];
+    assert!(close(track.start, 2.38));
     assert_eq!(track.display_offsets.unwrap().clip_index, 1);
 }
 

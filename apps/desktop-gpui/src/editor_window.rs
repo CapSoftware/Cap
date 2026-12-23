@@ -18378,6 +18378,19 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!((tracks[0].start, tracks[0].end), (6., 6.5));
         assert_eq!((tracks[1].start, tracks[1].end), (7., 7.5));
+        let mut reopened: ProjectConfiguration =
+            serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap();
+        for (duration, head_end, tail_start, tail_end) in [
+            (7.5, 6.5, 7., 7.5),
+            (8.25, 6.75, 7.5, 8.25),
+            (10., 7., 8., 9.),
+        ] {
+            reopened.timeline.as_mut().unwrap().segments[1].end = duration;
+            cap_project::synchronize_captions(&mut reopened, &[10.]);
+            let tracks = &reopened.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[0].start, tracks[0].end), (6., head_end));
+            assert_eq!((tracks[1].start, tracks[1].end), (tail_start, tail_end));
+        }
     }
 
     #[test]

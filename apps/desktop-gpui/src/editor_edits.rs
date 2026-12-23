@@ -1458,6 +1458,7 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
         {
             offset.left = left;
             offset.right = right;
+            offset.split_padding = None;
         }
     }
 }
@@ -1474,7 +1475,9 @@ fn shift_caption_words(track: &mut CaptionTrackSegment, shift: f64) {
 fn ripple_insert_captions(tracks: &mut [CaptionTrackSegment], boundary: f64, shift: f64) {
     for track in tracks {
         let left = track.display_offsets.map_or(0., |o| o.visible().left);
-        if track.start - left >= boundary {
+        let start = track.start - left;
+        // Projected edges round through the word clock before the clip join is restored.
+        if start >= boundary || (!track.words.is_empty() && start as f32 == boundary as f32) {
             track.start += shift;
             track.end += shift;
             shift_caption_words(track, shift);
@@ -1558,13 +1561,12 @@ fn split_caption_clip(
             .filter(|w| audio(w.end) > right_start)
             .map(|w| audio(w.start).max(right_start))
             .min_by(f64::total_cmp);
-        let at = |time: f64| offset.at((time - start) / (end - start));
+        let fraction = |time: f64| ((time - start) / (end - start)).clamp(0., 1.);
         if let Some(first) = tail_start {
-            let mut right = offset;
+            let mut right = saved.piece(end - start, fraction(first), 1.);
             right.clip_index += 1;
-            right.left = at(first);
             let move_right = |tail: &mut CaptionTrackSegment| {
-                tail.start = first + right.left;
+                tail.start = first + right.visible().left;
                 tail.projected_clip = Some(index + 1);
                 tail.display_offsets = Some(right);
             };
@@ -1577,9 +1579,9 @@ fn split_caption_clip(
             tails.push(tail);
         }
         if let Some(last) = head_end {
-            let right = at(last);
-            track.end = last + right;
-            track.display_offsets = Some(cap_project::CaptionDisplayOffsets { right, ..offset });
+            let head = saved.piece(end - start, 0., fraction(last));
+            track.end = last + head.visible().right;
+            track.display_offsets = Some(head);
         } else {
             track.display_offsets = None;
         }

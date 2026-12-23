@@ -690,6 +690,23 @@ fn follow_planned_cuts(
         if restore_hole(&mut next, recording_durations, removed_takes, hole, inside).is_err() {
             continue;
         }
+        // A temporary merge changes clip indices, but the recut still needs each piece's own edges.
+        if next.segments.len() < timeline.segments.len() {
+            for (track, original) in next
+                .caption_segments
+                .iter_mut()
+                .zip(&timeline.caption_segments)
+            {
+                if let (Some(offset), Some(saved)) =
+                    (&mut track.display_offsets, original.display_offsets)
+                {
+                    *offset = cap_project::CaptionDisplayOffsets {
+                        clip_index: offset.clip_index,
+                        ..saved
+                    };
+                }
+            }
+        }
         if !rejoin_split_audio(&timeline.audio_segments, &mut next.audio_segments) {
             continue;
         }
