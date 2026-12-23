@@ -75,6 +75,7 @@ import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
 import so.cap.mobile.designsystem.CapButtonStyle
+import so.cap.mobile.designsystem.CapConfirm
 import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
@@ -136,22 +137,20 @@ fun EditorScreen(
         }
         when (sheet) {
             EditorSheet.Discard ->
-                Choice(
+                CapConfirm(
                     title = stringResource(R.string.editor_discard_title),
+                    body = stringResource(R.string.editor_discard_message),
                     act = stringResource(R.string.editor_discard),
-                    keep = stringResource(R.string.editor_keep_editing),
                     onAct = { onFinished(EditorOutcome.Cancelled) },
                     onDismiss = { sheet = null },
                 )
             EditorSheet.Restore ->
-                Choice(
+                CapConfirm(
                     title = stringResource(R.string.editor_restore_title),
-                    message = stringResource(R.string.editor_restore_message),
+                    body = stringResource(R.string.editor_restore_message),
                     act = stringResource(R.string.editor_restore),
-                    keep = stringResource(R.string.action_cancel),
                     onAct = { model.restoreOriginal() },
                     onDismiss = { sheet = null },
-                    style = CapButtonStyle.Primary,
                 )
             EditorSheet.Facts -> Facts(model, { sheet = EditorSheet.Restore }, { sheet = null })
             null -> Unit
@@ -629,35 +628,6 @@ private fun ProblemLine(model: EditorModel, problem: EditorModel.Problem) {
                 size = CapButtonSize.Medium,
             )
         }
-    }
-}
-
-@Composable
-private fun Choice(
-    title: String,
-    act: String,
-    keep: String,
-    onAct: () -> Unit,
-    onDismiss: () -> Unit,
-    message: String? = null,
-    style: CapButtonStyle = CapButtonStyle.Destructive,
-) {
-    CapSheet(onDismiss, title = title, closeLabel = null) {
-        if (message != null) {
-            Text(message, style = CapType.bodyText, color = CapTheme.colors.onCanvasSecondary)
-        }
-        CapButton(
-            act,
-            { close(onAct) },
-            Modifier.fillMaxWidth().padding(top = 16.dp),
-            style = style,
-        )
-        CapButton(
-            keep,
-            { close() },
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            style = CapButtonStyle.Plain,
-        )
     }
 }
 
