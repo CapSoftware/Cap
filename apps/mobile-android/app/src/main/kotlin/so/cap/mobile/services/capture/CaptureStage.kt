@@ -2,7 +2,6 @@ package so.cap.mobile.services.capture
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -34,6 +33,7 @@ import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import so.cap.mobile.designsystem.CapMotion
 
 /**
  * The screen as it was captured, laid exactly over the screen it was captured from. It flashes and
@@ -49,7 +49,7 @@ internal fun CaptureStage(picture: ImageBitmap, spot: () -> Rect?, onLanded: () 
             flash.animateTo(0f, tween(260, easing = LinearOutSlowInEasing))
         }
         snapshotFlow(spot).filterNotNull().first()
-        moved.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 210f, 0.002f))
+        moved.animateTo(1f, CapMotion.gentle(0.002f))
         onLanded()
     }
     Box(Modifier.fillMaxSize()) {

@@ -7,15 +7,11 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.os.Build
-import android.view.HapticFeedbackConstants
-import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
@@ -49,6 +45,9 @@ import so.cap.mobile.R
 import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.ScreenshotProjects
 import so.cap.mobile.app.capLink
+import so.cap.mobile.designsystem.CapHaptics
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.services.ScreenshotService
 
@@ -87,9 +86,7 @@ class CaptureCards(
             }
             scope.launch {
                 val id = saved.await() ?: return@launch card.close()
-                delay(HIDDEN_AFTER_MILLIS)
-                if (current === card && overlaysHidden()) {
-                    card.close()
+                if (card.hidden()) {
                     withContext(Dispatchers.IO) { notices.screenshot(id, picture) }
                 }
             }
@@ -99,7 +96,7 @@ class CaptureCards(
                 actions =
                     listOf(
                         CardAction(
-                            R.drawable.ic_cap_share,
+                            CapIcons.Share,
                             context.getString(R.string.capture_card_share),
                         ) {
                             exported { file ->
@@ -108,7 +105,7 @@ class CaptureCards(
                             }
                         },
                         CardAction(
-                            R.drawable.ic_cap_copy,
+                            CapIcons.Copy,
                             context.getString(R.string.capture_card_copy),
                             context.getString(R.string.capture_card_copied),
                         ) {
@@ -118,7 +115,7 @@ class CaptureCards(
                             }
                         },
                         CardAction(
-                            R.drawable.ic_download,
+                            CapIcons.Download,
                             context.getString(R.string.capture_card_save),
                             context.getString(R.string.capture_card_saved),
                             context.getString(R.string.capture_card_not_saved),
@@ -211,47 +208,55 @@ class CaptureCards(
                 )
             } ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
         val state = CardState(picture?.asImageBitmap(), clock(seconds))
-        return show(state) { card ->
-            val openIt = {
-                card.leaveFor(checkNotNull(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            CardText(
-                title = context.getString(R.string.capture_card_recording),
-                openLabel = context.getString(R.string.capture_card_open_recording),
-                status =
-                    context.getString(
-                        if (link != null) R.string.capture_card_link_copied
-                        else R.string.capture_card_on_phone
-                    ),
-                actions =
-                    listOfNotNull(
-                        CardAction(
-                            R.drawable.ic_cap_play,
-                            context.getString(R.string.capture_card_open),
-                            run = openIt,
-                        ),
-                        link?.let {
-                            CardAction(
-                                R.drawable.ic_cap_share,
-                                context.getString(R.string.capture_card_share),
-                            ) {
-                                card.leaveFor(
-                                    Intent.createChooser(
-                                            Intent(Intent.ACTION_SEND)
-                                                .setType("text/plain")
-                                                .putExtra(Intent.EXTRA_TEXT, it),
-                                            null,
-                                        )
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
-                    ),
-                reached = 1,
-                onOpen = openIt,
+        val status =
+            context.getString(
+                if (link != null) R.string.capture_card_link_copied
+                else R.string.capture_card_on_phone
             )
+        val share = link?.let(::shareLink)
+        val notice = {
+            notices.recording(picture, state.length.orEmpty(), status, checkNotNull(open), share)
         }
+        val shown =
+            show(state) { card ->
+                val openIt = {
+                    card.leaveFor(checkNotNull(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                scope.launch { if (card.hidden()) notice() }
+                CardText(
+                    title = context.getString(R.string.capture_card_recording),
+                    openLabel = context.getString(R.string.capture_card_open_recording),
+                    status = status,
+                    actions =
+                        listOfNotNull(
+                            CardAction(
+                                CapIcons.Play,
+                                context.getString(R.string.capture_card_open),
+                                run = openIt,
+                            ),
+                            share?.let {
+                                CardAction(
+                                    CapIcons.Share,
+                                    context.getString(R.string.capture_card_share),
+                                ) {
+                                    card.leaveFor(it)
+                                }
+                            },
+                        ),
+                    reached = 1,
+                    onOpen = openIt,
+                )
+            }
+        if (!shown && !capOnScreen()) notice()
+        return shown
     }
+
+    private fun shareLink(link: String): Intent =
+        Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link),
+                null,
+            )
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun dismiss() {
         current?.close()
@@ -296,6 +301,7 @@ class CaptureCards(
         private var timer: Job? = null
         private var dragged = Offset.Zero
         private var closed = false
+        private lateinit var haptics: CapHaptics
 
         private val card =
             OverlayWindow(overlay, TITLE, frame = { CardFrame(it, this) }) {
@@ -331,7 +337,8 @@ class CaptureCards(
             settle()
             if (!card.open()) return false
             context.registerComponentCallbacks(this)
-            card.root.feel(HapticFeedbackConstants.CONTEXT_CLICK)
+            haptics = CapHaptics(card.root)
+            haptics.confirm()
             if (stage?.open() != true) landed()
             return true
         }
@@ -340,7 +347,7 @@ class CaptureCards(
             state.landed = true
             card.root.afterDrawn { stage?.close() }
             scope.launch {
-                if (moves) state.opened.animateTo(1f, spring(0.8f, 380f))
+                if (moves) state.opened.animateTo(1f, CapMotion.smooth())
                 else state.opened.snapTo(1f)
             }
             run()
@@ -381,7 +388,7 @@ class CaptureCards(
             timer?.cancel()
             state.failed = !worked
             state.done = text.actions[index]
-            card.root.feel(if (worked) CONFIRM else REJECT)
+            if (worked) haptics.confirm() else haptics.reject()
             scope.launch {
                 delay(if (worked) DONE_MILLIS else FAILED_MILLIS)
                 leave()
@@ -397,9 +404,17 @@ class CaptureCards(
         private fun leave() {
             timer?.cancel()
             scope.launch {
-                if (moves) state.leaving.animateTo(1f, tween(LEAVE_MILLIS))
+                if (moves) state.leaving.animateTo(1f, CapMotion.fade())
                 close()
             }
+        }
+
+        /** Whether the app in front has hidden the card, in which case the card is closed. */
+        suspend fun hidden(): Boolean {
+            delay(HIDDEN_AFTER_MILLIS)
+            if (closed || !overlaysHidden()) return false
+            close()
+            return true
         }
 
         fun close() {
@@ -427,7 +442,7 @@ class CaptureCards(
 
         override fun held() {
             if (state.done != null) return
-            card.root.feel(HapticFeedbackConstants.LONG_PRESS)
+            haptics.detent()
             keep()
         }
 
@@ -437,7 +452,7 @@ class CaptureCards(
             val reaching = byY < -REACH * density && -byY > byX
             if (reaching != state.reaching) {
                 state.reaching = reaching
-                if (reaching) card.root.feel(HapticFeedbackConstants.CLOCK_TICK)
+                if (reaching) haptics.detent()
             }
             // Up is an action rather than a way out, so the card resists it.
             val room = ROOM * density
@@ -486,7 +501,8 @@ class CaptureCards(
         private fun back() {
             dragged = Offset.Zero
             scope.launch {
-                if (moves) place.animateTo(Offset.Zero, spring(0.75f, 500f)) { settle() }
+                if (moves)
+                    place.animateTo(Offset.Zero, CapMotion.snappy(Offset(0.5f, 0.5f))) { settle() }
                 else place.snapTo(Offset.Zero)
                 settle()
             }
@@ -516,7 +532,6 @@ class CaptureCards(
         const val TIME_MILLIS = 6_000
         const val DONE_MILLIS = 900L
         const val FAILED_MILLIS = 2_500L
-        const val LEAVE_MILLIS = 180
         const val HIDDEN_AFTER_MILLIS = 1_000L
         const val EDGE = 12f
         const val REACH = 72f
@@ -524,15 +539,5 @@ class CaptureCards(
         const val AWAY = 72f
         const val THROW = 700f
         const val FLY = 360f
-        val CONFIRM =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
-            else HapticFeedbackConstants.VIRTUAL_KEY
-        val REJECT =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
-            else HapticFeedbackConstants.LONG_PRESS
     }
-}
-
-private fun View.feel(effect: Int) {
-    performHapticFeedback(effect)
 }

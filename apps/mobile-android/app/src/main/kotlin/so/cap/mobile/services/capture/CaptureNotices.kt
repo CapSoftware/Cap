@@ -20,6 +20,7 @@ import so.cap.mobile.MainActivity
 import so.cap.mobile.R
 import so.cap.mobile.app.Notifications
 import so.cap.mobile.app.ScreenshotProjects
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.ScreenshotService
 
 /** What stands in for the card when Cap may not draw over other apps: the same, as a heads-up. */
@@ -54,18 +55,12 @@ class CaptureNotices(
                 if (it < 1f) picture.scale((picture.width * it).toInt(), PICTURE_HEIGHT_PIXELS)
                 else picture
             }
-        val share =
-            PendingIntent.getActivity(
-                context,
-                SCREENSHOT,
-                PictureOutput.shareSheet(PictureOutput.uri(context, file)),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+        val share = activity(SCREENSHOT, PictureOutput.shareSheet(PictureOutput.uri(context, file)))
         // Replacing the quiet one that is there would stay quiet.
         manager.cancel(SCREENSHOT)
         notifications.post(
             SCREENSHOT,
-            builder(R.drawable.ic_check_circle)
+            builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(R.string.screenshot_ready))
                 .setContentText(context.getString(R.string.screenshot_ready_detail))
                 .setLargeIcon(small)
@@ -80,10 +75,37 @@ class CaptureNotices(
         )
     }
 
+    /**
+     * The card for a recording as a heads-up. It goes by itself like the card does, because the
+     * recording has a lasting notification of its own.
+     */
+    fun recording(picture: Bitmap?, length: String, status: String, open: Intent, share: Intent?) {
+        val builder =
+            builder(CapIcons.CheckCircle)
+                .setContentTitle(context.getString(R.string.screen_recording_saved))
+                .setContentText("$length  $status")
+                .setLargeIcon(picture)
+                .setTimeoutAfter(RECORDING_MILLIS)
+                .setContentIntent(activity(OPEN_REQUEST, open))
+                .addAction(action(R.string.capture_card_open, activity(OPEN_REQUEST, open)))
+        share?.let {
+            builder.addAction(action(R.string.capture_card_share, activity(SHARE_REQUEST, it)))
+        }
+        notifications.post(RECORDING, builder.build())
+    }
+
+    private fun activity(request: Int, intent: Intent) =
+        PendingIntent.getActivity(
+            context,
+            request,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
     internal fun said(text: Int) =
         notifications.post(
             SCREENSHOT,
-            builder(R.drawable.ic_check_circle)
+            builder(CapIcons.CheckCircle)
                 .setContentTitle(context.getString(text))
                 .setTimeoutAfter(SAID_MILLIS)
                 .build(),
@@ -123,6 +145,7 @@ class CaptureNotices(
 
     internal companion object {
         const val SCREENSHOT = 8
+        const val RECORDING = 9
         const val COPY = "so.cap.mobile.capture.copy"
         const val SAVE = "so.cap.mobile.capture.save"
         const val ID = "id"
@@ -130,6 +153,9 @@ class CaptureNotices(
         private const val CHANNEL = "captures"
         private const val PICTURE_HEIGHT_PIXELS = 720
         private const val SAID_MILLIS = 4_000L
+        private const val RECORDING_MILLIS = 8_000L
+        private const val OPEN_REQUEST = 9
+        private const val SHARE_REQUEST = 10
     }
 }
 

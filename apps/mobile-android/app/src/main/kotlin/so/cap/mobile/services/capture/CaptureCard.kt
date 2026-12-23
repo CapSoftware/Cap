@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
@@ -266,8 +267,8 @@ private fun CardRow(
             painterResource(
                 when {
                     outcome == null -> action.icon
-                    failed -> R.drawable.ic_error
-                    else -> R.drawable.ic_cap_check
+                    failed -> CapIcons.Error
+                    else -> CapIcons.Check
                 }
             ),
             null,
