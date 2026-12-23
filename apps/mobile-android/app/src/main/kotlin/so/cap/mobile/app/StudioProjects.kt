@@ -101,10 +101,20 @@ class StudioProjects(
 
     fun transcribing(id: String): File = File(directory(id), TRANSCRIBING)
 
-    fun markTranscribing(id: String) =
+    fun markTranscribing(id: String, from: Double) = mark(id, transcribing(id), from.toString())
+
+    /** There while a project waits for the speech model to arrive. */
+    fun speechWanted(id: String): File = File(directory(id), SPEECH_WANTED)
+
+    fun markSpeechWanted(id: String) = mark(id, speechWanted(id), "")
+
+    fun wantingSpeech(): List<String> =
+        root.listFiles().orEmpty().map { it.name }.filter { speechWanted(it).isFile }
+
+    private fun mark(id: String, file: File, text: String) =
         synchronized(WRITES) {
             if (!directory(id).isDirectory) throw IOException("The project was deleted")
-            transcribing(id).createNewFile()
+            file.writeText(text)
         }
 
     fun saveLater(project: StudioProject, onFailure: () -> Unit) {
@@ -152,6 +162,7 @@ class StudioProjects(
         const val DRAFT = "recording.json"
         const val SPEECH = "speech.json"
         const val TRANSCRIBING = "transcribing"
+        const val SPEECH_WANTED = "speech-wanted"
         val WRITES = Any()
     }
 }

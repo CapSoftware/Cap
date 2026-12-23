@@ -42,7 +42,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
-import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
@@ -345,9 +344,7 @@ private fun StudioSession(
             } else
                 CleanupPanel(
                     cuts = cuts,
-                    fillersUnavailable =
-                        analysis?.transcript?.let { !SpeechCatalogue.findsFillers(it.model) }
-                            ?: !speechModels.findsFillers,
+                    fillersUnavailable = false,
                     state = speech.state,
                     modelStatus = modelStatus,
                     modelBytes = speechModels.model.bytes,
