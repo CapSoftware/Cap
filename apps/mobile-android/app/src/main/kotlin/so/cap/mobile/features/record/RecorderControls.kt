@@ -78,10 +78,12 @@ internal class StudioControls(
 
 internal class ScreenshotControls(
     val busy: Boolean,
+    val last: LastScreenshot?,
     val wholePage: Boolean,
     val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
+    val onResume: (String) -> Unit,
 )
 
 private val LIMIT_WARNING = 30.seconds
@@ -503,6 +505,21 @@ internal fun RecorderControls(
                         tag = "studio-resume",
                     ) {
                         studio.onResume(id)
+                    }
+                )
+            }
+        }
+        if (shots) {
+            screenshot.last?.let { last ->
+                add(
+                    RecorderHint(
+                        "resume-screenshot",
+                        stringResource(R.string.screenshot_resume),
+                        CapIcons.Pen,
+                        tag = "screenshot-resume",
+                        picture = last.picture,
+                    ) {
+                        screenshot.onResume(last.id)
                     }
                 )
             }

@@ -142,23 +142,29 @@ private fun Choosing(
     actions: ExportActions,
     failure: String?,
 ) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val above = if (sizesFitHeader()) 0.dp else 56.dp * fontScale
-        val strip =
-            (maxHeight - 80.dp - above).coerceIn(
-                84.dp * fontScale,
-                if (maxHeight < 440.dp) 200.dp else maxHeight,
-            )
-        Column(Modifier.fillMaxSize()) {
+    val context = LocalContext.current
+    val size = exports.sizes[exports.quality].takeUnless { sizesFitHeader() }
+    Column(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val above = if (size == null) 0.dp else 28.dp * fontScale
+            val strip =
+                (maxHeight - above).coerceIn(
+                    46.dp + 22.dp * fontScale,
+                    if (maxHeight < 360.dp) 200.dp else maxHeight,
+                )
             Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (!sizesFitHeader())
-                    ExportQualityChoice(
-                        exports,
-                        Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
+                if (size != null)
+                    Text(
+                        Formatter.formatShortFileSize(context, size.bytes).let {
+                            if (size.exact) it else stringResource(R.string.export_size, it)
+                        },
+                        Modifier.padding(horizontal = 20.dp).testTag("export-size"),
+                        style = CapType.secondary,
+                        color = CapTheme.colors.onCanvasSecondary,
                     )
                 if (failure != null)
                     Text(
@@ -172,25 +178,25 @@ private fun Choosing(
                     )
                 Shapes(model, exports, stills, Modifier.height(strip))
             }
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CapButton(
+                stringResource(R.string.export_save),
+                { actions.onExport(ExportDestination.PHONE) },
+                Modifier.weight(1f).fillMaxHeight().testTag("export-save"),
+                if (exports.canLink) CapButtonStyle.Quiet else CapButtonStyle.Primary,
+            )
+            if (exports.canLink)
                 CapButton(
-                    stringResource(R.string.export_save),
-                    { actions.onExport(ExportDestination.PHONE) },
-                    Modifier.weight(1f).fillMaxHeight().testTag("export-save"),
-                    if (exports.canLink) CapButtonStyle.Quiet else CapButtonStyle.Primary,
+                    stringResource(R.string.export_link),
+                    { actions.onExport(ExportDestination.LINK) },
+                    Modifier.weight(1f).fillMaxHeight().testTag("export-link"),
                 )
-                if (exports.canLink)
-                    CapButton(
-                        stringResource(R.string.export_link),
-                        { actions.onExport(ExportDestination.LINK) },
-                        Modifier.weight(1f).fillMaxHeight().testTag("export-link"),
-                    )
-            }
         }
     }
 }
@@ -219,7 +225,7 @@ private fun Shapes(
     )
 }
 
-/** The sizes sit beside the way back unless large text needs a line for each. */
+/** Whether both file sizes fit beside the way back, or only the chosen one, in the sheet. */
 @Composable internal fun sizesFitHeader(): Boolean = LocalDensity.current.fontScale < 1.1f
 
 @Composable
@@ -234,13 +240,16 @@ internal fun ExportQualityChoice(exports: StudioExportModel, modifier: Modifier 
         role = Role.RadioButton,
     ) { quality ->
         val name = stringResource(quality.label)
-        exports.sizes[quality]?.let {
-            stringResource(
-                if (it.exact) R.string.export_quality_exact_size else R.string.export_quality_size,
-                name,
-                Formatter.formatShortFileSize(context, it.bytes),
-            )
-        } ?: name
+        exports.sizes[quality]
+            ?.takeIf { sizesFitHeader() }
+            ?.let {
+                stringResource(
+                    if (it.exact) R.string.export_quality_exact_size
+                    else R.string.export_quality_size,
+                    name,
+                    Formatter.formatShortFileSize(context, it.bytes),
+                )
+            } ?: name
     }
 }
 

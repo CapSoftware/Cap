@@ -7,6 +7,10 @@
             android:exported="true"
             android:screenOrientation="landscape" />
         <activity
+            android:name="so.cap.mobile.BlueActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
             android:name="so.cap.mobile.FakeBrowserActivity"
             android:exported="true">
             <intent-filter>

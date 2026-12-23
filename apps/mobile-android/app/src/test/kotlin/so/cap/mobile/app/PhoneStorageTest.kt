@@ -123,4 +123,16 @@ class PhoneStorageTest {
         assertFalse(projects.directory(finished).exists())
         assertTrue(projects.directory(recording).isDirectory)
     }
+
+    @Test
+    fun theLastPictureIsWhicheverWasCapturedLater() = runBlocking {
+        project(1_000, createdAt = today - 2 * hour)
+        val screenshot = write(root.resolve("screenshots/one/source.png"), 10, age = hour)
+
+        assertEquals(screenshot, storage.measure().lastPicture)
+        assertEquals("one", storage.measure().lastScreenshotId)
+
+        val later = project(1_000, createdAt = today)
+        assertEquals(projects.screen(later), storage.measure().lastPicture)
+    }
 }

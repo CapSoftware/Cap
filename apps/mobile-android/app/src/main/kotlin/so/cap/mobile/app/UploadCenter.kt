@@ -288,9 +288,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
     ): UploadJob? {
         val session = session ?: return null
         val name =
-            try {
-                title
-                    ?: readPicked {
+            title
+                ?: try {
+                    readPicked {
                         when (source) {
                             UploadSource.Photos ->
                                 if (pickedType(resolver, uri).startsWith("image/")) {
@@ -301,9 +301,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
                             UploadSource.Files -> displayName(resolver, uri) ?: "Video"
                         }
                     }
-            } catch (_: UploadPreparationException) {
-                "Video"
-            }
+                } catch (_: UploadPreparationException) {
+                    "Video"
+                }
         val job = UploadJob(name)
         val kind =
             try {
@@ -314,8 +314,8 @@ class UploadCenter(private val services: AppServices, context: Context) {
             } catch (_: UploadPreparationException) {
                 LiveKind.Video
             }
-        val called = title ?: name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
+        val called = title ?: name.takeIf { source == UploadSource.Photos }
         start(job, owner, uri, called, folderId, kind, copyShareLink)
         return job
     }

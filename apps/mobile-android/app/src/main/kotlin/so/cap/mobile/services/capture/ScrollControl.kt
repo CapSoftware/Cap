@@ -22,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -57,8 +60,12 @@ internal sealed interface ScrollSays {
 }
 
 @Stable
-internal class ScrollControlState(val strip: PageStrip) {
+internal class ScrollControlState(strip: PageStrip) {
+    var strip by mutableStateOf(strip)
     var says by mutableStateOf<ScrollSays>(ScrollSays.Scroll)
+
+    /** Where the button is on the control. */
+    var done = Rect.Zero
 }
 
 @Composable
@@ -108,6 +115,7 @@ internal fun ScrollControl(
             CapButton(
                 stringResource(R.string.long_screenshot_done),
                 onDone,
+                Modifier.onGloballyPositioned { state.done = it.boundsInRoot() },
                 size = CapButtonSize.Medium,
                 enabled = says !is ScrollSays.StartsIn,
                 loading = says == ScrollSays.Joining,
