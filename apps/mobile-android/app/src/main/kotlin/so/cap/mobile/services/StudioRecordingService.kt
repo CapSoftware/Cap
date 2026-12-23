@@ -681,10 +681,11 @@ class StudioRecordingService : Service() {
                     SAVED_NOTIFICATION_ID,
                     if (unfinished) {
                         services.notifications.studioSaved(
-                            getString(R.string.studio_recording_kept, kept)
+                            outcome.project.id,
+                            getString(R.string.studio_recording_kept, kept),
                         )
                     } else {
-                        services.notifications.studioSaved()
+                        services.notifications.studioSaved(outcome.project.id)
                     },
                 )
             }
@@ -800,7 +801,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
-        private const val SAVED_NOTIFICATION_ID = 6
+        const val SAVED_NOTIFICATION_ID = 6
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
@@ -876,6 +877,10 @@ class StudioRecordingService : Service() {
 
         fun opened(projectId: String) {
             state.compareAndSet(StudioRecordingState.Saved(projectId), StudioRecordingState.Idle)
+        }
+
+        fun reopen(projectId: String) {
+            if (ScreenshotService.isProjectId(projectId)) finished(projectId)
         }
 
         fun finished(projectId: String) {
