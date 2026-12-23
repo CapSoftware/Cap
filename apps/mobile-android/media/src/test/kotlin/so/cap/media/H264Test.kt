@@ -10,6 +10,16 @@ class H264Test {
     private fun stream(vararg bytes: Int) =
         ByteBuffer.wrap(ByteArray(bytes.size) { bytes[it].toByte() })
 
+    private fun lengthPrefixed(stream: ByteBuffer): ByteArray {
+        val buffer = SampleBuffer(4)
+        buffer.put(byteArrayOf(9, 9), 0, 2)
+        buffer.put(stream)
+        val end = H264.lengthPrefix(buffer, 2)
+        assertEquals(end, buffer.size)
+        assertArrayEquals(byteArrayOf(9, 9), buffer.bytes.copyOf(2))
+        return buffer.bytes.copyOfRange(2, end)
+    }
+
     @Test
     fun unitsAreSplitOnThreeAndFourByteStartCodes() {
         val units =
@@ -32,7 +42,7 @@ class H264Test {
     @Test
     fun samplesBecomeLengthPrefixedWithoutParameterSets() {
         val sample =
-            H264.lengthPrefixed(
+            lengthPrefixed(
                 stream(
                     0,
                     0,
@@ -64,8 +74,16 @@ class H264Test {
     }
 
     @Test
+    fun aPlainSampleIsRewrittenWhereItIs() {
+        assertArrayEquals(
+            byteArrayOf(0, 0, 0, 2, 0x06, 5, 0, 0, 0, 3, 0x65, 0, 8),
+            lengthPrefixed(stream(0, 0, 0, 1, 0x06, 5, 0, 0, 0, 1, 0x65, 0, 8, 0, 0)),
+        )
+    }
+
+    @Test
     fun aBufferOfParameterSetsAloneIsEmpty() {
-        assertEquals(0, H264.lengthPrefixed(stream(0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2)).size)
+        assertEquals(0, lengthPrefixed(stream(0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2)).size)
     }
 
     @Test
@@ -86,5 +104,16 @@ class H264Test {
         assertEquals(3_391_024, VideoFormat.screenBitrate(884, 1918))
         assertEquals(4_147_200, VideoFormat.screenBitrate(1080, 1920))
         assertEquals(8_000_000, VideoFormat.screenBitrate(2160, 3840))
+    }
+
+    @Test
+    fun moreFramesAndLaterEditingGetMoreBits() {
+        assertEquals(4_000_000, VideoFormat.cameraBitrate(30))
+        assertEquals(5_600_000, VideoFormat.cameraBitrate(60))
+        assertEquals(5_806_080, VideoFormat.screenBitrate(1080, 1920, 60))
+        assertEquals(9_331_200, VideoFormat.studioBitrate(1080, 1920))
+        assertEquals(13_063_680, VideoFormat.studioBitrate(1080, 1920, 60))
+        assertEquals(20_000_000, VideoFormat.studioBitrate(2160, 3840, 60))
+        assertEquals(7_257_600, VideoFormat.studioCameraBitrate(1080, 1920))
     }
 }
