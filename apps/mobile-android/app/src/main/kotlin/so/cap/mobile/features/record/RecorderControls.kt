@@ -33,6 +33,7 @@ import so.cap.media.CameraCapture.Facing
 import so.cap.media.MicrophoneCapture
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.RecentRecording
 import so.cap.mobile.app.RecordingCoordinator
 import so.cap.mobile.app.SessionModel
@@ -75,6 +76,8 @@ internal class StudioControls(
 
 internal class ScreenshotControls(
     val busy: Boolean,
+    val wholePage: Boolean,
+    val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
 )
@@ -98,6 +101,7 @@ internal fun RecorderControls(
     screenshot: ScreenshotControls,
     overlay: OverlayControls,
     capture: CapturePreferences,
+    firstRun: FirstRunPreferences,
     permissions: RuntimePermissionRequester,
     askForCamera: () -> Unit,
     refreshPermissions: () -> Unit,
@@ -295,11 +299,20 @@ internal fun RecorderControls(
                 )
             shots ->
                 RecorderAction(
-                    stringResource(R.string.screenshot_capture),
-                    ActionGlyph.Icon(CapIcons.Screenshot),
+                    stringResource(
+                        if (screenshot.wholePage) R.string.long_screenshot_capture
+                        else R.string.screenshot_capture
+                    ),
+                    ActionGlyph.Icon(
+                        if (screenshot.wholePage) CapIcons.LongScreenshot else CapIcons.Screenshot
+                    ),
                     ActionTone.Go,
                     enabled = !screenshot.busy,
-                    description = stringResource(R.string.recorder_take_screenshot),
+                    description =
+                        stringResource(
+                            if (screenshot.wholePage) R.string.long_screenshot_capture
+                            else R.string.recorder_take_screenshot
+                        ),
                     onClick = screenshot.onCapture,
                 )
             else ->
@@ -365,7 +378,12 @@ internal fun RecorderControls(
         when {
             result != null -> result.choices
             saving -> RecorderChoices("saving", emptyList())
-            shots -> screenshotChoices(screenshot.onImport)
+            shots ->
+                screenshotChoices(
+                    screenshot.wholePage,
+                    screenshot.onWholePage,
+                    screenshot.onImport,
+                )
             !idle && !live -> RecorderChoices("starting", emptyList())
             else ->
                 recordingChoices(
@@ -551,6 +569,8 @@ internal fun RecorderControls(
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
+                wholePage = screenshot.wholePage,
+                first = rememberFirstRecording(firstRun, visualPhase, clock),
             ),
         primary = primary,
         choices = choices,
@@ -623,6 +643,8 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    wholePage: Boolean = false,
+    first: FirstRecording? = null,
 ): DialWords {
     val resources = LocalResources.current
     val shots = mode == CaptureMode.SCREENSHOT
@@ -630,7 +652,7 @@ internal fun dialWords(
         when {
             phase == RecorderVisualPhase.Countdown -> stringResource(R.string.recorder_starts_in)
             phase != RecorderVisualPhase.Idle -> null
-            shots -> stringResource(R.string.recorder_captures_in)
+            shots && !wholePage -> stringResource(R.string.recorder_captures_in)
             straightAway -> stringResource(R.string.recorder_starts_now)
             else -> stringResource(R.string.recorder_starts_in)
         }
@@ -646,7 +668,7 @@ internal fun dialWords(
                     nearLimit -> stringResource(R.string.recorder_free_limit_caption)
                     trouble != null -> trouble
                     videoOnly -> stringResource(R.string.recorder_camera_video_only)
-                    else -> stringResource(R.string.recorder_recording)
+                    else -> stringResource(first?.caption ?: R.string.recorder_recording)
                 }
             RecorderVisualPhase.Paused ->
                 stringResource(
@@ -657,6 +679,7 @@ internal fun dialWords(
             RecorderVisualPhase.Idle ->
                 when {
                     preparing -> stringResource(R.string.record_starting_camera)
+                    shots && wholePage -> stringResource(R.string.long_screenshot_caption)
                     shots ->
                         resources.displayMetrics.let {
                             stringResource(
@@ -666,7 +689,7 @@ internal fun dialWords(
                             )
                         }
                     mode == CaptureMode.STUDIO -> stringResource(R.string.recorder_studio_caption)
-                    else -> stringResource(R.string.recorder_instant_caption)
+                    else -> stringResource(first?.caption ?: R.string.recorder_instant_caption)
                 }
         }
     return DialWords(label, caption, strong = nearLimit || videoOnly || trouble != null)

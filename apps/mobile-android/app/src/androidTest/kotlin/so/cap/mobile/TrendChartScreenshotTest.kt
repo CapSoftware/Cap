@@ -86,4 +86,44 @@ class TrendChartScreenshotTest {
         val red = held.red()
         assertEquals(trend.x(12, held.width), (red.first() + red.last() + 1) / 2f, 1.5f)
     }
+
+    @Test
+    fun onlyTheLineAndTheScaleMoveWhenTheDaysStayTheSame() {
+        val other = dailyViews(*IntArray(31) { it * 11 % 7 + 400 })
+        trend.scales = listOf(trend.scene.axis, other.axis)
+        trend.show()
+        trend.chart.performScrollTo()
+        val dates = datesOf(picture())
+
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { trend.scene = other }
+        val scales = buildList {
+            repeat(FRAMES) {
+                compose.mainClock.advanceTimeByFrame()
+                assertTrue("frame $it", dates.contentEquals(datesOf(shot())))
+                add(checkNotNull(trend.state.scale))
+            }
+        }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+
+        val (before, after) = checkNotNull(trend.scales).map { it.top }
+        assertEquals(scales.sorted(), scales)
+        assertTrue("$scales", scales.first() >= before && scales.any { it in before + 1..<after })
+        assertEquals(after, trend.state.scale)
+    }
+
+    private fun shot() = trend.chart.captureToImage().toPixelMap()
+
+    private fun datesOf(picture: PixelMap): IntArray {
+        val footer = checkNotNull(trend.state.frame).footer.roundToInt()
+        val from = picture.height - footer
+        return IntArray(picture.width * footer) {
+            picture[it % picture.width, from + it / picture.width].toArgb()
+        }
+    }
+
+    private companion object {
+        const val FRAMES = 12
+    }
 }

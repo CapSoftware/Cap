@@ -632,11 +632,10 @@ private fun ChartSamples() {
         Column(Modifier.testTag(tag)) {
             TrendPanel(
                 shown,
-                wider = null,
-                isComparing = false,
+                range,
                 AnalyticsMetric.VIEWS,
+                listOf(AnalyticsMetric.VIEWS),
                 rememberTrendFormat(),
-                isPending = false,
                 onZoom = { false },
                 modifier = Modifier.height(256.dp),
             )

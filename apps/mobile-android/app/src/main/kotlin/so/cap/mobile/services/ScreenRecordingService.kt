@@ -334,7 +334,6 @@ class ScreenRecordingService : Service() {
                     projection,
                     ScreenSize(format.width, format.height),
                     format.fps,
-                    repeatsStillFrames = false,
                     writer,
                 ) {
                     main.post { stop(ScreenRecordingStop.FAILED) }
@@ -604,6 +603,7 @@ class ScreenRecordingService : Service() {
                 (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
                     SegmentWriterException.Reason.UNFINISHED
             saved(finished, reason, duration.takeIf { unfinished })
+            services.captureCards.recording(job.id, duration, finished?.capId, finished?.shareUrl)
         } else if (
             capOnScreen() &&
                 (reason == ScreenRecordingStop.APP || reason == ScreenRecordingStop.NOTIFICATION)

@@ -11,10 +11,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
 import so.cap.kit.AnalyticsMetric
-import so.cap.kit.AnalyticsSnapshot
+import so.cap.kit.AnalyticsRange
 import so.cap.kit.TrendComparison
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 internal val HeadlineSize = 76.sp
@@ -28,48 +30,49 @@ internal fun rememberTrendFormat(): TrendFormat {
 
 @Composable
 internal fun TrendPanel(
-    shown: AnalyticsModel.Shown,
-    wider: AnalyticsSnapshot?,
-    isComparing: Boolean,
+    shown: AnalyticsModel.Shown?,
+    range: AnalyticsRange,
     metric: AnalyticsMetric,
+    metrics: List<AnalyticsMetric>,
     format: TrendFormat,
-    isPending: Boolean,
     onZoom: (Int) -> Boolean,
     modifier: Modifier,
     size: TextUnit = HeadlineSize,
 ) {
+    if (shown != null) ContentMark("analytics")
     val haptics = rememberCapHaptics()
     val state = rememberTrendChartState()
-    val scene = remember(shown, metric) { TrendScene(shown.range, metric, shown.snapshot) }
+    // Every metric is read against the same width of scale, so the days stay where they are
+    // when only the metric changes.
+    val scenes =
+        remember(shown, range.takeIf { shown == null }, metrics) {
+            val now = Instant.now()
+            metrics.associateWith {
+                if (shown == null) awaitedScene(range, it, now)
+                else TrendScene(shown.range, it, shown.snapshot)
+            }
+        }
+    val scales = remember(scenes) { scenes.values.map { it.axis } }
+    val scene = scenes.getValue(metric)
     val text =
-        remember(scene, wider, isComparing, format) {
-            val count = metric.total(shown.snapshot.data.counts)
-            val comparison = TrendComparison.of(shown.range, metric, shown.snapshot, wider)
+        remember(scene, format) {
+            val comparison = shown?.let {
+                TrendComparison.of(it.range, metric, it.snapshot, it.wider)
+            }
             HeadlineText(
-                count,
-                format.caption(metric, count, format.period(shown.range, scene.trend)),
-                when {
-                    comparison != null -> format.comparison(comparison)
-                    isComparing -> ""
-                    else -> format.busiest(shown.range, scene.trend).orEmpty()
-                },
+                format.caption(metric, scene.total ?: 0, format.period(scene)),
+                if (comparison != null) format.comparison(comparison)
+                else format.busiest(scene.range, scene.trend).orEmpty(),
             )
         }
-    Headline(
-        text,
-        scene,
-        state,
-        format,
-        isPending,
-        modifier = Modifier.padding(top = 12.dp),
-        size = size,
-    )
+    val loading = stringResource(R.string.analytics_loading)
+    Headline(text, scene, state, format, modifier = Modifier.padding(top = 12.dp), size = size)
     TrendChart(
         scene,
         state,
         format,
         label = stringResource(R.string.analytics_chart_label, stringResource(metric.title)),
-        summary = "${format.number(text.count)} ${text.caption}. ${text.detail}".trim(),
+        summary = if (shown == null) loading else format.sentence(scene, text),
         onCue = { cue ->
             when (cue) {
                 HandCue.Step -> haptics.tick()
@@ -78,5 +81,11 @@ internal fun TrendPanel(
         },
         onZoom = onZoom,
         modifier = modifier.fillMaxWidth().padding(top = 6.dp),
+        scales = scales,
+        isWaiting = shown?.range != range,
     )
 }
+
+private fun TrendFormat.period(scene: TrendScene): String =
+    if (scene.isAwaited && scene.range == AnalyticsRange.LIFETIME) allTime
+    else period(scene.range, scene.trend)

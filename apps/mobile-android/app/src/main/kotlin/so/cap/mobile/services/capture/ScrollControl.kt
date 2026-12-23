@@ -1,0 +1,154 @@
+package so.cap.mobile.services.capture
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
+
+internal sealed interface ScrollSays {
+    data class StartsIn(val seconds: Int) : ScrollSays
+
+    data object Scroll : ScrollSays
+
+    data class Screens(val count: Int) : ScrollSays
+
+    data object Slower : ScrollSays
+
+    data object GoBack : ScrollSays
+
+    data object Joining : ScrollSays
+}
+
+@Stable
+internal class ScrollControlState(val strip: PageStrip) {
+    var says by mutableStateOf<ScrollSays>(ScrollSays.Scroll)
+}
+
+@Composable
+internal fun ScrollControl(
+    state: ScrollControlState,
+    onDone: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = CapTheme.colors
+    val shape = RoundedCornerShape(22.dp)
+    val title = stringResource(R.string.long_screenshot_title)
+    val says = state.says
+    Column(
+        Modifier.padding(CONTROL_MARGIN)
+            .fillMaxWidth()
+            .shadow(10.dp, shape)
+            .background(controlColour(), shape)
+            .then(
+                if (CapTheme.isDark) Modifier.border(1.dp, colors.onCanvas.copy(0.12f), shape)
+                else Modifier
+            )
+            .padding(start = 16.dp, end = 12.dp, bottom = 12.dp)
+            .semantics { paneTitle = title }
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                words(says),
+                Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.onCanvas,
+                style = CapType.control.monospacedDigit(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            CapIconButton(
+                CapIcons.Close,
+                stringResource(R.string.long_screenshot_cancel),
+                onCancel,
+                enabled = says != ScrollSays.Joining,
+                tint = colors.onCanvasSecondary,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Strip(state.strip, Modifier.weight(1f).height(STRIP_HEIGHT))
+            CapButton(
+                stringResource(R.string.long_screenshot_done),
+                onDone,
+                size = CapButtonSize.Medium,
+                enabled = says !is ScrollSays.StartsIn,
+                loading = says == ScrollSays.Joining,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Strip(strip: PageStrip, modifier: Modifier) {
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(5.dp)).clearAndSetSemantics {}) {
+        val density = LocalDensity.current
+        val width = with(density) { maxWidth.toPx() }
+        val tile = with(density) { maxHeight.toPx() * strip.width / strip.tileRows }
+        val gap = with(density) { TILE_GAP.toPx() }
+        val length = strip.screens * (tile + gap) - gap
+        val shift by
+            animateFloatAsState(
+                (length - width).coerceAtLeast(0f),
+                CapMotion.smooth(),
+                label = "strip",
+            )
+        PageStripView(strip, { shift }, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun words(says: ScrollSays): String =
+    when (says) {
+        is ScrollSays.StartsIn -> stringResource(R.string.long_screenshot_starts, says.seconds)
+        ScrollSays.Scroll -> stringResource(R.string.long_screenshot_scroll)
+        is ScrollSays.Screens ->
+            pluralStringResource(R.plurals.long_screenshot_screens, says.count, says.count)
+        ScrollSays.Slower -> stringResource(R.string.long_screenshot_slower)
+        ScrollSays.GoBack -> stringResource(R.string.long_screenshot_go_back)
+        ScrollSays.Joining -> stringResource(R.string.long_screenshot_joining)
+    }
+
+@Composable
+internal fun controlColour() =
+    if (CapTheme.isDark) CapTheme.colors.panel else CapTheme.colors.canvas
+
+internal val CONTROL_MARGIN = 12.dp
+internal val STRIP_HEIGHT = 60.dp
