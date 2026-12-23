@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,8 +14,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -60,9 +58,12 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
-import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMotion
+import so.cap.mobile.designsystem.CapNavMotion
+import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapTopBar
+import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
@@ -245,7 +246,7 @@ fun MainShell(
         if (linkSheetOpen || waitingForInput || afterItem != null || !backStack.openRecorder()) {
             session.toasts.show(
                 "Close this screen before recording.",
-                R.drawable.ic_warning,
+                CapIcons.Warning,
                 Toast.Style.Info,
             )
         } else {
@@ -433,7 +434,7 @@ fun MainShell(
                             },
                         )
                     }
-                    entry<Route.Studio> { route ->
+                    entry<Route.Studio>(metadata = CapNavMotion.rise) { route ->
                         StudioRoute(
                             projectId = route.id,
                             projects = studioProjects,
@@ -444,7 +445,7 @@ fun MainShell(
                             onClose = { backStack.remove(route) },
                         )
                     }
-                    entry<Route.Screenshot> { route ->
+                    entry<Route.Screenshot>(metadata = CapNavMotion.rise) { route ->
                         ScreenshotRoute(
                             id = route.id,
                             projects = screenshotProjects,
@@ -453,7 +454,7 @@ fun MainShell(
                             onClose = { backStack.remove(route) },
                         )
                     }
-                    entry<Route.Edit> { route ->
+                    entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
                             CapEditState(
@@ -475,14 +476,14 @@ fun MainShell(
                                     EditorOutcome.Saved -> {
                                         session.toasts.show(
                                             "Saving your edit. Your Cap updates in a moment.",
-                                            R.drawable.ic_content_cut,
+                                            CapIcons.Cut,
                                         )
                                         cap?.let(capModels::newVersion)
                                     }
                                     EditorOutcome.Restored -> {
                                         session.toasts.show(
                                             "Restoring the original. Your Cap updates in a moment.",
-                                            R.drawable.ic_history,
+                                            CapIcons.History,
                                         )
                                         cap?.let(capModels::newVersion)
                                     }
@@ -587,8 +588,8 @@ fun MainShell(
         }
         AnimatedVisibility(
             visible = afterItem != null && !editing,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it },
+            enter = slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
+            exit = slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
         ) {
             AfterScreen(
                 coordinator = recordings,
@@ -658,19 +659,13 @@ internal fun MutableList<NavKey>.openLibrary() {
 
 @Composable
 private fun BackPlaceholder(title: String, body: String?, onBack: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-            CapTopBar(
-                title = title,
-                navigation = {
-                    CapIconButton(
-                        R.drawable.ic_arrow_back,
-                        stringResource(R.string.navigate_back),
-                        onBack,
-                    )
-                },
+    CapScreen(title = title, onBack = onBack) { padding ->
+        if (body != null) {
+            Text(
+                text = body,
+                modifier = Modifier.padding(padding).padding(horizontal = CapTheme.compactMargin),
+                style = CapType.bodyText,
             )
-            if (body != null) Text(text = body, modifier = Modifier.padding(CapTheme.spacing))
         }
     }
 }

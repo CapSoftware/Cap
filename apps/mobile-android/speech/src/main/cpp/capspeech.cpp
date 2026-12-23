@@ -1,6 +1,7 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -13,15 +14,16 @@
 namespace {
 
 constexpr const char *kTag = "CapSpeech";
-constexpr jint kFields = 4;
-constexpr jsize kMaxSamples = 16000 * 60 * 60;
+constexpr jint kFields = 3;
+constexpr jsize kMaxSamples = 16000 * 60;
+constexpr size_t kMinSamples = 17600;
+constexpr size_t kAlignmentMemory = 32 * 1024 * 1024;
 constexpr jint kFailed = -1;
 constexpr jint kCancelled = -2;
 
 struct Engine {
     whisper_context *context = nullptr;
     std::atomic<bool> cancelled{false};
-    std::atomic<int> progress{0};
     std::vector<jbyte> text;
     std::vector<jint> layout;
     std::vector<jfloat> probabilities;
@@ -47,15 +49,12 @@ bool should_encode(whisper_context *, whisper_state *, void *data) {
     return !static_cast<std::atomic<bool> *>(data)->load();
 }
 
-void record_progress(whisper_context *, whisper_state *, int progress, void *data) {
-    static_cast<std::atomic<int> *>(data)->store(progress);
-}
-
 }
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_so_cap_speech_WhisperNative_load(JNIEnv *env, jobject, jstring path) {
+JNIEXPORT jlong JNICALL Java_so_cap_speech_WhisperNative_load(
+    JNIEnv *env, jobject, jstring path, jboolean tiny) {
     if (path == nullptr) return 0;
     whisper_log_set(log_to_android, nullptr);
     ggml_set_abort_callback(report_abort);
@@ -68,6 +67,10 @@ JNIEXPORT jlong JNICALL Java_so_cap_speech_WhisperNative_load(JNIEnv *env, jobje
     try {
         whisper_context_params params = whisper_context_default_params();
         params.use_gpu = false;
+        params.flash_attn = true;
+        params.dtw_token_timestamps = true;
+        params.dtw_aheads_preset = tiny ? WHISPER_AHEADS_TINY_EN : WHISPER_AHEADS_BASE_EN;
+        params.dtw_mem_size = kAlignmentMemory;
         engine->context = whisper_init_from_file_with_params(model.c_str(), params);
     } catch (...) {
         engine->context = nullptr;
@@ -95,16 +98,11 @@ JNIEXPORT void JNICALL Java_so_cap_speech_WhisperNative_arm(JNIEnv *, jobject, j
     Engine *engine = engine_from(handle);
     if (engine == nullptr) return;
     engine->cancelled.store(false);
-    engine->progress.store(0);
-}
-
-JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_progress(JNIEnv *, jobject, jlong handle) {
-    Engine *engine = engine_from(handle);
-    return engine == nullptr ? 0 : engine->progress.load();
 }
 
 JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
-    JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring prompt) {
+    JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jint context,
+    jstring prompt) {
     Engine *engine = engine_from(handle);
     if (engine == nullptr || samples == nullptr) return kFailed;
     if (engine->cancelled.load()) return kCancelled;
@@ -123,7 +121,7 @@ JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
     }
 
     try {
-        std::vector<float> audio(static_cast<size_t>(count));
+        std::vector<float> audio(std::max(static_cast<size_t>(count), kMinSamples));
         env->GetFloatArrayRegion(samples, 0, count, audio.data());
         if (env->ExceptionCheck()) return kFailed;
 
@@ -135,17 +133,15 @@ JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
         params.print_realtime = false;
         params.print_special = false;
         params.print_timestamps = false;
-        params.token_timestamps = true;
+        params.audio_ctx = context;
         params.suppress_nst = true;
         params.initial_prompt = initial.empty() ? nullptr : initial.c_str();
         params.abort_callback = should_abort;
         params.abort_callback_user_data = &engine->cancelled;
         params.encoder_begin_callback = should_encode;
         params.encoder_begin_callback_user_data = &engine->cancelled;
-        params.progress_callback = record_progress;
-        params.progress_callback_user_data = &engine->progress;
 
-        const int result = whisper_full(engine->context, params, audio.data(), count);
+        const int result = whisper_full(engine->context, params, audio.data(), static_cast<int>(audio.size()));
         if (engine->cancelled.load()) return kCancelled;
         if (result != 0) return kFailed;
 
@@ -161,8 +157,7 @@ JNIEXPORT jint JNICALL Java_so_cap_speech_WhisperNative_transcribe(
                 const size_t length = std::strlen(piece);
                 engine->text.insert(engine->text.end(), piece, piece + length);
                 engine->layout.push_back(static_cast<jint>(engine->text.size()));
-                engine->layout.push_back(static_cast<jint>(data.t0 * 10));
-                engine->layout.push_back(static_cast<jint>(data.t1 * 10));
+                engine->layout.push_back(static_cast<jint>(data.t_dtw < 0 ? -1 : data.t_dtw * 10));
                 engine->layout.push_back(static_cast<jint>(segment));
                 engine->probabilities.push_back(data.p);
             }

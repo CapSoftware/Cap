@@ -66,6 +66,7 @@ import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
@@ -169,14 +170,14 @@ fun EditorScreen(
                 when (val phase = model.phase) {
                     EditorModel.Phase.Loading ->
                         ViewerMessage(
-                            R.drawable.ic_schedule,
+                            CapIcons.Clock,
                             stringResource(R.string.remote_edit_loading),
                         ) {
                             CircularProgressIndicator(color = CapTheme.colors.viewerFocus)
                         }
                     is EditorModel.Phase.Failed ->
                         ViewerMessage(
-                            icon = R.drawable.ic_warning,
+                            icon = CapIcons.Warning,
                             title = stringResource(R.string.editor_open_failed),
                             description = phase.message,
                         ) {
@@ -377,7 +378,7 @@ private fun EditPreview(model: EditorModel, preview: EditorPreview?, modifier: M
             }
         }
         if (model.previewUnavailable) {
-            StageNotice(R.drawable.ic_play_disabled, stringResource(R.string.cap_playback_failed))
+            StageNotice(CapIcons.PlayOff, stringResource(R.string.cap_playback_failed))
         }
     }
 }
@@ -393,7 +394,7 @@ private fun Transport(model: EditorModel, expanded: Boolean, onExpand: () -> Uni
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CapIconButton(
-            if (model.isPlaying) R.drawable.ic_cap_pause else R.drawable.ic_cap_play,
+            if (model.isPlaying) CapIcons.Pause else CapIcons.Play,
             stringResource(if (model.isPlaying) R.string.player_pause else R.string.player_play),
             onClick = model::togglePlay,
             enabled = !model.previewUnavailable && !model.isSaving && !model.isTrimming,
@@ -418,7 +419,7 @@ private fun Transport(model: EditorModel, expanded: Boolean, onExpand: () -> Uni
             )
         }
         CapIconButton(
-            if (expanded) R.drawable.ic_close else R.drawable.ic_fullscreen,
+            if (expanded) CapIcons.Close else CapIcons.Fullscreen,
             stringResource(
                 if (expanded) R.string.player_close_fullscreen else R.string.player_fullscreen
             ),
@@ -433,14 +434,14 @@ private fun Transport(model: EditorModel, expanded: Boolean, onExpand: () -> Uni
 private fun HistoryTools(model: EditorModel) {
     val enabled = !model.isSaving && !model.isTrimming && !model.isScrubbing
     CapIconButton(
-        R.drawable.ic_undo,
+        CapIcons.Undo,
         stringResource(R.string.editor_undo),
         model::undo,
         enabled = enabled && model.canUndo,
         tint = Color.White,
     )
     CapIconButton(
-        R.drawable.ic_redo,
+        CapIcons.Redo,
         stringResource(R.string.editor_redo),
         model::redo,
         enabled = enabled && model.canRedo,
@@ -454,18 +455,18 @@ private fun ClipTools(model: EditorModel, onRestore: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(CapTheme.colors.tray).padding(vertical = 6.dp)) {
         ToolButton(
             R.string.editor_split,
-            R.drawable.ic_content_cut,
+            CapIcons.Cut,
             enabled && model.canSplit,
             model::split,
         )
         ToolButton(
             R.string.editor_delete,
-            R.drawable.ic_delete,
+            CapIcons.Delete,
             enabled && model.canDelete,
             model::deleteSelected,
         )
         if (model.state.hasEdits) {
-            ToolButton(R.string.editor_restore, R.drawable.ic_history, enabled, onRestore)
+            ToolButton(R.string.editor_restore, CapIcons.History, enabled, onRestore)
         }
     }
 }

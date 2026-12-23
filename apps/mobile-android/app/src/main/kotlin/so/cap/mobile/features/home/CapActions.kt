@@ -31,16 +31,17 @@ import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
 import so.cap.mobile.app.ToastCenter
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
 enum class CapAction(@StringRes val label: Int, @DrawableRes val icon: Int) {
-    CopyLink(R.string.cap_action_copy_link, R.drawable.ic_link),
-    Share(R.string.cap_action_share, R.drawable.ic_share),
-    MakePrivate(R.string.cap_action_make_private, R.drawable.ic_lock),
-    MakePublic(R.string.cap_action_make_public, R.drawable.ic_public),
-    Delete(R.string.cap_action_delete, R.drawable.ic_delete);
+    CopyLink(R.string.cap_action_copy_link, CapIcons.Link),
+    Share(R.string.cap_action_share, CapIcons.Share),
+    MakePrivate(R.string.cap_action_make_private, CapIcons.Lock),
+    MakePublic(R.string.cap_action_make_public, CapIcons.Globe),
+    Delete(R.string.cap_action_delete, CapIcons.Delete);
 
     companion object {
         fun available(cap: CapSummary, owned: Boolean): List<CapAction> = buildList {
@@ -146,7 +147,7 @@ fun copyLink(context: Context, shareUrl: String, toasts: ToastCenter) {
         .getSystemService(ClipboardManager::class.java)
         .setPrimaryClip(ClipData.newPlainText(label, url))
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        toasts.show(context.getString(R.string.cap_link_copied), R.drawable.ic_link)
+        toasts.show(context.getString(R.string.cap_link_copied), CapIcons.Link)
     }
 }
 

@@ -9,7 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import so.cap.kit.CapApiError
-import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ToastCenterTest {
@@ -22,7 +22,7 @@ class ToastCenterTest {
         val toast = center.current.value
         assertEquals("Link copied", toast?.message)
         assertEquals(Toast.Style.Success, toast?.style)
-        assertEquals(R.drawable.ic_check_circle, toast?.icon)
+        assertEquals(CapIcons.CheckCircle, toast?.icon)
     }
 
     @Test
@@ -62,7 +62,7 @@ class ToastCenterTest {
         val toast = center.current.value
         assertEquals("You're offline. Check your connection and try again.", toast?.message)
         assertEquals(Toast.Style.Error, toast?.style)
-        assertEquals(R.drawable.ic_warning, toast?.icon)
+        assertEquals(CapIcons.Warning, toast?.icon)
     }
 
     @Test

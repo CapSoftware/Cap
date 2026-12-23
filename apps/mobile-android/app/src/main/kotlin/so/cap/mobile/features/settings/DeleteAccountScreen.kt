@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
@@ -128,7 +129,7 @@ fun DeleteAccountScreen(session: SessionModel, onSignOut: () -> Unit, onBack: ()
             { confirming = false },
         ) {
             Icon(
-                painterResource(R.drawable.ic_report),
+                painterResource(CapIcons.Warning),
                 null,
                 Modifier.size(24.dp),
                 tint = MaterialTheme.colorScheme.error,

@@ -49,22 +49,22 @@ fun OverlaySheet(
             Text(
                 stringResource(R.string.overlay_sheet_title),
                 modifier = Modifier.semantics { heading() },
-                style = CapType.title2,
+                style = CapType.heading,
             )
             Text(
                 stringResource(R.string.overlay_sheet_message),
-                style = MaterialTheme.typography.bodyLarge,
+                style = CapType.reading,
             )
             if (studio) {
                 Text(
                     stringResource(R.string.overlay_sheet_studio),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = CapType.bodyText,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
                 stringResource(R.string.overlay_sheet_steps),
-                style = MaterialTheme.typography.bodyMedium,
+                style = CapType.bodyText,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             InkButton(onClick = onAllow, modifier = Modifier.padding(top = 6.dp)) {

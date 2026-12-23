@@ -14,6 +14,22 @@ object SpeechCpu {
             .reduceOrNull { all, next -> all intersect next }
             .orEmpty()
 
+    // The small cores are slower than waiting for them is worth: every step of the model ends when
+    // its slowest thread does.
+    fun threads(speeds: List<Long?>): Int {
+        val fastest = speeds.filterNotNull().maxOrNull()
+        val useful =
+            if (fastest == null) minOf(speeds.size, UNKNOWN_THREADS)
+            else speeds.count { it != null && it > fastest * BIG_CORE }
+        return useful.coerceIn(1, MOST_THREADS)
+    }
+
+    private const val BIG_CORE = 0.76
+    private const val UNKNOWN_THREADS = 4
+    private const val MOST_THREADS = 6
+
+    fun runsWell(features: Set<String>): Boolean = features.containsAll(ARM64_EXTENSIONS)
+
     fun library(abis: List<String>, features: Set<String>): String? =
         when (abis.firstOrNull()) {
             "arm64-v8a" -> if (features.containsAll(ARM64_EXTENSIONS)) LIBRARY else BASELINE_LIBRARY
