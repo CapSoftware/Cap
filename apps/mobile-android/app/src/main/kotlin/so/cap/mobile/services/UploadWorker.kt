@@ -92,7 +92,8 @@ class UploadWorker(context: Context, parameters: WorkerParameters) :
 
     private suspend fun upload(capId: String, record: PendingUpload): Result {
         val id = CapId.parse(capId)
-        if (services.vault.credentials?.userId != record.userId || id == null) {
+        val user = services.vault.credentials?.userId ?: return Result.retry()
+        if (user != record.userId || id == null) {
             forget(capId)
             return failure(record, SIGNED_OUT)
         }

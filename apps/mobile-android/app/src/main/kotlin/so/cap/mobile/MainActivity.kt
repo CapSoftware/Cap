@@ -77,7 +77,6 @@ import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
-import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
@@ -99,7 +98,9 @@ class MainActivity : ComponentActivity() {
                     MutableCreationExtras(this)
                         .apply { set(DEFAULT_ARGS_KEY, Bundle.EMPTY) }
                         .createSavedStateHandle(),
+                    services.signInMemory,
                     discardUnfinishedRecordings = services::discardUnfinishedRecordings,
+                    resumeUploads = services::resumeUploads,
                 )
             }
         }
@@ -160,9 +161,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (savedInstanceState == null) intent?.let(::handle)
-        lifecycleScope.launch(Dispatchers.IO) {
-            RecordingUploadWorker.enqueueIfUnfinished(applicationContext, services.recordingUploads)
-        }
+        lifecycleScope.launch { services.resumeUploads() }
         services.recordingCoordinator.start()
         setContent {
             CompositionLocalProvider(

@@ -374,7 +374,10 @@ private fun EmailField(model: SignInModel, onSubmit: () -> Unit) {
                     contentDescription = label
                     contentType = ContentType.Username + ContentType.EmailAddress
                 },
-        inputTransformation = remember(model) { InputTransformation { model.noteEmailEdited() } },
+        inputTransformation =
+            remember(model) {
+                InputTransformation { model.noteEmailEdited(asCharSequence().toString()) }
+            },
         textStyle = CapType.reading.copy(color = colors.onCanvas),
         keyboardOptions =
             KeyboardOptions(
@@ -444,7 +447,7 @@ private fun CodeStep(model: SignInModel, email: String) {
                     AuthStatusMessage(stringResource(R.string.sign_in_checking), checking = true)
                 error != null ->
                     AuthStatusMessage(
-                        if (model.isWrongCodeError) stringResource(R.string.sign_in_code_unusable)
+                        if (model.codeSpent) stringResource(R.string.sign_in_code_unusable)
                         else error,
                         error = true,
                     )

@@ -2,6 +2,7 @@ package so.cap.mobile.app
 
 import android.content.Context
 import androidx.core.content.edit
+import so.cap.kit.PermissionMemory
 
 class FirstRunPreferences(context: Context) {
     private val preferences =
@@ -17,15 +18,17 @@ class FirstRunPreferences(context: Context) {
         preferences.edit { clear() }
     }
 
-    fun permissionAsked(permission: String): Boolean =
-        preferences.getBoolean("$PERMISSION_ASKED.$permission", false)
+    fun permissionMemory(permission: String): PermissionMemory {
+        val saved = preferences.getString("$PERMISSION_MEMORY.$permission", null)
+        return PermissionMemory.entries.firstOrNull { it.name == saved } ?: PermissionMemory.Fresh
+    }
 
-    fun setPermissionAsked(permission: String) {
-        preferences.edit { putBoolean("$PERMISSION_ASKED.$permission", true) }
+    fun setPermissionMemory(permission: String, memory: PermissionMemory) {
+        preferences.edit { putString("$PERMISSION_MEMORY.$permission", memory.name) }
     }
 
     private companion object {
         const val COMPLETED = "completed"
-        const val PERMISSION_ASKED = "permission-asked"
+        const val PERMISSION_MEMORY = "permission-memory"
     }
 }

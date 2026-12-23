@@ -43,6 +43,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlin.time.Duration
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import so.cap.kit.PermissionMemory
 import so.cap.mobile.R
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.designsystem.CapPrimaryButton
@@ -146,14 +150,18 @@ class RuntimePermissionRequester(
     private val shouldShowRationale: (RuntimeAppPermission) -> Boolean,
     private val launch: (RuntimeAppPermission) -> Unit,
     private val openSettings: (RuntimeAppPermission) -> Unit,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     var prime by mutableStateOf<PermissionPrime?>(null)
         private set
 
     private var continuation: ((PermissionOutcome) -> Unit)? = null
+    private var asked: TimeMark? = null
+    private var rationaleBefore = false
 
     fun ask(permission: RuntimeAppPermission, onResult: (PermissionOutcome) -> Unit) {
         if (isGranted(permission)) {
+            remember(permission, PermissionMemory.Fresh)
             onResult(PermissionOutcome.Granted)
             return
         }
@@ -167,6 +175,8 @@ class RuntimePermissionRequester(
             prime = current.copy(waitingForSettings = true)
             openSettings(current.permission)
         } else {
+            rationaleBefore = shouldShowRationale(current.permission)
+            asked = timeSource.markNow()
             launch(current.permission)
         }
     }
@@ -181,12 +191,19 @@ class RuntimePermissionRequester(
 
     fun result(grants: Map<String, Boolean>) {
         val current = prime ?: return
-        preferences.setPermissionAsked(current.permission.manifestPermission)
-        if (
-            grants[current.permission.manifestPermission] == true || isGranted(current.permission)
-        ) {
+        val permission = current.permission
+        if (grants[permission.manifestPermission] == true || isGranted(permission)) {
+            remember(permission, PermissionMemory.Fresh)
             finish(PermissionOutcome.Granted)
-        } else if (!shouldShowRationale(current.permission)) {
+            return
+        }
+        val answeredIn = asked?.elapsedNow() ?: Duration.INFINITE
+        remember(
+            permission,
+            memory(permission)
+                .afterRefusal(rationaleBefore, shouldShowRationale(permission), answeredIn),
+        )
+        if (answeredIn < PermissionMemory.FASTEST_ANSWER && permanentlyDenied(permission)) {
             prime = current.copy(permanentlyDenied = true)
         } else {
             finish(PermissionOutcome.Denied)
@@ -196,18 +213,29 @@ class RuntimePermissionRequester(
     fun resumed() {
         val current = prime ?: return
         if (!current.waitingForSettings) return
+        // Settings can also turn "Don't allow" into "Ask every time", which brings the dialog back.
+        remember(current.permission, PermissionMemory.Fresh)
         if (isGranted(current.permission)) {
             finish(PermissionOutcome.Granted)
         } else {
-            prime = current.copy(waitingForSettings = false)
+            prime = PermissionPrime(current.permission, permanentlyDenied(current.permission))
         }
     }
 
     internal fun permanentlyDenied(permission: RuntimeAppPermission): Boolean =
         (!permission.required() && !isGranted(permission)) ||
-            (preferences.permissionAsked(permission.manifestPermission) &&
+            (memory(permission) == PermissionMemory.Blocked &&
                 !isGranted(permission) &&
                 !shouldShowRationale(permission))
+
+    private fun memory(permission: RuntimeAppPermission) =
+        preferences.permissionMemory(permission.manifestPermission)
+
+    private fun remember(permission: RuntimeAppPermission, memory: PermissionMemory) {
+        if (memory(permission) != memory) {
+            preferences.setPermissionMemory(permission.manifestPermission, memory)
+        }
+    }
 
     private fun finish(result: PermissionOutcome) {
         val callback = continuation

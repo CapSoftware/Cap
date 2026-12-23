@@ -59,6 +59,8 @@ class AppServices(
 
     val firstRun = FirstRunPreferences(context)
 
+    val signInMemory = SignInMemory(context.noBackupFilesDir.resolve("sign-in.json"))
+
     private val rejectedSessions =
         Channel<CredentialSnapshot>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -150,6 +152,11 @@ class AppServices(
             imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
             imageCache,
         )
+
+    suspend fun resumeUploads() =
+        withContext(Dispatchers.IO) {
+            RecordingUploadWorker.enqueueIfUnfinished(context, recordingUploads)
+        }
 
     suspend fun discardUnfinishedRecordings() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
