@@ -146,9 +146,9 @@ private fun CenteredPage(scroll: ScrollState, content: @Composable () -> Unit) {
 
 @Composable
 internal fun SettingsGroup(
+    modifier: Modifier = Modifier,
     title: String? = null,
     note: String? = null,
-    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     CapListGroup(modifier, title = title, footer = note, content = content)

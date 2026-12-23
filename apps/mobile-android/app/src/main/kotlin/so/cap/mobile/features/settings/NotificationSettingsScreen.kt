@@ -84,7 +84,7 @@ fun NotificationSettingsScreen(
             }
         }
         SettingsGroup(
-            stringResource(R.string.notifications_group_phone),
+            title = stringResource(R.string.notifications_group_phone),
             note = stringResource(R.string.notifications_group_phone_note),
         ) {
             alerts.channels.forEach { channel ->
@@ -140,7 +140,7 @@ private fun AccountActivity(model: NotificationSettingsModel) {
     val preferences = model.preferences
     val failure = model.loadError
     SettingsGroup(
-        stringResource(R.string.notifications_group_account),
+        title = stringResource(R.string.notifications_group_account),
         note = model.error ?: stringResource(R.string.notifications_group_account_note),
     ) {
         when {

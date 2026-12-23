@@ -164,7 +164,7 @@ private fun PhoneGroup(
         alerts = RuntimeAppPermission.Notifications.granted(context)
         onPauseOrDispose {}
     }
-    SettingsGroup(stringResource(R.string.settings_group_phone)) {
+    SettingsGroup(title = stringResource(R.string.settings_group_phone)) {
         PageRow(
             R.string.settings_recording,
             SettingsDestination.RecordingDefaults,
@@ -212,7 +212,7 @@ private fun CapGroup(
 ) {
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
-    SettingsGroup(stringResource(R.string.settings_group_cap)) {
+    SettingsGroup(title = stringResource(R.string.settings_group_cap)) {
         PageRow(
             R.string.settings_analytics,
             SettingsDestination.Analytics,

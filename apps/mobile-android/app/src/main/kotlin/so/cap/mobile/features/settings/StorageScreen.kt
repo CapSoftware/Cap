@@ -182,7 +182,7 @@ private fun Projects(
     var all by rememberSaveable { mutableStateOf(false) }
     val shown = if (all) use.projects else use.projects.take(FIRST_PROJECTS)
     SettingsGroup(
-        stringResource(R.string.storage_studio),
+        title = stringResource(R.string.storage_studio),
         note = stringResource(R.string.storage_projects_note),
     ) {
         shown.forEach { project ->

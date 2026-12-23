@@ -24,10 +24,10 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
     SettingsPage(stringResource(R.string.about_title), onBack) {
         ContentMark("settings-about")
         SettingsNote(stringResource(R.string.about_version, version.name, version.build))
-        SettingsGroup(stringResource(R.string.about_group_new)) {
+        SettingsGroup(title = stringResource(R.string.about_group_new)) {
             whatsNew.forEach { SettingsRow(stringResource(it)) }
         }
-        SettingsGroup(stringResource(R.string.about_group_app)) {
+        SettingsGroup(title = stringResource(R.string.about_group_app)) {
             SettingsRow(stringResource(R.string.about_permissions), leavesApp = true) {
                 openSystemSettings(context, ::openAppSettings)
             }
@@ -36,7 +36,7 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
             }
             SettingsRow(stringResource(R.string.about_licences), onClick = onLicences)
         }
-        SettingsGroup(stringResource(R.string.about_group_legal)) {
+        SettingsGroup(title = stringResource(R.string.about_group_legal)) {
             SettingsRow(stringResource(R.string.settings_privacy), leavesApp = true) {
                 openInAppBrowser(context, environment.privacyUrl)
             }

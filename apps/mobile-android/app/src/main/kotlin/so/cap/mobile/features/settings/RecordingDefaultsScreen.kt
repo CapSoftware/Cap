@@ -67,7 +67,7 @@ fun RecordingDefaultsScreen(
             picture = use?.let { PreviewPicture(it.lastPicture, latest) },
             onCamera = place,
         )
-        SettingsGroup(stringResource(R.string.recording_group_picture)) {
+        SettingsGroup(title = stringResource(R.string.recording_group_picture)) {
             RecordingChoices(
                 defaults,
                 rates,
@@ -95,7 +95,7 @@ fun RecordingDefaultsScreen(
             )
         }
         SettingsGroup(
-            stringResource(R.string.recording_group_camera),
+            title = stringResource(R.string.recording_group_camera),
             note = stringResource(R.string.recording_camera_drag),
         ) {
             SettingsSwitch(
@@ -116,13 +116,13 @@ fun RecordingDefaultsScreen(
             )
         }
         SettingsGroup(
-            stringResource(R.string.recording_group_during),
+            title = stringResource(R.string.recording_group_during),
             note = stringResource(R.string.recording_screen_off),
         ) {
             QuietWhileRecording(settings)
             ShowTaps()
         }
-        SettingsGroup(stringResource(R.string.recording_group_saved)) {
+        SettingsGroup(title = stringResource(R.string.recording_group_saved)) {
             SettingsRow(
                 stringResource(R.string.recording_goes_instant),
                 value = stringResource(R.string.recording_goes_instant_value),

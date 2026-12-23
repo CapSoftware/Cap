@@ -78,7 +78,7 @@ fun CaptionSettingsContent(
         ContentMark("settings-captions")
         SettingsNote(stringResource(R.string.captions_lead))
         SettingsGroup(
-            stringResource(R.string.captions_group_model),
+            title = stringResource(R.string.captions_group_model),
             note =
                 when (status) {
                     SpeechModelStatus.Unsupported -> stringResource(R.string.captions_unsupported)
@@ -170,7 +170,7 @@ fun CaptionSettingsContent(
             }
         }
         if (status != SpeechModelStatus.Unsupported) {
-            SettingsGroup(stringResource(R.string.captions_group_download)) {
+            SettingsGroup(title = stringResource(R.string.captions_group_download)) {
                 SettingsSwitch(
                     title = stringResource(R.string.settings_captions_mobile_data),
                     detail = stringResource(R.string.settings_captions_mobile_data_detail),
