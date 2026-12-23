@@ -51,7 +51,8 @@ class LongScreenshotBenchmark {
                     rows.position(row * WIDTH)
                     rows.get(into)
                 }
-            stitcher.add(frame).copies.forEach { spool.write(it, pixels, 0, WIDTH * 4) }
+            val step = if (at == PAGE - HEIGHT) stitcher.finish(frame) else stitcher.add(frame)
+            step.copies.forEach { spool.write(it, pixels, 0, WIDTH * 4) }
             times += (System.nanoTime() - started) / 1e6
             if (at == PAGE - HEIGHT) break
             at = minOf(PAGE - HEIGHT, at + STEP)

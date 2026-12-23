@@ -20,9 +20,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,6 +28,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.ScreenshotProject
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
 
@@ -83,10 +82,7 @@ class LongScreenshotTest {
         scroll()
         notice().actions.first().actionIntent.send()
 
-        val captured = awaiting {
-            ScreenshotService.current.first { it is ScreenshotState.Captured }
-        }
-        val project = checkNotNull(projects.load((captured as ScreenshotState.Captured).id))
+        val project = captured()
         assertEquals(device.displayWidth, project.width)
         assertTrue("${project.height}", project.height > device.displayHeight)
     }
@@ -97,8 +93,8 @@ class LongScreenshotTest {
 
         notice().actions.last().actionIntent.send()
 
-        awaiting { ScreenshotService.current.first { it == ScreenshotState.Idle } }
-        assertTrue(notifications.activeNotifications.isEmpty())
+        awaiting { ScreenshotService.current.value == ScreenshotState.Idle }
+        awaiting { notifications.activeNotifications.isEmpty() }
         assertEquals(emptyList<String>(), app.cacheDir.list().orEmpty().filter { "page" in it })
     }
 
@@ -109,10 +105,7 @@ class LongScreenshotTest {
 
         try {
             device.setOrientationLeft()
-            val captured = awaiting {
-                ScreenshotService.current.first { it is ScreenshotState.Captured }
-            }
-            val project = checkNotNull(projects.load((captured as ScreenshotState.Captured).id))
+            val project = captured()
             assertTrue("${project.height}", project.height > project.width)
         } finally {
             device.setOrientationNatural()
@@ -125,13 +118,13 @@ class LongScreenshotTest {
         overlay(allowed = true)
         start()
         device.pressHome()
-        awaiting { ScreenshotService.current.first { it == ScreenshotState.Scrolling } }
+        awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
 
-        val done = By.pkg(app.packageName).text("Done")
-        compose.waitUntil(WAIT_MILLIS) { device.hasObject(done) }
+        val done = By.pkg(app.packageName).text("Done").enabled(true)
+        awaiting { device.hasObject(done) }
         device.findObject(done).click()
 
-        compose.waitUntil(WAIT_MILLIS) {
+        awaiting {
             compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(device.wait(Until.gone(By.text("Putting it together")), WAIT_MILLIS))
@@ -144,8 +137,8 @@ class LongScreenshotTest {
             Intent(Settings.ACTION_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         )
-        awaiting { ScreenshotService.current.first { it == ScreenshotState.Scrolling } }
-        compose.waitUntil(WAIT_MILLIS) { notice().channelId == "captures" }
+        awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
+        awaiting { notice().channelId == "captures" }
     }
 
     private fun start() {
@@ -189,9 +182,14 @@ class LongScreenshotTest {
             .use { it.readBytes() }
     }
 
-    private fun <T> awaiting(work: suspend () -> T): T = runBlocking {
-        withTimeout(WAIT_MILLIS) { work() }
+    private fun captured(): ScreenshotProject {
+        awaiting { ScreenshotService.current.value is ScreenshotState.Captured }
+        val state = ScreenshotService.current.value as ScreenshotState.Captured
+        return checkNotNull(projects.load(state.id))
     }
+
+    /** Through the rule, because the screens and windows of Cap stand still while it waits. */
+    private fun awaiting(condition: () -> Boolean) = compose.waitUntil(WAIT_MILLIS, condition)
 
     private fun acceptCaptureConsent() {
         val singleApp = device.wait(Until.findObject(By.text(SINGLE_APP)), CHOICE_MILLIS)
