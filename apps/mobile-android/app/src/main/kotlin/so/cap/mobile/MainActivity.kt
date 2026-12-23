@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var pictureInPicture: PictureInPicture
 
+    internal val launchMark = LaunchMark()
+
     private var browserClosed = false
 
     private val authTab =
@@ -158,7 +160,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val launchMark = LaunchMark()
         if (savedInstanceState == null) launchMark.attach(this)
         followAppearance()
         val pictureInPicture = PictureInPicture(this)

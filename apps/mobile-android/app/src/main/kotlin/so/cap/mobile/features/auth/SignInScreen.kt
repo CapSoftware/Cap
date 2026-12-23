@@ -1,6 +1,7 @@
 package so.cap.mobile.features.auth
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,4 +47,4 @@ internal fun takingTurns() = arriving togetherWith leaving
 
 private const val LEAVE_MILLIS = 90
 private val leaving = fadeOut(tween(LEAVE_MILLIS))
-private val arriving = fadeIn(tween(LEAVE_MILLIS * 2, delayMillis = LEAVE_MILLIS))
+private val arriving = fadeIn(tween(160, delayMillis = LEAVE_MILLIS / 2, LinearOutSlowInEasing))
