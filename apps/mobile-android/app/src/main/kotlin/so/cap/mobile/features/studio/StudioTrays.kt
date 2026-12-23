@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.min
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.flow.Flow
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
@@ -521,7 +522,7 @@ private fun Miniatures(projects: List<StudioProject>, stills: StudioStills, heig
 internal fun ZoomTray(
     model: StudioEditorModel,
     onSuggest: () -> Unit,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     modifier: Modifier = Modifier,
 ) {
     val project = model.project
@@ -623,7 +624,7 @@ internal fun TrayStatus(
 private fun ZoomCard(
     model: StudioEditorModel,
     zoom: ZoomSegment,
-    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    frameAt: ((Double) -> Flow<ImageBitmap>)?,
     onClick: () -> Unit,
 ) {
     val time = CapFormat.timestamp(zoom.start)
@@ -632,7 +633,9 @@ private fun ZoomCard(
     val label = stringResource(R.string.zoom_spoken, time, factor, place)
     val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
     val image by
-        produceState<ImageBitmap?>(null, source, frameAt) { value = frameAt?.invoke(source) }
+        produceState<ImageBitmap?>(null, source, frameAt) {
+            frameAt?.invoke(source)?.collect { value = it }
+        }
     Row(
         Modifier.fillMaxHeight()
             .clip(RoundedCornerShape(12.dp))
