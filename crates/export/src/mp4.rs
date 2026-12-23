@@ -550,7 +550,7 @@ impl Mp4ExportSettings {
             if let Some(path) = &reserved_encoder_path {
                 crate::check_reserved_path(path).map_err(|error| error.to_string())?;
             }
-            let mut encoder = MP4File::init_with_reserved_path(
+            let encoder = MP4File::init_with_reserved_path(
                 "output",
                 encoder_output_path.clone(),
                 reserved_encoder_path.as_deref(),
@@ -600,8 +600,11 @@ impl Mp4ExportSettings {
                         Err(error) => Some(Err(error.into())),
                     }
                 },
-            )
-            .map_err(|v| v.to_string())?;
+            );
+            if cancelled() {
+                return Err(Mp4PipelineError::Interrupted);
+            }
+            let mut encoder = encoder.map_err(|v| v.to_string())?;
             if let Some(timing) = &sample_timing {
                 encoder.video_mut().set_packet_stats(timing.packet_stats());
             }
