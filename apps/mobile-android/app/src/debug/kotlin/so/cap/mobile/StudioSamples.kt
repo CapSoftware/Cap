@@ -130,6 +130,8 @@ fun StudioEditorSample(
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
+    // The editor is navy in either theme, and the app draws its bar icons to match.
+    SystemBarIcons(darkStatusBar = true, darkNavigationBar = true)
     val scope = rememberCoroutineScope()
     val style = sampleDevice(device)
     val model =

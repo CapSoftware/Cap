@@ -97,8 +97,8 @@ internal fun SeatFloatingCamera(
     val density = LocalDensity.current.density
     LaunchedEffect(corner, picked, dial, density) {
         if (corner == null || dial == null) return@LaunchedEffect
-        val kept = capture.bubble()
-        if (!picked && kept != BubbleSpot.DEFAULT) return@LaunchedEffect
+        val kept = capture.keptBubble()
+        if (!picked && kept != null) return@LaunchedEffect
         val bars =
             ViewCompat.getRootWindowInsets(view)
                 ?.getInsetsIgnoringVisibility(
@@ -114,7 +114,13 @@ internal fun SeatFloatingCamera(
                 density.toDouble(),
             )
         val side = if (corner.x < 0) OverlaySide.LEFT else OverlaySide.RIGHT
-        val spot = BubbleLayout.at(side, corner.on(dial).y.toDouble(), kept.size, area)
+        val spot =
+            BubbleLayout.at(
+                side,
+                corner.on(dial).y.toDouble(),
+                (kept ?: BubbleSpot.DEFAULT).size,
+                area,
+            )
         if (spot != kept) capture.setBubble(spot, capture.bubbleRound())
     }
 }

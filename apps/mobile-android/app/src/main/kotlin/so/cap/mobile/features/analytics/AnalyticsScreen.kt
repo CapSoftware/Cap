@@ -1,5 +1,6 @@
 package so.cap.mobile.features.analytics
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -58,6 +60,7 @@ import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapSegmented
 import so.cap.mobile.designsystem.CapTheme
@@ -90,7 +93,7 @@ fun AnalyticsScreen(
                 maxWidth >= 600.dp -> PaneLayout.Wide
                 else -> PaneLayout.Single
             }
-        val showsMetrics = model.state != State.ProRequired
+        val showsMetrics = model.state is State.Loaded || model.state == State.Loading
         CapScreen(
             title = stringResource(R.string.tab_analytics),
             onBack = onBack,
@@ -153,10 +156,20 @@ private fun AnalyticsBody(
             end = padding.calculateRightPadding(direction) + CapTheme.compactMargin,
         )
     val bottom = padding.calculateBottomPadding()
-    if (model.state == State.ProRequired) {
+    val failure = model.state as? State.Failed
+    if (failure != null || model.state == State.ProRequired) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).then(edges).padding(bottom = bottom)) {
             CapSubject(model, session)
-            NeedsPro(model, session, format, onOpenCap)
+            KnownCount(model, session, format)
+            if (failure == null) NeedsPro(model)
+            else {
+                Failure(failure.error) { model.load(force = true) }
+                if (AnalyticsRange.entries.any { model.loaded(it) != null }) {
+                    Spacer(Modifier.height(24.dp))
+                    RangePicker(model)
+                }
+            }
+            KnownCaps(model, session, format, onOpenCap)
         }
         return
     }
@@ -212,13 +225,15 @@ private fun CapSubject(model: AnalyticsModel, session: SessionModel) {
     }
 }
 
+private val AnalyticsModel.metrics: List<AnalyticsMetric>
+    get() =
+        if (scope == AnalyticsScope.Organization) AnalyticsMetric.entries
+        else AnalyticsMetric.entries - AnalyticsMetric.CAPS
+
 @Composable
 private fun MetricTabs(model: AnalyticsModel, modifier: Modifier = Modifier) {
-    val metrics =
-        if (model.scope == AnalyticsScope.Organization) AnalyticsMetric.entries
-        else AnalyticsMetric.entries - AnalyticsMetric.CAPS
     WordTabs(
-        metrics,
+        model.metrics,
         model.metric,
         onSelect = { model.metric = it },
         label = { stringResource(it.title) },
@@ -234,44 +249,20 @@ private fun Lead(
     size: TextUnit = HeadlineSize,
 ) {
     val shown = model.shown
-    val failure = model.state as? State.Failed
-    val numbers = 12.dp + with(LocalDensity.current) { (size * 1.04f).toDp() + 48.sp.toDp() }
-    when {
-        failure != null -> {
-            Box(Modifier.heightIn(min = numbers)) {
-                Failure(failure.error) { model.load(force = true) }
-            }
-            ChartPlaceholder(modifier)
-        }
-        shown == null -> {
-            LeadPlaceholder(size)
-            ChartPlaceholder(modifier)
-        }
-        else -> {
-            val wider =
-                when (shown.range) {
-                    AnalyticsRange.DAY -> AnalyticsRange.WEEK
-                    AnalyticsRange.WEEK -> AnalyticsRange.MONTH
-                    AnalyticsRange.MONTH,
-                    AnalyticsRange.LIFETIME -> AnalyticsRange.LIFETIME
-                }
-            TrendPanel(
-                shown,
-                model.loaded(wider),
-                isComparing = model.loaded(wider) == null && model.isLoading(wider),
-                model.metric,
-                format,
-                isPending = shown.range != model.range,
-                onZoom = { step ->
-                    val next = AnalyticsRange.entries.getOrNull(model.range.ordinal + step)
-                    if (next != null) model.select(next)
-                    next != null
-                },
-                modifier,
-                size,
-            )
-        }
-    }
+    TrendPanel(
+        shown,
+        model.range,
+        model.metric,
+        remember(model) { model.metrics },
+        format,
+        onZoom = { step ->
+            val next = AnalyticsRange.entries.getOrNull(model.range.ordinal + step)
+            if (next != null) model.select(next)
+            next != null
+        },
+        modifier,
+        size,
+    )
     Spacer(Modifier.height(16.dp))
     RangePicker(model)
     val problem = model.problem
@@ -378,16 +369,18 @@ private fun Details(
     onOpenCap: (String) -> Unit,
 ) {
     val shown = model.shown
-    if (shown == null) {
-        if (model.state == State.Loading) DetailsPlaceholder()
-        return
-    }
+    val presence =
+        animateFloatAsState(if (shown == null) 0f else 1f, CapMotion.fade(), label = "details")
+    if (shown == null) return
     val data = shown.snapshot.data
     if (data.counts.views == 0) {
         NothingWatched(model, session, format, onOpenCap)
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(40.dp)) {
+    Column(
+        Modifier.graphicsLayer { alpha = presence.value },
+        verticalArrangement = Arrangement.spacedBy(40.dp),
+    ) {
         if (model.scope == AnalyticsScope.Organization) {
             val caps =
                 data.breakdowns.topCaps.mapNotNull { row ->
