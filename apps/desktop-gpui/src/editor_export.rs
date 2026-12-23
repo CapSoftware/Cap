@@ -382,8 +382,47 @@ fn screen_enhancement(enhance: bool) -> cap_project::ScreenEnhancement {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ClipboardExport {
+    #[default]
+    File,
+    Path,
+}
+
+impl ClipboardExport {
+    const ALL: [Self; 2] = [Self::File, Self::Path];
+
+    fn menu_items(self) -> Vec<ui::MenuItem> {
+        [
+            tr::editor::export::destination::file(),
+            tr::editor::export::destination::file_path(),
+        ]
+        .into_iter()
+        .zip(Self::ALL)
+        .map(|(label, mode)| ui::MenuItem::new(label, self == mode))
+        .collect()
+    }
+
+    fn copy(self, path: &Path, cx: &mut gpui::App) -> Result<(), String> {
+        match self {
+            Self::File => platform::copy_file_to_clipboard(path, cx)?,
+            Self::Path => {
+                let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+                let path = dunce::simplified(&path)
+                    .to_str()
+                    .ok_or_else(|| tr::editor::export::destination::invalid_path().to_string())?;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_owned()));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct ExportUi {
     pub destination: ExportDestination,
+    clipboard_export: ClipboardExport,
+    clipboard_menu: Option<ui::MenuState>,
+    _keyboard_nav: Option<gpui::Subscription>,
     pub format: ExportFormatKind,
     pub resolution: ExportResolution,
     pub fps: u32,
@@ -548,6 +587,9 @@ impl ExportUi {
         };
         Self {
             destination,
+            clipboard_export: ClipboardExport::default(),
+            clipboard_menu: None,
+            _keyboard_nav: None,
             format: ExportFormatKind::from_slug(&prefs.format),
             resolution: ExportResolution::from_slug(&prefs.resolution),
             fps: prefs.fps,
@@ -808,6 +850,14 @@ impl ExportUi {
         copy_link(link);
     }
 
+    fn install_keyboard_nav(&mut self, window: &Window, cx: &mut Context<EditorWindow>) {
+        self._keyboard_nav = Some(ui::keyboard_nav::install(window, cx, |this, _| {
+            this.export
+                .as_ref()
+                .is_none_or(|ui| ui.phase.is_busy() || ui.clipboard_menu.is_some())
+        }));
+    }
+
     fn clipboard_retry_path(&self) -> Option<&Path> {
         if self.phase == ExportPhase::Failed && self.destination == ExportDestination::Clipboard {
             self.output_path.as_deref()
@@ -1032,6 +1082,7 @@ impl EditorWindow {
             ui.set_destination(ExportDestination::File);
         }
         self.normalize_export_options(&mut ui);
+        ui.install_keyboard_nav(window, cx);
         self.export = Some(ui);
         self.subscribe_export_to_sign_in(window, cx);
         self.refresh_export_preview(window, cx);
@@ -1391,6 +1442,8 @@ impl EditorWindow {
             .map(estimated_working_bytes)
             .unwrap_or(0);
         let destination = ui.destination;
+        let clipboard_export = ui.clipboard_export;
+        ui.clipboard_menu = None;
         let format = ui.format;
         let cursor_only = ui.cursor_only;
         let fps = ui.fps;
@@ -1554,9 +1607,9 @@ impl EditorWindow {
                         let _ = this.update(cx, |this, cx| {
                             if let Some(ui) = this.export.as_mut() {
                                 ui.copy_completed_export(path, |path| {
-                                    let result = platform::copy_file_to_clipboard(path, cx);
-                                    crate::app_sounds::play_notification();
-                                    result
+                                    clipboard_export
+                                        .copy(path, cx)
+                                        .inspect(|()| crate::app_sounds::play_notification())
                                 });
                             }
                             cx.notify();
@@ -2104,10 +2157,11 @@ impl EditorWindow {
             return;
         };
         ui.cancel = Arc::new(AtomicBool::new(false));
+        let clipboard_export = ui.clipboard_export;
         ui.copy_completed_export(path, |path| {
-            let result = platform::copy_file_to_clipboard(path, cx);
-            crate::app_sounds::play_notification();
-            result
+            clipboard_export
+                .copy(path, cx)
+                .inspect(|()| crate::app_sounds::play_notification())
         });
         cx.notify();
         self.finish_requested_export_close(window, cx);
@@ -2561,7 +2615,7 @@ impl EditorWindow {
                         self.render_export_preview_pane(ui, preview_box)
                             .into_any_element()
                     })
-                    .child(self.render_export_sidebar(ui, cx))
+                    .child(self.render_export_sidebar(ui, viewport, cx))
                     .when(ui.phase.shows_progress(), |this| {
                         this.child(self.render_export_overlay(ui, cx))
                     })
@@ -2569,6 +2623,46 @@ impl EditorWindow {
                         this.child(div().absolute().inset_0().occlude())
                     }),
             )
+            .when_some(ui.clipboard_menu.as_ref(), |this, menu| {
+                this.capture_key_down(cx.listener(
+                    |this, event: &gpui::KeyDownEvent, window, cx| {
+                        let Some(menu) = this
+                            .export
+                            .as_mut()
+                            .and_then(|ui| ui.clipboard_menu.as_mut())
+                        else {
+                            return;
+                        };
+                        match menu.on_key(event.keystroke.key.as_str()) {
+                            ui::MenuKey::Commit(index) => {
+                                this.choose_clipboard_export(index, window, cx)
+                            }
+                            ui::MenuKey::Dismiss => this.dismiss_clipboard_menu(cx),
+                            ui::MenuKey::Moved => cx.notify(),
+                            ui::MenuKey::Ignored => return,
+                        }
+                        cx.stop_propagation();
+                    },
+                ))
+                .child(
+                    ui::Menu::editor(
+                        &theme,
+                        "export-clipboard-menu",
+                        ui.clipboard_export.menu_items(),
+                        menu,
+                    )
+                    .align_right()
+                    .attached(if ui.destination == ExportDestination::Clipboard {
+                        theme.editor.choice_selected_fill()
+                    } else {
+                        theme.editor.choice_fill()
+                    })
+                    .on_select(cx.listener(|this, index: &usize, window, cx| {
+                        this.choose_clipboard_export(*index, window, cx);
+                    }))
+                    .on_dismiss(cx.listener(|this, _, _, cx| this.dismiss_clipboard_menu(cx))),
+                )
+            })
             .when(ui.bpp_dragging, |this| {
                 this.child(ui::Slider::drag_layer(
                     "export-bpp-drag",
@@ -2998,7 +3092,12 @@ impl EditorWindow {
             )
     }
 
-    fn render_export_sidebar(&self, ui: &ExportUi, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_export_sidebar(
+        &self,
+        ui: &ExportUi,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.theme;
         let editor = theme.editor;
         let transparent = has_transparent_background(&self.project);
@@ -3031,7 +3130,7 @@ impl EditorWindow {
                     .pb(px(20.))
                     .gap(px(22.))
                     .when(!audio_mode, |this| {
-                        this.child(self.export_destination_field(ui, link_disabled, cx))
+                        this.child(self.export_destination_field(ui, link_disabled, viewport, cx))
                     })
                     .child(self.export_format_field(ui, transparent, cx))
                     .when(audio_mode, |this| {
@@ -3101,7 +3200,10 @@ impl EditorWindow {
                 true,
             ),
             ExportDestination::Clipboard => (
-                tr::editor::export::cta::clipboard(),
+                match ui.clipboard_export {
+                    ClipboardExport::File => tr::editor::export::cta::copy_file(),
+                    ClipboardExport::Path => tr::editor::export::cta::copy_file_path(),
+                },
                 Some("icons/copy.svg"),
                 true,
             ),
@@ -3220,6 +3322,7 @@ impl EditorWindow {
             {
                 return;
             }
+            ui.clipboard_menu = None;
             ui.set_destination(dest);
             if dest == ExportDestination::Link && ui.format == ExportFormatKind::Gif {
                 ui.format = ExportFormatKind::Mp4;
@@ -3233,10 +3336,95 @@ impl EditorWindow {
         cx.notify();
     }
 
+    fn dismiss_clipboard_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(ui) = self.export.as_mut() {
+            ui.clipboard_menu = None;
+            cx.notify();
+        }
+    }
+
+    fn choose_clipboard_export(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mode) = ui::option_at(&ClipboardExport::ALL, index) else {
+            return;
+        };
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
+        ui.clipboard_menu = None;
+        ui.clipboard_export = mode;
+        if ui.destination == ExportDestination::Clipboard {
+            cx.notify();
+        } else {
+            self.select_export_destination(ExportDestination::Clipboard, window, cx);
+        }
+    }
+
+    fn clipboard_export_trigger(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor = self.theme.editor;
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measured = bounds.clone();
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(ui::keyboard_nav::stop(
+                div()
+                    .id("export-clipboard-trigger")
+                    .debug_selector(|| "export-clipboard-trigger".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(tr::editor::export::destination::clipboard())
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(5.))
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(Hsla::from(editor.ctl_hover)))
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(px(16.))
+                            .text_color(Hsla::from(editor.text_1)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(ui) = this.export.as_mut()
+                            && let Some(bounds) = bounds.get()
+                        {
+                            ui.clipboard_menu = if ui.clipboard_menu.is_some() {
+                                None
+                            } else {
+                                Some(ui::MenuState::anchored(
+                                    bounds,
+                                    &ui.clipboard_export.menu_items(),
+                                ))
+                            };
+                            cx.notify();
+                        }
+                    })),
+            ))
+    }
+
     fn export_destination_field(
         &self,
         ui: &ExportUi,
         link_disabled: bool,
+        viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -3256,8 +3444,7 @@ impl EditorWindow {
                         };
                         let selected = ui.destination == dest;
                         let disabled = (dest == ExportDestination::Link && link_disabled)
-                            || (dest == ExportDestination::Clipboard
-                                && ui.format == ExportFormatKind::Tracks);
+                            || (dest == ExportDestination::Clipboard && !ui.format.writes_video());
                         let ink = Hsla::from(if selected {
                             editor.text_1
                         } else {
@@ -3308,6 +3495,21 @@ impl EditorWindow {
                                     .text_color(ink),
                             )
                             .child(div().max_w_full().truncate().child(label))
+                            .when(dest == ExportDestination::Clipboard && !disabled, |tile| {
+                                let opens_below = ui
+                                    .clipboard_menu
+                                    .as_ref()
+                                    .and_then(|menu| menu.opens_below(viewport));
+                                tile.relative()
+                                    .when_some(opens_below, |tile, below| {
+                                        if below {
+                                            tile.rounded_b(px(0.))
+                                        } else {
+                                            tile.rounded_t(px(0.))
+                                        }
+                                    })
+                                    .child(self.clipboard_export_trigger(cx))
+                            })
                     })),
             )
             .when(link_disabled, |field| {
@@ -4464,6 +4666,9 @@ impl EditorWindow {
                     let retry = ui.clipboard_retry_path().is_some();
                     let file_done =
                         ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
+                    let path_copied = ui.phase == ExportPhase::Done
+                        && ui.destination == ExportDestination::Clipboard
+                        && ui.clipboard_export == ClipboardExport::Path;
                     let tracks = ui.format == ExportFormatKind::Tracks;
                     let link_done = ui.phase == ExportPhase::Done
                         && ui.destination == ExportDestination::Link
@@ -4502,6 +4707,7 @@ impl EditorWindow {
                             )
                             .child(open_file(false))
                         })
+                        .when(path_copied, |this| this.child(open_file(true)))
                         .when(file_done && !retry, |this| {
                             let copied = ui.file_copied;
                             this.child(open_file(true)).when(!tracks, |this| {
@@ -5716,6 +5922,106 @@ mod tests {
         let mut reopened = clipboard_export();
         assert!(!reopened.update_preview(&current, |ui| ui.preview_error = Some("Closed".into())));
         assert!(reopened.preview_error.is_none());
+    }
+
+    #[gpui::test]
+    fn clipboard_path_export_copies_the_absolute_output_as_text(cx: &mut gpui::TestAppContext) {
+        let mut ui = clipboard_export();
+        assert!(ui.clipboard_export == super::ClipboardExport::File);
+        ui.clipboard_export = super::ClipboardExport::Path;
+
+        let output = PathBuf::from("output").join("finished recording #1.mp4");
+        let expected = std::env::current_dir().unwrap().join(&output);
+        cx.update(|cx| {
+            let mode = ui.clipboard_export;
+            ui.copy_completed_export(output.clone(), |path| mode.copy(path, cx));
+        });
+
+        assert_eq!(ui.phase, ExportPhase::Done);
+        assert_eq!(ui.output_path.as_deref(), Some(output.as_path()));
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|clipboard| clipboard.text());
+        assert_eq!(copied.as_deref(), expected.to_str());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn clipboard_path_export_copies_a_regular_windows_path(cx: &mut gpui::TestAppContext) {
+        let output = PathBuf::from(r"\\?\C:\Demo\finished recording.mp4");
+        cx.update(|cx| super::ClipboardExport::Path.copy(&output, cx).unwrap());
+
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|clipboard| clipboard.text());
+        assert_eq!(copied.as_deref(), Some(r"C:\Demo\finished recording.mp4"));
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[gpui::test]
+    fn choosing_a_clipboard_mode_by_keyboard_leaves_the_menu_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::sign_in::SignIn::init);
+        let project = tempfile::tempdir().unwrap();
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let mut editor = super::EditorWindow::new(project.path().to_path_buf(), window, cx);
+            let mut export = clipboard_export();
+            export.install_keyboard_nav(window, cx);
+            editor.export = Some(export);
+            editor
+        });
+
+        let press = |cx: &mut gpui::VisualTestContext, key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                        keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    }),
+                    cx,
+                );
+            });
+        };
+        press(cx, "tab");
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        }
+        for control in ["caption-minimize", "caption-maximize", "caption-close"] {
+            if cx.debug_bounds(control).is_some() {
+                press(cx, "tab");
+            }
+        }
+        press(cx, "enter");
+        assert!(editor.read_with(cx, |editor, _| {
+            editor.export.as_ref().unwrap().clipboard_menu.is_some()
+        }));
+
+        press(cx, "down");
+        press(cx, "enter");
+        editor.read_with(cx, |editor, _| {
+            let export = editor.export.as_ref().unwrap();
+            assert!(export.clipboard_export == super::ClipboardExport::Path);
+            assert!(export.clipboard_menu.is_none());
+        });
+
+        let trigger = cx.debug_bounds("export-clipboard-trigger").unwrap();
+        cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+        editor.read_with(cx, |editor, _| {
+            let export = editor.export.as_ref().unwrap();
+            let menu = export.clipboard_menu.as_ref().unwrap();
+            let tile = menu.trigger_bounds.unwrap();
+            assert!(tile.contains(&trigger.center()));
+            assert!(tile.size.width > trigger.size.width);
+            assert_eq!(menu.highlighted, Some(1));
+        });
+        press(cx, "escape");
+        editor.read_with(cx, |editor, _| {
+            let export = editor.export.as_ref().unwrap();
+            assert!(export.clipboard_export == super::ClipboardExport::Path);
+            assert!(export.clipboard_menu.is_none());
+        });
     }
 
     #[test]
