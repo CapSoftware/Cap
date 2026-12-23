@@ -15,9 +15,10 @@ import so.cap.kit.HideStyle
 
 /**
  * Covers parts of a picture for good. Each area is first averaged into cells several letters wide,
- * and every cell is pulled towards the rest and nudged by noise that is never saved, then the blur or mosaic is drawn from
- * those few numbers alone, so nothing finer reaches the output to be sharpened back. The cells are
- * fixed to the area, not the picture, or a scrolling page would sample the same text many times.
+ * and every cell is pulled towards the rest and nudged by noise that is never saved. The blur or
+ * mosaic is drawn from those few numbers alone, so nothing finer reaches the output to be sharpened
+ * back. The cells are fixed to the area, not the picture, or a scrolling page would sample the same
+ * text many times.
  *
  * All calls belong on one GL thread. The target is whatever framebuffer is bound.
  */
@@ -213,8 +214,8 @@ void main() {
     }
   }
   vec4 noise = texture2D(uNoise, (cell + 0.5) / 16.0) - 0.5;
-  vec3 colour = mix(all, sum, 0.6) / 576.0;
-  gl_FragColor = vec4(colour + noise.a * 0.18 + noise.rgb * 0.03, 1.0);
+  vec3 colour = mix(all, sum, 0.5) / 576.0;
+  gl_FragColor = vec4(colour + noise.a * 0.22 + noise.rgb * 0.03, 1.0);
 }
 """
 

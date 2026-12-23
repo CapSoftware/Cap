@@ -3,6 +3,8 @@
 package so.cap.kit
 
 import kotlin.math.abs
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.UseSerializers
 
@@ -17,17 +19,34 @@ private fun sameNumber(a: Double, b: Double): Boolean = a == b || (a.isNaN() && 
 
 private fun numberHash(value: Double): Int = (value + 0.0).hashCode()
 
+/**
+ * A stretch of the source, in source seconds. As a clip it also has a [speed], so it fills
+ * [outputDuration] seconds of the edited video. The speed is left out of the JSON when it is 1,
+ * which keeps older projects and the web editor's keep ranges unchanged.
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class EditRange(val start: Double, val end: Double) {
+data class EditRange(
+    val start: Double,
+    val end: Double,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val speed: Double = 1.0,
+) {
     val duration: Double
         get() = end - start
+
+    val outputDuration: Double
+        get() = duration / speed
 
     // A data class compares doubles by their bits, so 0.0 and -0.0 would differ. Swift's == has
     // them equal, and isUnchanged depends on it when a trim lands on -0.0.
     override fun equals(other: Any?): Boolean =
-        other is EditRange && sameNumber(start, other.start) && sameNumber(end, other.end)
+        other is EditRange &&
+            sameNumber(start, other.start) &&
+            sameNumber(end, other.end) &&
+            sameNumber(speed, other.speed)
 
-    override fun hashCode(): Int = 31 * numberHash(start) + numberHash(end)
+    override fun hashCode(): Int =
+        31 * (31 * numberHash(start) + numberHash(end)) + numberHash(speed)
 }
 
 @Serializable
@@ -45,10 +64,14 @@ data class CapEditState(val status: Status, val duration: Double, val hasEdits: 
 }
 
 class EditTimeline private constructor(val sourceDuration: Double, val clips: List<EditRange>) {
+    /** A clip and how far into it, in source seconds whatever the clip's speed. */
     data class Location(val index: Int, val offset: Double)
 
     val outputDuration: Double
-        get() = clips.sumOf { it.duration }
+        get() = clips.sumOf { it.outputDuration }
+
+    val changesSpeed: Boolean
+        get() = clips.any { it.speed != 1.0 }
 
     val isUnchanged: Boolean
         get() = clips == listOf(EditRange(0.0, sourceDuration))
@@ -61,16 +84,16 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
     val outputStarts: List<Double>
         get() {
             var total = 0.0
-            return clips.map { clip -> total.also { total += clip.duration } }
+            return clips.map { clip -> total.also { total += clip.outputDuration } }
         }
 
     fun locate(output: Double): Location? {
         var remaining = smaller(larger(0.0, output), outputDuration)
         clips.forEachIndexed { index, clip ->
-            if (remaining < clip.duration || index == clips.lastIndex) {
-                return Location(index, smaller(remaining, clip.duration))
+            if (remaining < clip.outputDuration || index == clips.lastIndex) {
+                return Location(index, smaller(remaining * clip.speed, clip.duration))
             }
-            remaining -= clip.duration
+            remaining -= clip.outputDuration
         }
         return null
     }
@@ -84,10 +107,55 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         var total = 0.0
         for (clip in clips) {
             if (forSource < clip.start) return total
-            if (forSource <= clip.end) return total + forSource - clip.start
-            total += clip.duration
+            if (forSource <= clip.end)
+                return total + forSource / clip.speed - clip.start / clip.speed
+            total += clip.outputDuration
         }
         return total
+    }
+
+    fun speed(atOutput: Double): Double = locate(atOutput)?.let { clips[it.index].speed } ?: 1.0
+
+    fun settingSpeed(clipAt: Int, speed: Double): EditTimeline {
+        val clip = clips.getOrNull(clipAt) ?: return this
+        return replacing(clipAt, clip.copy(speed = clampSpeed(speed)))
+    }
+
+    fun settingSpeed(speed: Double): EditTimeline =
+        EditTimeline(sourceDuration, clips.map { it.copy(speed = clampSpeed(speed)) })
+
+    /**
+     * Plays [ranges], given in source seconds, at [speed] and leaves everything else as it is.
+     * Clips are split where a range begins or ends inside them. An edge too close to a clip's own
+     * edge to leave a playable piece moves out to it, and a clip already playing faster keeps its
+     * speed.
+     */
+    fun speedingUp(ranges: List<EditRange>, speed: Double): EditTimeline {
+        val fast = clampSpeed(speed)
+        val sorted = merged(ranges)
+        val pieces = clips.flatMap { clip ->
+            if (clip.speed >= fast) return@flatMap listOf(clip)
+            val result = mutableListOf<EditRange>()
+            var cursor = clip.start
+            for (range in sorted) {
+                val start =
+                    larger(range.start, cursor).let {
+                        if (it - cursor < MINIMUM_CLIP) cursor else it
+                    }
+                val end =
+                    smaller(range.end, clip.end).let {
+                        if (clip.end - it < MINIMUM_CLIP) clip.end else it
+                    }
+                if (range.end <= cursor || range.start >= clip.end || end - start < MINIMUM_CLIP)
+                    continue
+                if (start > cursor) result += clip.copy(start = cursor, end = start)
+                result += EditRange(start, end, fast)
+                cursor = end
+            }
+            if (cursor < clip.end) result += clip.copy(start = cursor)
+            result
+        }
+        return EditTimeline(sourceDuration, pieces)
     }
 
     fun clipIndex(containingSource: Double): Int? =
@@ -112,7 +180,7 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
         val clip = clips[index]
         if (!(offset >= MINIMUM_CLIP && clip.duration - offset >= MINIMUM_CLIP)) return null
         val cut = clip.start + offset
-        val pieces = listOf(EditRange(clip.start, cut), EditRange(cut, clip.end))
+        val pieces = listOf(clip.copy(end = cut), clip.copy(start = cut))
         return EditTimeline(sourceDuration, clips.take(index) + pieces + clips.drop(index + 1))
     }
 
@@ -150,6 +218,11 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
 
     companion object {
         const val MINIMUM_CLIP = 0.1
+        const val MINIMUM_SPEED = 0.5
+        const val MAXIMUM_SPEED = 4.0
+
+        fun clampSpeed(speed: Double): Double =
+            if (speed.isFinite()) speed.coerceIn(MINIMUM_SPEED, MAXIMUM_SPEED) else 1.0
 
         operator fun invoke(sourceDuration: Double): EditTimeline {
             val duration = larger(0.0, sourceDuration)
@@ -166,8 +239,23 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
             val result = mutableListOf<EditRange>()
             for (range in ranges) {
                 val last = result.lastOrNull()
-                if (last != null && abs(range.start - last.end) < 1e-9) {
+                if (
+                    last != null && abs(range.start - last.end) < 1e-9 && range.speed == last.speed
+                ) {
                     result[result.lastIndex] = last.copy(end = range.end)
+                } else {
+                    result += range
+                }
+            }
+            return result
+        }
+
+        private fun merged(ranges: List<EditRange>): List<EditRange> {
+            val result = mutableListOf<EditRange>()
+            for (range in ranges.sortedBy { it.start }) {
+                val last = result.lastOrNull()
+                if (last != null && range.start <= last.end) {
+                    result[result.lastIndex] = last.copy(end = larger(last.end, range.end))
                 } else {
                     result += range
                 }
@@ -182,6 +270,7 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
                         EditRange(
                             smaller(larger(0.0, it.start), duration),
                             smaller(larger(0.0, it.end), duration),
+                            clampSpeed(it.speed),
                         )
                     }
                     .filter { it.duration >= MINIMUM_CLIP }
@@ -192,7 +281,11 @@ class EditTimeline private constructor(val sourceDuration: Double, val clips: Li
             for (range in clamped) {
                 val last = result.lastOrNull()
                 if (last != null && range.start < last.end) {
-                    result[result.lastIndex] = last.copy(end = larger(last.end, range.end))
+                    if (range.speed == last.speed) {
+                        result[result.lastIndex] = last.copy(end = larger(last.end, range.end))
+                    } else if (range.end - last.end >= MINIMUM_CLIP) {
+                        result += range.copy(start = last.end)
+                    }
                 } else {
                     result += range
                 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -13,6 +12,7 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import kotlin.math.abs
 import so.cap.kit.HiddenArea
 import so.cap.kit.Hiding
+import so.cap.mobile.features.edit.ClipSpeedRenderers
 
 /**
  * Renderers for one player whose picture has its private areas covered. A player times the frames
@@ -20,7 +20,7 @@ import so.cap.kit.Hiding
  * video renderer here notes which recorded moment each frame came from.
  */
 @OptIn(UnstableApi::class)
-internal class HidePreview(context: Context) : DefaultRenderersFactory(context) {
+internal class HidePreview(context: Context) : ClipSpeedRenderers(context) {
     private val shown = LongArray(REMEMBERED)
     private val recorded = LongArray(REMEMBERED)
     private var next = 0

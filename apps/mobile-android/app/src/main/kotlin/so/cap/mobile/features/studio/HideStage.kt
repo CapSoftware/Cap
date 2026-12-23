@@ -244,8 +244,18 @@ internal fun HideStage(
         }
     val visible = hide.areas.mapNotNull { area -> hide.shown(area)?.let { area to it } }
     val latest by rememberUpdatedState(visible)
+    val middle = stringResource(R.string.hide_middle)
     Box(
-        modifier.fillMaxSize().testTag("hide-stage").pointerInput(drag, display) {
+        modifier
+            .fillMaxSize()
+            .testTag("hide-stage")
+            .semantics {
+                onClick(middle) {
+                    hide.hide(MIDDLE)
+                    true
+                }
+            }
+            .pointerInput(drag, display) {
             val reach = GRIP.toPx().toDouble()
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -592,3 +602,4 @@ private val TAP = 12.dp
 private val HANDLE = 14.dp
 private val REMOVE = 48.dp
 private const val NUDGE = 0.02
+private val MIDDLE = HideBox(0.25, 0.45, 0.5, 0.1)

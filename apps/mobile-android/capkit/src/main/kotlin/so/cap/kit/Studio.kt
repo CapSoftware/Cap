@@ -147,6 +147,30 @@ data class StudioProject(
         )
     }
 
+    fun changingSpeed(clipAt: Int, speed: Double): StudioProject =
+        editing(timeline.settingSpeed(clipAt, speed))
+
+    fun changingSpeed(speed: Double): StudioProject = editing(timeline.settingSpeed(speed))
+
+    /**
+     * Plays the pauses found by [Silence] fast instead of cutting them. Zooms keep their footage.
+     */
+    fun speedingUpQuietParts(
+        silences: List<EditRange>,
+        speed: Double = Studio.QUIET_SPEED,
+    ): StudioProject = editing(timeline.speedingUp(quietParts(silences), speed))
+
+    /** The seconds [speedingUpQuietParts] would take off the edited video. */
+    fun quietSecondsSaved(
+        silences: List<EditRange>,
+        speed: Double = Studio.QUIET_SPEED,
+    ): Double =
+        timeline.outputDuration - timeline.speedingUp(quietParts(silences), speed).outputDuration
+
+    private fun quietParts(silences: List<EditRange>): List<EditRange> = silences.filter {
+        it.duration >= Studio.MIN_QUIET_PART
+    }
+
     fun cutting(ranges: List<EditRange>): StudioProject {
         if (ranges.isEmpty()) return this
         val sorted = ranges.sortedBy { it.start }
@@ -160,10 +184,10 @@ data class StudioProject(
         var cursor = clip.start
         for (range in ranges) {
             if (range.end <= cursor || range.start >= clip.end) continue
-            if (range.start > cursor) pieces += EditRange(cursor, range.start)
+            if (range.start > cursor) pieces += clip.copy(start = cursor, end = range.start)
             cursor = maxOf(cursor, range.end)
         }
-        if (cursor < clip.end) pieces += EditRange(cursor, clip.end)
+        if (cursor < clip.end) pieces += clip.copy(start = cursor)
         return pieces
     }
 
@@ -234,16 +258,19 @@ private fun ZoomSegment.following(before: EditTimeline, after: EditTimeline): Zo
     val pieces = mutableListOf<EditRange>()
     before.clips.zip(before.outputStarts).forEach { (clip, clipStart) ->
         val from = maxOf(start, clipStart)
-        val to = minOf(end, clipStart + clip.duration)
+        val to = minOf(end, clipStart + clip.outputDuration)
         if (to <= from) return@forEach
-        val sourceFrom = clip.start + from - clipStart
-        val sourceTo = clip.start + to - clipStart
+        val sourceFrom = clip.start + (from - clipStart) * clip.speed
+        val sourceTo = clip.start + (to - clipStart) * clip.speed
         after.clips.zip(after.outputStarts).forEach { (kept, keptStart) ->
             val keptFrom = maxOf(sourceFrom, kept.start)
             val keptTo = minOf(sourceTo, kept.end)
             if (keptTo > keptFrom) {
                 pieces +=
-                    EditRange(keptStart + keptFrom - kept.start, keptStart + keptTo - kept.start)
+                    EditRange(
+                        keptStart + (keptFrom - kept.start) / kept.speed,
+                        keptStart + (keptTo - kept.start) / kept.speed,
+                    )
             }
         }
     }
@@ -273,6 +300,9 @@ object Studio {
     const val MAX_ZOOM_AMOUNT = 4.5
     const val NEW_ZOOM_LENGTH = 2.0
     const val MIN_ZOOM = 0.5
+    const val QUIET_SPEED = 4.0
+    const val MIN_QUIET_PART = 0.5
+    val SPEEDS: List<Double> = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0)
     internal const val JOIN_TOLERANCE = 1e-6
 
     val GRADIENT_PRESETS: List<BackgroundSource.Gradient> =

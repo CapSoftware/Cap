@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -62,13 +63,20 @@ internal fun HideRow(editor: StudioEditorModel, hide: HideModel, modifier: Modif
     val area = hide.current
     Box(modifier.heightIn(min = 72.dp), contentAlignment = Alignment.CenterStart) {
         if (area == null) {
-            Text(
-                stringResource(
-                    if (hide.areas.isEmpty()) R.string.hide_hint else R.string.hide_hint_more
-                ),
-                style = CapType.bodyText,
-                color = CapTheme.colors.onCanvasSecondary,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(
+                        if (hide.areas.isEmpty()) R.string.hide_hint else R.string.hide_hint_more
+                    ),
+                    style = CapType.bodyText,
+                    color = Color.White,
+                )
+                Text(
+                    stringResource(R.string.hide_for_good),
+                    style = CapType.secondary,
+                    color = CapTheme.colors.onCanvasSecondary,
+                )
+            }
             return@Box
         }
         Row(

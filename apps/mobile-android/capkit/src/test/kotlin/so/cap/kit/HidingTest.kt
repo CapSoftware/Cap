@@ -112,6 +112,17 @@ class HidingTest {
     }
 
     @Test
+    fun aRecordingWithSomethingHiddenIsNeverCopiedAsItIs() {
+        val plain =
+            project.copy(
+                background = BackgroundConfiguration(padding = 0.0, rounding = 0.0),
+                zoomSegments = emptyList(),
+            )
+        assertTrue(plain.leavesPictureAlone)
+        assertFalse(plain.hiding(area(placed(2.0, 0.4))).leavesPictureAlone)
+    }
+
+    @Test
     fun manyCutsOffTheMillisecondGridStillLandOnTheRecordedFrame() {
         val clips = List(40) { EditRange(it * 0.5 + 0.00033, it * 0.5 + 0.20077) }
         val hidden =

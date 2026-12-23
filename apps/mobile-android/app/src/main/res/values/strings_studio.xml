@@ -162,8 +162,8 @@
     <string name="editor_more">More</string>
     <string name="editor_more_tools">More tools</string>
     <string name="studio_tool_hide">Hide</string>
-    <string name="hide_hint">Drag over something private, or tap a line of text. It stays covered from here on.</string>
-    <string name="hide_hint_more">Tap a box to change it, or drag to hide something else.</string>
+    <string name="hide_hint">Drag over something private, or tap a line of text</string>
+    <string name="hide_hint_more">Tap a box to change it, or drag to hide more</string>
     <string name="hide_blur">Blur</string>
     <string name="hide_pixelate">Pixelate</string>
     <string name="hide_solid">Solid</string>
@@ -176,7 +176,7 @@
     <string name="hide_until_here">End here</string>
     <string name="hide_throughout">Whole video</string>
     <string name="hide_remove">Remove</string>
-    <string name="hide_for_good">Exports leave out what is under the box, so nobody can bring it back. The original recording on this phone still has it.</string>
+    <string name="hide_for_good">What is under a box is left out of exports. The original on this phone keeps it.</string>
     <string name="hide_following">Following it, %1$d%%</string>
     <string name="hide_lost">Lost it at %1$s. Check there</string>
     <string name="hide_earlier">Also on screen from %1$s. Hide it there</string>
