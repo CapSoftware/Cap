@@ -12,8 +12,10 @@ import so.cap.kit.RecordingTrack
 import so.cap.kit.RecordingUploads
 import so.cap.media.CameraCapture
 import so.cap.media.CaptureClock
+import so.cap.media.CaptureHeat
 import so.cap.media.GlFrameRenderer
 import so.cap.media.MicrophoneCapture
+import so.cap.media.SegmentFolder
 import so.cap.media.SegmentTrack
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
@@ -40,6 +42,7 @@ class CameraRecorder(
     private var viewfinder: Surface? = null
     private var rotation = 0
     private var writer: SegmentWriter? = null
+    private var heat: CaptureHeat? = null
     private var microphone: MicrophoneCapture? = null
     @Volatile private var microphoneOn = false
     private var paused = false
@@ -138,12 +141,12 @@ class CameraRecorder(
         val writer =
             try {
                 SegmentWriter(
-                    recordings.directory(job.id),
+                    SegmentFolder(recordings.directory(job.id)),
                     VideoFormat(
                         job.format.width,
                         job.format.height,
                         job.format.fps,
-                        VideoFormat.CAMERA_BITRATE,
+                        VideoFormat.cameraBitrate(job.format.fps),
                     ),
                     audio = job.hasAudio,
                     onSegment = { segment ->
@@ -179,9 +182,8 @@ class CameraRecorder(
         live.stage = RecordingStage.RECORDING
         feed.watchSpace()
         feed.followUpload(recordings, job.id)
-        renderer.startEncoding(writer.inputSurface, job.format.width, job.format.height) {
-            main.post { model.recordingFailed(SegmentWriterException.Reason.CANT_ENCODE.message) }
-        }
+        renderer.encodeInto(writer, job.format.width, job.format.height, held = false)
+        heat = CaptureHeat(context, writer)
         microphoneOn = microphoneEnabled && job.hasAudio
         paused = false
         if (job.hasAudio) {
@@ -223,6 +225,8 @@ class CameraRecorder(
         val writer = writer ?: return
         val renderer = renderer ?: return
         this.writer = null
+        heat?.stop()
+        heat = null
         microphone?.stop()
         microphone = null
         pending++
@@ -244,6 +248,8 @@ class CameraRecorder(
         val writer = writer ?: return
         val renderer = renderer ?: return
         this.writer = null
+        heat?.stop()
+        heat = null
         microphone?.stop()
         microphone = null
         pending++

@@ -35,7 +35,7 @@ class BenchmarkCapApplication : CapApplication(), Application.ActivityLifecycleC
                 LaunchArguments.session(it, environment)
             } ?: return
         services.vault.replace(session)
-        services.firstRun.setCompleted(true)
+        services.firstRun.setRecorded(true)
     }
 
     private fun local(url: String) = CapEnvironment.parse(url, allowInsecureLocalhost = true)

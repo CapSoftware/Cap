@@ -352,11 +352,11 @@ class ScreenRecordingTest {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
             )
         assertNotNull(privateStop)
-        assertTrue(
+        compose.waitUntil(WAIT_MILLIS) {
             app.getSystemService(NotificationManager::class.java).activeNotifications.any {
                 it.notification.contentIntent == privateStop
             }
-        )
+        }
         device.pressHome()
         device.openNotification()
         val notification = device.wait(Until.findObject(By.text(RECORDING)), WAIT_MILLIS)

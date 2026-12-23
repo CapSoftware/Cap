@@ -15,6 +15,9 @@ class ModelClock {
     val dispatcher = UnconfinedTestDispatcher(scheduler)
     val scope = CoroutineScope(dispatcher)
 
+    val elapsedMillis: Long
+        get() = scheduler.currentTime
+
     fun advance(duration: Duration) {
         scheduler.advanceTimeBy(duration)
         scheduler.runCurrent()

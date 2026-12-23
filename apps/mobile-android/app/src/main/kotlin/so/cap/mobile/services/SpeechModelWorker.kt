@@ -18,9 +18,13 @@ class SpeechModelWorker(context: Context, parameters: WorkerParameters) :
     override suspend fun doWork(): Result {
         val services = (applicationContext as CapApplication).services
         val models = services.speechModels
+        var told = -1L
         return try {
             models.store.download(models.model) { state ->
                 if (state is ModelState.Downloading) {
+                    val percent = state.received * 100 / state.total.coerceAtLeast(1)
+                    if (percent == told) return@download
+                    told = percent
                     setProgressAsync(workDataOf(RECEIVED to state.received, TOTAL to state.total))
                 }
             }
