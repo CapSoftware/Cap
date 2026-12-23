@@ -68,6 +68,7 @@ fun SettingsScreen(
         onPauseOrDispose {}
     }
     LaunchedEffect(storage) { storage.measure() }
+    LaunchedEffect(Unit) { PhoneFrameRates.load() }
     SettingsPage(
         title = stringResource(R.string.settings_title),
         onBack = onClose,

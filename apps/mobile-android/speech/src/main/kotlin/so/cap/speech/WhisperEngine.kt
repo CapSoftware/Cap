@@ -35,12 +35,17 @@ private constructor(
 
     override val id: String = ENGINE_ID
 
-    override suspend fun transcribe(audio: FloatArray): List<HeardWord> = lock.withLock {
+    override suspend fun transcribe(audio: FloatArray): List<HeardWord> =
+        transcribe(audio, sharing = false)
+
+    suspend fun transcribe(audio: FloatArray, sharing: Boolean): List<HeardWord> = lock.withLock {
         val current = handle
         check(current != 0L) { "The engine was released" }
         if (audio.isEmpty()) return@withLock emptyList()
         WhisperNative.arm(current)
         val result = CompletableDeferred<Int>()
+        val cores = Runtime.getRuntime().availableProcessors()
+        val threads = if (sharing) SpeechCpu.sharing(threads, cores) else threads
         runner.execute {
             result.complete(
                 WhisperNative.transcribe(current, audio, threads, context(audio.size), prompt)
