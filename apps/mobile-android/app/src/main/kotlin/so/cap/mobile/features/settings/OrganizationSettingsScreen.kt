@@ -30,6 +30,7 @@ import so.cap.kit.OrganizationSettings
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.OrganizationIcon
 
@@ -149,8 +150,8 @@ private fun OrganizationForm(
     ) {
         Icon(
             painterResource(
-                if (current.customDomain != null && current.domainVerified) R.drawable.ic_verified
-                else R.drawable.ic_public
+                if (current.customDomain != null && current.domainVerified) CapIcons.CheckCircle
+                else CapIcons.Globe
             ),
             null,
             Modifier.size(22.dp),

@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -62,6 +61,7 @@ fun CapSwitch(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val focused by interactionSource.collectIsFocusedAsState()
+    val haptics = rememberCapHaptics()
     Box(
         modifier =
             modifier
@@ -72,14 +72,17 @@ fun CapSwitch(
                     indication = null,
                     enabled = enabled,
                     role = Role.Switch,
-                    onValueChange = onCheckedChange,
+                    onValueChange = {
+                        haptics.detent()
+                        onCheckedChange(it)
+                    },
                 )
                 .semantics {
                     if (contentDescription != null) this.contentDescription = contentDescription
                 },
         contentAlignment = Alignment.Center,
     ) {
-        CapSwitchTrack(checked, pressed = pressed)
+        CapSwitchTrack(checked, pressed = pressed, enabled = enabled)
         if (focused) {
             Box(
                 Modifier.requiredSize(SWITCH_FOCUS_WIDTH, SWITCH_FOCUS_HEIGHT)
@@ -90,21 +93,28 @@ fun CapSwitch(
 }
 
 @Composable
-fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boolean = false) {
+fun CapSwitchTrack(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    pressed: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = CapTheme.colors
+    val on = if (checked) colors.action else colors.switchOffTrack
     val trackColor by
         animateColorAsState(
-            if (checked) CapTheme.colors.action else CapTheme.colors.switchOffTrack,
-            animationSpec = CapMotion.colour(),
+            if (enabled) on else on.copy(alpha = 0.4f),
+            animationSpec = CapMotion.fade(),
         )
     val knobWidth by
         animateDpAsState(
             if (pressed) SWITCH_KNOB + SWITCH_KNOB_STRETCH else SWITCH_KNOB,
-            animationSpec = CapMotion.press(),
+            animationSpec = CapMotion.snappy(),
         )
     val knobTravel by
         animateDpAsState(
             if (checked) SWITCH_TRAVEL + SWITCH_KNOB - knobWidth else 0.dp,
-            animationSpec = CapMotion.colour(),
+            animationSpec = CapMotion.snappy(),
         )
     Box(
         modifier =
@@ -175,7 +185,7 @@ fun CapTickSlider(
             Text(
                 text = value.toString(),
                 color = MaterialTheme.colorScheme.onSurface,
-                style = CapType.sliderValue,
+                style = CapType.clock,
             )
         }
         CapTickStrip(
@@ -225,24 +235,6 @@ private fun CapTickStrip(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-enum class CapNumericSize(val textStyle: TextStyle) {
-    Huge(CapType.hugeNumeric),
-    Count(CapType.libraryCount),
-    Option(CapType.bigOption),
-    Metric(CapType.largeMetric),
-    Notification(CapType.notificationNumeric),
-}
-
-@Composable
-fun CapLargeNumericReadout(
-    value: String,
-    modifier: Modifier = Modifier,
-    size: CapNumericSize = CapNumericSize.Huge,
-    color: Color = Color.Unspecified,
-) {
-    Text(text = value, modifier = modifier, color = color, style = size.textStyle)
-}
-
 @Composable
 fun CapColorSwatch(
     label: String,
@@ -268,7 +260,7 @@ fun CapColorSwatch(
             modifier =
                 Modifier.size(size.dp)
                     .then(
-                        if (selected) Modifier.border(2.dp, CapTheme.colors.editorText, shape)
+                        if (selected) Modifier.border(2.dp, CapTheme.colors.onCanvas, shape)
                         else Modifier
                     )
                     .padding(2.dp)

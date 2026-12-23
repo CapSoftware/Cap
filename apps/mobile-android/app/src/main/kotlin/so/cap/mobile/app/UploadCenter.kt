@@ -37,6 +37,7 @@ import so.cap.kit.PendingUpload
 import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.UploadWorker
 
 sealed interface UploadPhase {
@@ -199,9 +200,6 @@ fun restoredUpload(record: PendingUpload, hasWork: Boolean): RestoredUpload =
         else -> RestoredUpload.Fail
     }
 
-fun workerHasTakenOver(info: WorkInfo): Boolean =
-    info.state.isFinished || info.progress.keyValueMap.isNotEmpty()
-
 internal val PREPARATION_TIMEOUT = 10.minutes
 
 internal suspend fun withPreparationNotice(
@@ -354,8 +352,12 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     linkCopied = copyShareLink,
                 )
             services.pendingUploads.add(record)
+            withContext(Dispatchers.IO) {
+                if (upload.isImage) notifications.art.saveImage(created.id, upload.file)
+                else notifications.art.saveVideo(created.id, upload.file)
+            }
             notifications.post(
-                preparingTag(created.id),
+                Notifications.uploadId(created.id),
                 notifications.upload(
                     job.fileName,
                     kind,
@@ -407,7 +409,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             session.toasts.show(
                 applicationContext.getString(R.string.cap_link_copied),
-                R.drawable.ic_link,
+                CapIcons.Link,
             )
         }
     }
@@ -429,40 +431,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val result = services.api.importLoom(url)
         val session = session
         session?.refreshLibraries()
-        session?.toasts?.show("Importing from Loom", icon = R.drawable.ic_download)
+        session?.toasts?.show("Importing from Loom", icon = CapIcons.Download)
         trackImport(result.id)
         return CapId.parse(result.id)
-    }
-
-    fun followRecordings(feed: RecordingUploadFeed) {
-        scope.launch {
-            val lives = mutableMapOf<String, LiveUpdate>()
-            feed.updates().collect { update ->
-                val show: (LiveState, Boolean) -> Unit = { state, stale ->
-                    notifications.post(
-                        update.capId,
-                        notifications.upload(update.title, LiveKind.Recording, state, stale),
-                    )
-                }
-                val state = update.state
-                when {
-                    state == null -> {
-                        lives.remove(update.capId)?.stop()
-                        notifications.cancel(update.capId)
-                    }
-                    state.isActive ->
-                        lives
-                            .getOrPut(update.capId) {
-                                LiveUpdate(this) { state, stale -> show(state, stale) }
-                            }
-                            .update(state)
-                    else -> {
-                        lives.remove(update.capId)?.stop()
-                        show(state, false)
-                    }
-                }
-            }
-        }
     }
 
     private fun trackImport(capId: String) {
@@ -518,7 +489,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     .mapNotNull { it.lastOrNull() }
                     .onEach {
                         if (it.state == WorkInfo.State.RUNNING) progress(job, it.progress)
-                        if (workerHasTakenOver(it)) notifications.cancel(preparingTag(capId))
                     }
                     .first { it.state.isFinished }
             when (finished.state) {
@@ -549,7 +519,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private fun done(job: UploadJob, capId: String) {
         job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
         val session = session ?: return
-        session.toasts.show("Upload complete", icon = R.drawable.ic_upload_file)
+        session.toasts.show("Upload complete", icon = CapIcons.Upload)
         session.refreshLibraries()
     }
 

@@ -1,11 +1,14 @@
 package so.cap.mobile.services.overlay
 
+import android.annotation.SuppressLint
 import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 
+// Every place in here is measured from the left edge of the screen, whichever way text runs.
+@SuppressLint("RtlHardcoded")
 internal class OverlayWindow(
     private val windows: WindowManager,
     val root: View,
@@ -48,6 +51,10 @@ internal class OverlayWindow(
             }
 
     private var added = false
+
+    init {
+        root.layoutDirection = View.LAYOUT_DIRECTION_LTR
+    }
 
     fun add(): Boolean =
         try {

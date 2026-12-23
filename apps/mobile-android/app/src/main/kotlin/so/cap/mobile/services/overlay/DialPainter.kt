@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.text.TextPaint
+import androidx.core.graphics.withRotation
 
 internal class DialPainter(private val style: OverlayStyle) {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
@@ -48,12 +49,11 @@ internal class DialPainter(private val style: OverlayStyle) {
         line.strokeWidth = style.dp(1.1f)
         line.style = Paint.Style.STROKE
         for (tick in 0 until 12) {
-            canvas.save()
-            canvas.rotate(tick * 30f, centreX, centreY)
             line.color = style.secondary
             line.alpha = (shown * if (tick % 3 == 0) 170 else 95).toInt()
-            canvas.drawLine(centreX, centreY - rim, centreX, centreY - rim + style.dp(3f), line)
-            canvas.restore()
+            canvas.withRotation(tick * 30f, centreX, centreY) {
+                drawLine(centreX, centreY - rim, centreX, centreY - rim + style.dp(3f), line)
+            }
         }
         val wide =
             when {
@@ -107,18 +107,16 @@ internal class DialPainter(private val style: OverlayStyle) {
                 )
             }
         }
-        canvas.save()
-        canvas.translate(centreX, centreY)
-        canvas.rotate(seconds % 60 * 6f)
-        canvas.translate(0f, -style.dp(RADIUS - 1f))
         fill.color = OverlayStyle.TIME
         fill.alpha = (255 * shown).toInt()
-        canvas.drawPath(flag, fill)
         line.color = OverlayStyle.TIME
         line.alpha = (255 * shown).toInt()
         line.strokeWidth = style.dp(1.2f)
-        canvas.drawLine(0f, style.dp(5f), 0f, style.dp(9f), line)
-        canvas.restore()
+        canvas.withRotation(seconds % 60 * 6f, centreX, centreY) {
+            translate(centreX, centreY - style.dp(RADIUS - 1f))
+            drawPath(flag, fill)
+            drawLine(0f, style.dp(5f), 0f, style.dp(9f), line)
+        }
     }
 
     fun sliver(canvas: Canvas, bar: RectF, seconds: Float, shown: Float) {

@@ -8,8 +8,8 @@ import kotlin.math.sqrt
 
 data class SpringSpec(val stiffness: Double, val damping: Double) {
     companion object {
-        val SNAPPY = SpringSpec(stiffness = 900.0, damping = 0.86)
-        val SMOOTH = SpringSpec(stiffness = 420.0, damping = 0.9)
+        val SNAPPY = SpringSpec(stiffness = 900.0, damping = 0.9)
+        val SMOOTH = SpringSpec(stiffness = 420.0, damping = 0.95)
         val THROWN = SpringSpec(stiffness = 260.0, damping = 0.78)
         val STILL = SpringSpec(stiffness = 520.0, damping = 1.0)
     }

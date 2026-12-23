@@ -1,14 +1,17 @@
 package so.cap.mobile.services
 
-import so.cap.kit.MicrophoneLevel
+import so.cap.kit.SoundLevel
+import so.cap.media.AudioSource
 
 internal class ScreenMicrophoneControl(val microphoneSource: Boolean) {
+    private val muted = SoundLevel(AudioSource.SAMPLE_RATE) { mutedLevel = it }
+
     @Volatile
     var on = microphoneSource
         private set
 
     @Volatile
-    var level = 0f
+    var mutedLevel = 0f
         private set
 
     fun toggle() {
@@ -16,8 +19,8 @@ internal class ScreenMicrophoneControl(val microphoneSource: Boolean) {
     }
 
     fun process(pcm: ByteArray) {
-        if (!microphoneSource) return
-        level = MicrophoneLevel.of(pcm)
-        if (!on) pcm.fill(0)
+        if (!microphoneSource || on) return
+        muted.add(pcm)
+        pcm.fill(0)
     }
 }

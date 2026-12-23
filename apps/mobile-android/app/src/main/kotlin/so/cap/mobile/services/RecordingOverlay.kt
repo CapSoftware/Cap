@@ -20,18 +20,17 @@ import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleLayout
 import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlayArea
-import so.cap.kit.RecordingClock
 import so.cap.kit.TalkingWhileMuted
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.services.overlay.CameraBubble
 import so.cap.mobile.services.overlay.InkCanvas
 import so.cap.mobile.services.overlay.OverlayStyle
@@ -42,9 +41,8 @@ class RecordingOverlay(
     service: Context,
     private val preferences: CapturePreferences,
     private val scope: CoroutineScope,
-    private val clock: RecordingClock,
-    private val microphone: StateFlow<Boolean?>,
-    private val level: () -> Float,
+    private val live: LiveRecording,
+    private val mutedLevel: () -> Float,
     private val onPauseToggle: () -> Unit,
     private val onStop: () -> Unit,
     private val onMicrophoneToggle: () -> Unit,
@@ -74,7 +72,7 @@ class RecordingOverlay(
     private val bubble: CameraBubble = CameraBubble(context, windows, style, BubbleActions())
     private val target = PutAwayTarget(context, windows, style)
     private val controls: RecordingControls =
-        RecordingControls(context, windows, style, clock, ControlActions()) {
+        RecordingControls(context, windows, style, live, ControlActions()) {
             app.overlayFoldMillis
         }
     private var shown = false
@@ -150,9 +148,18 @@ class RecordingOverlay(
 
     private fun describe() {
         val canFilm = onCamera != null && granted()
-        controls.recording(microphone.value, if (canFilm) bubble.open else null)
+        controls.recording(microphone(), if (canFilm) bubble.open else null)
         controls.ink(ink.drawing, ink.choice, ink.canUndo)
     }
+
+    private fun microphone(): Boolean? =
+        when (live.microphone) {
+            MicrophoneStatus.ON,
+            MicrophoneStatus.TAKEN_BY_ANOTHER_APP -> true
+            MicrophoneStatus.MUTED -> false
+            MicrophoneStatus.OFF,
+            MicrophoneStatus.UNAVAILABLE -> null
+        }
 
     private fun inking(inking: Boolean) {
         controls.inking(inking)
@@ -253,18 +260,17 @@ class RecordingOverlay(
 
         override fun clearInk() = ink.clear()
 
-        override fun level(): Float = this@RecordingOverlay.level()
-
-        override fun heard(level: Float) {
+        override fun beat() {
             watchKeyboard()
-            val muted = microphone.value == false && !clock.isPaused
-            if (!talking.heard(level, muted, SystemClock.uptimeMillis())) return
+            val muted =
+                live.microphone == MicrophoneStatus.MUTED && live.stage == RecordingStage.RECORDING
+            if (!talking.heard(mutedLevel(), muted, SystemClock.uptimeMillis())) return
             controls.say(
                 context.getString(R.string.overlay_muted_notice),
                 context.getString(R.string.overlay_muted_action),
-                R.drawable.ic_cap_mic,
+                CapIcons.Mic,
             ) {
-                if (microphone.value == false) onMicrophoneToggle()
+                if (live.microphone == MicrophoneStatus.MUTED) onMicrophoneToggle()
             }
         }
 

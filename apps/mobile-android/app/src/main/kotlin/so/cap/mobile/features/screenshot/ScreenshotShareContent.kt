@@ -22,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.EditorAction
@@ -52,23 +53,23 @@ fun ScreenshotShareContent(
             stringResource(R.string.screenshot_upload),
             onUpload,
             Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("screenshot-upload"),
-            icon = R.drawable.ic_arrow_upward,
+            icon = CapIcons.ArrowUp,
             background = CapTheme.colors.action,
         )
         OutputRow(
-            R.drawable.ic_content_copy,
+            CapIcons.Copy,
             stringResource(R.string.screenshot_copy),
             "screenshot-copy-image",
             onCopy,
         )
         OutputRow(
-            R.drawable.ic_cap_share,
+            CapIcons.Share,
             stringResource(R.string.screenshot_share),
             "screenshot-share",
             onShare,
         )
         OutputRow(
-            R.drawable.ic_download,
+            CapIcons.Download,
             stringResource(R.string.screenshot_save),
             "screenshot-save",
             onSave,

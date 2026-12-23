@@ -706,7 +706,7 @@ class OverlayTest {
     }
 
     @Test
-    fun stoppingFromThePillOutsideCapSaysTheRecordingIsSaved() {
+    fun stoppingFromThePillOutsideCapHandsOverTheLink() {
         overlay(allowed = true)
         startInstant()
         device.pressHome()
@@ -715,7 +715,7 @@ class OverlayTest {
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
 
-        await { postedTexts().contains(SAVED) }
+        await { postedTexts().any { it in LINK_READY } }
         notificationManager().cancelAll()
     }
 
@@ -1213,7 +1213,7 @@ class OverlayTest {
         const val CONTROLS_WINDOW = "Cap recording controls"
         const val NAVIGATION_BAR_WINDOW = "NavigationBar"
         const val TALL_CUTOUT = "com.android.internal.display.cutout.emulation.tall"
-        const val SAVED = "Your recording is saved"
+        val LINK_READY = setOf("Link copied", "Ready to share")
         const val WITH_CAMERA = "Recording screen and camera"
         const val WITHOUT_CAMERA = "Recording your screen"
         val DISPLAY = Regex("cur=(\\d+)x(\\d+)")

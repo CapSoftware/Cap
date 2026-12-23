@@ -1,5 +1,6 @@
 package so.cap.mobile.services.overlay
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -11,7 +12,9 @@ import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.CompoundButton
+import androidx.core.graphics.withClip
 
+@SuppressLint("ViewConstructor")
 internal class OverlayKey(
     context: Context,
     private val style: OverlayStyle,
@@ -78,6 +81,7 @@ internal class OverlayKey(
         rest()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (isEnabled) {
             when (event.actionMasked) {
@@ -155,10 +159,9 @@ internal class OverlayKey(
             paint.color = style.accent
             val unit = side / 24
             box.set(centre - 3 * unit, top + 3 * unit, centre + 3 * unit, top + 14 * unit)
-            canvas.save()
-            canvas.clipRect(box.left, box.bottom - box.height() * level, box.right, box.bottom)
-            canvas.drawRoundRect(box, 3 * unit, 3 * unit, paint)
-            canvas.restore()
+            canvas.withClip(box.left, box.bottom - box.height() * level, box.right, box.bottom) {
+                drawRoundRect(box, 3 * unit, 3 * unit, paint)
+            }
         }
         symbol(canvas, centre, top + side / 2, side, colour)
         text.textAlign = Paint.Align.CENTER

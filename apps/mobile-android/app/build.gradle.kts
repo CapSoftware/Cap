@@ -88,6 +88,29 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        // The baseline profile plugin owns these two. They measure and profile the release code
+        // against a server on localhost, under their own application id, and are never shipped.
+        listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+            create(name) {
+                initWith(getByName("release"))
+                applicationIdSuffix = ".benchmark"
+                signingConfig = signingConfigs.getByName("debug")
+                matchingFallbacks += "release"
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("debug") {
+            kotlin.directories += "src/localServer/kotlin"
+            res.directories += "src/localServer/res"
+        }
+        listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+            getByName(name) {
+                kotlin.directories += listOf("src/benchmark/kotlin", "src/localServer/kotlin")
+                res.directories += "src/localServer/res"
+            }
+        }
     }
 
     buildFeatures {
@@ -212,6 +235,14 @@ abstract class ShrinkReleaseUnitTest : DefaultTask() {
 }
 
 androidComponents {
+    // The baseline profile plugin points these source sets at the release manifest, so theirs has
+    // to
+    // be added to the variant instead.
+    listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+        onVariants(selector().withBuildType(name)) { variant ->
+            variant.sources.manifests.addStaticManifestFile("src/benchmark/AndroidManifest.xml")
+        }
+    }
     beforeVariants(selector().withBuildType("release")) { variant ->
         variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
     }

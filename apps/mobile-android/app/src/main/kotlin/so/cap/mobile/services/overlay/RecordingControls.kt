@@ -22,6 +22,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.view.isVisible
 import kotlin.math.roundToInt
 import so.cap.kit.DockLayout
 import so.cap.kit.DockSpot
@@ -31,17 +32,19 @@ import so.cap.kit.InkTool
 import so.cap.kit.OverlayArea
 import so.cap.kit.OverlayBounds
 import so.cap.kit.OverlaySide
-import so.cap.kit.RecordingClock
 import so.cap.kit.SpringSpec
 import so.cap.kit.SpringValue
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.features.record.recordingClock
+import so.cap.mobile.services.LiveRecording
+import so.cap.mobile.services.RecordingStage
 
 internal class RecordingControls(
     private val context: Context,
     windows: WindowManager,
     private val style: OverlayStyle,
-    private val clock: RecordingClock,
+    private val live: LiveRecording,
     private val actions: Actions,
     private val foldMillis: () -> Long?,
 ) {
@@ -62,9 +65,7 @@ internal class RecordingControls(
 
         fun clearInk()
 
-        fun level(): Float
-
-        fun heard(level: Float)
+        fun beat()
 
         fun lifted()
 
@@ -132,35 +133,37 @@ internal class RecordingControls(
     private var drawing = false
     private var noticeAction: () -> Unit = {}
 
+    private val paused
+        get() = live.stage == RecordingStage.PAUSED
+
     var hidden = false
         private set
 
     private val status = label(15f)
-    private val stopKey = key(OverlayKey.Look.STRONG, R.drawable.ic_cap_stop) { stopIfMeant() }
+    private val stopKey = key(OverlayKey.Look.STRONG, CapIcons.Stop) { stopIfMeant() }
     private val pauseKey =
-        key(OverlayKey.Look.CELL, R.drawable.ic_cap_pause) {
+        key(OverlayKey.Look.CELL, CapIcons.Pause) {
             actions.togglePause()
-            if (!clock.isPaused) go(home())
+            if (!paused) go(home())
         }
-    private val drawKey =
-        key(OverlayKey.Look.CELL, R.drawable.ic_ink_pen) { actions.draw(!drawing) }
+    private val drawKey = key(OverlayKey.Look.CELL, CapIcons.Pen) { actions.draw(!drawing) }
     private val cameraKey =
-        key(OverlayKey.Look.CELL, R.drawable.ic_cap_camera) {
+        key(OverlayKey.Look.CELL, CapIcons.Camera) {
             actions.toggleCamera()
         }
     private val microphoneKey =
-        key(OverlayKey.Look.CELL, R.drawable.ic_cap_mic) {
+        key(OverlayKey.Look.CELL, CapIcons.Mic) {
             actions.toggleMicrophone()
         }
-    private val toolKey = key(OverlayKey.Look.ICON, R.drawable.ic_ink_pen) { go(State.PALETTE) }
-    private val dockUndo = key(OverlayKey.Look.ICON, R.drawable.ic_cap_undo) { actions.undoInk() }
+    private val toolKey = key(OverlayKey.Look.ICON, CapIcons.Pen) { go(State.PALETTE) }
+    private val dockUndo = key(OverlayKey.Look.ICON, CapIcons.Undo) { actions.undoInk() }
     private val dockDone =
-        key(OverlayKey.Look.ICON, R.drawable.ic_cap_check) {
+        key(OverlayKey.Look.ICON, CapIcons.Check) {
             actions.draw(false)
         }
     private val paletteTitle = label(15f)
     private val paletteDone =
-        key(OverlayKey.Look.STRONG, R.drawable.ic_cap_check) {
+        key(OverlayKey.Look.STRONG, CapIcons.Check) {
             actions.draw(false)
         }
     private val tools =
@@ -172,11 +175,11 @@ internal class RecordingControls(
             key(OverlayKey.Look.SWATCH, 0) { actions.choose(choice.copy(colour = colour)) }
         }
     private val paletteUndo =
-        key(OverlayKey.Look.ICON, R.drawable.ic_cap_undo) {
+        key(OverlayKey.Look.ICON, CapIcons.Undo) {
             actions.undoInk()
         }
     private val paletteClear =
-        key(OverlayKey.Look.ICON, R.drawable.ic_ink_clear) {
+        key(OverlayKey.Look.ICON, CapIcons.Delete) {
             actions.clearInk()
         }
     private val fades =
@@ -186,7 +189,7 @@ internal class RecordingControls(
     private val noticeText =
         label(15f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
     private val noticeKey =
-        key(OverlayKey.Look.STRONG, R.drawable.ic_cap_mic) {
+        key(OverlayKey.Look.STRONG, CapIcons.Mic) {
             go(home())
             noticeAction()
         }
@@ -264,7 +267,7 @@ internal class RecordingControls(
         this.microphone = microphone
         this.camera = camera
         describe()
-        if (clock.isPaused && state == State.SLIVER) go(State.DIAL) else rest()
+        if (paused && state == State.SLIVER) go(State.DIAL) else rest()
         face.invalidate()
     }
 
@@ -397,8 +400,7 @@ internal class RecordingControls(
     private fun rest() {
         main.removeCallbacks(fold)
         if (face.gesture.dragging || hidden) return
-        val folds =
-            state == State.CARD || state == State.NOTICE || (state == State.DIAL && !clock.isPaused)
+        val folds = state == State.CARD || state == State.NOTICE || (state == State.DIAL && !paused)
         val wait = foldMillis() ?: return
         if (folds) {
             val shortest = if (state == State.NOTICE) wait * 2 else wait
@@ -418,7 +420,7 @@ internal class RecordingControls(
         when (state) {
             State.CARD,
             State.NOTICE -> go(home())
-            State.DIAL -> if (!clock.isPaused) go(State.SLIVER)
+            State.DIAL -> if (!paused) go(State.SLIVER)
             State.SLIVER,
             State.DOCK,
             State.PALETTE -> Unit
@@ -499,21 +501,20 @@ internal class RecordingControls(
 
     private fun beat() {
         beats++
-        val heard = actions.level()
-        actions.heard(heard)
+        actions.beat()
+        val heard = live.level
         level += (heard - level) * if (heard > level) LEVEL_RISE else LEVEL_FALL
         val open = state != State.SLIVER
-        if (!clock.isPaused && (open || beats % SLIVER_BEATS == 0)) face.invalidate()
+        if (!paused && (open || beats % SLIVER_BEATS == 0)) face.invalidate()
         if (state == State.CARD) microphoneKey.level = if (microphone == true) level else 0f
         main.postDelayed(pulse, if (open && microphone == true) QUICK_BEAT else SLOW_BEAT)
     }
 
     private fun describe() {
-        val paused = clock.isPaused
         status.setText(if (paused) R.string.overlay_paused else R.string.overlay_recording)
         stopKey.label = context.getString(R.string.overlay_stop_label)
         stopKey.contentDescription = context.getString(R.string.overlay_stop)
-        pauseKey.icon(if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause)
+        pauseKey.icon(if (paused) CapIcons.Play else CapIcons.Pause)
         pauseKey.tint = if (paused) style.accent else null
         pauseKey.label =
             context.getString(
@@ -528,9 +529,7 @@ internal class RecordingControls(
         val withCamera = camera
         cameraKey.visibility = if (withCamera == null) View.GONE else View.VISIBLE
         cameraKey.on = withCamera
-        cameraKey.icon(
-            if (withCamera == false) R.drawable.ic_cap_camera_off else R.drawable.ic_cap_camera
-        )
+        cameraKey.icon(if (withCamera == false) CapIcons.CameraOff else CapIcons.Camera)
         cameraKey.label = context.getString(R.string.overlay_camera_label)
         cameraKey.contentDescription =
             context.getString(
@@ -540,9 +539,7 @@ internal class RecordingControls(
         microphoneKey.visibility = if (withMicrophone == null) View.GONE else View.VISIBLE
         microphoneKey.on = withMicrophone
         if (withMicrophone != true) microphoneKey.level = 0f
-        microphoneKey.icon(
-            if (withMicrophone == false) R.drawable.ic_cap_mic_off else R.drawable.ic_cap_mic
-        )
+        microphoneKey.icon(if (withMicrophone == false) CapIcons.MicOff else CapIcons.Mic)
         microphoneKey.label =
             context.getString(
                 if (withMicrophone == false) R.string.overlay_mic_muted_label
@@ -593,10 +590,7 @@ internal class RecordingControls(
 
     private fun arrange(onRight: Boolean) {
         card.header(status, stopKey, onRight)
-        val cells =
-            listOf(pauseKey, drawKey, cameraKey, microphoneKey).filter {
-                it.visibility == View.VISIBLE
-            }
+        val cells = listOf(pauseKey, drawKey, cameraKey, microphoneKey).filter { it.isVisible }
         card.row(cells, DIAL, CELL_HEIGHT)
         listOf(toolKey, dockUndo, dockDone).forEachIndexed { index, item ->
             dock.at(item, (DIAL - TARGET) / 2, DIAL + index * TARGET, TARGET)
@@ -698,6 +692,7 @@ internal class RecordingControls(
             systemGestureExclusionRects = listOf(Rect(0, 0, side, side))
         }
 
+        @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean = gesture.follow(event)
 
         override fun performClick(): Boolean {
@@ -771,7 +766,7 @@ internal class RecordingControls(
         }
 
         override fun onDraw(canvas: Canvas) {
-            val elapsed = clock.elapsed(System.currentTimeMillis()).coerceAtLeast(0)
+            val elapsed = live.elapsedMillis()
             if (elapsed / 1_000 != second) {
                 second = elapsed / 1_000
                 time = recordingClock(second)
@@ -784,7 +779,7 @@ internal class RecordingControls(
                 side / 2f,
                 time,
                 seconds,
-                clock.isPaused,
+                paused,
                 microphone,
                 level,
                 (1f - away * 1.6f).coerceIn(0f, 1f),
@@ -851,6 +846,7 @@ internal class RecordingControls(
             }
         }
 
+        @SuppressLint("RtlHardcoded")
         fun header(text: TextView, key: View, onRight: Boolean) {
             val inset = this@RecordingControls.style.dp(TEXT_INSET)
             val keyWidth = key.layoutParams.width
@@ -914,10 +910,10 @@ internal class RecordingControls(
 private val InkTool.icon: Int
     get() =
         when (this) {
-            InkTool.PEN -> R.drawable.ic_ink_pen
-            InkTool.ARROW -> R.drawable.ic_ink_arrow
+            InkTool.PEN -> CapIcons.Pen
+            InkTool.ARROW -> CapIcons.Arrow
             InkTool.SHAPE -> R.drawable.ic_ink_shape
-            InkTool.MARKER -> R.drawable.ic_ink_marker
+            InkTool.MARKER -> CapIcons.Highlight
             InkTool.SPOTLIGHT -> R.drawable.ic_ink_spotlight
         }
 

@@ -8,15 +8,18 @@ import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
 import android.text.TextPaint
+import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.core.view.isVisible
 import kotlin.math.hypot
 import so.cap.kit.OverlayArea
 import so.cap.kit.SpringSpec
 import so.cap.kit.SpringValue
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 
 internal class PutAwayTarget(
     private val context: Context,
@@ -27,7 +30,7 @@ internal class PutAwayTarget(
     private val pill = Pill()
     private val undo =
         OverlayKey(context, style, OverlayKey.Look.ICON).apply {
-            icon(R.drawable.ic_cap_undo)
+            icon(CapIcons.Undo)
             contentDescription = context.getString(R.string.overlay_undo)
         }
     private val root = FrameLayout(context)
@@ -45,7 +48,7 @@ internal class PutAwayTarget(
         root.addView(pill, FrameLayout.LayoutParams(MATCH, MATCH))
         pill.addView(
             undo,
-            FrameLayout.LayoutParams(style.dp(48), MATCH, android.view.Gravity.RIGHT),
+            FrameLayout.LayoutParams(style.dp(48), MATCH, Gravity.END),
         )
         root.visibility = View.GONE
     }
@@ -63,7 +66,7 @@ internal class PutAwayTarget(
 
     fun relayout(area: OverlayArea) {
         this.area = area
-        if (root.visibility == View.VISIBLE) frame()
+        if (root.isVisible) frame()
     }
 
     fun offer(label: Int) {

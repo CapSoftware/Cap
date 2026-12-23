@@ -82,6 +82,7 @@ import so.cap.kit.CapFormat
 import so.cap.kit.VerificationCode
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTextAction
@@ -112,10 +113,9 @@ fun SignInScreen(model: SignInModel, notice: String?, onProvider: (String) -> Un
                 val direction =
                     if (targetState == Step.Start || initialState is Step.Code) SlideDirection.End
                     else SlideDirection.Start
-                slideIntoContainer(direction, CapMotion.signInStep()) +
-                    fadeIn(CapMotion.signInStep()) togetherWith
-                    slideOutOfContainer(direction, CapMotion.signInStep()) +
-                        fadeOut(CapMotion.signInStep())
+                slideIntoContainer(direction, CapMotion.smooth()) +
+                    fadeIn(CapMotion.fade()) togetherWith
+                    slideOutOfContainer(direction, CapMotion.smooth()) + fadeOut(CapMotion.fade())
             },
         ) { step ->
             when (step) {
@@ -170,7 +170,7 @@ private fun StartStep(model: SignInModel, notice: String?, onProvider: (String) 
         body = {
             if (failure != null || notice != null) {
                 StatusHeader(
-                    icon = if (failure != null) R.drawable.ic_error else R.drawable.ic_lock,
+                    icon = if (failure != null) CapIcons.Error else CapIcons.Lock,
                     title =
                         stringResource(
                             if (failure != null) R.string.sign_in_failed else R.string.sign_in_again
@@ -220,7 +220,7 @@ private fun BrowserStep(model: SignInModel) {
     EntryPage(
         body = {
             StatusHeader(
-                icon = R.drawable.ic_entry_external,
+                icon = CapIcons.External,
                 title = stringResource(R.string.sign_in_finish),
                 message =
                     stringResource(
@@ -507,7 +507,7 @@ private fun AuthStepScaffold(
             CapTopBar(
                 navigation = {
                     CapIconButton(
-                        R.drawable.ic_cap_back,
+                        CapIcons.Back,
                         stringResource(R.string.sign_in_back),
                         onBack,
                         enabled = backEnabled,
@@ -557,7 +557,7 @@ private fun EmailAction(
 ) {
     if (primary) {
         CapPrimaryButton(onClick = onClick, modifier = Modifier.fillMaxWidth(), enabled = enabled) {
-            Icon(painterResource(R.drawable.ic_mail), null, Modifier.size(22.dp))
+            Icon(painterResource(CapIcons.Mail), null, Modifier.size(22.dp))
             Text(text)
         }
     } else {
@@ -574,7 +574,7 @@ private fun EmailAction(
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(R.drawable.ic_mail), null, Modifier.size(22.dp))
+                Icon(painterResource(CapIcons.Mail), null, Modifier.size(22.dp))
                 Text(text, style = CapType.control)
             }
         }
@@ -607,7 +607,7 @@ private fun AuthStatusMessage(message: String, error: Boolean = false, checking:
             CircularProgressIndicator(Modifier.size(20.dp), color = color, strokeWidth = 2.dp)
         } else {
             Icon(
-                painterResource(if (error) R.drawable.ic_error else R.drawable.ic_cap_check),
+                painterResource(if (error) CapIcons.Error else CapIcons.Check),
                 null,
                 Modifier.size(20.dp),
                 tint = color,

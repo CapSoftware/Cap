@@ -32,8 +32,7 @@ import so.cap.mobile.designsystem.CapColorSwatch
 import so.cap.mobile.designsystem.CapEditorToolItem
 import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapHairlineRow
-import so.cap.mobile.designsystem.CapLargeNumericReadout
-import so.cap.mobile.designsystem.CapNumericSize
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapRadioRow
@@ -46,6 +45,7 @@ import so.cap.mobile.designsystem.CapTickSlider
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.CapWallpaperColors
 import so.cap.mobile.designsystem.ScreenTitleBlock
+import so.cap.mobile.designsystem.capTime
 
 @Composable
 fun FoundationSamples() {
@@ -80,17 +80,13 @@ fun FoundationSamples() {
         description = "15/22 body copy in the secondary colour.",
     )
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CapLargeNumericReadout("0:42", size = CapNumericSize.Metric)
-        CapLargeNumericReadout(
-            "64%",
-            size = CapNumericSize.Notification,
-            color = CapTheme.colors.blue,
-        )
+        Text(capTime("0:42"), style = CapType.metric)
+        Text("64%", color = CapTheme.colors.link, style = CapType.mediaTime)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TokenChip("BG", MaterialTheme.colorScheme.background)
         TokenChip("Text", MaterialTheme.colorScheme.onSurface)
-        TokenChip("Meta", CapTheme.colors.textSecondary)
+        TokenChip("Meta", CapTheme.colors.onCanvasSecondary)
         TokenChip("Line", CapTheme.colors.hairline)
         TokenChip("Fill", CapTheme.colors.quietFill)
         TokenChip("Blue", CapTheme.colors.blue)
@@ -109,32 +105,32 @@ fun FoundationSamples() {
         )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(painterResource(R.drawable.ic_cap_back), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_close), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_undo), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_redo), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_search), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_folder), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_mic), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_camera), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Back), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Close), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Undo), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Redo), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Search), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Folder), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Mic), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Camera), null, Modifier.size(24.dp))
         Icon(
-            painterResource(R.drawable.ic_cap_check),
+            painterResource(CapIcons.Check),
             null,
             Modifier.size(24.dp),
             tint = CapTheme.colors.blue,
         )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(painterResource(R.drawable.ic_cap_chevron_right), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_chevron_down), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_camera_off), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_mic_off), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_play), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_pause), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_send), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_edit), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_copy), null, Modifier.size(24.dp))
-        Icon(painterResource(R.drawable.ic_cap_share), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.ChevronRight), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.ChevronDown), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.CameraOff), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.MicOff), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Play), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Pause), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.ArrowUp), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Edit), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Copy), null, Modifier.size(24.dp))
+        Icon(painterResource(CapIcons.Share), null, Modifier.size(24.dp))
     }
 }
 
@@ -142,7 +138,7 @@ fun FoundationSamples() {
 private fun TokenChip(label: String, color: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(32.dp).background(color, RoundedCornerShape(CapTheme.controlRadius)))
-        Text(label, style = CapType.tinyLabel)
+        Text(label, style = CapType.label)
     }
 }
 
@@ -160,7 +156,7 @@ fun ControlSamples() {
         onSelected = { scope = it },
     )
     CapHairlineRow(minHeight = 60.dp, bottomHairline = true) {
-        Text("Camera on", style = CapType.rowTitle)
+        Text("Camera on", style = CapType.control)
         CapSwitch(checked = switchOn, onCheckedChange = { switchOn = it })
     }
     Column {
@@ -220,11 +216,11 @@ fun PanelSamples() {
         CapEditorToolItem("Text", selected = false, onClick = {})
     }
     CapSheetScaffold(title = "Share", onDone = {}) {
-        CapLargeNumericReadout("1080 × 2400", size = CapNumericSize.Option)
+        Text("1080 × 2400", style = CapType.metric)
         Text(
             "Saved on this phone. Upload it and the link is copied.",
-            color = CapTheme.colors.textSecondary,
-            style = CapType.body,
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.bodyText,
         )
         CapPrimaryButton(
             "Upload to Cap and copy the link",

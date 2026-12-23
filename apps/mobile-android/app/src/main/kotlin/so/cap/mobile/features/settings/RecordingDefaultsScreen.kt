@@ -16,6 +16,7 @@ import so.cap.media.VideoEncoderCapabilities
 import so.cap.mobile.R
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SettingsPreferences
+import so.cap.mobile.designsystem.CapIcons
 
 @Composable
 fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
@@ -55,13 +56,13 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
         SettingsToggle(
             label = stringResource(R.string.settings_camera_on),
             detail = stringResource(R.string.recording_defaults_camera),
-            icon = R.drawable.ic_cap_camera,
+            icon = CapIcons.Camera,
             checked = defaults.cameraOn,
             onChange = settings::setRecordingCameraOn,
         )
         SettingsToggle(
             label = stringResource(R.string.settings_microphone_on),
-            icon = R.drawable.ic_cap_mic,
+            icon = CapIcons.Mic,
             checked = defaults.microphoneOn,
             onChange = settings::setRecordingMicrophoneOn,
         )
