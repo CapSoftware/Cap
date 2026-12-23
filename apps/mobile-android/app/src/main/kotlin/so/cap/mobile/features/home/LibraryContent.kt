@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -138,6 +139,16 @@ internal fun LibraryContent(
         onStopOrDispose {
             library.pausePolling()
         }
+    }
+    // A Cap in a folder is also in the library. Only the folder's own pictures fly to its page.
+    var opensFolder by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(library) {
+        opensFolder = false
+        onPauseOrDispose {}
+    }
+    val openFolder: (Folder) -> Unit = {
+        opensFolder = true
+        onOpenFolder(it)
     }
     (LocalActivity.current as? LifecycleOwner)?.let { activity ->
         LifecycleEventEffect(Lifecycle.Event.ON_STOP, activity) { session.deletions.finish() }
@@ -293,6 +304,7 @@ internal fun LibraryContent(
                 )
             }
         val entries = remember(groups) { groups.flatMap { it.entries } }
+        val firstKeys = remember(entries) { entries.take(FOLDER_FLIGHTS).map { it.key } }
         val listPicture = if (maxWidth < 380.dp || large) 112.dp else LIST_PICTURE
         val pixels =
             remember(maxWidth, density) {
@@ -350,6 +362,7 @@ internal fun LibraryContent(
                 isChosen = cap.id in selection.ids,
                 isOpen = opened?.selected == cap.id,
                 isLifted = peek.entry?.cap?.id == cap.id,
+                opensFromHere = !opensFolder,
             )
         }
 
@@ -435,7 +448,7 @@ internal fun LibraryContent(
                             onForget = { preferences.forgetSearches() },
                             onOpenFolder = {
                                 query?.let(preferences::remember)
-                                onOpenFolder(it)
+                                openFolder(it)
                             },
                             onOpenLink = { link ->
                                 search(null)
@@ -501,7 +514,7 @@ internal fun LibraryContent(
                                 contents = {
                                     session.library(library.key.copy(folderId = it.id))
                                 },
-                                onOpen = onOpenFolder,
+                                onOpen = openFolder,
                                 margin = margin,
                                 modifier = Modifier.bleeds(margin).padding(bottom = 8.dp),
                             )
@@ -534,7 +547,7 @@ internal fun LibraryContent(
                                 key = "period:${group.period}",
                                 contentType = "period",
                             ) {
-                                PeriodHeader(group)
+                                PeriodHeader(group, isSolid = morph.isAtRest)
                             }
                         }
                         items(
@@ -555,7 +568,7 @@ internal fun LibraryContent(
                         ) { entry ->
                             val picture = folder?.let { inside ->
                                 folderPictureKey(inside.id, entry.cap.id).takeIf {
-                                    entries.indexOf(entry) < FOLDER_PEEKS
+                                    entry.key in firstKeys
                                 }
                             }
                             val moves = if (morph.isAtRest) Modifier.animateItem() else Modifier
@@ -723,7 +736,7 @@ private fun LoadsAhead(library: LibraryModel, grid: LazyGridState, enabled: Bool
 }
 
 @Composable
-private fun PeriodHeader(group: LibraryGroup) {
+private fun PeriodHeader(group: LibraryGroup, isSolid: Boolean) {
     val name =
         group.name
             ?: stringResource(
@@ -736,7 +749,7 @@ private fun PeriodHeader(group: LibraryGroup) {
     Text(
         name,
         Modifier.fillMaxWidth()
-            .background(CapTheme.colors.canvas)
+            .then(if (isSolid) Modifier.background(CapTheme.colors.canvas) else Modifier)
             .padding(top = 10.dp, bottom = 8.dp)
             .semantics { heading() },
         color = CapTheme.colors.onCanvasSecondary,

@@ -114,8 +114,27 @@ class SessionModel(
     val analyticsOrganizationId: String?
         get() = if (isSwitchingOrganization) null else organizationId
 
+    private val capAnalytics =
+        object : LinkedHashMap<AnalyticsScope, AnalyticsModel>(0, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<AnalyticsScope, AnalyticsModel>
+            ): Boolean = size > KEPT_CAP_ANALYTICS
+        }
+
     fun analytics(of: AnalyticsScope): AnalyticsModel =
-        AnalyticsModel(of, api, cache, credentials.userId, toasts, scope)
+        capAnalytics.getOrPut(of) { AnalyticsModel(of, api, cache, credentials.userId, scope) }
+
+    fun knownCap(id: String): CapSummary? =
+        libraries.values.firstNotNullOfOrNull { library ->
+            library.caps.firstOrNull { it.id == id }
+        }
+
+    val recentCaps: List<CapSummary>
+        get() =
+            organizationId
+                ?.let { libraries[LibraryKey(it, LibraryScope.Personal, folderId = null)] }
+                ?.caps
+                .orEmpty()
 
     fun library(key: LibraryKey): LibraryModel =
         libraries.getOrPut(key) {
@@ -476,6 +495,7 @@ class SessionModel(
         const val BOOTSTRAP_KEY = "bootstrap"
         private const val PLAN_KEY = "plan"
         private const val MAX_TITLE = 255
+        private const val KEPT_CAP_ANALYTICS = 12
     }
 }
 

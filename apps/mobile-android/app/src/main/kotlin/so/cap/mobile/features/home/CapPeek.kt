@@ -309,7 +309,7 @@ private fun PeekPanel(
         first.forEach { row(it) }
         PeekRow(
             text = stringResource(R.string.library_select),
-            icon = R.drawable.ic_library_select,
+            icon = CapIcons.CheckCircle,
             isHovered = false,
         ) {
             onSelect(entry.cap)

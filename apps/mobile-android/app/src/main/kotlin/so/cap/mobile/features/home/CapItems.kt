@@ -53,6 +53,7 @@ internal data class CapItemState(
     val isChosen: Boolean = false,
     val isOpen: Boolean = false,
     val isLifted: Boolean = false,
+    val opensFromHere: Boolean = true,
 )
 
 @Stable
@@ -184,7 +185,10 @@ private fun PictureFrame(
                 Modifier.fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .then(if (pictureKey == null) Modifier else Modifier.capShared(pictureKey))
-                    .capShared("cap-thumb-${entry.cap.id}"),
+                    .then(
+                        if (!state.opensFromHere) Modifier
+                        else Modifier.capShared("cap-thumb-${entry.cap.id}")
+                    ),
             progress = state.progress,
         )
         if (state.isChosen || state.isOpen) {

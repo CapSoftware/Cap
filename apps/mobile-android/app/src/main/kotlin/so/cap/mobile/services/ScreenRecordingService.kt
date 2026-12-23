@@ -362,10 +362,12 @@ class ScreenRecordingService : Service() {
                         this,
                         services.capture,
                         scope,
-                        clock,
+                        live,
+                        mutedLevel = { audio?.microphone?.mutedLevel ?: 0f },
                         onPauseToggle = ::togglePause,
                         onStop = { stop(ScreenRecordingStop.OVERLAY) },
-                        onCameraGone = ::cameraGone,
+                        onMicrophoneToggle = ::toggleMicrophone,
+                        onCamera = ::filmBubble,
                     )
                     .takeIf { it.show(withCamera = bubble) }
         }
@@ -443,23 +445,33 @@ class ScreenRecordingService : Service() {
         overlay?.update()
     }
 
-    private fun cameraGone() {
-        if (!bubble || recording == null) return
-        bubble = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            types = types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+    private fun filmBubble(on: Boolean): Boolean {
+        if (recording == null) return false
+        if (bubble == on) return true
+        val next =
+            when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> types
+                on -> types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                else -> types and ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA.inv()
+            }
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                notifications.recording(
+                    clock.startedAt,
+                    withCamera = on,
+                    stopping = false,
+                    paused = clock.isPaused,
+                    pausedAtMillis = clock.pausedAt,
+                ),
+                next,
+            )
+        } catch (_: SecurityException) {
+            return false
         }
-        startForeground(
-            NOTIFICATION_ID,
-            notifications.recording(
-                clock.startedAt,
-                withCamera = false,
-                stopping = false,
-                paused = clock.isPaused,
-                pausedAtMillis = clock.pausedAt,
-            ),
-            types,
-        )
+        types = next
+        bubble = on
+        return true
     }
 
     private fun dismissOverlay() {

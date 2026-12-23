@@ -313,13 +313,13 @@ internal fun LibraryViewMenu(
             }
             CapMenuItem(
                 stringResource(R.string.library_view_grid),
-                icon = R.drawable.ic_library_grid,
+                icon = CapIcons.Grid,
                 selected = layout == LibraryLayout.GRID,
                 onClick = { change { onLayout(LibraryLayout.GRID) } },
             )
             CapMenuItem(
                 stringResource(R.string.library_view_list),
-                icon = R.drawable.ic_library_list,
+                icon = CapIcons.List,
                 selected = layout == LibraryLayout.LIST,
                 onClick = { change { onLayout(LibraryLayout.LIST) } },
             )
@@ -337,7 +337,7 @@ internal fun LibraryViewMenu(
             if (canSelect) {
                 CapMenuItem(
                     stringResource(R.string.library_select_caps),
-                    icon = R.drawable.ic_library_select,
+                    icon = CapIcons.CheckCircle,
                     onClick = { change(onSelect) },
                 )
             }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,7 +30,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -65,6 +63,9 @@ fun FolderColor.tint(): Color =
     }
 
 internal const val FOLDER_PEEKS = 3
+
+// The third picture would land under the search bar and jump behind it.
+internal const val FOLDER_FLIGHTS = 2
 
 internal fun folderPictureKey(folderId: String, capId: String) = "folder-$folderId-$capId"
 
@@ -117,7 +118,7 @@ private fun FolderPocket(
             .clearAndSetSemantics { contentDescription = label }
     ) {
         Box(
-            Modifier.fillMaxSize().padding(top = 14.dp).drawBehind {
+            Modifier.fillMaxSize().padding(top = 18.dp).drawBehind {
                 val radius = CornerRadius(14.dp.toPx())
                 drawRoundRect(back, size = Size(size.width, size.height), cornerRadius = radius)
                 drawRoundRect(
@@ -128,7 +129,7 @@ private fun FolderPocket(
                 )
             }
         )
-        FolderPictures(folder, inside, POCKET_PICTURE, Modifier.padding(start = 10.dp, top = 12.dp))
+        FolderPictures(folder, inside, Modifier.padding(top = 2.dp))
         Column(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -162,25 +163,32 @@ private fun FolderColor.pocket(strength: Float): Color =
         strength,
     )
 
+// The newest lies in front, whole; the ones behind it only show their top edge.
 @Composable
-private fun FolderPictures(
-    folder: Folder,
-    inside: List<CapSummary>,
-    width: Dp,
-    modifier: Modifier = Modifier,
-) {
-    val step = width * 0.52f
-    val pixels = with(LocalDensity.current) { thumbnailBucket(width.toPx()) }
-    Box(modifier) {
-        inside.forEachIndexed { index, cap ->
+private fun FolderPictures(folder: Folder, inside: List<CapSummary>, modifier: Modifier) {
+    val pixels = with(LocalDensity.current) { thumbnailBucket(POCKET_PICTURE.toPx()) }
+    val gap = folder.color.pocket(0.34f)
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        inside.indices.reversed().forEach { index ->
+            val cap = inside[index]
+            val width = POCKET_PICTURE - POCKET_STEP * 2 * index
+            val key = folderPictureKey(folder.id, cap.id)
             CapPicture(
                 cap = cap,
                 pixels = pixels,
                 modifier =
-                    Modifier.offset(x = step * index, y = if (index == 1) 0.dp else 3.dp)
+                    Modifier.padding(top = POCKET_STEP * (FOLDER_PEEKS - 1 - index))
+                        .drawBehind {
+                            val edge = 1.5.dp.toPx()
+                            drawRoundRect(
+                                gap,
+                                Offset(-edge, -edge),
+                                Size(size.width + edge * 2, size.height + edge * 2),
+                                CornerRadius(CapTheme.thumbnailRadius.toPx()),
+                            )
+                        }
                         .size(width, width * 9 / 16)
-                        .graphicsLayer { rotationZ = (index - 1) * 3f }
-                        .capShared(folderPictureKey(folder.id, cap.id)),
+                        .then(if (index < FOLDER_FLIGHTS) Modifier.capShared(key) else Modifier),
                 showsLabels = false,
             )
         }
@@ -189,8 +197,9 @@ private fun FolderPictures(
 
 private val POCKET_WIDTH = 152.dp
 private val POCKET_FRONT = 54.dp
-private val POCKET_RISE = 48.dp
-private val POCKET_PICTURE = 64.dp
+private val POCKET_RISE = 56.dp
+private val POCKET_PICTURE = 128.dp
+private val POCKET_STEP = 6.dp
 
 @Composable
 fun LibraryFolderRow(

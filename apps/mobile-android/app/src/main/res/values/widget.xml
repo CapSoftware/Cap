@@ -18,6 +18,10 @@
     <string name="widget_no_caps">Your latest Caps show up here.</string>
     <string name="widget_signed_out">Sign in to see your Caps here.</string>
     <string name="widget_copy_link">Copy the link to %1$s</string>
+    <string name="widget_sample_first">Product walkthrough</string>
+    <string name="widget_sample_first_length" translatable="false">1:24</string>
+    <string name="widget_sample_second">Weekly update</string>
+    <string name="widget_sample_second_length" translatable="false">3:05</string>
     <string name="widget_meta" translatable="false">%1$s · %2$s</string>
 
     <style name="Widget.Cap.Start" parent="">

@@ -1,7 +1,6 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -20,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -104,7 +104,11 @@ internal fun CapSwipe(
                     alpha = (-shown() / commit).coerceIn(0f, 1f)
                 },
         )
-        Box(Modifier.graphicsLayer { translationX = shown() }.background(CapTheme.colors.canvas)) {
+        val canvas = CapTheme.colors.canvas
+        Box(
+            Modifier.graphicsLayer { translationX = shown() }
+                .drawBehind { if (shown() != 0f) drawRect(canvas) }
+        ) {
             content()
         }
     }

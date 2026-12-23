@@ -17,7 +17,8 @@ data class BubbleSpot(val side: OverlaySide, val along: Double, val size: Double
     companion object {
         const val MIN_SIZE = 72.0
         const val MAX_SIZE = 220.0
-        val DEFAULT = BubbleSpot(OverlaySide.RIGHT, 0.65, 116.0)
+        const val LARGE = 184.0
+        val DEFAULT = BubbleSpot(OverlaySide.RIGHT, 1.0, 116.0)
     }
 }
 
@@ -27,6 +28,7 @@ data class OverlayArea(
     val right: Int,
     val bottom: Int,
     val density: Double,
+    val keyboardTop: Int = bottom,
 ) {
     val width: Int
         get() = right - left
@@ -35,11 +37,87 @@ data class OverlayArea(
         get() = bottom - top
 }
 
-data class OverlayPlacement(val x: Int, val y: Int, val size: Int)
+data class OverlayPlacement(val x: Int, val y: Int, val size: Int) {
+    val bounds: OverlayBounds
+        get() = OverlayBounds(x, y, x + size, y + size)
+}
+
+data class OverlayBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    fun touches(other: OverlayBounds, gap: Int): Boolean =
+        left < other.right + gap &&
+            right > other.left - gap &&
+            top < other.bottom + gap &&
+            bottom > other.top - gap
+}
+
+data class DockSpot(val side: OverlaySide, val along: Double) {
+    fun held(): DockSpot = copy(along = along.coerceIn(0.0, 1.0))
+
+    companion object {
+        val DEFAULT = DockSpot(OverlaySide.RIGHT, 0.36)
+    }
+}
+
+object Throwing {
+    private const val GLIDE_SECONDS = 0.28
+
+    fun landing(position: Double, velocity: Double): Double = position + velocity * GLIDE_SECONDS
+
+    fun side(centre: Double, velocity: Double, area: OverlayArea): OverlaySide =
+        if (landing(centre, velocity) < (area.left + area.right) / 2.0) OverlaySide.LEFT
+        else OverlaySide.RIGHT
+}
+
+object DockLayout {
+    const val MARGIN = 6.0
+    const val GAP = 8.0
+
+    fun place(
+        spot: DockSpot,
+        size: Int,
+        area: OverlayArea,
+        avoid: OverlayBounds? = null,
+    ): OverlayPlacement {
+        val margin = (MARGIN * area.density).roundToInt()
+        val gap = (GAP * area.density).roundToInt()
+        val x =
+            if (spot.side == OverlaySide.LEFT) area.left + margin else area.right - margin - size
+        val first = area.top + margin
+        val last = max(first, area.bottom - margin - size)
+        val lowest = max(first, area.keyboardTop - margin - size)
+        val y = min(first + (spot.along.coerceIn(0.0, 1.0) * (last - first)).roundToInt(), lowest)
+        val wanted = OverlayPlacement(x, y, size)
+        if (avoid == null || !wanted.bounds.touches(avoid, gap)) return wanted
+        return listOf(avoid.top - gap - size, avoid.bottom + gap)
+            .filter { it in first..min(last, lowest) }
+            .minByOrNull { abs(it - y) }
+            ?.let { wanted.copy(y = it) } ?: wanted
+    }
+
+    fun land(
+        x: Double,
+        y: Double,
+        size: Int,
+        velocityX: Double,
+        velocityY: Double,
+        area: OverlayArea,
+    ): DockSpot {
+        val margin = (MARGIN * area.density).roundToInt()
+        val first = area.top + margin
+        val range = area.bottom - margin - size - first
+        val landed = Throwing.landing(y, velocityY)
+        return DockSpot(
+            Throwing.side(x + size / 2.0, velocityX, area),
+            if (range <= 0) 0.0 else ((landed - first) / range).coerceIn(0.0, 1.0),
+        )
+    }
+
+    fun opensUp(dialTop: Int, dialSize: Int, height: Int, area: OverlayArea): Boolean =
+        dialTop + height > area.keyboardTop && dialTop + dialSize - height >= area.top
+}
 
 object BubbleLayout {
     const val MARGIN = 12.0
-    const val GAP = 8.0
 
     fun place(spot: BubbleSpot, area: OverlayArea): OverlayPlacement {
         val margin = px(MARGIN, area)
@@ -48,80 +126,43 @@ object BubbleLayout {
             if (spot.side == OverlaySide.LEFT) area.left + margin else area.right - margin - size
         val first = area.top + margin
         val range = max(0, area.bottom - margin - size - first)
+        val lowest = max(first, area.keyboardTop - margin - size)
         return OverlayPlacement(
             x,
-            first + (spot.along.coerceIn(0.0, 1.0) * range).roundToInt(),
+            min(first + (spot.along.coerceIn(0.0, 1.0) * range).roundToInt(), lowest),
             size,
         )
     }
 
-    fun snap(x: Int, y: Int, size: Int, area: OverlayArea): BubbleSpot {
-        val margin = px(MARGIN, area)
-        val side =
-            if (x + size / 2.0 < (area.left + area.right) / 2.0) OverlaySide.LEFT
-            else OverlaySide.RIGHT
-        val first = area.top + margin
-        val range = area.bottom - margin - size - first
-        val along = if (range <= 0) 0.0 else ((y - first).toDouble() / range).coerceIn(0.0, 1.0)
-        return BubbleSpot(side, along, size / area.density)
+    fun land(
+        x: Double,
+        y: Double,
+        size: Double,
+        velocityX: Double,
+        velocityY: Double,
+        area: OverlayArea,
+    ): BubbleSpot {
+        val centre = Throwing.landing(y + size / 2.0, velocityY)
+        return BubbleSpot(
+            Throwing.side(x + size / 2.0, velocityX, area),
+            if (centre < (area.top + area.keyboardTop) / 2.0) 0.0 else 1.0,
+            size / area.density,
+        )
     }
 
     fun resize(spot: BubbleSpot, scale: Double, area: OverlayArea): BubbleSpot =
         spot.copy(size = fitted(spot.size * scale, area))
 
-    fun controls(
-        bubble: OverlayPlacement?,
-        spot: BubbleSpot,
-        width: Int,
-        height: Int,
-        area: OverlayArea,
-    ): Pair<Int, Int> {
-        val x: Int
-        val y: Int
-        if (bubble == null) {
-            val margin = px(MARGIN, area)
-            x = if (spot.side == OverlaySide.LEFT) area.left else area.right - width
-            val first = area.top + margin
-            val range = max(0, area.bottom - margin - height - first)
-            y = first + (spot.along.coerceIn(0.0, 1.0) * range).roundToInt()
-        } else {
-            val gap = px(GAP, area)
-            x =
-                if (spot.side == OverlaySide.LEFT) bubble.x + bubble.size + gap
-                else bubble.x - gap - width
-            y = bubble.y + (bubble.size - height) / 2
-        }
-        return x.coerceIn(area.left, max(area.left, area.right - width)) to
-            y.coerceIn(area.top, max(area.top, area.bottom - height))
-    }
-
-    fun toolbar(
-        bubble: OverlayPlacement?,
-        requested: Pair<Int, Int>?,
-        width: Int,
-        height: Int,
-        area: OverlayArea,
-    ): Pair<Int, Int> {
-        val lastX = max(area.left, area.right - width)
-        val lastY = max(area.top, area.bottom - height)
-        val x = (requested?.first ?: (area.left + lastX) / 2).coerceIn(area.left, lastX)
-        val y =
-            (requested?.second ?: lastY - min(px(104.0, area), area.height / 8)).coerceIn(
-                area.top,
-                lastY,
-            )
-        if (bubble == null) return x to y
-
-        val gap = px(GAP, area)
-        val above = bubble.y - gap - height
-        val below = bubble.y + bubble.size + gap
-        val left = bubble.x - gap - width
-        val right = bubble.x + bubble.size + gap
-        if (x <= left || x >= right || y <= above || y >= below) return x to y
-        return listOf(x to above, x to below, left to y, right to y)
-            .filter { (a, b) -> a in area.left..lastX && b in area.top..lastY }
-            .minByOrNull { (a, b) -> abs(x - a) + abs(y - b) } ?: (x to y)
-    }
+    fun step(spot: BubbleSpot, area: OverlayArea): BubbleSpot =
+        spot.copy(
+            size =
+                fitted(
+                    if (spot.size < (BubbleSpot.DEFAULT.size + BubbleSpot.LARGE) / 2)
+                        BubbleSpot.LARGE
+                    else BubbleSpot.DEFAULT.size,
+                    area,
+                )
+        )
 
     fun legacyArea(
         appWidth: Int,
