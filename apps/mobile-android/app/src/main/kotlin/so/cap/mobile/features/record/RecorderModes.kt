@@ -259,7 +259,8 @@ private fun ModeMenu(modes: List<RecorderDialMode>, selected: Int, onSelect: (In
                     Text(
                         mode.label,
                         style = CapType.control,
-                        color = if (index == selected) colors.onCanvas else colors.onCanvasSecondary,
+                        color =
+                            if (index == selected) colors.onCanvas else colors.onCanvasSecondary,
                     )
                 }
             }

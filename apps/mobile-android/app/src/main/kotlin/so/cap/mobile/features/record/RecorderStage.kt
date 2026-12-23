@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -189,7 +190,10 @@ internal fun RecorderStage(
         val overPicture = finder != null || picture != null
         val ink = if (overPicture) Color.White else colors.onCanvas
         if (notice != null) {
-            NoticeFace(notice, Modifier.at { motion.pose()?.frame?.let { it.deflate(it.width * .13f) } })
+            NoticeFace(
+                notice,
+                Modifier.at { motion.pose()?.frame?.let { it.deflate(it.width * .13f) } },
+            )
         } else {
             DialFace(motion, dial, clock, words, delay, ink, overPicture)
         }
@@ -231,7 +235,10 @@ private fun Plate(motion: StageMotion, finder: Boolean) {
                             ),
                         )
             )
-            .background(if (finder) Brush.verticalGradient(listOf(colors.panel, colors.panel)) else face, shape)
+            .background(
+                if (finder) Brush.verticalGradient(listOf(colors.panel, colors.panel)) else face,
+                shape,
+            )
     )
 }
 
@@ -255,9 +262,14 @@ private fun DialFace(
     val seat = space?.seat?.width ?: with(density) { 382.dp.toPx() }
     val style =
         remember(readout.length, seat, base, density) {
-            val sample = measurer.measure("0".repeat(readout.length - readout.count { it == ':' }) + "::".take(readout.count { it == ':' }), base, softWrap = false)
-            val scale =
-                minOf(1f, seat * .72f / sample.size.width, seat * .36f / sample.size.height)
+            val sample =
+                measurer.measure(
+                    "0".repeat(readout.length - readout.count { it == ':' }) +
+                        "::".take(readout.count { it == ':' }),
+                    base,
+                    softWrap = false,
+                )
+            val scale = minOf(1f, seat * .72f / sample.size.width, seat * .36f / sample.size.height)
             base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
         }
     Layout(
@@ -288,7 +300,10 @@ private fun DialFace(
             return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
         }
         val lineWidth =
-            min(constraints.maxWidth.toFloat(), pose.frame.width * if (pose.dial > .5f) .66f else .9f)
+            min(
+                    constraints.maxWidth.toFloat(),
+                    pose.frame.width * if (pose.dial > .5f) .66f else .9f,
+                )
                 .roundToInt()
                 .coerceAtLeast(1)
         val line = Constraints(maxWidth = lineWidth)
@@ -349,7 +364,11 @@ private fun Readout(
                 stateDescription = delay.value
                 val last = StartDelay.STOPS.last().toFloat()
                 progressBarRangeInfo =
-                    ProgressBarRangeInfo(delay.seconds.toFloat(), 0f..last, StartDelay.STOPS.size - 2)
+                    ProgressBarRangeInfo(
+                        delay.seconds.toFloat(),
+                        0f..last,
+                        StartDelay.STOPS.size - 2,
+                    )
                 setProgress { wanted ->
                     val by = if (wanted > delay.seconds) 1 else -1
                     val stop = StartDelay.step(delay.seconds, by, delay.minimum)
@@ -397,7 +416,10 @@ private fun NoticeFace(notice: RecorderNotice, modifier: Modifier) {
         modifier.graphicsLayer { alpha = shown }.testTag("recorder-permission"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement =
-            androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            androidx.compose.foundation.layout.Arrangement.spacedBy(
+                8.dp,
+                Alignment.CenterVertically,
+            ),
     ) {
         Text(
             notice.title,

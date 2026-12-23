@@ -207,6 +207,7 @@ fun MainShell(
     }
 
     val afterItem = recordings.afterItem()
+    val recorderInFront = top == Route.Main || top is Route.Record
     val inLibrary = backStack.canSplitLibrary()
     val twoPane = isLargeWindow() && inLibrary
     var libraryOrganization by rememberSaveable { mutableStateOf(session.organizationId) }
@@ -224,10 +225,7 @@ fun MainShell(
         remember(surfaces) {
             derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
         }
-    val darkBars =
-        CapTheme.isDark ||
-            editing ||
-            (afterItem == null && capturing && (top == Route.Main || top is Route.Record))
+    val darkBars = CapTheme.isDark || editing || (afterItem == null && capturing && recorderInFront)
     SystemBarIcons(
         darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
         darkNavigationBar = darkBars,
@@ -586,7 +584,7 @@ fun MainShell(
             if (afterItem != null && afterItem.status !is RecentStatus.Failed) askForNotifications()
         }
         AnimatedVisibility(
-            visible = afterItem != null && !editing,
+            visible = afterItem != null && !editing && !recorderInFront,
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {

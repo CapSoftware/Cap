@@ -7,7 +7,9 @@ import androidx.compose.runtime.setValue
 import so.cap.kit.VoiceLevel
 import so.cap.kit.VoiceTrail
 
-/** The last second or so of the real microphone. Nothing is drawn, or redrawn, while it is quiet. */
+/**
+ * The last second or so of the real microphone. Nothing is drawn, or redrawn, while it is quiet.
+ */
 @Stable
 internal class RecorderVoice {
     private val trail = VoiceTrail(SAMPLES)

@@ -92,11 +92,9 @@ internal fun FollowClock(state: DialState, clock: DialClock) {
                         state.angle = StartDelay.degrees(clock.seconds.toFloat()) + it
                     }
                 }
-            is DialClock.Counting ->
-                state.follow { StartDelay.degrees(clock.leftMillis() / 1000f) }
+            is DialClock.Counting -> state.follow { StartDelay.degrees(clock.leftMillis() / 1000f) }
             is DialClock.Running ->
-                if (clock.paused) state.angle = clock.degrees()
-                else state.follow(clock::degrees)
+                if (clock.paused) state.angle = clock.degrees() else state.follow(clock::degrees)
         }
     }
 }
@@ -155,7 +153,13 @@ internal fun MinuteDial(
     val numbers =
         remember(measurer) {
             StartDelay.STOPS.filter { it > 0 }
-                .map { it to measurer.measure(it.toString(), CapType.control.copy(fontFeatureSettings = "tnum")) }
+                .map {
+                    it to
+                        measurer.measure(
+                            it.toString(),
+                            CapType.control.copy(fontFeatureSettings = "tnum"),
+                        )
+                }
         }
     val ink =
         DialInk(
@@ -176,7 +180,8 @@ internal fun MinuteDial(
                     val centre = Offset(size.width / 2f, size.height / 2f)
                     val reach = size.width * FACE * .88f
                     val at = centre + polar(state.angle, reach)
-                    if ((down.position - at).getDistance() > HAND_REACH.toPx()) return@awaitEachGesture
+                    if ((down.position - at).getDistance() > HAND_REACH.toPx())
+                        return@awaitEachGesture
                     down.consume()
                     fun degrees(change: PointerInputChange): Float =
                         StartDelay.degreesAt(

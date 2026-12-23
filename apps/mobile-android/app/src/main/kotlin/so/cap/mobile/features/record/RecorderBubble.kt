@@ -60,10 +60,9 @@ internal enum class BubbleCorner(val label: Int, val x: Int, val y: Int) {
         )
 
     companion object {
-        fun of(spot: BubbleSpot): BubbleCorner =
-            entries.first {
-                (it.x < 0) == (spot.side == OverlaySide.LEFT) && (it.y < 0) == (spot.along < .5)
-            }
+        fun of(spot: BubbleSpot): BubbleCorner = entries.first {
+            (it.x < 0) == (spot.side == OverlaySide.LEFT) && (it.y < 0) == (spot.along < .5)
+        }
     }
 }
 
@@ -159,7 +158,9 @@ internal fun CameraBubble(seat: CameraSeat?, dial: () -> Rect?, modifier: Modifi
                         val velocity = Offset(speed.x, speed.y)
                         val landing = centre(at) + moved.value + velocity * .12f
                         move(
-                            BubbleCorner.entries.minBy { (centre(it) - landing).getDistanceSquared() },
+                            BubbleCorner.entries.minBy {
+                                (centre(it) - landing).getDistanceSquared()
+                            },
                             velocity,
                         )
                     },
@@ -197,6 +198,9 @@ internal fun CameraBubble(seat: CameraSeat?, dial: () -> Rect?, modifier: Modifi
             RecorderIcon(R.drawable.ic_cap_camera, CapTheme.colors.onCanvasSecondary)
             current.preview(Modifier.fillMaxSize())
         }
-        Box(Modifier.fillMaxSize().border(1.dp, CapTheme.colors.hairline.copy(alpha = .5f), CircleShape))
+        Box(
+            Modifier.fillMaxSize()
+                .border(1.dp, CapTheme.colors.hairline.copy(alpha = .5f), CircleShape)
+        )
     }
 }

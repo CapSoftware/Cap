@@ -3,10 +3,9 @@ package so.cap.mobile.features.record
 import android.content.Context
 import android.os.StatFs
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -158,7 +157,11 @@ internal fun RecorderControls(
     val dial = remember { DialState(delay) }
 
     val limit =
-        appliedLimit(cameraRecording != null || studioRecording != null, screenRecording, model.limit)
+        appliedLimit(
+            cameraRecording != null || studioRecording != null,
+            screenRecording,
+            model.limit,
+        )
     val elapsed: () -> Long = {
         when {
             screenRecording != null -> screenRecording.elapsed(System.currentTimeMillis())
@@ -333,7 +336,9 @@ internal fun RecorderControls(
                 ActionGlyph.Icon(if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause),
                 if (paused) ActionTone.Go else ActionTone.Quiet,
                 description =
-                    stringResource(if (paused) R.string.recorder_resume else R.string.recorder_pause),
+                    stringResource(
+                        if (paused) R.string.recorder_resume else R.string.recorder_pause
+                    ),
                 tag = "recorder-pause",
             ) {
                 haptics.detent()
@@ -353,7 +358,9 @@ internal fun RecorderControls(
             model.hasMicrophone -> model.toggleScreenMicrophone()
             else ->
                 permissions.ask(RuntimeAppPermission.Microphone) { outcome ->
-                    model.updateMicrophonePermission(RuntimeAppPermission.Microphone.granted(context))
+                    model.updateMicrophonePermission(
+                        RuntimeAppPermission.Microphone.granted(context)
+                    )
                     if (outcome == PermissionOutcome.Granted && !model.screenMicrophone) {
                         model.toggleScreenMicrophone()
                     }
@@ -487,7 +494,9 @@ internal fun RecorderControls(
     val corner = rememberBubbleCorner(capture)
     var bubbleBack by rememberSaveable { mutableStateOf(false) }
     val withCamera =
-        idle && ((screenMode && overlay.screenCamera) || (captureMode == CaptureMode.STUDIO && studio.camera))
+        idle &&
+            ((screenMode && overlay.screenCamera) ||
+                (captureMode == CaptureMode.STUDIO && studio.camera))
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
     RecorderHome(
@@ -512,7 +521,13 @@ internal fun RecorderControls(
         primary = primary,
         choices = choices,
         header =
-            RecorderHeader(latest, account, onOpenLibrary, onOpenSettings, coordinator::dismissAfter),
+            RecorderHeader(
+                latest,
+                account,
+                onOpenLibrary,
+                onOpenSettings,
+                coordinator::dismissAfter,
+            ),
         delay =
             if (!idle || notice != null) null
             else
@@ -572,7 +587,8 @@ private fun dialWords(
         when (phase) {
             RecorderVisualPhase.Countdown ->
                 stringResource(
-                    if (shots) R.string.recorder_countdown_shot else R.string.recorder_countdown_hint
+                    if (shots) R.string.recorder_countdown_shot
+                    else R.string.recorder_countdown_hint
                 )
             RecorderVisualPhase.Live ->
                 stringResource(
@@ -593,7 +609,11 @@ private fun dialWords(
                     preparing -> stringResource(R.string.record_starting_camera)
                     shots ->
                         resources.displayMetrics.let {
-                            stringResource(R.string.record_dimensions, it.widthPixels, it.heightPixels)
+                            stringResource(
+                                R.string.record_dimensions,
+                                it.widthPixels,
+                                it.heightPixels,
+                            )
                         }
                     mode == CaptureMode.STUDIO -> stringResource(R.string.recorder_studio_caption)
                     else -> stringResource(R.string.recorder_instant_caption)
@@ -735,7 +755,9 @@ private fun recordingChoices(
     return RecorderChoices(key, items)
 }
 
-/** Listens only while this screen is in front, idle, and allowed to; the recording owns it after. */
+/**
+ * Listens only while this screen is in front, idle, and allowed to; the recording owns it after.
+ */
 @Composable
 private fun HearTheRoom(voice: RecorderVoice, listening: Boolean) {
     val owner = LocalLifecycleOwner.current
@@ -840,4 +862,3 @@ internal fun ModePicker(
         }
     }
 }
-

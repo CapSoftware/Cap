@@ -12,15 +12,19 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -272,11 +276,18 @@ private fun ResultInfo(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (status is RecentStatus.Failed) {
-                Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(18.dp), colors.onCanvas)
+                Icon(
+                    painterResource(R.drawable.ic_warning),
+                    null,
+                    Modifier.size(18.dp),
+                    colors.onCanvas,
+                )
             }
             AnimatedContent(
                 line,
-                transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+                transitionSpec = {
+                    fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
+                },
                 label = "after-line",
             ) {
                 Text(
@@ -314,12 +325,14 @@ private fun ResultInfo(
 private fun TitleField(title: String, editable: Boolean, onRename: (String) -> Unit) {
     val colors = CapTheme.colors
     val focus = LocalFocusManager.current
-    var draft by rememberSaveable(title) { mutableStateOf(title) }
+    val draft = rememberTextFieldState(title)
     var focused by remember { mutableStateOf(false) }
     val rename = stringResource(R.string.after_rename)
+    LaunchedEffect(title) { if (!focused) draft.setTextAndPlaceCursorAtEnd(title) }
     fun save() {
-        val wanted = draft.trim()
-        if (wanted.isEmpty()) draft = title else if (wanted != title) onRename(wanted)
+        val wanted = draft.text.toString().trim()
+        if (wanted.isEmpty()) draft.setTextAndPlaceCursorAtEnd(title)
+        else if (wanted != title) onRename(wanted)
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -327,9 +340,8 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
     ) {
         BasicTextField(
             draft,
-            { draft = it },
             enabled = editable,
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             textStyle =
                 CapType.panelHeading
                     .copy(fontSize = CapType.control.fontSize * 1.375f)
@@ -340,16 +352,17 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
                     capitalization = KeyboardCapitalization.Sentences,
                     imeAction = ImeAction.Done,
                 ),
-            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+            onKeyboardAction = { focus.clearFocus() },
             modifier =
                 Modifier.weight(1f, fill = false)
+                    .width(IntrinsicSize.Min)
                     .testTag("afterRename")
                     .semantics { if (editable) contentDescription = rename }
                     .onFocusChanged {
                         if (focused && !it.isFocused) save()
                         focused = it.isFocused
                     },
-            decorationBox = { field ->
+            decorator = { field ->
                 Box(
                     Modifier.widthIn(min = 48.dp).heightIn(min = 40.dp),
                     contentAlignment = Alignment.Center,

@@ -6,7 +6,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +45,9 @@ import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-/** One thing to choose before or while recording. [on] is null for an action that isn't a switch. */
+/**
+ * One thing to choose before or while recording. [on] is null for an action that isn't a switch.
+ */
 internal class RecorderChoice(
     val id: String,
     val label: String,
@@ -84,7 +85,9 @@ internal fun RecorderChoiceStrip(choices: RecorderChoices, modifier: Modifier = 
     ) { shown ->
         if (stacked) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Center) {
-                shown.items.forEach { key(it.id) { Choice(it, stacked, Modifier.fillMaxWidth().height(row)) } }
+                shown.items.forEach {
+                    key(it.id) { Choice(it, stacked, Modifier.fillMaxWidth().height(row)) }
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -117,7 +120,11 @@ private fun Choice(choice: RecorderChoice, stacked: Boolean, modifier: Modifier)
                 .clip(RoundedCornerShape(CapTheme.actionRadius))
                 .then(
                     if (choice.on == null)
-                        Modifier.clickable(enabled = choice.enabled, role = Role.Button, onClick = action)
+                        Modifier.clickable(
+                            enabled = choice.enabled,
+                            role = Role.Button,
+                            onClick = action,
+                        )
                     else
                         Modifier.toggleable(
                             choice.on,
@@ -171,7 +178,10 @@ private fun ChoiceIcon(@DrawableRes icon: Int, ink: Color, size: Dp) {
 
 @Composable
 private fun ChoiceLabel(choice: RecorderChoice, ink: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Text(
             choice.label,
             style = CapType.secondary.copy(fontWeight = FontWeight.Medium),
@@ -181,7 +191,12 @@ private fun ChoiceLabel(choice: RecorderChoice, ink: Color) {
             modifier = Modifier.weight(1f, fill = false),
         )
         if (choice.opens) {
-            Icon(painterResource(R.drawable.ic_cap_chevron_down), null, Modifier.size(16.dp), tint = ink)
+            Icon(
+                painterResource(R.drawable.ic_cap_chevron_down),
+                null,
+                Modifier.size(16.dp),
+                tint = ink,
+            )
         }
     }
 }

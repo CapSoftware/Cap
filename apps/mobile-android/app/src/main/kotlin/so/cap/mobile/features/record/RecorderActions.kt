@@ -179,7 +179,8 @@ private fun ActionButton(action: RecorderAction, enabled: Boolean = action.enabl
         AnimatedContent(
             action.label to action.glyph,
             transitionSpec = {
-                (fadeIn(CapMotion.fade()) + slideInVertically(CapMotion.snappy()) { it / 3 }) togetherWith
+                (fadeIn(CapMotion.fade()) +
+                    slideInVertically(CapMotion.snappy()) { it / 3 }) togetherWith
                     (fadeOut(CapMotion.fade()) + slideOutVertically(CapMotion.snappy()) { -it / 3 })
             },
             contentAlignment = Alignment.Center,
@@ -199,7 +200,8 @@ private fun ActionButton(action: RecorderAction, enabled: Boolean = action.enabl
 @Composable
 private fun Glyph(glyph: ActionGlyph, ink: Color) {
     when (glyph) {
-        is ActionGlyph.Icon -> Icon(painterResource(glyph.id), null, Modifier.size(22.dp), tint = ink)
+        is ActionGlyph.Icon ->
+            Icon(painterResource(glyph.id), null, Modifier.size(22.dp), tint = ink)
         ActionGlyph.Record ->
             Canvas(Modifier.size(24.dp)) {
                 drawCircle(ink, size.width / 2f - 1.dp.toPx(), style = Stroke(2.dp.toPx()))

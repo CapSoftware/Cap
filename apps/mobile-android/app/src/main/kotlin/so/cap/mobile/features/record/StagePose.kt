@@ -53,7 +53,8 @@ internal data class StageSpace(
 
     fun pose(form: StageForm, finderAspect: Float, pictureAspect: Float): StagePose =
         when (form) {
-            StageForm.Dial -> StagePose(seat, seat.width / 2f, seat.inner(), seat.width, seat.center, 1f)
+            StageForm.Dial ->
+                StagePose(seat, seat.width / 2f, seat.inner(), seat.width, seat.center, 1f)
             StageForm.Finder,
             StageForm.FinderCounting,
             StageForm.FinderLive -> {
@@ -64,7 +65,8 @@ internal data class StageSpace(
                     28f * density,
                     seat.inner(),
                     seat.width,
-                    if (counting) frame.center else Offset(frame.center.x, frame.top + 34f * density),
+                    if (counting) frame.center
+                    else Offset(frame.center.x, frame.top + 34f * density),
                     if (counting) 1f else DOCKED,
                     dial = 0f,
                     caption = if (counting) 0f else 1f,

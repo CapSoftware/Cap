@@ -71,8 +71,7 @@ internal fun RecordingPicture(local: ImageBitmap?, cap: CapSummary?, modifier: M
     }
 }
 
-private val Night =
-    Brush.verticalGradient(listOf(Color(0xFF1C2331), Color(0xFF0D1017)))
+private val Night = Brush.verticalGradient(listOf(Color(0xFF1C2331), Color(0xFF0D1017)))
 
 private val BottomShade =
     Brush.verticalGradient(.62f to Color.Transparent, 1f to Color.Black.copy(alpha = .58f))

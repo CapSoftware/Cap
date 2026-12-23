@@ -32,7 +32,8 @@ class RecordingCountdown(
         val version = ++generation
         job =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                // Held until the action is done, so the clock runs into the recording without a gap.
+                // Held until the action is done, so the clock runs into the recording without a
+                // gap.
                 endsAtMillis = System.currentTimeMillis() + seconds * tickMillis
                 if (seconds > 0) {
                     remaining = seconds

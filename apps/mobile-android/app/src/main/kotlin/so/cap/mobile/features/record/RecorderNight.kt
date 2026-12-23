@@ -64,7 +64,9 @@ internal fun RecorderNight(
                 val radius = reach * if (shown) open.value else 1f - open.value
                 edge.reset()
                 edge.addOval(Rect(middle, radius.coerceAtLeast(0f)))
-                clipPath(edge, if (shown) ClipOp.Difference else ClipOp.Intersect) { drawImage(old) }
+                clipPath(edge, if (shown) ClipOp.Difference else ClipOp.Intersect) {
+                    drawImage(old)
+                }
             }
         ) {
             content()

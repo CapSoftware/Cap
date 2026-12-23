@@ -230,7 +230,9 @@ private fun RecorderBody(
     Layout(
         contents = listOf(stage, header, switch, shelf, strip, info),
         modifier = modifier.fillMaxWidth().onPlaced { motion.origin = it.positionInRoot() },
-    ) { (stages, headers, switches, shelves, strips, infos), constraints ->
+    ) { slots, constraints ->
+        val (stages, headers, switches, shelves, strips) = slots
+        val infos = slots[5]
         val width = constraints.maxWidth
         val pane = if (wide) width / 2 else width
         val line = Constraints(minWidth = pane, maxWidth = pane)
@@ -263,7 +265,13 @@ private fun RecorderBody(
             area = Rect(12.dp.toPx(), from, width - 12.dp.toPx(), to)
             infoTop = to + hintsHeight - resultsHeight
         }
-        val space = StageSpace(density, area.top.coerceAtMost(0f), area, if (after) infoTop else area.bottom + 20.dp.toPx())
+        val space =
+            StageSpace(
+                density,
+                area.top.coerceAtMost(0f),
+                area,
+                if (after) infoTop else area.bottom + 20.dp.toPx(),
+            )
         if (motion.space != space) motion.space = space
         val objects = stages.map { it.measure(Constraints.fixed(width, total)) }
         layout(width, total) {
@@ -289,7 +297,11 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
             modifier = Modifier.padding(end = 4.dp).goneWhen(!idle),
             navigation = {
                 if (compact) {
-                    RecorderLibraryTile(header.latestCap, enabled = idle, onClick = header.onLibrary)
+                    RecorderLibraryTile(
+                        header.latestCap,
+                        enabled = idle,
+                        onClick = header.onLibrary,
+                    )
                 } else {
                     Image(
                         painterResource(CapTheme.lockup),
@@ -300,7 +312,11 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
             },
             actions = {
                 if (!compact) {
-                    RecorderLibraryTile(header.latestCap, enabled = idle, onClick = header.onLibrary)
+                    RecorderLibraryTile(
+                        header.latestCap,
+                        enabled = idle,
+                        onClick = header.onLibrary,
+                    )
                 }
                 CapIconButton(
                     icon = R.drawable.ic_recorder_settings,
@@ -309,7 +325,8 @@ private fun RecorderHeaderBar(header: RecorderHeader, idle: Boolean, after: Bool
                     tint = colors.onCanvas,
                     modifier =
                         Modifier.clip(CircleShape).semantics {
-                            if (header.accountName.isNotBlank()) stateDescription = header.accountName
+                            if (header.accountName.isNotBlank())
+                                stateDescription = header.accountName
                         },
                 )
             },

@@ -83,7 +83,6 @@ import so.cap.mobile.designsystem.ToastHost
 import so.cap.mobile.designsystem.TonalButton
 import so.cap.mobile.designsystem.shimmering
 import so.cap.mobile.features.analytics.TrendCard
-import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
