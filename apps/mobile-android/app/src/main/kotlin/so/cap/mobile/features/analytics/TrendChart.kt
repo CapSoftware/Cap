@@ -499,7 +499,8 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         if (previous != null) drawScale(previous, top, centre, stale)
     }
 
-    val ruler = bottom + 6.dp.toPx()
+    val ruler = bottom + 4.dp.toPx()
+    drawLine(colors.hairline, Offset(0f, bottom), Offset(right, bottom), hairline)
     if (previous != null) drawTicks(previous, shape, left, plot, ruler, 1f - settled, colors)
     drawTicks(frame, shape, left, plot, ruler, if (previous == null) 1f else settled, colors)
     drawDates(frame, fresh)
@@ -524,13 +525,15 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
         }
     }
 
-    val showsEvery = points.size <= 8
+    val showsEvery = points.size <= 8 && scene.trend.largest > 0
     for (index in points.indices) {
         val isAlone = scene.isAlone(index)
         if (!isAlone && !showsEvery) continue
-        val x = left + plot * shape.position(scene.times[index])
+        val position = shape.position(scene.times[index])
+        val x = left + plot * position
         if (x < left - 1f || x > left + plot + 1f) continue
-        val y = bottom - height * scene.heights[index]
+        val drawn = if (isAlone) Float.NaN else shape.heightAt(position)
+        val y = bottom - height * if (drawn.isNaN()) scene.heights[index] else drawn
         val dim = if (presence > 0f && x > handX) 1f - 0.68f * presence.coerceIn(0f, 1f) else 1f
         val radius = (if (isAlone) 5.dp else 3.5.dp).toPx() * fresh
         if (isAlone) {
@@ -587,11 +590,13 @@ private fun DrawScope.drawTicks(
     val long = 9.dp.toPx()
     val width = 1.dp.toPx()
     val times = frame.scene.times
+    val isCrowded = plot / times.size < 6.dp.toPx()
     for (index in times.indices) {
         val position = shape.position(times[index])
         if (position < -0.001f || position > 1.001f) continue
         val x = left + plot * position
         val isLabelled = index in frame.labelled
+        if (isCrowded && !isLabelled) continue
         drawLine(
             if (isLabelled) colors.onCanvasSecondary else colors.mutedControl,
             Offset(x, top),

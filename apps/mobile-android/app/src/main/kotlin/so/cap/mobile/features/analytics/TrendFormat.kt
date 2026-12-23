@@ -37,7 +37,8 @@ internal class TrendFormat(
     private val hour = formatter(if (is24Hour) "Hm" else "h", zone)
     private val weekday = formatter("EEE", ZoneOffset.UTC)
     private val day = formatter("MMMd", ZoneOffset.UTC)
-    private val month = formatter("yMMM", ZoneOffset.UTC)
+    private val month = formatter("MMM", ZoneOffset.UTC)
+    private val monthAndYear = formatter("yMMM", ZoneOffset.UTC)
     private val fullDay = formatter("EEEEMMMMd", ZoneOffset.UTC)
     private val longDay = formatter("MMMMd", ZoneOffset.UTC)
     private val dayAndYear = formatter("yMMMMd", ZoneOffset.UTC)
@@ -63,11 +64,8 @@ internal class TrendFormat(
             AnalyticsRange.WEEK -> weekday.format(point.at)
             AnalyticsRange.MONTH -> day.format(point.at)
             AnalyticsRange.LIFETIME ->
-                if (
-                    Duration.between(trend.points.first().start, trend.points.last().end) >
-                        MONTHS_FROM
-                )
-                    month.format(point.at)
+                if (trend.spansMonths)
+                    (if (trend.isWithinAYear) month else monthAndYear).format(point.at)
                 else day.format(point.at)
         }
 
@@ -174,11 +172,13 @@ internal class TrendFormat(
         val midnight = now.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(ZoneOffset.UTC)
         return formatter(if (is24Hour) "Hm" else "hm", zone).format(midnight)
     }
-
-    private companion object {
-        val MONTHS_FROM: Duration = Duration.ofDays(150)
-    }
 }
+
+private val Trend.isWithinAYear: Boolean
+    get() {
+        fun year(at: Instant) = at.atZone(ZoneOffset.UTC).year
+        return year(points.first().start) == year(points.last().at)
+    }
 
 internal val AnalyticsMetric.title: Int
     get() =

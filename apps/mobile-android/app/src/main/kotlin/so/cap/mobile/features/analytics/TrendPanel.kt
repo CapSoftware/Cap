@@ -30,6 +30,7 @@ internal fun rememberTrendFormat(): TrendFormat {
 internal fun TrendPanel(
     shown: AnalyticsModel.Shown,
     wider: AnalyticsSnapshot?,
+    isComparing: Boolean,
     metric: AnalyticsMetric,
     format: TrendFormat,
     isPending: Boolean,
@@ -41,14 +42,17 @@ internal fun TrendPanel(
     val state = rememberTrendChartState()
     val scene = remember(shown, metric) { TrendScene(shown.range, metric, shown.snapshot) }
     val text =
-        remember(scene, wider, format) {
+        remember(scene, wider, isComparing, format) {
             val count = metric.total(shown.snapshot.data.counts)
             val comparison = TrendComparison.of(shown.range, metric, shown.snapshot, wider)
             HeadlineText(
                 count,
                 format.caption(metric, count, format.period(shown.range, scene.trend)),
-                comparison?.let(format::comparison)
-                    ?: format.busiest(shown.range, scene.trend).orEmpty(),
+                when {
+                    comparison != null -> format.comparison(comparison)
+                    isComparing -> ""
+                    else -> format.busiest(shown.range, scene.trend).orEmpty()
+                },
             )
         }
     Headline(

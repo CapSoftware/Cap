@@ -1,6 +1,7 @@
 package so.cap.mobile.features.analytics
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,12 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import so.cap.kit.CapFormat
@@ -43,7 +45,7 @@ import so.cap.mobile.designsystem.monospacedDigit
 internal class HeadlineText(val count: Int, val caption: String, val detail: String)
 
 private class Readout(
-    val number: TextLayoutResult,
+    val digits: List<TextLayoutResult>,
     val caption: TextLayoutResult,
     val detail: TextLayoutResult,
 )
@@ -91,31 +93,30 @@ internal fun Headline(
         val lines = if (density.fontScale > 1.2f) 2 else 1
         val slots =
             with(density) {
-                Triple(
-                    (size * 1.08f).toDp(),
-                    (CapType.reading.lineHeight * lines).toDp(),
-                    (CapType.bodyText.lineHeight * lines).toDp(),
-                )
+                (size * 1.12f).toDp() to
+                    (CapType.reading.lineHeight.toDp() + CapType.bodyText.lineHeight.toDp()) * lines
             }
         Column(
-            Modifier.graphicsLayer {
+            Modifier.height(slots.first + slots.second).graphicsLayer {
                 alpha = if (state.held >= 0) 0f else if (isPending) 0.4f else 1f
             }
         ) {
             Box(Modifier.height(slots.first), contentAlignment = Alignment.CenterStart) {
-                RollingNumber(format.headline(text.count), text.count, numberStyle)
+                RollingNumber(
+                    format.headline(text.count),
+                    text.count,
+                    numberStyle.copy(color = colors.onCanvas),
+                )
             }
             ChangingLine(
                 text.caption,
                 CapType.reading.copy(color = colors.onCanvas),
                 lines,
-                Modifier.height(slots.second),
             )
             ChangingLine(
                 text.detail,
                 CapType.bodyText.copy(color = colors.onCanvasSecondary),
                 lines,
-                Modifier.height(slots.third),
             )
         }
         val readouts =
@@ -139,11 +140,13 @@ internal fun Headline(
                             )
                         val moment = format.moment(scene.range, point)
                         Readout(
-                                measure(
-                                    format.headline(point.value),
-                                    numberStyle.copy(color = colors.onCanvas),
-                                    1,
-                                ),
+                                format.headline(point.value).map {
+                                    measure(
+                                        it.toString(),
+                                        numberStyle.copy(color = colors.onCanvas),
+                                        1,
+                                    )
+                                },
                                 measure(
                                     format.caption(scene.metric, point.value, moment),
                                     CapType.reading.copy(color = colors.onCanvas),
@@ -158,40 +161,54 @@ internal fun Headline(
                             .also { readouts[index] = it }
                     }
             val number = slots.first.toPx()
-            drawText(
-                readout.number,
-                topLeft = Offset(0f, (number - readout.number.size.height) / 2),
-            )
+            var x = 0f
+            readout.digits.forEach {
+                drawText(it, topLeft = Offset(x, (number - it.size.height) / 2))
+                x += it.size.width
+            }
             drawText(readout.caption, topLeft = Offset(0f, number))
-            drawText(readout.detail, topLeft = Offset(0f, number + slots.second.toPx()))
+            drawText(
+                readout.detail,
+                topLeft = Offset(0f, number + readout.caption.size.height),
+            )
         }
     }
 }
 
+private fun lineChange() =
+    ContentTransform(
+        fadeIn(tween(140, delayMillis = 50)),
+        fadeOut(tween(60)),
+        sizeTransform = null,
+    )
+
 @Composable
 private fun RollingNumber(text: String, value: Int, style: TextStyle) {
-    Row {
-        text.forEachIndexed { index, _ ->
-            key(text.length - index) {
+    AnimatedContent(
+        targetState = text to value,
+        transitionSpec = { lineChange() },
+        contentKey = { it.first.length },
+        label = "number",
+    ) { (digits, count) ->
+        Row {
+            digits.forEachIndexed { index, _ ->
                 AnimatedContent(
-                    targetState = value to text[index],
+                    targetState = count to digits[index],
+                    modifier = Modifier.clipToBounds(),
                     transitionSpec = {
                         val direction = if (targetState.first >= initialState.first) 1 else -1
-                        (slideInVertically(CapMotion.smooth()) { it / 3 * direction } +
-                            fadeIn(CapMotion.fade())) togetherWith
-                            (slideOutVertically(CapMotion.smooth()) { -it / 3 * direction } +
-                                fadeOut(CapMotion.fade())) using
+                        slideInVertically(CapMotion.smooth(IntOffset(1, 1))) {
+                            it * direction
+                        } togetherWith
+                            slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) {
+                                -it * direction
+                            } using
                             null
                     },
                     contentKey = { it.second },
                     label = "digit",
                 ) { (_, digit) ->
-                    Text(
-                        digit.toString(),
-                        style = style,
-                        color = CapTheme.colors.onCanvas,
-                        maxLines = 1,
-                    )
+                    BasicText(digit.toString(), style = style, maxLines = 1)
                 }
             }
         }
@@ -199,15 +216,12 @@ private fun RollingNumber(text: String, value: Int, style: TextStyle) {
 }
 
 @Composable
-private fun ChangingLine(text: String, style: TextStyle, lines: Int, modifier: Modifier) {
+private fun ChangingLine(text: String, style: TextStyle, lines: Int) {
     AnimatedContent(
         targetState = text,
-        modifier = modifier,
-        transitionSpec = {
-            fadeIn(tween(140, delayMillis = 70)) togetherWith fadeOut(tween(70)) using null
-        },
+        transitionSpec = { lineChange() },
         label = "line",
     ) { value ->
-        Text(value, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
+        BasicText(value, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
     }
 }

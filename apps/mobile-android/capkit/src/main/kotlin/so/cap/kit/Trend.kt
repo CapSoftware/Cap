@@ -3,6 +3,7 @@ package so.cap.kit
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -53,10 +54,17 @@ data class Trend(val points: List<TrendPoint>, val breaks: Set<Int> = emptySet()
             .maxByOrNull { points[it].value }
             ?.takeIf { largest > 0 && points.count { it.value == largest } == 1 }
 
+    val spansMonths: Boolean
+        get() =
+            points.isNotEmpty() &&
+                Duration.between(points.first().start, points.last().end) > MONTHS_FROM
+
     val lastActive: TrendPoint?
         get() = points.lastOrNull { it.value > 0 }
 
     companion object {
+        private val MONTHS_FROM = Duration.ofDays(150)
+
         fun of(snapshot: AnalyticsSnapshot, range: AnalyticsRange, metric: AnalyticsMetric): Trend {
             val unit = if (range.usesHourlyBuckets) Duration.ofHours(1) else Duration.ofDays(1)
             val values =
@@ -274,10 +282,20 @@ object TrendLabels {
                 AnalyticsRange.WEEK -> listOf(1, 2, 3).map(::every)
                 AnalyticsRange.MONTH -> listOf(7, 10, 15).map(::every)
                 AnalyticsRange.LIFETIME ->
-                    listOf(4, 3, 2).map { every(((last + it - 1) / it).coerceAtLeast(1)) }
+                    if (trend.spansMonths) months(points)
+                    else listOf(4, 3, 2).map { every(((last + it - 1) / it).coerceAtLeast(1)) }
             }
         return (spread + listOf<List<Int>>(listOf(0, last).distinct(), listOf(last))).filter {
             it.isNotEmpty()
+        }
+    }
+
+    private fun months(points: List<TrendPoint>): List<List<Int>> {
+        fun month(index: Int) =
+            points[index].at.atZone(ZoneOffset.UTC).let { it.year * 12 + it.monthValue }
+        val firsts = points.indices.drop(1).filter { month(it) != month(it - 1) }
+        return listOf(1, 2, 3, 6, 12, 24).map { step ->
+            firsts.filter { (month(firsts.last()) - month(it)) % step == 0 }
         }
     }
 

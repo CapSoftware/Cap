@@ -605,6 +605,7 @@ private fun ChartSamples() {
             TrendPanel(
                 shown,
                 wider = null,
+                isComparing = false,
                 AnalyticsMetric.VIEWS,
                 rememberTrendFormat(),
                 isPending = false,

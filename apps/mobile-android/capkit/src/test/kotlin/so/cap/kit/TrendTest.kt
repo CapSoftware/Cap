@@ -288,6 +288,19 @@ class TrendTest {
     }
 
     @Test
+    fun aLongHistoryIsLabelledWhereMonthsStartAndAtEvenSteps() {
+        val trend = views(daily(214) { 1 }, AnalyticsRange.LIFETIME)
+        val candidates =
+            TrendLabels.candidates(trend, AnalyticsRange.LIFETIME, ZoneOffset.UTC).map { indices ->
+                indices.map { trend.points[it].at.toString().take(10) }
+            }
+
+        assertEquals((6..12).map { "2026-%02d-01".format(it) }, candidates[0])
+        assertEquals((6..12 step 2).map { "2026-%02d-01".format(it) }, candidates[1])
+        assertEquals(listOf("2026-06-01", "2026-09-01", "2026-12-01"), candidates[2])
+    }
+
+    @Test
     fun nothingToShowNeedsNoLabels() {
         assertEquals(
             emptyList<List<Int>>(),

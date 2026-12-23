@@ -60,7 +60,7 @@ private fun Message(title: String, body: String, modifier: Modifier = Modifier) 
 
 @Composable
 internal fun Failure(error: CapApiError, onRetry: () -> Unit) {
-    Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Message(stringResource(R.string.analytics_failed_title), error.description)
         CapButton(
             stringResource(R.string.analytics_try_again),
@@ -181,7 +181,7 @@ internal fun LeadPlaceholder(size: TextUnit) {
     val loading = stringResource(R.string.analytics_loading)
     val density = LocalDensity.current
     val (number, caption, detail) =
-        with(density) { Triple((size * 1.08f).toDp(), 25.sp.toDp(), 23.sp.toDp()) }
+        with(density) { Triple((size * 1.12f).toDp(), 25.sp.toDp(), 23.sp.toDp()) }
     Column(Modifier.padding(top = 12.dp).semantics { contentDescription = loading }.shimmering()) {
         Box(Modifier.height(number), contentAlignment = Alignment.CenterStart) {
             SkeletonBlock(Modifier.size(150.dp, number * 0.66f))

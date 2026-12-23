@@ -86,6 +86,8 @@ class AnalyticsModel(
     fun loaded(range: AnalyticsRange): AnalyticsSnapshot? =
         (states[key.copy(range = range)] as? State.Loaded)?.snapshot
 
+    fun isLoading(range: AnalyticsRange): Boolean = key.copy(range = range) in refreshing
+
     fun select(next: AnalyticsRange) {
         if (next == range) return
         if (state is State.Loaded) previousRange = range

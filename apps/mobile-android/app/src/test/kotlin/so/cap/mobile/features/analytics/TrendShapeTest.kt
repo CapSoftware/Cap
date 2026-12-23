@@ -2,6 +2,7 @@ package so.cap.mobile.features.analytics
 
 import java.time.Duration
 import java.time.Instant
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,6 +77,21 @@ class TrendShapeTest {
         }
         assertEquals(month.start, shape.start, 1.0)
         assertEquals(month.end, shape.end, 1.0)
+    }
+
+    @Test
+    fun theLineNeverStepsWhereOneRangeEndsAndTheOtherGoesOn() {
+        for ((from, to) in listOf(week to month, month to week)) {
+            val shape = TrendShape()
+            shape.retarget(from)
+            shape.advance(1f)
+            shape.retarget(to)
+            for (progress in listOf(0.1f, 0.3f, 0.5f, 0.7f, 0.9f)) {
+                shape.advance(progress)
+                val steepest = shape.heights.toList().zipWithNext { a, b -> abs(b - a) }.max()
+                assertTrue("a step of $steepest at $progress", steepest < 0.1f)
+            }
+        }
     }
 
     @Test

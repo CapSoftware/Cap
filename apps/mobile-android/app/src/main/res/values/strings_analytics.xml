@@ -2,7 +2,7 @@
 <resources>
     <string name="analytics_all_time">in all time</string>
     <string name="analytics_average">The last 7 days averaged %1$s a day</string>
-    <string name="analytics_average_month">your average 30 days</string>
+    <string name="analytics_average_month">your 30-day average</string>
     <string name="analytics_between">from %1$s</string>
     <string name="analytics_browsers">Browsers</string>
     <string name="analytics_busiest">Busiest %1$s, with %2$s</string>

@@ -2,7 +2,9 @@ package so.cap.mobile.features.analytics
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -35,9 +38,6 @@ import so.cap.kit.AnalyticsBreakdown
 import so.cap.kit.AnalyticsMetric
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapButton
-import so.cap.mobile.designsystem.CapButtonSize
-import so.cap.mobile.designsystem.CapButtonStyle
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -76,15 +76,19 @@ internal fun SectionTitle(@StringRes title: Int, modifier: Modifier = Modifier) 
 
 @Composable
 internal fun ShowMore(total: Int, isOpen: Boolean, onChange: (Boolean) -> Unit) {
-    CapButton(
-        text =
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) {
+            onChange(!isOpen)
+        },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
             if (isOpen) stringResource(R.string.analytics_show_less)
             else stringResource(R.string.analytics_show_all, total),
-        onClick = { onChange(!isOpen) },
-        modifier = Modifier.fillMaxWidth(),
-        style = CapButtonStyle.Plain,
-        size = CapButtonSize.Medium,
-    )
+            color = CapTheme.colors.link,
+            style = CapType.control,
+        )
+    }
 }
 
 private const val ROWS_AT_FIRST = 5
@@ -113,9 +117,8 @@ internal fun Audience(
             },
             label = { stringResource(it) },
         )
-        val largest = tab.rows.maxOf { it.views }.coerceAtLeast(1)
         val rows = if (isOpen) tab.rows else tab.rows.take(ROWS_AT_FIRST)
-        rows.forEach { row -> AudienceRow(row, tab.isCountry, largest, total, format) }
+        rows.forEach { row -> AudienceRow(row, tab.isCountry, total, format) }
         if (tab.rows.size > ROWS_AT_FIRST) ShowMore(tab.rows.size, isOpen) { isOpen = it }
     }
 }
@@ -124,7 +127,6 @@ internal fun Audience(
 private fun AudienceRow(
     row: AnalyticsBreakdown,
     isCountry: Boolean,
-    largest: Int,
     total: Int,
     format: TrendFormat,
 ) {
@@ -134,7 +136,7 @@ private fun AudienceRow(
     val share = format.share(row.views, total)
     val reach =
         animateFloatAsState(
-            (row.views.toFloat() / largest).coerceIn(0f, 1f),
+            (row.views / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
             CapMotion.smooth(),
             label = "reach",
         )

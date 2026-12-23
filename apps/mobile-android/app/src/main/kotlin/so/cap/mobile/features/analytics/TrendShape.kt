@@ -40,6 +40,7 @@ internal class TrendScene(
 
 // One line at all times. While it changes, every moment on screen moves from where the old
 // line had it to where the new one does, and the window of time slides between the two ranges.
+// Beyond the end of either line its last height stands in, so the two always meet.
 internal class TrendShape {
     val heights = FloatArray(SAMPLES)
     var start = 0.0
@@ -51,6 +52,8 @@ internal class TrendShape {
     private val old = FloatArray(SAMPLES)
     private var oldStart = 0.0
     private var oldEnd = 1.0
+    private var oldFirst = 0f
+    private var oldLast = 1f
     private var scene: TrendScene? = null
 
     fun retarget(next: TrendScene) {
@@ -62,6 +65,8 @@ internal class TrendShape {
         heights.copyInto(old)
         oldStart = start
         oldEnd = end
+        oldFirst = old.indexOfFirst { !it.isNaN() }.coerceAtLeast(0) / (SAMPLES - 1f)
+        oldLast = old.indexOfLast { !it.isNaN() }.coerceAtLeast(0) / (SAMPLES - 1f)
         scene = next
     }
 
@@ -75,10 +80,10 @@ internal class TrendShape {
         start = end - span
         for (index in 0 until SAMPLES) {
             val time = start + span * index / (SAMPLES - 1)
-            val next = scene.curve.at(settled(time, scene)).toFloat()
             heights[index] =
-                if (p >= 1f) next
+                if (p >= 1f) scene.curve.at(settled(time, scene)).toFloat()
                 else {
+                    val next = scene.curve.at(time.coerceIn(scene.start, scene.end)).toFloat()
                     val before = oldAt(time)
                     when {
                         before.isNaN() -> next
@@ -101,7 +106,10 @@ internal class TrendShape {
     fun heightAt(position: Float): Float = sample(heights, position)
 
     private fun oldAt(time: Double): Float =
-        sample(old, ((time - oldStart) / (oldEnd - oldStart)).toFloat())
+        sample(
+            old,
+            ((time - oldStart) / (oldEnd - oldStart)).toFloat().coerceIn(oldFirst, oldLast),
+        )
 
     private fun sample(values: FloatArray, position: Float): Float {
         if (position < -EDGE || position > 1f + EDGE) return Float.NaN

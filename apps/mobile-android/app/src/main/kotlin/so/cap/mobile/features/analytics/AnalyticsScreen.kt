@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -165,7 +164,8 @@ private fun AnalyticsBody(
             CapSubject(model, session)
             MetricTabs(model)
             val fontScale = LocalDensity.current.fontScale
-            Lead(model, format, Modifier.height(256.dp + 24.dp * (fontScale - 1f)))
+            val tall = if (LocalConfiguration.current.screenWidthDp >= 600) 340.dp else 256.dp
+            Lead(model, format, Modifier.height(tall + 24.dp * (fontScale - 1f)))
             Spacer(Modifier.height(40.dp))
             Details(model, session, format, onOpenCap)
         }
@@ -234,26 +234,30 @@ private fun Lead(
 ) {
     val shown = model.shown
     val failure = model.state as? State.Failed
-    val numbers = 24.dp + with(LocalDensity.current) { (size * 1.08f).toDp() + 48.sp.toDp() }
+    val numbers = 12.dp + with(LocalDensity.current) { (size * 1.12f).toDp() + 48.sp.toDp() }
     when {
-        failure != null ->
-            Box(modifier.heightIn(min = numbers + 200.dp)) {
+        failure != null -> {
+            Box(Modifier.heightIn(min = numbers)) {
                 Failure(failure.error) { model.load(force = true) }
             }
+            ChartPlaceholder(modifier)
+        }
         shown == null -> {
             LeadPlaceholder(size)
             ChartPlaceholder(modifier)
         }
-        else ->
+        else -> {
+            val wider =
+                when (shown.range) {
+                    AnalyticsRange.DAY -> AnalyticsRange.WEEK
+                    AnalyticsRange.WEEK -> AnalyticsRange.MONTH
+                    AnalyticsRange.MONTH,
+                    AnalyticsRange.LIFETIME -> AnalyticsRange.LIFETIME
+                }
             TrendPanel(
                 shown,
-                wider =
-                    when (shown.range) {
-                        AnalyticsRange.DAY -> model.loaded(AnalyticsRange.WEEK)
-                        AnalyticsRange.WEEK -> model.loaded(AnalyticsRange.MONTH)
-                        AnalyticsRange.MONTH,
-                        AnalyticsRange.LIFETIME -> model.loaded(AnalyticsRange.LIFETIME)
-                    },
+                model.loaded(wider),
+                isComparing = model.loaded(wider) == null && model.isLoading(wider),
                 model.metric,
                 format,
                 isPending = shown.range != model.range,
@@ -265,6 +269,7 @@ private fun Lead(
                 modifier,
                 size,
             )
+        }
     }
     Spacer(Modifier.height(16.dp))
     RangePicker(model)
@@ -336,12 +341,17 @@ private fun SpaceChooser(model: AnalyticsModel, session: SessionModel) {
             Text(
                 name,
                 modifier = Modifier.widthIn(max = 148.dp),
+                color = CapTheme.colors.onCanvas,
                 style = CapType.control,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(4.dp))
-            Icon(painterResource(CapIcons.ChevronDown), null, Modifier.size(18.dp))
+            Icon(
+                painterResource(CapIcons.ChevronDown),
+                null,
+                Modifier.size(18.dp),
+                tint = CapTheme.colors.onCanvasSecondary,
+            )
         }
         CapMenu(isOpen, onDismiss = { isOpen = false }) {
             val everything = stringResource(R.string.analytics_space_all, organization)
@@ -360,7 +370,7 @@ private fun SpaceChooser(model: AnalyticsModel, session: SessionModel) {
 }
 
 @Composable
-private fun ColumnScope.Details(
+private fun Details(
     model: AnalyticsModel,
     session: SessionModel,
     format: TrendFormat,
@@ -376,58 +386,77 @@ private fun ColumnScope.Details(
         NothingWatched(model, session, format, onOpenCap)
         return
     }
-    if (model.scope == AnalyticsScope.Organization) {
-        val caps =
-            data.breakdowns.topCaps.mapNotNull { row ->
-                val id = row.capId ?: return@mapNotNull null
-                WatchedCap(id, row.name, row.views, session.knownCap(id))
+    Column(verticalArrangement = Arrangement.spacedBy(40.dp)) {
+        if (model.scope == AnalyticsScope.Organization) {
+            val caps =
+                data.breakdowns.topCaps.mapNotNull { row ->
+                    val id = row.capId ?: return@mapNotNull null
+                    WatchedCap(id, row.name, row.views, session.knownCap(id))
+                }
+            if (caps.isNotEmpty()) {
+                WatchedCaps(
+                    R.string.analytics_most_watched,
+                    caps,
+                    data.counts.views,
+                    format,
+                    onOpenCap,
+                )
             }
-        if (caps.isNotEmpty()) {
-            WatchedCaps(
-                R.string.analytics_most_watched,
-                caps,
-                data.counts.views,
-                format,
-                onOpenCap,
-            )
-            Spacer(Modifier.height(40.dp))
         }
-    }
-    AudienceSections(data, format)
-    val dayStart = format.dayStart(Instant.now())
-    if (dayStart != null && shown.range != AnalyticsRange.DAY) {
-        Text(
-            stringResource(R.string.analytics_utc_days, dayStart),
-            modifier = Modifier.padding(top = 24.dp),
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-        )
+        AudienceSections(data, format)
+        val dayStart = format.dayStart(Instant.now())
+        if (dayStart != null && shown.range != AnalyticsRange.DAY) {
+            Text(
+                stringResource(R.string.analytics_utc_days, dayStart),
+                color = CapTheme.colors.onCanvasSecondary,
+                style = CapType.secondary,
+            )
+        }
     }
 }
 
 @Composable
 private fun AudienceSections(data: AnalyticsData, format: TrendFormat) {
     val rows = data.breakdowns
-    Audience(
-        R.string.analytics_viewers_from,
-        listOf(
-            AudienceTab(R.string.analytics_countries, rows.countries, isCountry = true),
-            AudienceTab(R.string.analytics_cities, rows.cities),
-        ),
-        data.counts.views,
-        format,
-    )
-    Spacer(Modifier.height(40.dp))
-    Audience(
-        R.string.analytics_viewers_use,
-        listOf(
-            AudienceTab(R.string.analytics_devices, rows.devices),
-            AudienceTab(R.string.analytics_os, rows.operatingSystems),
-            AudienceTab(R.string.analytics_browsers, rows.browsers),
-        ),
-        data.counts.views,
-        format,
-    )
+    val views = data.counts.views
+    val places: @Composable (Modifier) -> Unit = {
+        Audience(
+            R.string.analytics_viewers_from,
+            listOf(
+                AudienceTab(R.string.analytics_countries, rows.countries, isCountry = true),
+                AudienceTab(R.string.analytics_cities, rows.cities),
+            ),
+            views,
+            format,
+            it,
+        )
+    }
+    val devices: @Composable (Modifier) -> Unit = {
+        Audience(
+            R.string.analytics_viewers_use,
+            listOf(
+                AudienceTab(R.string.analytics_devices, rows.devices),
+                AudienceTab(R.string.analytics_os, rows.operatingSystems),
+                AudienceTab(R.string.analytics_browsers, rows.browsers),
+            ),
+            views,
+            format,
+            it,
+        )
+    }
+    BoxWithConstraints {
+        if (maxWidth >= 560.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                places(Modifier.weight(1f))
+                devices(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(40.dp)) {
+                places(Modifier)
+                devices(Modifier)
+            }
+        }
+    }
 }
 
 @Composable
