@@ -1109,9 +1109,9 @@ impl output_pipeline::VideoSource for VideoSource {
             video_info,
             display_id,
             window_id,
-            settings,
+            mut settings,
             d3d_device,
-            pacer,
+            mut pacer,
         }: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
         ctx: &mut output_pipeline::SetupCtx,
@@ -1144,7 +1144,9 @@ impl output_pipeline::VideoSource for VideoSource {
         // high-refresh monitors from recording far more frames than the
         // nominal rate. For sources at or below nominal it admits everything.
         let cadence_interval_hns = if std::env::var("CAP_DISABLE_CAPTURE_CADENCE").is_ok() {
-            info!("Capture cadence gate disabled via CAP_DISABLE_CAPTURE_CADENCE");
+            info!("Capture pacing and cadence gate disabled via CAP_DISABLE_CAPTURE_CADENCE");
+            settings.min_update_interval = None;
+            pacer = None;
             None
         } else {
             let fps = video_info.fps();
