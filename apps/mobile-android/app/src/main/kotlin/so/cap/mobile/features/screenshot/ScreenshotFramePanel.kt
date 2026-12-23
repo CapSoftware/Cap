@@ -160,9 +160,9 @@ private fun Looks(model: ScreenshotEditorModel, images: ScreenshotImages) {
                         model.use(look)
                     }
                     .testTag("screenshot-look-${look.kind.name.lowercase()}")
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 LookPicture(project.copy(background = background), images, chosen)
                 Text(
@@ -187,6 +187,7 @@ private val LookKind.label: Int
             LookKind.PHONE -> R.string.frame_phone
         }
 
+// A corner says more about a finish than the whole picture does at this size.
 @Composable
 private fun LookPicture(project: ScreenshotProject, images: ScreenshotImages, chosen: Boolean) {
     val context = LocalContext.current
@@ -201,41 +202,36 @@ private fun LookPicture(project: ScreenshotProject, images: ScreenshotImages, ch
             )
         }
     Canvas(
-        Modifier.size(width = 60.dp, height = 78.dp).graphicsLayer {
+        Modifier.size(56.dp).graphicsLayer {
             compositingStrategy = CompositingStrategy.Offscreen
         }
     ) {
-        val room = 4.dp.toPx()
-        val fit =
-            min(
-                (size.width - room * 2) / scene.size.width,
-                (size.height - room * 2) / scene.size.height,
-            )
-        val shown = Size(scene.size.width * fit, scene.size.height * fit)
-        val at = Offset((size.width - shown.width) / 2, (size.height - shown.height) / 2)
-        val round = CornerRadius(5.dp.toPx())
+        val room = 4.dp.toPx() * ring
+        val tile = Rect(Offset.Zero, size).deflate(room)
+        val fit = tile.width / (min(scene.size.width, scene.size.height) * CORNER_SHARE)
         val edge =
             Path().apply {
-                addRoundRect(RoundRect(Rect(at, shown), round))
+                addRoundRect(RoundRect(tile, CornerRadius(14.dp.toPx() - room)))
             }
         clipPath(edge) {
             drawIntoCanvas { canvas ->
                 canvas.save()
-                canvas.translate(at.x, at.y)
+                canvas.translate(tile.left, tile.top)
                 canvas.scale(fit, fit)
                 canvas.drawScreenshot(scene.size) {
-                    with(scene) { drawAll(Rect(Offset.Zero, scene.size)) }
+                    with(scene) {
+                        drawAll(Rect(0f, 0f, tile.width / fit, tile.height / fit))
+                    }
                 }
                 canvas.restore()
             }
         }
-        val gap = 2.5f.dp.toPx()
         if (ring > 0f)
             drawRoundRect(
                 Color.White.copy(alpha = ring),
-                at - Offset(gap, gap),
-                Size(shown.width + gap * 2, shown.height + gap * 2),
-                CornerRadius(7.dp.toPx()),
+                Offset(1.dp.toPx(), 1.dp.toPx()),
+                Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
+                CornerRadius(13.dp.toPx()),
                 Stroke(2.dp.toPx()),
             )
     }
@@ -476,3 +472,4 @@ private fun StatusBar(model: ScreenshotEditorModel) {
 }
 
 private const val MOST_ROUNDING = 30.0
+private const val CORNER_SHARE = 0.44f

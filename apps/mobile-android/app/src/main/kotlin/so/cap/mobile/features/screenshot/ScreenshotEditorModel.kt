@@ -953,11 +953,14 @@ class ScreenshotEditorModel(
             return rect.copy(height = bottom - rect.y).takeIf { it.usable }
         }
 
+    // Bars at the ends of a phone's screen aren't borders, so they go first.
     val evened: ScreenshotRect?
-        get() =
-            picture?.evenBorders(project.visible)?.takeIf {
+        get() {
+            if (withoutStatusBar != null || withoutNavigationBar != null) return null
+            return picture?.evenBorders(project.visible)?.takeIf {
                 it.usable && it.rounded() != project.visible.rounded()
             }
+        }
 
     private val ScreenshotRect.usable: Boolean
         get() = width >= Screenshots.MIN_CROP && height >= Screenshots.MIN_CROP

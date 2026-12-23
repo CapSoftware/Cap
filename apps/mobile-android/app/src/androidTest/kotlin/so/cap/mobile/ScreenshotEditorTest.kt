@@ -76,18 +76,18 @@ class ScreenshotEditorTest {
     private var copied = 0
 
     private fun showing(
-        bitmap: Bitmap = createBitmap(1000, 1000).apply { eraseColor(Color.WHITE) },
+        images: ScreenshotImages =
+            ScreenshotImages.of(createBitmap(1000, 1000).apply { eraseColor(Color.WHITE) }),
         annotations: List<Annotation> = emptyList(),
         widthDp: Int? = null,
         heightDp: Int? = null,
         fontScale: Float = 1f,
         test: (ScreenshotEditorModel) -> Unit,
     ) {
-        val images = ScreenshotImages.of(bitmap)
         val text = exportTextMeasurer(app)
         val model =
             ScreenshotEditorModel(
-                ScreenshotProject("shot", bitmap.width, bitmap.height, annotations = annotations),
+                ScreenshotProject("shot", images.width, images.height, annotations = annotations),
                 images.map,
                 onChange = {},
                 measureText = { mark, project -> wordsSize(text, mark, project) },
@@ -370,15 +370,16 @@ class ScreenshotEditorTest {
         val side = (260 * density).roundToInt()
         val bitmap = createBitmap(side, side)
         for (y in 0 until side) for (x in 0 until side) {
-            bitmap[x, y] = Color.rgb(x * 255 / side, y * 255 / side, (x / 9 + y / 9) % 2 * 200)
+            bitmap[x, y] = Color.rgb(x * 255 / side, y * 255 / side, (x / 60 + y / 60) % 2 * 200)
         }
         val unit = side / 400.0
         val marks = everyMark().map { it.scaled(unit) }
         val margin = (side + 24 * density) / density
 
-        showing(bitmap, marks, widthDp = margin.roundToInt()) { model ->
+        val images = ScreenshotImages.of(bitmap)
+        showing(images, marks, widthDp = margin.roundToInt()) { model ->
             val shown = canvas.captureToImage().asAndroidBitmap()
-            val file = renderScreenshot(app, model.project, ScreenshotImages.of(bitmap))
+            val file = renderScreenshot(app, model.project, images)
             assertEquals(side.toFloat(), shown.width.toFloat(), 1f)
 
             var far = 0

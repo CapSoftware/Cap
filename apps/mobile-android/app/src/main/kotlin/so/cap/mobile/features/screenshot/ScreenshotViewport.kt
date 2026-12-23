@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Size
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import so.cap.kit.AnnotationPoint
 import so.cap.mobile.designsystem.CapMotion
 
@@ -99,6 +100,8 @@ class ScreenshotViewport {
                 scale,
             )
         )
+        // On whole pixels, so fine lines in the picture are as sharp as they can be.
+        .let { it.copy(x = round(it.x), y = round(it.y)) }
     }
 
     private fun whole(): Float =

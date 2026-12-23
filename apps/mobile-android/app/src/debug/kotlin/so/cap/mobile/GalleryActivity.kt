@@ -195,7 +195,7 @@ enum class GallerySection(
         true,
         {
             ScreenshotEditorSample(Tool.ARROW) { model ->
-                model.tap(AnnotationPoint(620.0, 860.0), 40.0)
+                model.tap(AnnotationPoint(740.0, 985.0), 40.0)
             }
         },
     ),

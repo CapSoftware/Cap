@@ -185,7 +185,6 @@ class MarkPainter(
                     fontSize = (radius * share).sp,
                     lineHeight = (radius * share).sp,
                     letterSpacing = (-0.02).em,
-                    fontFeatureSettings = "tnum",
                 ),
                 density = PIXELS,
                 softWrap = false,

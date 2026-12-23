@@ -164,8 +164,9 @@ class PictureMap(
     private fun hidden(random: Random): IntArray =
         IntArray(averages.size) {
             val pixel = averages[it]
+            val noise = random.nextInt(-NOISE, NOISE + 1)
             fun level(shift: Int): Int {
-                val noisy = (pixel shr shift and 0xFF) + random.nextInt(-NOISE, NOISE + 1)
+                val noisy = (pixel shr shift and 0xFF) + noise
                 return (noisy / LEVEL.toDouble()).roundToInt().coerceIn(0, 255 / LEVEL) * LEVEL
             }
             Rgb(level(16), level(8), level(0)).argb

@@ -408,10 +408,7 @@ fun MarkNodes(
     content: Rect,
     hidden: Boolean,
 ) {
-    val marks by
-        remember(hidden) {
-            derivedStateOf { if (hidden) emptyList() else model.project.annotations }
-        }
+    val marks = if (hidden) emptyList() else model.project.annotations
     val kind = model.taste.kind(model.tool)
     val name = kind?.let { stringResource(it.label).lowercase() }
     val actions: List<Pair<String, () -> Unit>> =
