@@ -60,8 +60,9 @@ fn squircle_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
         return max(q.x, q.y) - r;
     }
     let corner = max(q, vec2<f32>(0.0));
-    let n = 4.0;
-    return pow(pow(corner.x, n) + pow(corner.y, n), 1.0 / n) - r;
+    let c2 = corner * corner;
+    let c4 = c2 * c2;
+    return sqrt(sqrt(c4.x + c4.y)) - r;
 }
 
 fn box_sdf(p: vec2<f32>, origin: vec2<f32>, size: vec2<f32>, radius: f32) -> f32 {

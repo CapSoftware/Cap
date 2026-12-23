@@ -42,8 +42,9 @@ fn squircle_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     }
     
     let corner = max(q, vec2<f32>(0.0));
-    let n = 4.0;
-    let corner_dist = pow(pow(corner.x, n) + pow(corner.y, n), 1.0 / n);
+    let c2 = corner * corner;
+    let c4 = c2 * c2;
+    let corner_dist = sqrt(sqrt(c4.x + c4.y));
     
     return corner_dist - radius;
 }
