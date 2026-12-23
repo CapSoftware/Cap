@@ -404,6 +404,7 @@ struct RefreshPacer {
     interval: i64,
     due: Option<i64>,
     last: Option<i64>,
+    last_kept: bool,
 }
 
 impl RefreshPacer {
@@ -424,6 +425,7 @@ impl RefreshPacer {
             interval: 0,
             due: None,
             last: None,
+            last_kept: false,
         };
         for hz in refresh_rates {
             let refresh_interval = 1e7 / hz;
@@ -463,9 +465,10 @@ impl RefreshPacer {
             min_update_interval: None,
         };
         let last = self.last.replace(time);
-        // See `recorded_time`. It shares the slot of the first.
+        // The second picture of a refresh (see `recorded_time`) shares the slot
+        // of the first, or is refused with it.
         if last == Some(time) {
-            return unpaced(true);
+            return unpaced(self.last_kept);
         }
         // The first frame, one that ends a still stretch and one from a clock
         // that went back start the slots again.
@@ -474,7 +477,8 @@ impl RefreshPacer {
             .filter(|due| last.is_some_and(|last| last < time) && time < due + self.frame_interval)
             .unwrap_or(time);
         // Frames only get this far ahead when Windows ignores the interval.
-        if slot - time > self.frame_interval * 3 / 2 {
+        self.last_kept = slot - time <= self.frame_interval * 3 / 2;
+        if !self.last_kept {
             return unpaced(false);
         }
         let due = slot + self.frame_interval;
@@ -2569,6 +2573,29 @@ mod update_interval_tests {
             times.push(recorded_time(time, &mut last, pacer.half_refresh()));
         }
         assert_eq!(times, [1_000_000, 1_034_722, 1_069_444, 1_138_889]);
+    }
+
+    #[test]
+    fn both_pictures_of_a_refresh_are_kept_or_neither() {
+        for (fps, refresh_hz) in [(24u32, 60.0), (30, 60.0), (60, 144.0), (60, 240.0)] {
+            let mut pacer = RefreshPacer::new(fps, &[refresh_hz]).unwrap();
+            let flipped_twice =
+                moving(refresh_hz, 60.0).flat_map(|(time, n)| [(time, 2 * n), (time, 2 * n + 1)]);
+            // Only a Windows that ignores the interval has frames refused.
+            let mut frames =
+                Windows::default().deliver(flipped_twice, 0, |time| scap_direct3d::Pace {
+                    min_update_interval: None,
+                    ..pacer.pace(time)
+                });
+            let pictures = frames.len();
+            frames.dedup_by_key(|(time, _)| *time);
+            assert_eq!(pictures, 2 * frames.len(), "{fps} fps on {refresh_hz} Hz");
+            let recorded = rate(&frames);
+            assert!(
+                (recorded / f64::from(fps) - 1.0).abs() < 0.002,
+                "{fps} fps on {refresh_hz} Hz: {recorded}"
+            );
+        }
     }
 
     #[test]
