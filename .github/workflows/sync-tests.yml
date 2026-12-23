@@ -18,19 +18,15 @@ on:
     - cron: "0 5 * * *"
   pull_request:
     paths:
-      - "crates/recording/**"
-      - "crates/enc-ffmpeg/**"
-      - "crates/enc-avfoundation/**"
-      - "crates/enc-mediafoundation/**"
-      - "crates/timestamp/**"
-      - "crates/rendering/**"
-      - "crates/render-farm/**"
-      - "crates/editor/**"
-      - "crates/export/**"
-      - "crates/audio/**"
-      - "crates/rnnoise/**"
-      - "crates/media-info/**"
-      - "crates/project/**"
+      - "crates/**"
+      - "apps/cli/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/setup.js"
+      - ".github/actions/install-desktop-deps/**"
+      - ".github/actions/setup-rust-cache/**"
       - "scripts/recording-reliability.py"
       - "scripts/recording-reliability-owned-process.cs"
       - "scripts/test-recording-reliability.py"
@@ -91,6 +87,7 @@ jobs:
         include:
           - runner: blacksmith-6vcpu-macos-15
             parts: timestamp
+            rendering: true
           - runner: blacksmith-6vcpu-macos-15
             parts: units,matrix
           - runner: macos-latest
@@ -101,8 +98,10 @@ jobs:
             parts: units
           - runner: windows-2022
             parts: matrix
+            rendering: true
           - runner: ubuntu-24.04
             parts: timestamp,units
+            rendering: true
           - runner: ubuntu-24.04
             parts: matrix
           - runner: ubuntu-24.04
@@ -167,8 +166,7 @@ jobs:
       - name: Install software Vulkan driver (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh mesa-vulkan-drivers libvulkan1
 
       # Hosted Windows runners have no audio endpoint, so WASAPI loopback
       # capture (system audio) cannot run at all without a virtual sound
@@ -185,7 +183,8 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip -OutFile Scream3.6.zip
+          curl.exe -fsSL --retry 2 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 90 -o Scream3.6.zip 'https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Virtual audio driver download failed' }
           $expected = "25ea5e778b4e6995a98d448b9b5f6d321f681663f1aeeec69d8e63183d008b19"
           $actual = (Get-FileHash -Algorithm SHA256 Scream3.6.zip).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "Scream3.6.zip SHA-256 mismatch: got $actual, expected $expected" }
@@ -206,16 +205,16 @@ jobs:
         # input into the runner's session (they send none without it).
         env:
           CAP_REQUIRE_INPUT_INJECTION: "1"
+        # On macOS cap-enc-ffmpeg runs in the encoders part, one test at a
+        # time: in parallel its VideoToolbox sessions fail with -12903.
         run: |
-          cargo test --locked -p cap-timestamp -p cap-enc-ffmpeg -p ffmpeg-hw-device
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            cargo test --locked -p cap-timestamp -p ffmpeg-hw-device
+          else
+            cargo test --locked -p cap-timestamp -p cap-enc-ffmpeg -p ffmpeg-hw-device
+          fi
           cargo test --locked -p cap-camera-effects --lib
           cargo test --locked -p cap-recording --lib -- --test-threads=1
-          # --nocapture so a WARP-adapter notch skip prints instead of
-          # looking identical to a pass in the CI log. The decoder model
-          # fuzzing runs in Engine verify (scripts/verify/suites.json); its
-          # 2 s decode deadline is not meant for a loaded hosted runner.
-          cargo test --locked -p cap-rendering -- --nocapture --skip zoom_spring::tests::precompute_cost_is_bounded_for_long_projects --skip decoder::model::
-          cargo test --locked -p cap-rendering --lib zoom_spring::tests::precompute_cost_is_bounded_for_long_projects -- --exact --nocapture --test-threads=1
 
       - name: Editor audio playback and export regressions
         if: contains(format(',{0},', matrix.parts), ',units,')
@@ -224,9 +223,7 @@ jobs:
           cargo test --locked -p cap-audio --lib
           cargo test --locked -p cap-media-info --lib
           cargo test --locked -p cap-export --lib
-          cargo test --locked -p cap-editor --lib audio::tests::
-          cargo test --locked -p cap-editor --lib audio_output::tests::
-          cargo test --locked -p cap-editor --lib playback::tests::
+          cargo test --locked -p cap-editor --lib
 
       - name: Render farm engine
         if: contains(format(',{0},', matrix.parts), ',units,')
@@ -315,6 +312,17 @@ jobs:
         shell: bash
         run: |
           cargo run --locked -p cap -- --log-level info selftest playback --duration 30 --json
+
+      - name: Rendering regressions
+        if: matrix.rendering
+        shell: bash
+        run: |
+          # --nocapture so a WARP-adapter notch skip prints instead of
+          # looking identical to a pass in the CI log. The decoder model
+          # fuzzing runs in Engine verify (scripts/verify/suites.json); its
+          # 2 s decode deadline is not meant for a loaded hosted runner.
+          cargo test --locked -p cap-rendering -- --nocapture --skip zoom_spring::tests::precompute_cost_is_bounded_for_long_projects --skip decoder::model::
+          cargo test --locked -p cap-rendering --lib zoom_spring::tests::precompute_cost_is_bounded_for_long_projects -- --exact --nocapture --test-threads=1
 
       - name: Report findings
         if: always() && contains(format(',{0},', matrix.parts), ',matrix,')

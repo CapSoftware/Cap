@@ -65,7 +65,12 @@ pub fn generate_auto_zoom_segments(
     for (start, end) in merge_ranges(ranges) {
         let (start, end) = (start.floor(), end.floor());
         let length = (end - start).max(MIN_SEGMENT_MS);
-        if let Some(range) = free_range_at(&placed, start, length, duration_ms) {
+        let last_end = placed.last().map_or(0.0, |range| range.1);
+        if start > last_end {
+            if let Some(range) = fit_range(start, length, last_end, duration_ms) {
+                placed.push(range);
+            }
+        } else if let Some(range) = free_range_at(&placed, start, length, duration_ms) {
             let index = placed.partition_point(|other| other.0 <= range.0);
             placed.insert(index, range);
         }
@@ -88,15 +93,15 @@ fn merge_ranges(mut ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     }
 }
 
-fn join_ranges(ranges: Vec<(f64, f64)>, joins: impl Fn(f64, f64) -> bool) -> Vec<(f64, f64)> {
-    let mut joined: Vec<(f64, f64)> = Vec::with_capacity(ranges.len());
-    for (start, end) in ranges {
-        match joined.last_mut() {
-            Some(last) if joins(last.1, start) => last.1 = end,
-            _ => joined.push((start, end)),
+fn join_ranges(mut ranges: Vec<(f64, f64)>, joins: impl Fn(f64, f64) -> bool) -> Vec<(f64, f64)> {
+    ranges.dedup_by(|next, previous| {
+        let join = joins(previous.1, next.0);
+        if join {
+            previous.1 = next.1;
         }
-    }
-    joined
+        join
+    });
+    ranges
 }
 
 fn free_range_at(
@@ -118,6 +123,10 @@ fn free_range_at(
     let ceiling = placed
         .get(placed.partition_point(|range| range.0 < at))
         .map_or(duration_ms, |next| next.0);
+    fit_range(at, length, floor, ceiling)
+}
+
+fn fit_range(at: f64, length: f64, floor: f64, ceiling: f64) -> Option<(f64, f64)> {
     if ceiling - floor < MIN_SEGMENT_MS {
         return None;
     }
@@ -134,6 +143,11 @@ fn auto_segment(start_ms: f64, end_ms: f64, amount: f64) -> ZoomSegment {
         glide_direction: GlideDirection::None,
         glide_speed: 0.5,
         instant_animation: false,
+        in_speed: 1.0,
+        out_speed: 1.0,
+        instant_in: false,
+        instant_out: false,
+        separate_transition_speeds: false,
         edge_snap_ratio: 0.25,
     }
 }
@@ -310,6 +324,24 @@ mod tests {
             ),
             vec![(0.0, 200.0), (300.0, 400.0)]
         );
+    }
+
+    #[test]
+    fn successive_zooms_match_searching_all_previously_placed_ranges() {
+        let duration_ms = 3_600_000.25;
+        let clicks: Vec<_> = (0..600)
+            .flat_map(|index| {
+                let start = f64::from(index) * 6000.0;
+                [press(start), click(start + 125.75, false, 0)]
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for pair in clicks.chunks_exact(2) {
+            let start = (pair[0].time_ms - 300.0).max(1.0);
+            let end = pair[1].time_ms.floor() + 2500.0;
+            expected.push(free_range_at(&expected, start, end - start, duration_ms).unwrap());
+        }
+        assert_eq!(ranges(&clicks, duration_ms), expected);
     }
 
     #[test]

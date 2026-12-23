@@ -17,8 +17,8 @@ use std::{
 use tokio::sync::watch;
 
 const BLOCK_FRAMES: usize = 32_768;
-// Eight lanes never run on a decoded block: 8 * 4_800 > BLOCK_FRAMES.
-const WAVEFORM_PEAK_LANES: usize = 4;
+// Six complete 100 ms windows fit in a 32,768-frame decoded block.
+const WAVEFORM_PEAK_LANES: usize = 6;
 
 pub fn waveform_peaks<'a>(slices: impl IntoIterator<Item = &'a [f32]>, channels: u16) -> Vec<f32> {
     let block_samples = AudioData::SAMPLE_RATE as usize / 10 * usize::from(channels.max(1));
@@ -27,9 +27,17 @@ pub fn waveform_peaks<'a>(slices: impl IntoIterator<Item = &'a [f32]>, channels:
     let mut count = 0;
     for mut slice in slices {
         while !slice.is_empty() {
-            if count == 0 && slice.len() >= block_samples * WAVEFORM_PEAK_LANES {
+            // For eight or nine windows, two groups of four beat a group of six and a pair.
+            if count == 0
+                && slice.len() >= block_samples * WAVEFORM_PEAK_LANES
+                && !(block_samples * 8..block_samples * 10).contains(&slice.len())
+            {
                 let (group, rest) = slice.split_at(block_samples * WAVEFORM_PEAK_LANES);
                 push_waveform_peak_lanes(&mut peaks, group, block_samples);
+                slice = rest;
+            } else if count == 0 && slice.len() >= block_samples * 4 {
+                let (group, rest) = slice.split_at(block_samples * 4);
+                push_waveform_peak_four(&mut peaks, group, block_samples);
                 slice = rest;
             } else if count == 0 && slice.len() >= block_samples * 2 {
                 let (group, rest) = slice.split_at(block_samples * 2);
@@ -76,6 +84,24 @@ fn push_waveform_peak_pair(peaks: &mut Vec<f32>, group: &[f32], block_samples: u
 fn push_waveform_peak_lanes(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
     let (first, rest) = group.split_at(block_samples);
     let (second, rest) = rest.split_at(block_samples);
+    let (third, rest) = rest.split_at(block_samples);
+    let (fourth, rest) = rest.split_at(block_samples);
+    let (fifth, sixth) = rest.split_at(block_samples);
+    let mut sums = [0.0_f32; WAVEFORM_PEAK_LANES];
+    for index in 0..block_samples {
+        sums[0] += first[index].abs();
+        sums[1] += second[index].abs();
+        sums[2] += third[index].abs();
+        sums[3] += fourth[index].abs();
+        sums[4] += fifth[index].abs();
+        sums[5] += sixth[index].abs();
+    }
+    peaks.extend(sums.map(|sum| sum / block_samples as f32));
+}
+
+fn push_waveform_peak_four(peaks: &mut Vec<f32>, group: &[f32], block_samples: usize) {
+    let (first, rest) = group.split_at(block_samples);
+    let (second, rest) = rest.split_at(block_samples);
     let (third, fourth) = rest.split_at(block_samples);
     let mut first_sum = 0.0_f32;
     let mut second_sum = 0.0_f32;
@@ -119,6 +145,14 @@ impl DecodedAudio {
 
     pub fn sample_count(&self) -> usize {
         self.frames
+    }
+
+    pub fn contiguous_frames_from(&self, frame: usize) -> usize {
+        let remaining = self.frames.saturating_sub(frame);
+        match self.storage {
+            AudioStorage::Contiguous(_) => remaining,
+            AudioStorage::Blocks(_) => remaining.min(BLOCK_FRAMES - frame % BLOCK_FRAMES),
+        }
     }
 
     pub fn sample_slices(&self) -> impl Iterator<Item = &[f32]> {
@@ -643,6 +677,31 @@ mod tests {
             },
             result: None,
         });
+    }
+
+    #[test]
+    fn contiguous_frames_stop_at_storage_boundaries_and_the_short_tail() {
+        let audio = DecodedAudio {
+            storage: AudioStorage::Blocks(vec![
+                Arc::new(vec![0.0; BLOCK_FRAMES * 2]),
+                Arc::new(vec![0.0; 14]),
+            ]),
+            channels: 2,
+            frames: BLOCK_FRAMES + 7,
+            voice_profile: Arc::default(),
+        };
+        let flat = DecodedAudio::from(Arc::new(AudioData::from_samples(
+            vec![0.0; audio.sample_count() * 2],
+            2,
+        )));
+        assert_eq!(audio.contiguous_frames_from(BLOCK_FRAMES - 3), 3);
+        assert_eq!(flat.contiguous_frames_from(BLOCK_FRAMES - 3), 10);
+        for source in [&audio, &flat] {
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES), 7);
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 6), 1);
+            assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES + 7), 0);
+            assert_eq!(source.contiguous_frames_from(usize::MAX), 0);
+        }
     }
 
     #[test]
@@ -1298,7 +1357,18 @@ mod tests {
                 2 * window,
                 2 * window + 1,
                 3 * window + 7,
+                4 * window - 1,
+                4 * window,
+                4 * window + 1,
+                6 * window - 1,
+                6 * window,
                 6 * window + 17,
+                8 * window - 1,
+                8 * window,
+                9 * window + 1,
+                10 * window - 1,
+                10 * window,
+                12 * window + 1,
             ] {
                 for nonfinite in [false, true] {
                     let mut source = xorshift_samples(length);
@@ -1316,7 +1386,11 @@ mod tests {
                     for block in [
                         2 * window,
                         2 * window + 1,
+                        4 * window,
                         6 * window,
+                        8 * window,
+                        9 * window,
+                        12 * window,
                         32_768 * usize::from(channels.max(1)),
                     ] {
                         let slices: Vec<_> = source.chunks(block).collect();
@@ -1344,6 +1418,9 @@ mod tests {
                 4_799,
                 window - 1,
                 window,
+                window * 4 - 1,
+                window * 4,
+                window * 4 + 1,
                 window * WAVEFORM_PEAK_LANES - 1,
                 window * WAVEFORM_PEAK_LANES,
                 window * WAVEFORM_PEAK_LANES + 1,

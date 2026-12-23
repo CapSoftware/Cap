@@ -23,6 +23,7 @@ import {
 	changeProCheckoutPlan,
 	setProCheckoutUsEin,
 } from "@/actions/billing/checkout";
+import { checkGuestCheckoutEmail } from "@/actions/billing/guest-email";
 import { trackEvent } from "@/app/utils/analytics";
 import { useEnded } from "@/components/pages/blackfriday/Claim";
 import {
@@ -55,6 +56,9 @@ type Checkout = Extract<
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SEAT_COMMIT_DELAY_MS = 400;
+const YEARLY_SWITCH_LOGIN_HREF = `/login?next=${encodeURIComponent(
+	"/checkout?plan=yearly",
+)}`;
 const HIGHLIGHTS = homepageCopy.pricing.pro.features.slice(1, 5);
 
 const hasCompanyDetails = (checkout: Checkout) =>
@@ -744,6 +748,7 @@ function PaymentForm({
 	const emailId = useId();
 	const [guestEmail, setGuestEmail] = useState(checkout.email ?? "");
 	const [emailError, setEmailError] = useState<string | null>(null);
+	const [paidEmail, setPaidEmail] = useState<string | null>(null);
 	const [company, setCompany] = useState(hasCompanyDetails(checkout));
 	const einId = useId();
 	const [ein, setEin] = useState("");
@@ -774,6 +779,20 @@ function PaymentForm({
 	const loginHref = `/login?next=${encodeURIComponent(
 		`${pathname}${searchParams.size ? `?${searchParams.toString()}` : ""}`,
 	)}`;
+	const paidAccount =
+		paidEmail !== null && guestEmail.trim().toLowerCase() === paidEmail;
+
+	// A signed-out buyer whose email is already on a paid plan would start a
+	// second subscription, so they're sent to sign in instead.
+	const isPaidAccount = async (value: string) => {
+		if (value === paidEmail) return true;
+		const result = await checkGuestCheckoutEmail({ email: value }).catch(
+			() => ({ ok: true }) as const,
+		);
+		if (result.ok) return false;
+		setPaidEmail(value);
+		return true;
+	};
 
 	const commitEmail = async () => {
 		if (signedIn) return true;
@@ -783,6 +802,7 @@ function PaymentForm({
 			return false;
 		}
 		if (value === checkout.email) return true;
+		if (await isPaidAccount(value)) return false;
 		const result = await checkout.updateEmail(value);
 		if (result.type === "error") {
 			setEmailError(result.error.message);
@@ -838,6 +858,16 @@ function PaymentForm({
 				setSubmitting(false);
 				return;
 			}
+		}
+		const walletEmail = expressCheckoutConfirmEvent?.billingDetails?.email
+			?.trim()
+			.toLowerCase();
+		if (!signedIn && walletEmail && (await isPaidAccount(walletEmail))) {
+			setGuestEmail(walletEmail);
+			setEmailError(null);
+			setSubmitting(false);
+			expressCheckoutConfirmEvent?.paymentFailed();
+			return;
 		}
 		if (!(await applyUsEin())) {
 			setSubmitting(false);
@@ -898,6 +928,18 @@ function PaymentForm({
 					</span>
 				)}
 			</div>
+			{!signedIn && period === "year" ? (
+				<p className="mt-5 rounded-[10px] bg-[#F3F6FA] px-3.5 py-3 text-[14px] leading-[1.45] text-[rgba(17,17,17,0.72)]">
+					Already paying monthly?{" "}
+					<Link
+						href={YEARLY_SWITCH_LOGIN_HREF}
+						className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
+					>
+						Sign in to switch to yearly
+					</Link>{" "}
+					instead.
+				</p>
+			) : null}
 
 			<div
 				aria-disabled={seatsPending}
@@ -966,7 +1008,7 @@ function PaymentForm({
 								if (guestEmail.trim()) commitEmail();
 							}}
 							placeholder="you@company.com"
-							aria-invalid={Boolean(emailError)}
+							aria-invalid={Boolean(emailError) || paidAccount}
 							aria-describedby={`${emailId}-hint`}
 							className={INPUT}
 						/>
@@ -974,21 +1016,35 @@ function PaymentForm({
 							id={`${emailId}-hint`}
 							className={classNames(
 								"text-[13px] leading-[1.45]",
-								emailError ? "text-[#B4322E]" : "text-[rgba(17,17,17,0.55)]",
+								emailError || paidAccount
+									? "text-[#B4322E]"
+									: "text-[rgba(17,17,17,0.55)]",
 							)}
 						>
-							{emailError ?? (
-								<>
-									You'll sign in to Cap with this email. Already have an
-									account?{" "}
-									<Link
-										href={loginHref}
-										className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
-									>
-										Sign in
-									</Link>
-								</>
-							)}
+							{emailError ??
+								(paidAccount ? (
+									<>
+										This email is already on a paid Cap plan.{" "}
+										<Link
+											href={loginHref}
+											className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
+										>
+											Sign in
+										</Link>{" "}
+										to manage it.
+									</>
+								) : (
+									<>
+										You'll sign in to Cap with this email. Already have an
+										account?{" "}
+										<Link
+											href={loginHref}
+											className="font-medium text-[#3D77C2] underline-offset-4 hover:underline"
+										>
+											Sign in
+										</Link>
+									</>
+								))}
 						</p>
 					</>
 				)}

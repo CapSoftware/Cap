@@ -31,7 +31,7 @@
 //!   part of each word inside the segment's source range (non-empty) is
 //!   placed at `segment output start + (t - range start) / timescale` and
 //!   moved past fullscreen-text holds (a range ending exactly at a hold ends
-//!   before it). A piece spans its first to last word; its text joins the
+//!   before it). A piece spans all retained words. Its text joins the
 //!   words with spaces, except before punctuation that attaches to the
 //!   previous word. A caption without words maps its own range.
 //! - A caption cut into several pieces gets ids `<id>::edl<n>`; pieces are
@@ -198,9 +198,11 @@ fn model_project(
                 .iter()
                 .filter_map(|(text, a, b)| place(*a, *b).map(|(a, b)| (text.clone(), a, b)))
                 .collect();
-            if let (Some(first), Some(last)) = (placed.first(), placed.last()) {
+            if !placed.is_empty() {
+                let start = placed.iter().map(|w| w.1).fold(f64::INFINITY, f64::min);
+                let end = placed.iter().map(|w| w.2).fold(f64::NEG_INFINITY, f64::max);
                 let text = join_words(placed.iter().map(|w| w.0.as_str()));
-                pieces.push((first.1, last.2, text, placed.clone()));
+                pieces.push((start, end, text, placed));
             }
         }
         let count = pieces.len();

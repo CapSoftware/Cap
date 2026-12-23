@@ -343,6 +343,7 @@ export type VideoForTranscript =
 export async function findVideoForTranscript(
 	appId: string,
 	videoId: string,
+	options: { test?: boolean } = {},
 ): Promise<VideoForTranscript> {
 	const [video] = await db()
 		.select({
@@ -358,7 +359,13 @@ export async function findVideoForTranscript(
 		})
 		.from(developerVideos)
 		.where(
-			and(eq(developerVideos.id, videoId), eq(developerVideos.appId, appId)),
+			and(
+				eq(developerVideos.id, videoId),
+				eq(developerVideos.appId, appId),
+				options.test === undefined
+					? undefined
+					: eq(developerVideos.test, options.test),
+			),
 		)
 		.limit(1);
 	if (!video || video.deletedAt) return { state: "not_found" };

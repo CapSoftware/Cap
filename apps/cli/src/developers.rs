@@ -197,7 +197,8 @@ struct DeveloperKeysArgs {
 
 #[derive(Subcommand)]
 enum DeveloperKeyCommands {
-    /// Revoke the active keys and print a new public and secret key once
+    /// Revoke the active keys and print a new public and secret key once.
+    /// With --test, rotate the free test keys instead and leave the live keys alone
     Rotate(DeveloperKeyRotateArgs),
 }
 
@@ -208,6 +209,9 @@ struct DeveloperKeyRotateArgs {
     /// Print which keys would be revoked and change nothing
     #[arg(long)]
     dry_run: bool,
+    /// Rotate the app's test keys (csk_test_), which are free and make test videos
+    #[arg(long)]
+    test: bool,
     /// Confirm without a prompt
     #[arg(long)]
     yes: bool,
@@ -786,21 +790,24 @@ impl DevelopersArgs {
                     let id = app_id(&args.app)?;
                     if args.dry_run {
                         return print(
-                            &developer_media::preview_key_rotation(&client()?, &id).await?,
+                            &developer_media::preview_key_rotation(&client()?, &id, args.test)
+                                .await?,
                             format,
                         );
                     }
+                    let kind = if args.test { "test" } else { "API" };
                     confirm(
                         args.yes,
-                        &format!("Rotate and reveal the API credentials of the developer app {id}"),
+                        &format!(
+                            "Rotate and reveal the {kind} credentials of the developer app {id}"
+                        ),
                     )?;
-                    mutate(
-                        Method::POST,
-                        &format!("/developer/apps/{id}/keys/rotate"),
-                        &json!({}),
-                        format,
-                    )
-                    .await
+                    let path = if args.test {
+                        format!("/developer/apps/{id}/keys/rotate?mode=test")
+                    } else {
+                        format!("/developer/apps/{id}/keys/rotate")
+                    };
+                    mutate(Method::POST, &path, &json!({}), format).await
                 }
             },
             DeveloperCommands::AutoTopUp(args) => {
@@ -882,6 +889,7 @@ impl DevelopersArgs {
                         args.name.as_deref(),
                         args.user_id.as_deref(),
                         &developer_media::Created::default(),
+                        crate::instant_integrity::require_uploadable_file,
                     )
                     .await?;
                     if !args.wait {
@@ -890,6 +898,8 @@ impl DevelopersArgs {
                     let id = developer_media::created_id(&uploaded, "video")?;
                     let value =
                         developer_media::wait_for_video(&client, &args.app, &id, timeout).await?;
+                    crate::instant_integrity::require_uploadable_file(&args.file)
+                        .map_err(invalid)?;
                     print(&value, format)
                 }
                 DeveloperVideoCommands::Delete(args) => {
@@ -926,10 +936,15 @@ impl DevelopersArgs {
                     };
                     let client = client()?;
                     let tracked = developer_media::Created::default();
-                    let created = match (args.file, args.url) {
+                    let created = match (args.file.as_ref(), args.url) {
                         (Some(file), None) => {
                             developer_media::create_transcript_from_file(
-                                &client, &args.app, &file, &options, &tracked,
+                                &client,
+                                &args.app,
+                                file,
+                                &options,
+                                &tracked,
+                                crate::instant_integrity::require_uploadable_file,
                             )
                             .await
                         }
@@ -948,6 +963,9 @@ impl DevelopersArgs {
                     let value =
                         developer_media::wait_for_transcript(&client, &args.app, &id, timeout)
                             .await?;
+                    if let Some(file) = &args.file {
+                        crate::instant_integrity::require_uploadable_file(file).map_err(invalid)?;
+                    }
                     print_transcript_text(&value, format)
                 }
                 DeveloperTranscriptCommands::Get(args) => {

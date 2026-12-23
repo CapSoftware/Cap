@@ -561,7 +561,11 @@ async function playableVideoResponse(
 	file: string,
 	request: Request,
 ): Promise<Response> {
-	if ((await getInfraAppStanding(video.appId)).state === "paused") {
+	// Test videos are free, so an unpaid balance does not pause them.
+	if (
+		!video.test &&
+		(await getInfraAppStanding(video.appId)).state === "paused"
+	) {
 		return paused();
 	}
 

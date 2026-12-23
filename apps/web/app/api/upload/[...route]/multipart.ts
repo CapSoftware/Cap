@@ -26,7 +26,10 @@ import {
 	decodeDesktopReuploadToken,
 } from "@/lib/desktop-reupload-token";
 import { startFaststartRemux } from "@/lib/faststart-remux";
-import { FREE_PLAN_DURATION_GRACE_SECONDS } from "@/lib/free-plan-duration";
+import {
+	FREE_PLAN_DURATION_GRACE_SECONDS,
+	getFreePlanDurationLimit,
+} from "@/lib/free-plan-duration";
 import {
 	measureFreePlanObject,
 	runAfterResponse,
@@ -323,13 +326,24 @@ app.post(
 							),
 						});
 						runAfterResponse(() =>
-							runPromiseAnyEnv(prefetchUrls)
-								.then((urls) =>
+							Promise.all([
+								runPromiseAnyEnv(prefetchUrls),
+								getFreePlanDurationLimit({
+									id: video.id,
+									ownerId: video.ownerId,
+									orgId: video.orgId,
+									source: video.source,
+									createdAt: video.createdAt,
+									metadata: Option.getOrNull(video.metadata),
+								}),
+							])
+								.then(([urls, maxOutputSeconds]) =>
 									requestProgressivePrefetch({
 										videoId: video.id,
 										userId: user.id,
 										inputExtension: `.${subpath.slice("raw-upload.".length)}`,
 										...urls,
+										...(maxOutputSeconds === null ? {} : { maxOutputSeconds }),
 									}),
 								)
 								.catch((error: unknown) => {
