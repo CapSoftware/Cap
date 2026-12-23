@@ -674,6 +674,41 @@ class CapManagementTest {
         assertEquals(CapApiError.Server(500).description, toast)
     }
 
+    @Test
+    fun aRenameShowsBeforeTheServerAnswers() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model =
+            loaded(Samples.cap("cap_a", title = "Walkthrough")) {
+                if (it.path.endsWith("/title")) held.answer() else null
+            }
+
+        val renaming = checkNotNull(model.management.rename("Roadmap"))
+        held.arrived.await()
+        assertEquals("Roadmap", model.cap.title)
+
+        held.release.complete(Unit)
+        renaming.join()
+        assertEquals("Walkthrough", model.cap.title)
+    }
+
+    @Test
+    fun aPasswordThatCannotBeRemovedComesBack() = runBlocking {
+        val held = HeldReply(json("{}", status = 500))
+        val model =
+            loaded(isProtected(Samples.cap("cap_a"))) {
+                if (it.path.endsWith("/password")) held.answer() else null
+            }
+
+        val removing = checkNotNull(model.management.setPassword(null))
+        held.arrived.await()
+        assertFalse(model.cap.isProtected)
+
+        held.release.complete(Unit)
+        assertFalse(removing.await())
+        assertTrue(model.cap.isProtected)
+        assertEquals(CapApiError.Server(500).description, toast)
+    }
+
     private fun isProtected(cap: String) =
         cap.replace(""""protected":false""", """"protected":true""")
 
