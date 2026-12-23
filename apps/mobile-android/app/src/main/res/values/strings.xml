@@ -58,8 +58,6 @@
     <string name="comment_clip_label">Comment</string>
     <string name="comment_copy">Copy text</string>
     <string name="comment_delete">Delete</string>
-    <string name="comment_delete_message">Replies to it will be hidden too.</string>
-    <string name="comment_delete_title">Delete this comment?</string>
     <string name="comment_play_from">Play from %1$s</string>
     <string name="comment_reply">Reply</string>
     <string name="comment_reply_to">Reply to %1$s</string>
@@ -68,7 +66,6 @@
         <item quantity="one">Show %1$d more reply</item>
         <item quantity="other">Show %1$d more replies</item>
     </plurals>
-    <string name="comment_switch_draft">Switch to unsent draft</string>
     <string name="comments_empty_message">Comments are pinned to the moment you\'re watching, so everyone can jump straight to it.</string>
     <string name="comments_empty_title">Be the first to comment</string>
     <string name="comments_order_newest">Newest first</string>
@@ -225,11 +222,6 @@
     <string name="profile_photo_updated">Photo updated</string>
     <string name="profile_title">Profile</string>
     <string name="profile_updated">Profile updated</string>
-    <plurals name="reaction_count">
-        <item quantity="one">%1$d %2$s reaction</item>
-        <item quantity="other">%1$d %2$s reactions</item>
-    </plurals>
-    <string name="reaction_count_hint">play from the first one</string>
     <string name="reaction_hint">add your reaction at the current moment</string>
     <string name="reaction_label">React with %1$s</string>
     <string name="recorder_close">Close</string>
@@ -262,7 +254,6 @@
     <string name="summary_generating_hint">The summary and chapters appear here when they\'re ready.</string>
     <string name="summary_none">No summary yet</string>
     <string name="summary_none_hint">Summaries and chapters appear for Caps with spoken audio.</string>
-    <string name="summary_title">Summary</string>
     <string name="tab_analytics">Analytics</string>
     <string name="thumbnail_duration_label">Duration %1$s</string>
     <string name="thumbnail_protected">Protected</string>
@@ -271,7 +262,6 @@
     <string name="action_done">Done</string>
     <string name="transcript_clear">Clear search</string>
     <string name="transcript_copied">Transcript copied</string>
-    <string name="transcript_copy">Copy text</string>
     <string name="transcript_copy_timestamps">Copy with timestamps</string>
     <string name="transcript_empty">The transcript is empty.</string>
     <string name="transcript_error">This Cap couldn\'t be transcribed.</string>
