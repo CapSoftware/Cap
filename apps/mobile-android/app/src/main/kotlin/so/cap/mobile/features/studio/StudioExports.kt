@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
 import android.os.SystemClock
+import androidx.annotation.StringRes
 import androidx.work.WorkManager
 import java.io.File
 import java.io.IOException
@@ -86,6 +87,27 @@ sealed interface StudioExportState {
         /** Set when the video went where it was asked to with its editor off the screen. */
         val delivery: StudioDelivery? = null,
     ) : StudioExportState
+}
+
+/** What Home says about an export whose editor is closed. */
+data class StudioExportNews(val projectId: String, @StringRes val message: Int, val percent: Int)
+
+internal fun StudioExportState.news(): StudioExportNews {
+    val id = request.project.id
+    return when (this) {
+        is StudioExportState.Running ->
+            StudioExportNews(id, R.string.export_home_running, (whole * 100).toInt())
+        is StudioExportState.Finished ->
+            StudioExportNews(
+                id,
+                when {
+                    result is StudioBatchResult.Failed -> R.string.export_stopped
+                    delivery is StudioDelivery.Phone -> R.string.export_saved
+                    else -> R.string.export_ready
+                },
+                100,
+            )
+    }
 }
 
 sealed interface StudioDelivery {
@@ -245,6 +267,7 @@ class StudioExports(
                             UploadSource.Files,
                             null,
                             copyShareLink = true,
+                            title = request.project.title,
                         )
                     }
                     ?.let(StudioDelivery::Link)

@@ -310,19 +310,20 @@ private fun outcome(model: StudioEditorModel, exports: StudioExportModel): Outco
     val upload = exports.upload
     val saved = exports.saved
     if (upload != null) {
-        val copied = stringResource(R.string.cap_link_copied)
+        // That it was copied is said by Android itself, or by a toast where Android doesn't.
+        val ready = stringResource(R.string.export_link_ready)
         return when (val phase = upload.phase) {
             UploadPhase.Preparing -> Outcome(stringResource(R.string.export_link_making), made)
             is UploadPhase.Uploading ->
                 Outcome(
-                    copied,
+                    ready,
                     stringResource(
                         R.string.export_link_uploading,
                         (phase.fraction * 100).toInt(),
                     ),
                 )
-            UploadPhase.Finishing -> Outcome(copied, stringResource(R.string.export_link_finishing))
-            is UploadPhase.Done -> Outcome(copied, stringResource(R.string.export_link_done))
+            UploadPhase.Finishing -> Outcome(ready, stringResource(R.string.export_link_finishing))
+            is UploadPhase.Done -> Outcome(ready, stringResource(R.string.export_link_done))
             is UploadPhase.Failed ->
                 Outcome(stringResource(R.string.export_link_stopped), phase.message, true)
         }

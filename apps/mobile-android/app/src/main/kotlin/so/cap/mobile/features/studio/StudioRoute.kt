@@ -302,7 +302,13 @@ private fun StudioSession(
     val sendLink = {
         exports.files.singleOrNull()?.let { file ->
             exports.uploading(
-                uploads.enqueue(Uri.fromFile(file), UploadSource.Files, null, copyShareLink = true)
+                uploads.enqueue(
+                    Uri.fromFile(file),
+                    UploadSource.Files,
+                    null,
+                    copyShareLink = true,
+                    title = model.project.title,
+                )
             )
             if (exports.upload == null)
                 toasts.show(
@@ -426,7 +432,9 @@ private fun StudioSession(
             ),
         onClose = {
             val first = (context.applicationContext as CapApplication).services.firstRun
-            if (model.canUndo && first.first(EDITS_KEPT))
+            if (exports.stage == StudioExportModel.Stage.EXPORTING)
+                toasts.show(resources.getString(R.string.export_goes_on), CapIcons.Film)
+            else if (model.canUndo && first.first(EDITS_KEPT))
                 toasts.show(resources.getString(R.string.studio_edits_kept), CapIcons.Check)
             onClose()
         },

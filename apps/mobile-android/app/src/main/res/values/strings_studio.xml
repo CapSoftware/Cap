@@ -86,6 +86,9 @@
     <string name="export_which">%1$s, %2$d of %3$d</string>
     <string name="export_ready">Your video is ready</string>
     <string name="export_made">%1$s, %2$s</string>
+    <string name="export_link_ready">Your link is ready</string>
+    <string name="export_goes_on">Still exporting. Home shows how far it is.</string>
+    <string name="export_home_running">Exporting, %1$d%%</string>
     <string name="export_link_making">Making your link</string>
     <string name="export_link_uploading">Uploading, %1$d%%. You can leave this screen.</string>
     <string name="export_link_finishing">Finishing the upload</string>

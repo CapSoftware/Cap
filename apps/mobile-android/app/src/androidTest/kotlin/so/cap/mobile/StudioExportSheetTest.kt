@@ -204,7 +204,7 @@ class StudioExportSheetTest {
                 job.shareUrl = "https://cap.so/s/one"
                 job.phase = UploadPhase.Uploading(0.42)
             }
-            compose.onNodeWithText("Link copied").assertIsDisplayed()
+            compose.onNodeWithText("Your link is ready").assertIsDisplayed()
             compose.onNodeWithTag("export-copy").assertIsEnabled().performClick()
             compose.runOnIdle { assertEquals(1, copies) }
         }

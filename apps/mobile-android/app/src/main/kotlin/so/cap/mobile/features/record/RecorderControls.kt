@@ -45,6 +45,7 @@ import so.cap.mobile.features.permissions.PermissionOutcome
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionRequester
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.studio.StudioExportNews
 import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.LiveRecording
 import so.cap.mobile.services.LiveRecordings
@@ -68,6 +69,7 @@ internal class StudioControls(
     val camera: Boolean,
     val microphone: Boolean,
     val lastProject: String?,
+    val export: StudioExportNews?,
     val onToggleCamera: () -> Unit,
     val onToggleMicrophone: () -> Unit,
     val onRecord: () -> Unit,
@@ -478,7 +480,20 @@ internal fun RecorderControls(
                 }
             )
         }
-        if (captureMode == CaptureMode.STUDIO) {
+        val export = studio.export
+        if (export != null) {
+            add(
+                RecorderHint(
+                    "export",
+                    stringResource(export.message, export.percent),
+                    CapIcons.Film,
+                    tag = "studio-export-state",
+                ) {
+                    studio.onResume(export.projectId)
+                }
+            )
+        }
+        if (captureMode == CaptureMode.STUDIO && export == null) {
             studio.lastProject?.let { id ->
                 add(
                     RecorderHint(

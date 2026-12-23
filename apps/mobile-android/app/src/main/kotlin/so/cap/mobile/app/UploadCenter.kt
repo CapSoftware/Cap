@@ -278,27 +278,29 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (!job.isActive) jobs.remove(job)
     }
 
-    /** Null when nobody is signed in. */
+    /** Null when nobody is signed in. A [title] is what the Cap is called instead of its file. */
     fun enqueue(
         uri: Uri,
         source: UploadSource,
         folderId: String?,
         copyShareLink: Boolean = false,
+        title: String? = null,
     ): UploadJob? {
         val session = session ?: return null
         val name =
             try {
-                readPicked {
-                    when (source) {
-                        UploadSource.Photos ->
-                            if (pickedType(resolver, uri).startsWith("image/")) {
-                                "Photo"
-                            } else {
-                                "Video from Photos"
-                            }
-                        UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                title
+                    ?: readPicked {
+                        when (source) {
+                            UploadSource.Photos ->
+                                if (pickedType(resolver, uri).startsWith("image/")) {
+                                    "Photo"
+                                } else {
+                                    "Video from Photos"
+                                }
+                            UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                        }
                     }
-                }
             } catch (_: UploadPreparationException) {
                 "Video"
             }
@@ -312,9 +314,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
             } catch (_: UploadPreparationException) {
                 LiveKind.Video
             }
-        val title = name.takeIf { source == UploadSource.Photos }
+        val called = title ?: name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
-        start(job, owner, uri, title, folderId, kind, copyShareLink)
+        start(job, owner, uri, called, folderId, kind, copyShareLink)
         return job
     }
 
