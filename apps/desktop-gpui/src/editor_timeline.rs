@@ -2792,7 +2792,8 @@ fn render_track_content(
         content = content.child(empty);
     }
 
-    let keyboard_next_starts = (row.kind == TrackKind::Keyboard).then(|| model.keyboard_next_starts());
+    let keyboard_next_starts =
+        (row.kind == TrackKind::Keyboard).then(|| model.keyboard_next_starts());
 
     // Enumerated before the lane filter so the index stays the **config**
     // index -- what the selection and every mutator address segments by.
@@ -5685,8 +5686,7 @@ mod tests {
             }
             for step in 0..200 {
                 let x = step as f64 * 4.5;
-                let expected_hit =
-                    crate::editor_edits::hit_test(&drawn, 0, x, 0.0, secs_per_pixel);
+                let expected_hit = crate::editor_edits::hit_test(&drawn, 0, x, 0.0, secs_per_pixel);
                 let actual_hit = crate::editor_edits::hit_test_with_ends(
                     &segments,
                     0,

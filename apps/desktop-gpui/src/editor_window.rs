@@ -11469,13 +11469,7 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
-        let hit = self.hit_test_track(
-            kind,
-            lane,
-            x,
-            self.view.transform.position,
-            secs_per_pixel,
-        );
+        let hit = self.hit_test_track(kind, lane, x, self.view.transform.position, secs_per_pixel);
         cx.stop_propagation();
         self.range.menu = None;
         let (Hit::Body { index } | Hit::Handle { index, .. }) = hit else {
