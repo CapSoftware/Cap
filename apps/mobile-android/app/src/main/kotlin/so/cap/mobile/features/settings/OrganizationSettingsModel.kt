@@ -11,8 +11,8 @@ import kotlinx.coroutines.sync.withLock
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.OrganizationSettings
-import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapIcons
 
 class OrganizationSettingsModel(private val session: SessionModel) {
     var settings: OrganizationSettings? by mutableStateOf(null)
@@ -128,7 +128,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                     apply(session.api.updateOrganizationSettings(newName, restriction))
                     written += 1
                     session.reloadBootstrap().join()
-                    session.toasts.show(done, R.drawable.ic_domain)
+                    session.toasts.show(done, CapIcons.Organization)
                 } catch (failure: CapApiException) {
                     error = failure.error
                 } finally {
@@ -149,7 +149,7 @@ class OrganizationSettingsModel(private val session: SessionModel) {
                     apply(change(), keepEdits = true)
                     written += 1
                     session.reloadBootstrap().join()
-                    session.toasts.show(done, R.drawable.ic_photo_library)
+                    session.toasts.show(done, CapIcons.Image)
                 } catch (failure: CapApiException) {
                     session.toasts.show(failure.error)
                 } finally {

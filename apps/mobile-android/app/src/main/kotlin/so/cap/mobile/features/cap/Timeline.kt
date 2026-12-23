@@ -293,14 +293,14 @@ fun PlayerTimeline(
                     Text(
                         CapFormat.timestamp(scrub),
                         style =
-                            CapType.subheadline
-                                .copy(fontWeight = FontWeight.SemiBold)
+                            CapType.secondary
+                                .copy(fontWeight = FontWeight.Medium)
                                 .monospacedDigit(),
                     )
                     chapterAt(chapters, scrub)?.let {
                         Text(
                             it,
-                            style = CapType.caption2,
+                            style = CapType.label,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -313,7 +313,7 @@ fun PlayerTimeline(
             Row(Modifier.fillMaxWidth().semantics { hideFromAccessibility() }) {
                 val color = Color.White.copy(alpha = 0.85f)
                 val labelStyle =
-                    CapType.caption2.copy(fontWeight = FontWeight.Medium).monospacedDigit()
+                    CapType.label.copy(fontWeight = FontWeight.Medium).monospacedDigit()
                 Text(CapFormat.timestamp(time), color = color, style = labelStyle)
                 Spacer(Modifier.weight(1f))
                 player.duration?.let {

@@ -19,6 +19,7 @@ import so.cap.mobile.app.LibraryScope
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.EmptyState
@@ -78,7 +79,7 @@ internal fun LibraryBootstrap(session: SessionModel) {
     } else {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             EmptyState(
-                icon = R.drawable.ic_wifi_off,
+                icon = CapIcons.Offline,
                 title = stringResource(R.string.home_bootstrap_failed),
                 description = error.description,
                 actions = {
@@ -104,7 +105,7 @@ internal fun LibraryToolbar(
     CapTopBar(
         title = title,
         navigation = {
-            if (onBack != null) CapIconButton(R.drawable.ic_arrow_back, backLabel, onBack)
+            if (onBack != null) CapIconButton(CapIcons.Back, backLabel, onBack)
         },
         actions = {
             if (onSearch != null) SearchLibraryButton(inFolder, onSearch)

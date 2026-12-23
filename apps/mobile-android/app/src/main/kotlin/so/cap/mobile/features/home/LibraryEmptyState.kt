@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.app.LibraryKey
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -39,7 +40,7 @@ internal fun LibraryEmptyState(key: LibraryKey, modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            painterResource(if (folder) R.drawable.ic_cap_folder else R.drawable.ic_video_library),
+            painterResource(if (folder) CapIcons.Folder else CapIcons.Library),
             contentDescription = null,
             modifier =
                 Modifier.size(64.dp)

@@ -42,14 +42,14 @@ fun EmptyState(
             text = title,
             modifier = Modifier.semantics { heading() },
             textAlign = TextAlign.Center,
-            style = CapType.title2.copy(fontWeight = FontWeight.Bold),
+            style = CapType.heading.copy(fontWeight = FontWeight.Medium),
         )
         if (description != null) {
             Text(
                 text = description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                style = CapType.subheadline,
+                style = CapType.secondary,
             )
         }
         if (actions != null) {
