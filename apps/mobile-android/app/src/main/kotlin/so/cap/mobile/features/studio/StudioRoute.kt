@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -36,6 +37,7 @@ import androidx.work.WorkManager
 import java.io.File
 import java.io.IOException
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -156,6 +158,23 @@ private fun StudioSession(
             scope,
         )
     }
+    val density = LocalDensity.current.density
+    val media = remember {
+        val height = (TimelineView.REFERENCE_FILM * density).roundToInt().coerceAtMost(FILM_HEIGHT)
+        val shape =
+            tileWidth(initial.recording.screen, density) / (TimelineView.REFERENCE_FILM * density)
+        TimelineMedia(
+            FilmFrames(
+                projects.screen(initial.id),
+                projects.film(initial.id),
+                initial.recording.duration,
+                (height * shape).roundToInt(),
+                height,
+                scope,
+            ),
+            FilmSound(projects.screen(initial.id), projects.sound(initial.id), scope),
+        )
+    }
     DisposableEffect(preview) {
         model.playback = PausedPreview(preview, frames)
         onDispose {
@@ -246,6 +265,8 @@ private fun StudioSession(
         model = model,
         onClose = onClose,
         onSuggestZooms = suggest,
+        media = media,
+        captionTrack = captionTrack,
         onRetrySave =
             if (saveFailed) {
                 { save(latest) }
@@ -377,6 +398,7 @@ private fun StudioSession(
 }
 
 private const val STILL_LONG_EDGE = 1280
+private const val FILM_HEIGHT = 200
 
 private fun deliver(
     context: Context,

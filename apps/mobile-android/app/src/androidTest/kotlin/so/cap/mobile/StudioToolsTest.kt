@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,7 +16,6 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -120,28 +118,9 @@ class StudioToolsTest {
     }
 
     @Test
-    fun theRulerSeeksAndOnlyADragOnTheSelectedClipTrimsIt() = editing {
+    fun theClipToolPicksTheClipUnderTheHandUntilDone() = editing {
         compose.onNodeWithTag("studio-tool-clips").performClick()
         compose.onNode(hasText("Split at 0:08")).assertIsEnabled()
-        compose.onNodeWithTag("studio-timeline").performTouchInput {
-            down(Offset(width * 0.42f, height * 0.1f))
-            moveTo(Offset(width * 0.25f, height * 0.1f))
-            up()
-        }
-        compose.runOnIdle {
-            assertEquals(10.5, model.outputTime, 0.1)
-            assertEquals(18.0, model.timeline.clips.first().end, 0.01)
-        }
-        compose.onNodeWithTag("studio-timeline").performTouchInput {
-            down(Offset(width * 0.42f, height * 0.6f))
-            moveTo(Offset(width * 0.32f, height * 0.6f))
-            up()
-        }
-        compose.runOnIdle {
-            assertEquals(13.8, model.timeline.clips.first().end, 0.1)
-            assertEquals(18.0, model.timeline.clips[1].start, 0.01)
-            assertTrue(!model.isTrimming && !model.isScrubbing)
-        }
         compose.onNodeWithTag("studio-clip-done").performClick()
         compose.onNodeWithTag("studio-tool-clips").assertIsDisplayed()
     }

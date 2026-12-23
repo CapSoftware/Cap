@@ -99,8 +99,9 @@ internal class EditorLayout(
         when {
             !controls || expanded -> 0.dp
             short -> 72.dp
-            tray == EditorTray.PANEL || tray == EditorTray.OUTPUT -> 85.dp
-            else -> 102.dp
+            tray == EditorTray.PANEL || tray == EditorTray.OUTPUT ->
+                (height * 0.14f).coerceIn(92.dp, 124.dp)
+            else -> (height * 0.185f).coerceIn(108.dp, 160.dp)
         }
     val trayWidth = if (side) minOf(width * 0.48f, 440.dp) else width
     val trayHeight =
@@ -249,6 +250,8 @@ internal fun EditorHeader(
     actionLabel: String,
     actionTag: String,
     onAction: (() -> Unit)?,
+    undoLabel: String = stringResource(R.string.studio_undo),
+    redoLabel: String = stringResource(R.string.studio_redo),
     @DrawableRes actionIcon: Int? = null,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(end = 8.dp)) {
@@ -262,13 +265,13 @@ internal fun EditorHeader(
                 if (onAction != null) {
                     EditorIcon(
                         CapIcons.Undo,
-                        stringResource(R.string.studio_undo),
+                        undoLabel,
                         canUndo,
                         onUndo,
                     )
                     EditorIcon(
                         CapIcons.Redo,
-                        stringResource(R.string.studio_redo),
+                        redoLabel,
                         canRedo,
                         onRedo,
                     )

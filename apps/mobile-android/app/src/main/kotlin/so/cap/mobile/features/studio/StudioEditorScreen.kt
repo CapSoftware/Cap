@@ -11,27 +11,24 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,12 +39,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import so.cap.kit.CapFormat
+import so.cap.kit.CaptionTrack
 import so.cap.kit.StatusBars
+import so.cap.kit.StudioChange
 import so.cap.kit.StudioZoom
+import so.cap.kit.ZoomSegment
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
@@ -69,6 +68,8 @@ fun StudioEditorScreen(
     captions: @Composable (Modifier) -> Unit,
     cleanup: @Composable (Modifier) -> Unit,
     onRetrySave: (() -> Unit)? = null,
+    media: TimelineMedia? = null,
+    captionTrack: CaptionTrack? = null,
     screen: @Composable (Modifier) -> Unit,
 ) {
     var expanded by remember(model) { mutableStateOf(false) }
@@ -86,7 +87,7 @@ fun StudioEditorScreen(
             export.isOpen -> export.dismiss()
             expanded -> expanded = false
             model.tool != null -> model.closePanel()
-            model.activeClip != null -> model.clearSelection()
+            model.selection != TimelineSelection.Nothing -> model.clearSelection()
             else -> onClose()
         }
     }
@@ -114,6 +115,8 @@ fun StudioEditorScreen(
                     actionLabel = stringResource(R.string.studio_export),
                     actionTag = "studio-export",
                     onAction = onExport.takeUnless { export.isOpen },
+                    undoLabel = undoLabel(model.undoChange),
+                    redoLabel = redoLabel(model.redoChange),
                     actionIcon = CapIcons.ArrowUp,
                 )
         },
@@ -153,12 +156,10 @@ fun StudioEditorScreen(
                     if (!expanded) {
                         StudioTimeline(
                             model = model,
-                            big = tray == EditorTray.TOOLS,
+                            media = media,
+                            captions = captionTrack,
                             interactive = !export.isOpen,
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .height(layout.timeline)
-                                    .padding(horizontal = 20.dp),
+                            modifier = Modifier.fillMaxWidth().height(layout.timeline),
                         )
                     }
                 }
@@ -186,7 +187,8 @@ fun StudioEditorScreen(
         },
         tools = {
             val tool = model.tool
-            key(tray, tool, model.activeClip) {
+            val zoom = model.selectedZoom?.let { model.project.zoomSegments.getOrNull(it) }
+            key(tray, tool, model.activeClip, model.selectedZoom) {
                 when {
                     export.isOpen ->
                         exportContent(
@@ -204,6 +206,7 @@ fun StudioEditorScreen(
                             StudioPanel(model, tool, onSuggestZooms, captions, cleanup)
                         }
                     model.activeClip != null -> ClipActions(model)
+                    zoom != null -> ZoomActions(model, zoom)
                     else -> RootToolRow(model)
                 }
             }
@@ -258,39 +261,11 @@ private fun PlaybackRow(
     modifier: Modifier,
     output: Boolean,
 ) {
-    val current = CapFormat.timestamp(model.outputTime)
-    val total = CapFormat.timestamp(model.timeline.outputDuration)
-    if (model.isScrubbing) {
-        BoxWithConstraints(
-            modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            contentAlignment = AbsoluteAlignment.CenterLeft,
-        ) {
-            val fraction =
-                if (model.timeline.sourceDuration > 0)
-                    (model.playheadSource / model.timeline.sourceDuration).toFloat()
-                else 0f
-            val measurer = rememberTextMeasurer()
-            val width =
-                with(LocalDensity.current) {
-                    measurer.measure(current, CapType.control).size.width.toDp()
-                } + 24.dp
-            Text(
-                current,
-                Modifier.absoluteOffset(
-                        x =
-                            (maxWidth * fraction - width / 2).coerceIn(
-                                0.dp,
-                                (maxWidth - width).coerceAtLeast(0.dp),
-                            )
-                    )
-                    .background(CapTheme.colors.link, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = CapType.control,
-                color = CapTheme.colors.viewer,
-            )
+    val current by remember(model) { derivedStateOf { CapFormat.timestamp(model.outputTime) } }
+    val total by
+        remember(model) {
+            derivedStateOf { CapFormat.timestamp(model.displayedTimeline.outputDuration) }
         }
-        return
-    }
     val compact = LocalDensity.current.fontScale > 1.3f || current.length > 5
     Row(
         modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp),
@@ -419,6 +394,13 @@ private fun RootToolRow(model: StudioEditorModel) {
 @Composable
 private fun ClipActions(model: StudioEditorModel) {
     val index = model.activeClip ?: return
+    val now by remember(model) { derivedStateOf { CapFormat.timestamp(model.outputTime) } }
+    val splits by
+        remember(model, index) {
+            derivedStateOf {
+                model.canSplit && model.timeline.locate(model.outputTime)?.index == index
+            }
+        }
     val timeline = model.displayedTimeline
     val start = timeline.outputStarts[index]
     val end = start + timeline.clips[index].outputDuration
@@ -460,10 +442,10 @@ private fun ClipActions(model: StudioEditorModel) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             EditorAction(
-                stringResource(R.string.studio_split_at, CapFormat.timestamp(model.outputTime)),
+                stringResource(R.string.studio_split_at, now),
                 model::split,
                 Modifier.weight(1f).testTag("studio-split"),
-                enabled = model.canSplit && model.timeline.locate(model.outputTime)?.index == index,
+                enabled = splits,
                 icon = CapIcons.Cut,
                 background = CapTheme.colors.selectedTray,
             )
@@ -478,6 +460,84 @@ private fun ClipActions(model: StudioEditorModel) {
         }
     }
 }
+
+@Composable
+private fun ZoomActions(model: StudioEditorModel, zoom: ZoomSegment) {
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(
+                        if (zoom.suggested) R.string.timeline_suggested_zoom
+                        else R.string.zoom_amount
+                    ),
+                    style = CapType.panelHeading,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+                Text(
+                    stringResource(
+                        R.string.studio_clip_range,
+                        CapFormat.timestamp(zoom.start),
+                        CapFormat.timestamp(zoom.end),
+                    ),
+                    style = CapType.secondary.monospacedDigit(),
+                    color = CapTheme.colors.onCanvasSecondary,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+            EditorAction(
+                stringResource(R.string.cap_done),
+                model::clearSelection,
+                Modifier.testTag("studio-zoom-done"),
+                foreground = CapTheme.colors.link,
+            )
+        }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (zoom.suggested)
+                EditorAction(
+                    stringResource(R.string.zoom_keep),
+                    model::keepZoom,
+                    Modifier.weight(1f).testTag("studio-zoom-keep"),
+                    background = CapTheme.colors.selectedTray,
+                )
+            EditorAction(
+                stringResource(R.string.timeline_adjust_zoom),
+                { model.choose(StudioEditorModel.Tool.ZOOM) },
+                Modifier.weight(1f).testTag("studio-zoom-adjust"),
+                icon = CapIcons.Zoom,
+                background = CapTheme.colors.selectedTray,
+            )
+            EditorAction(
+                stringResource(R.string.timeline_delete_zoom),
+                model::deleteZoom,
+                Modifier.weight(1f).testTag("studio-zoom-delete"),
+                icon = CapIcons.Delete,
+            )
+        }
+    }
+}
+
+@Composable
+private fun undoLabel(change: StudioChange?): String =
+    if (change == null) stringResource(R.string.studio_undo)
+    else stringResource(R.string.timeline_undo_change, changeName(change))
+
+@Composable
+private fun redoLabel(change: StudioChange?): String =
+    if (change == null) stringResource(R.string.studio_redo)
+    else stringResource(R.string.timeline_redo_change, changeName(change))
+
+@Composable private fun changeName(change: StudioChange): String = stringResource(change.label)
 
 @Composable
 private fun StudioPanel(
