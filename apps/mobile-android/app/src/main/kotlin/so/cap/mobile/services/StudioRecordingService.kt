@@ -58,6 +58,7 @@ import so.cap.media.VideoFormat
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
+import so.cap.mobile.app.capOnScreen
 import so.cap.mobile.features.record.RecordingVideoFormats
 
 sealed interface StudioRecordingState {
@@ -674,22 +675,25 @@ class StudioRecordingService : Service() {
                 state.value = StudioRecordingState.Saved(outcome.project.id)
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
-                // Opening the editor takes the saved notice down. This one says something was lost,
-                // so it has its own number and stays until it has been read.
+                // With Cap on screen its editor opens by itself, so only a loss is worth saying.
                 if (unfinished) {
                     services.notifications.post(
-                        CUT_SHORT_NOTIFICATION_ID,
+                        SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
                             getString(R.string.studio_recording_kept, kept),
                         ),
                     )
-                } else {
+                } else if (!capOnScreen()) {
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(outcome.project.id),
                     )
                 }
+                services.captureCards.recording(
+                    projects.screen(outcome.project.id),
+                    outcome.project.recording.duration,
+                )
             }
             StudioAssembled.Unfinished -> {
                 state.value = StudioRecordingState.Idle
@@ -803,8 +807,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
-        const val SAVED_NOTIFICATION_ID = 6
-        private const val CUT_SHORT_NOTIFICATION_ID = 9
+        private const val SAVED_NOTIFICATION_ID = 6
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
