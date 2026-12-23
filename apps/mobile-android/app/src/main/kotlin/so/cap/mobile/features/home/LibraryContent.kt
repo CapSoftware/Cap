@@ -1,86 +1,104 @@
 package so.cap.mobile.features.home
 
+import android.content.Context
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import so.cap.kit.CapApiError
-import so.cap.kit.CapFormat
+import okhttp3.OkHttpClient
 import so.cap.kit.CapId
+import so.cap.kit.CapSummary
 import so.cap.kit.Folder
+import so.cap.kit.LibraryPeriod
+import so.cap.kit.LibraryTimeline
+import so.cap.kit.ShareLinkParser
 import so.cap.mobile.R
+import so.cap.mobile.app.LibraryLayout
 import so.cap.mobile.app.LibraryModel
 import so.cap.mobile.app.LibraryScope
-import so.cap.mobile.app.LibrarySort
 import so.cap.mobile.app.SessionModel
+import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.designsystem.CapHairline
-import so.cap.mobile.designsystem.CapPrimaryButton
-import so.cap.mobile.designsystem.CapRadioRow
-import so.cap.mobile.designsystem.CapSecondaryButton
+import so.cap.mobile.app.UploadPhase
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapSpinner
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.EmptyState
-import so.cap.mobile.designsystem.InkButton
-import so.cap.mobile.designsystem.SkeletonBlock
-import so.cap.mobile.designsystem.SkeletonText
-import so.cap.mobile.designsystem.shimmering
+import so.cap.mobile.designsystem.rememberCapHaptics
+import so.cap.mobile.designsystem.thumbnailBucket
+import so.cap.mobile.features.cap.RenameDialog
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryContent(
     session: SessionModel,
     uploads: UploadCenter,
     library: LibraryModel,
+    media: OkHttpClient,
     onOpenFolder: (Folder) -> Unit,
     onOpenCap: (CapId) -> Unit,
     onAdd: (AddAction) -> Unit,
@@ -88,495 +106,678 @@ internal fun LibraryContent(
     folder: LibraryFolder? = null,
     onClose: (() -> Unit)? = null,
 ) {
-    var query by rememberSaveable { mutableStateOf<String?>(null) }
-    val search = query
-    val selection = LocalCapSelection.current
-    BackHandler(enabled = search != null && selection?.selected == null) { query = null }
-    LifecycleStartEffect(library) {
-        library.loadIfNeeded(resumingSearch = query != null)
-        onStopOrDispose { library.pausePolling() }
-    }
-    val caps = library.caps
-    val untitled = stringResource(R.string.cap_untitled)
-    val index =
-        remember(library, caps, library.folders, untitled) { LibraryIndex(library, untitled) }
-    val rows = remember(index, search) { index.rows(search) }
-    val status = library.status
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var isRefreshing by remember { mutableStateOf(false) }
-    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    val browseState = rememberLazyListState()
-    val listState = if (search == null) browseState else rememberLazyListState()
-    val scopeName =
-        session.spaces.firstOrNull { it.id == library.key.scope.spaceId }?.name
-            ?: stringResource(R.string.home_title_personal)
-    val searchScope = folder?.name ?: scopeName
-    val updateQuery: (String) -> Unit = {
-        query = it
-        listState.requestScrollToItem(0)
-    }
-    val uploadJob = uploads.visibleJob
-    LaunchedEffect(uploadJob) {
-        if (uploadJob != null && search == null && browseState.firstVisibleItemIndex <= 1) {
-            browseState.scrollToItem(0)
+    val scope = rememberCoroutineScope()
+    val haptics = rememberCapHaptics()
+    val density = LocalDensity.current
+    val preferences = session.libraryPreferences
+    val opened = LocalCapSelection.current
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
+    val searching = query != null
+    val selection = rememberLibrarySelection()
+    val peek = rememberCapPeek()
+    var renaming by remember { mutableStateOf<CapSummary?>(null) }
+    var visit by remember { mutableIntStateOf(0) }
+    LifecycleStartEffect(library) {
+        visit += 1
+        library.loadIfNeeded(resumingSearch = query != null)
+        onStopOrDispose {
+            library.pausePolling()
+            session.deletions.finish()
         }
     }
-    LaunchedEffect(library.folderInsertionStamp) {
-        if (library.takeFolderInsertion()) browseState.scrollToItem(0)
-    }
-    val showAdd = search == null && (folder == null || library.key.scope == LibraryScope.Personal)
+
+    val untitled = stringResource(R.string.cap_untitled)
+    val index =
+        remember(library, library.caps, library.folders, untitled) {
+            LibraryIndex(library, untitled)
+        }
+    val rows = remember(index, query) { index.rows(query) }
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val timeline =
+        remember(library.caps, visit, is24Hour) {
+            LibraryTimeline(zone = ZoneId.systemDefault(), is24Hour = is24Hour)
+        }
+
+    val browseState = rememberLazyGridState()
+    val searchState = rememberLazyGridState()
+    val grid = if (searching) searchState else browseState
+    val browseMorph = remember { LibraryMorph(browseState).apply { layout = preferences.layout } }
+    val searchMorph =
+        remember { LibraryMorph(searchState).apply { layout = LibraryLayout.LIST } }
+    val morph = if (searching) searchMorph else browseMorph
+
+    BackHandler(enabled = searching && opened?.selected == null) { query = null }
+    BackHandler(enabled = selection.isActive) { selection.clear() }
+
+    var isRefreshing by remember { mutableStateOf(false) }
     val refresh: () -> Unit = {
         if (!isRefreshing) {
             scope.launch {
                 isRefreshing = true
                 try {
-                    joinAll(library.refresh(forSearch = search != null), session.refreshBootstrap())
+                    joinAll(library.refresh(forSearch = searching), session.refreshBootstrap())
                 } finally {
                     isRefreshing = false
                 }
             }
         }
     }
-    caps
-        .firstOrNull { it.id == pendingDeleteId }
-        ?.let { cap ->
-            DeleteCapDialog(
-                cap = cap,
-                onConfirm = {
-                    pendingDeleteId = null
-                    val deletion = session.delete(cap)
-                    if (deletion != null) selection?.trackDeletion(cap.id, deletion)
-                },
-                onDismiss = { pendingDeleteId = null },
+    LaunchedEffect(library.folderInsertionStamp) {
+        if (library.takeFolderInsertion()) browseState.animateScrollToItem(0)
+    }
+
+    val userId = session.credentials.userId
+    val deletedOne = stringResource(R.string.library_deleted_one)
+    val undo = stringResource(R.string.library_undo)
+    val delete: (List<CapSummary>) -> Unit = { caps ->
+        val owned = caps.filter { it.isOwned(userId) }
+        if (owned.isEmpty()) {
+            session.toasts.show(
+                context.getString(R.string.library_delete_not_yours),
+                CapIcons.Info,
+                Toast.Style.Info,
+            )
+        } else if (session.deletions.delete(owned)) {
+            opened?.selected
+                ?.takeIf { id -> owned.any { it.id == id } }
+                ?.let { opened.trackDeletion(it, CompletableDeferred(true)) }
+            session.toasts.show(
+                deletionMessage(context, deletedOne, owned.size, caps.size - owned.size),
+                CapIcons.Delete,
+                Toast.Style.Info,
+                Toast.Action(undo, session.deletions::undo),
             )
         }
-    BoxWithConstraints(modifier.fillMaxSize().imePadding()) {
-        val compact = maxHeight < 480.dp
-        Column(Modifier.fillMaxSize()) {
-            if (search != null) {
-                LibrarySearchBar(
-                    library = library,
-                    scope = searchScope,
-                    query = search,
-                    count = rows.count,
-                    compact = compact,
-                    onQuery = updateQuery,
-                    onClose = { query = null },
-                )
-            } else {
-                LibraryToolbar(
-                    title = folder?.let { if (compact) it.name else scopeName },
-                    onBack = folder?.onBack ?: onClose,
-                    inFolder = folder != null,
-                    onSearch = { query = "" },
-                ) {
-                    if (compact && showAdd) {
-                        AddMenu(
-                            showsNewFolder = folder == null && session.canCreateFolder,
-                            onAction = onAdd,
-                        )
+    }
+    val run: (CapAction, CapSummary) -> Unit = { action, cap ->
+        when (action) {
+            CapAction.CopyLink -> {
+                copyCapLink(context, cap, session.toasts)
+                haptics.confirm()
+            }
+            CapAction.Share -> shareCap(context, cap)
+            CapAction.Rename -> renaming = cap
+            CapAction.MakePrivate -> session.setPublic(cap, isPublic = false)
+            CapAction.MakePublic -> session.setPublic(cap, isPublic = true)
+            CapAction.Delete -> delete(listOf(cap))
+        }
+    }
+    val open: (CapSummary) -> Unit = { cap ->
+        if (searching) query?.let(preferences::remember)
+        CapId.parse(cap.id)?.let { if (opened == null) onOpenCap(it) else opened.select(cap.id) }
+    }
+    val touch =
+        remember(grid, morph) {
+            LibraryTouchHandler(grid, morph, selection, peek, haptics, scope, density)
+        }
+    val actions =
+        remember(touch) {
+            object : CapItemActions {
+                var onOpen: (CapSummary) -> Unit = {}
+                var onRun: (CapAction, CapSummary) -> Unit = { _, _ -> }
+
+                override fun open(cap: CapSummary) {
+                    if (selection.isActive) {
+                        haptics.detent()
+                        selection.toggle(cap.id)
+                    } else {
+                        onOpen(cap)
                     }
                 }
-                LibraryHeader(
-                    session,
-                    library,
-                    folder,
-                    compact,
-                    onSorted = { browseState.requestScrollToItem(0) },
+
+                override fun peek(cap: CapSummary) {
+                    val entry = touch.entries["cap:${cap.id}"] ?: return
+                    touch.pictureOf(entry)?.let { peek.open(entry, it) }
+                }
+
+                override fun run(action: CapAction, cap: CapSummary) = onRun(action, cap)
+            }
+        }
+    val changeLayout: (LibraryLayout) -> Unit = { next ->
+        if (next != browseMorph.layout) {
+            preferences.show(next)
+            scope.launch { browseMorph.fly { browseMorph.layout = next } }
+        }
+    }
+
+    val scopeName =
+        session.spaces.firstOrNull { it.id == library.key.scope.spaceId }?.name
+            ?: stringResource(R.string.home_title_personal)
+    val title = folder?.name ?: scopeName
+    val showsAdd = folder == null || library.key.scope == LibraryScope.Personal
+    val status = library.status
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val margin = CapTheme.compactMargin
+        val large = density.fontScale > 1.3f
+        val columns =
+            when {
+                morph.layout == LibraryLayout.LIST -> if (maxWidth >= 640.dp) 2 else 1
+                large && maxWidth < 600.dp -> 1
+                else -> pictureColumns(maxWidth - margin * 2)
+            }
+        val pairs = pictureColumns(maxWidth - margin * 2) == 2 && !large
+        val byTime = library.sort.isByTime
+        val groups =
+            remember(rows, timeline, byTime, pairs, library.hasMore, searching) {
+                libraryGroups(
+                    rows.caps,
+                    timeline,
+                    byTime && !searching,
+                    pairs && !searching,
+                    finished = !library.hasMore,
                 )
             }
+        val entries = remember(groups) { groups.flatMap { it.entries } }
+        val listPicture = if (maxWidth < 380.dp || large) 112.dp else LIST_PICTURE
+        val pixels =
+            remember(maxWidth, density) {
+                val full = maxWidth - margin * 2
+                val tiles = pictureColumns(full)
+                val tile = (full - GAP * (tiles - 1)) / tiles
+                with(density) {
+                    PicturePixels(
+                        tile = thumbnailBucket(maxOf(tile, LIST_PICTURE).toPx()),
+                        wide = thumbnailBucket(full.toPx()),
+                    )
+                }
+            }
+        SideEffect {
+            morph.listPictureWidth = with(density) { listPicture.toPx() }
+            touch.entries = entries.associateBy { it.key }
+            touch.order = entries.map { it.cap.id }
+            touch.onLayout = if (searching) null else changeLayout
+            touch.onAction = { action, entry ->
+                peek.close()
+                run(action, entry.cap)
+            }
+            actions.onOpen = open
+            actions.onRun = run
+        }
+        LaunchedEffect(entries) {
+            if (selection.isActive) selection.keepOnly(entries.mapTo(mutableSetOf()) { it.cap.id })
+        }
+        LoadsAhead(library, grid, enabled = !searching)
+
+        val job = uploads.visibleJob
+        val jobs = uploads.jobs
+        val shownIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.cap.id } }
+        val waiting = job?.takeIf { !searching && (it.capId == null || it.capId !in shownIds) }
+        val doneText = stringResource(R.string.upload_done)
+        val copyText = stringResource(R.string.cap_action_copy_link)
+        LaunchedEffect(job, job?.phase) {
+            val done = job?.phase as? UploadPhase.Done ?: return@LaunchedEffect
+            session.toasts.show(
+                doneText,
+                action = Toast.Action(copyText) { copyLink(context, done.shareUrl, session.toasts) },
+            )
+            uploads.dismiss(job)
+        }
+
+        val state: (LibraryEntry) -> CapItemState = { entry ->
+            val cap = entry.cap
+            CapItemState(
+                owned = cap.isOwned(userId),
+                progress =
+                    CapProgress.of(cap, jobs.firstOrNull { it.capId == cap.id && it.isActive }),
+                isChoosing = selection.isActive,
+                isChosen = cap.id in selection.ids,
+                isOpen = opened?.selected == cap.id,
+                isLifted = peek.entry?.cap?.id == cap.id,
+            )
+        }
+
+        Column(
+            Modifier.fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                    )
+                )
+                .semantics { if (peek.isOpen) hideFromAccessibility() }
+        ) {
+            LibraryBar(
+                title = title,
+                onBack = if (searching) ({ query = null }) else folder?.onBack ?: onClose,
+                backLabel =
+                    stringResource(
+                        when {
+                            searching -> R.string.library_close_search
+                            folder != null -> R.string.navigate_back
+                            else -> R.string.recorder_close
+                        }
+                    ),
+                grid = grid,
+                selection = selection,
+                onSelectAll =
+                    if (entries.isEmpty() || selection.ids.size == entries.size) null
+                    else ({ selection.selectAll(touch.order) }),
+            ) {
+                if (!searching) {
+                    LibraryViewMenu(
+                        layout = browseMorph.layout,
+                        sort = library.sort,
+                        sorts = if (library.caps.isEmpty()) emptyList() else library.availableSorts,
+                        canSelect = library.caps.isNotEmpty(),
+                        onLayout = changeLayout,
+                        onSort = { next ->
+                            scope.launch {
+                                library.selectSort(next)?.join()
+                                browseState.scrollToItem(0)
+                            }
+                        },
+                        onSelect = selection::begin,
+                    )
+                }
+            }
+            val pull = rememberPullToRefreshState()
+            val dockInsets =
+                WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues()
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = refresh,
+                state = pull,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                indicator = {
+                    RefreshDial(pull, isRefreshing, Modifier.align(Alignment.TopCenter))
+                },
             ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().testTag("library"),
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .testTag("library")
+                            .onGloballyPositioned { touch.origin = it.positionInRoot() }
+                            .pointerInput(touch) { detectLibraryTouch(touch) },
+                    state = grid,
+                    contentPadding =
+                        PaddingValues(
+                            start = margin,
+                            end = margin,
+                            bottom = DOCK_HEIGHT + 32.dp + dockInsets.calculateBottomPadding(),
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(GAP),
                 ) {
-                    if (uploadJob != null && search == null) {
-                        item(key = "upload", contentType = "upload") {
-                            UploadBanner(
-                                job = uploadJob,
-                                uploads = uploads,
-                                session = session,
-                                destination =
-                                    when {
-                                        folder == null ->
-                                            stringResource(R.string.home_title_personal)
-                                        library.key.scope == LibraryScope.Personal -> folder.name
-                                        else -> null
-                                    },
-                                onChooseFile = { onAdd(AddAction.UploadFiles) },
-                                modifier = Modifier.padding(horizontal = CapTheme.compactMargin),
+                    if (searching) {
+                        searchItems(
+                            query = query.orEmpty(),
+                            rows = rows,
+                            entries = entries,
+                            library = library,
+                            recent = preferences.searches,
+                            scopeName = title,
+                            onRecent = { query = it },
+                            onForget = { preferences.forgetSearches() },
+                            onOpenFolder = {
+                                query?.let(preferences::remember)
+                                onOpenFolder(it)
+                            },
+                            onOpenLink = { link ->
+                                query = null
+                                ShareLinkParser.targetFromUserInput(link)?.let { onOpenCap(it.id) }
+                            },
+                            onClear = { query = "" },
+                        ) { entry ->
+                            CapListItem(
+                                entry,
+                                state(entry),
+                                pixels.tile,
+                                actions,
+                                pictureWidth = listPicture,
+                                marks = rows.marks(entry.cap),
+                            )
+                        }
+                        return@LazyVerticalGrid
+                    }
+                    wide("title") {
+                        LibraryTitle(
+                            title = title,
+                            detail = libraryDetail(session, library, folder),
+                            places =
+                                if (folder != null) null
+                                else
+                                    LibraryPlaces(
+                                        spaces = session.spaces,
+                                        organizations = session.bootstrap?.organizations.orEmpty(),
+                                        organizationId = session.organizationId,
+                                        selected = session.libraryScope,
+                                        isSwitching = session.isSwitchingOrganization,
+                                    ),
+                            onSelect = { session.select(it) },
+                            onSwitchOrganization = { session.switchOrganization(it) },
+                        )
+                    }
+                    if (status is LibraryModel.Status.Failed) {
+                        wide("failed") {
+                            LibraryMessage(
+                                stringResource(R.string.home_load_failed),
+                                status.error.description,
+                                Modifier.padding(top = 72.dp),
+                                action = stringResource(R.string.home_try_again) to refresh,
+                            )
+                        }
+                        return@LazyVerticalGrid
+                    }
+                    if (library.isEmpty && status != LibraryModel.Status.Loaded) {
+                        wide("loading") {
+                            LibrarySkeleton(Modifier.height(720.dp), columns)
+                        }
+                        return@LazyVerticalGrid
+                    }
+                    if (library.refreshError != null) {
+                        wide("offline") {
+                            RefreshNotice(library, if (isRefreshing) null else refresh)
+                        }
+                    }
+                    if (library.folders.isNotEmpty()) {
+                        wide("folders") {
+                            FolderStrip(
+                                folders = library.folders,
+                                contents = {
+                                    session.library(library.key.copy(folderId = it.id))
+                                },
+                                onOpen = onOpenFolder,
+                                margin = margin,
+                                modifier = Modifier.bleeds(margin).padding(bottom = 8.dp),
                             )
                         }
                     }
-                    if (status == LibraryModel.Status.Loaded) {
-                        val noMatches = !search.isNullOrBlank() && rows.count == 0
-                        if (noMatches && !library.refreshing && !library.isLoadingMore) {
-                            item(key = "no-matches") {
-                                LibrarySearchEmpty(library, searchScope, compact)
-                            }
-                        } else if (
-                            library.refreshError != null ||
-                                library.loadMoreError == CapApiError.Offline
-                        ) {
-                            item(key = "refresh-error") {
-                                Text(
-                                    if (
-                                        library.showingOfflineCache ||
-                                            library.loadMoreError == CapApiError.Offline
-                                    )
-                                        stringResource(R.string.library_search_offline)
-                                    else library.refreshError?.description.orEmpty(),
-                                    modifier =
-                                        Modifier.padding(
-                                            horizontal = CapTheme.compactMargin,
-                                            vertical = 8.dp,
-                                        ),
-                                    color = CapTheme.colors.onCanvasSecondary,
-                                    style = CapType.secondary,
-                                )
-                            }
+                    if (waiting != null && waiting.phase !is UploadPhase.Done) {
+                        wide("upload:${waiting.id}") {
+                            UploadTile(
+                                waiting,
+                                onChooseFile =
+                                    if (showsAdd) ({ onAdd(AddAction.UploadFiles) }) else null,
+                                onDismiss = { uploads.dismiss(waiting) },
+                                modifier = Modifier.animateItem().padding(top = 8.dp, bottom = 12.dp),
+                            )
                         }
-                        if (library.refreshError != null) {
-                            item(key = "retry-refresh") {
-                                TextButton(onClick = refresh, enabled = !isRefreshing) {
-                                    Text(stringResource(R.string.home_try_again))
-                                }
-                            }
+                    }
+                    if (library.isEmpty && !library.hasMore && waiting == null) {
+                        wide("empty") {
+                            LibraryEmptyState(
+                                library.key,
+                                onRecord =
+                                    if (showsAdd) ({ onAdd(AddAction.Record) }) else null,
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
                         }
-                        if (
-                            !noMatches &&
-                                rows.count == 0 &&
-                                !library.hasMore &&
-                                library.refreshError == null
-                        ) {
-                            item(key = "empty") {
-                                LibraryEmptyState(
-                                    library.key,
-                                    Modifier.fillParentMaxSize()
-                                        .verticalScroll(rememberScrollState()),
-                                )
+                    }
+                    groups.forEach { group ->
+                        if (group.period != null) {
+                            stickyHeader(
+                                key = "period:${group.period}",
+                                contentType = "period",
+                            ) {
+                                PeriodHeader(group)
                             }
-                        }
-                        if (search != null && rows.folders.isNotEmpty()) {
-                            item(key = "folders") { LibrarySection(R.string.library_folders) }
                         }
                         items(
-                            rows.folders,
-                            key = { "folder:${it.id}" },
-                            contentType = { "folder" },
-                        ) { item ->
-                            LibraryFolderRow(folder = item, onOpen = onOpenFolder)
-                        }
-                        if ((folder == null || search != null) && rows.caps.isNotEmpty()) {
-                            item(key = "count") {
-                                LibrarySection(
-                                    R.string.library_caps_label,
-                                    if (search == null && !library.hasMore) rows.caps.size
-                                    else null,
+                            group.entries,
+                            key = { it.key },
+                            span = {
+                                GridItemSpan(
+                                    if (it.isWide && columns == 2 && morph.layout == LibraryLayout.GRID)
+                                        maxLineSpan
+                                    else 1
                                 )
-                            }
-                        }
-                        items(rows.caps, key = { (id) -> "cap:$id" }, contentType = { "cap" }) {
-                            (id, cap) ->
-                            CapRow(
-                                cap = cap,
-                                userId = session.credentials.userId,
-                                isSelected = selection?.selected == cap.id,
-                                onClick = {
-                                    if (selection == null) onOpenCap(id)
-                                    else selection.select(cap.id)
-                                },
-                                onAction = { action ->
-                                    when (action) {
-                                        CapAction.CopyLink ->
-                                            copyCapLink(context, cap, session.toasts)
-                                        CapAction.Share -> shareCap(context, cap)
-                                        CapAction.MakePrivate ->
-                                            session.setPublic(cap, isPublic = false)
-                                        CapAction.MakePublic ->
-                                            session.setPublic(cap, isPublic = true)
-                                        CapAction.Delete -> pendingDeleteId = cap.id
-                                    }
-                                },
-                            )
-                            if (
-                                search == null &&
-                                    library.refreshError == null &&
-                                    !library.refreshing
-                            ) {
-                                LaunchedEffect(cap.id, caps, library.isLoadingMore) {
-                                    library.loadMoreIfNeeded(cap)
+                            },
+                            contentType = { "cap" },
+                        ) { entry ->
+                            val picture =
+                                folder?.let { inside ->
+                                    folderPictureKey(inside.id, entry.cap.id)
+                                        .takeIf { entries.indexOf(entry) < FOLDER_PEEKS }
                                 }
-                            }
-                        }
-                        if (library.isLoadingMore || (noMatches && library.refreshing)) {
-                            item(key = "footer", contentType = "loading") {
-                                Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(24.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                }
-                            }
-                        } else if (
-                            library.hasMore &&
-                                library.refreshError == null &&
-                                (search != null ||
-                                    library.loadMoreError != null ||
-                                    rows.caps.isEmpty())
-                        ) {
-                            item(key = "footer", contentType = "more") {
-                                val text =
-                                    stringResource(
-                                        if (library.loadMoreError == null)
-                                            R.string.library_search_load_more
-                                        else R.string.home_load_more_failed
-                                    )
-                                val load: () -> Unit = {
-                                    if (search != null) library.loadMoreForSearch()
-                                    else library.retryLoadMore()
-                                }
-                                val button =
-                                    Modifier.padding(
-                                            horizontal = CapTheme.compactMargin,
-                                            vertical = 8.dp,
-                                        )
-                                        .fillMaxWidth()
-                                val enabled = !isRefreshing && !library.refreshing
-                                if (noMatches) CapPrimaryButton(text, load, button, enabled)
-                                else CapSecondaryButton(text, load, button, enabled)
-                            }
-                        }
-                    } else if (status is LibraryModel.Status.Failed) {
-                        item(key = "failed") {
-                            Box(
-                                Modifier.fillParentMaxSize().verticalScroll(rememberScrollState()),
-                                Alignment.Center,
-                            ) {
-                                EmptyState(
-                                    icon = R.drawable.ic_warning,
-                                    title = stringResource(R.string.home_load_failed),
-                                    description = status.error.description,
-                                    actions = {
-                                        InkButton(onClick = refresh) {
-                                            Text(stringResource(R.string.home_try_again))
-                                        }
-                                    },
+                            val moves =
+                                if (morph.isAtRest) Modifier.animateItem()
+                                else Modifier
+                            val size = if (entry.isWide) pixels.wide else pixels.tile
+                            if (morph.layout == LibraryLayout.GRID) {
+                                CapTile(
+                                    entry,
+                                    state(entry),
+                                    size,
+                                    actions,
+                                    morph,
+                                    moves.padding(bottom = 16.dp),
+                                    picture,
+                                )
+                            } else {
+                                CapListItem(
+                                    entry,
+                                    state(entry),
+                                    size,
+                                    actions,
+                                    moves,
+                                    morph,
+                                    listPicture,
+                                    picture,
                                 )
                             }
                         }
                     }
-                }
-                if (library.isEmpty && status == LibraryModel.Status.Loading) {
-                    LibrarySkeleton()
+                    if (library.hasMore) {
+                        wide("more") { MoreFooter(library) }
+                    }
                 }
             }
-            if (showAdd && !compact) {
-                CapHairline()
-                AddMenu(
-                    showsNewFolder = folder == null && session.canCreateFolder,
-                    onAction = onAdd,
-                    modifier =
-                        Modifier.padding(horizontal = CapTheme.compactMargin, vertical = 14.dp),
-                    prominent = true,
-                )
-            } else if (!search.isNullOrEmpty() && !compact) {
-                TextButton(
-                    onClick = { updateQuery("") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.library_clear_search),
-                        color = CapTheme.colors.link,
-                        style = CapType.control,
+        }
+
+        val canvas = CapTheme.colors.canvas
+        Box(
+            Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .drawBehind {
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to canvas.copy(alpha = 0f),
+                            0.6f to canvas.copy(alpha = 0.92f),
+                            1f to canvas,
+                        )
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibrarySection(title: Int, total: Int? = null) {
-    Row(
-        modifier =
-            Modifier.padding(horizontal = CapTheme.compactMargin)
-                .padding(top = 16.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            stringResource(title),
-            modifier = Modifier.semantics { heading() },
-            color = CapTheme.colors.onCanvasSecondary,
-            style = CapType.secondary,
-        )
-        if (total != null) {
-            Text(
-                CapFormat.count(total),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.secondary,
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.ime)
+                        .union(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                )
+                .semantics { if (peek.isOpen) hideFromAccessibility() }
+                .padding(start = 16.dp, top = 20.dp, end = 16.dp, bottom = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val chosen = { library.caps.filter { it.id in selection.ids } }
+            LibraryDock(
+                query = query,
+                hint =
+                    stringResource(
+                        if (folder != null) R.string.library_search_folder
+                        else R.string.library_search_all
+                    ),
+                onQuery = {
+                    query = it
+                    searchState.requestScrollToItem(0)
+                },
+                onEndSearch = { query = null },
+                selection = selection,
+                onCopy = {
+                    copyCapLinks(context, chosen(), session.toasts)
+                    haptics.confirm()
+                    selection.clear()
+                },
+                onShare = { shareCaps(context, chosen()) },
+                onDelete = {
+                    delete(chosen())
+                    selection.clear()
+                },
+                add =
+                    if (showsAdd) {
+                        { AddMenu(folder == null && session.canCreateFolder, onAdd) }
+                    } else null,
             )
         }
+
+        CapPeek(
+            peek = peek,
+            owned = { it.isOwned(userId) },
+            pixels = { if (it.isWide) pixels.wide else pixels.tile },
+            onOpen = {
+                if (opened != null) peek.close()
+                open(it)
+            },
+            onAction = { action, cap ->
+                peek.close()
+                run(action, cap)
+            },
+            onSelect = {
+                peek.close()
+                selection.toggle(it.id)
+            },
+            video = { cap, fill -> PeekVideo(cap, session.api, media, fill) },
+        )
+    }
+
+    renaming?.let { cap ->
+        RenameDialog(
+            title = cap.title,
+            onSave = { title ->
+                renaming = null
+                session.rename(cap, title)
+            },
+            onDismiss = { renaming = null },
+        )
+    }
+}
+
+private class PicturePixels(val tile: Int, val wide: Int)
+
+private val GAP = 12.dp
+
+private fun pictureColumns(width: Dp): Int {
+    val least = if (width >= 800.dp) 220.dp else 176.dp
+    return ((width + GAP) / (least + GAP)).toInt().coerceAtLeast(2)
+}
+
+private fun LazyGridScope.wide(key: String, content: @Composable () -> Unit) {
+    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key.substringBefore(':')) {
+        content()
+    }
+}
+
+// The strip of folders runs to both edges of the screen, past the margin the grid keeps.
+private fun Modifier.bleeds(margin: Dp): Modifier = layout { measurable, constraints ->
+    val extra = margin.roundToPx()
+    val placeable =
+        measurable.measure(
+            constraints.copy(
+                minWidth = constraints.maxWidth + extra * 2,
+                maxWidth = constraints.maxWidth + extra * 2,
+            )
+        )
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+}
+
+@Composable
+private fun LoadsAhead(library: LibraryModel, grid: LazyGridState, enabled: Boolean) {
+    val on by rememberUpdatedState(enabled)
+    LaunchedEffect(library, grid) {
+        snapshotFlow {
+                val last =
+                    grid.layoutInfo.visibleItemsInfo.lastOrNull {
+                        (it.key as? String)?.startsWith("cap:") == true
+                    }
+                Triple(last?.key, library.refreshing || library.isLoadingMore, library.caps.size)
+            }
+            .collect { (key, busy, _) ->
+                if (!on || busy || library.refreshError != null) return@collect
+                val id = (key as? String)?.removePrefix("cap:")
+                library.caps.firstOrNull { it.id == id }?.let(library::loadMoreIfNeeded)
+            }
     }
 }
 
 @Composable
-private fun LibraryHeader(
+private fun PeriodHeader(group: LibraryGroup) {
+    val name =
+        group.name
+            ?: stringResource(
+                when (group.period) {
+                    LibraryPeriod.Yesterday -> R.string.library_yesterday
+                    LibraryPeriod.ThisWeek -> R.string.library_this_week
+                    else -> R.string.library_today
+                }
+            )
+    Text(
+        name,
+        Modifier.fillMaxWidth()
+            .background(CapTheme.colors.canvas)
+            .padding(top = 10.dp, bottom = 8.dp)
+            .semantics { heading() },
+        color = CapTheme.colors.onCanvasSecondary,
+        style = CapType.secondary.copy(fontWeight = CapType.control.fontWeight),
+    )
+}
+
+@Composable
+private fun libraryDetail(
     session: SessionModel,
     library: LibraryModel,
     folder: LibraryFolder?,
-    compact: Boolean,
-    onSorted: () -> Unit,
-) {
-    var sortOpen by rememberSaveable { mutableStateOf(false) }
-    val sortable = library.availableSorts.size > 1 && library.caps.isNotEmpty()
-    val sort: @Composable () -> Unit = {
-        if (sortable) {
-            SortControl(sort = library.sort, onClick = { sortOpen = true })
-        }
-    }
-    if (folder == null) {
-        ScopeBar(
-            session = session,
-            compact = compact,
-            inPane = LocalCapSelection.current != null,
-            trailing = sort,
-        )
+): String? {
+    if (library.isEmpty && library.status != LibraryModel.Status.Loaded) return null
+    if (library.sorting != null) return stringResource(R.string.library_sorting)
+    val count = pluralStringResource(R.plurals.folder_cap_count, library.total, library.total)
+    val organizations = session.bootstrap?.organizations.orEmpty()
+    val organization = organizations.firstOrNull { it.id == session.organizationId }?.name
+    return if (folder == null && organizations.size > 1 && organization != null) {
+        "$organization · $count"
     } else {
-        Column(Modifier.fillMaxWidth().padding(horizontal = CapTheme.compactMargin)) {
-            if (!compact) {
-                Text(
-                    folder.name,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 8.dp).semantics { heading() },
-                    style = CapType.opening,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (library.status == LibraryModel.Status.Loaded) {
-                Row(
-                    modifier = Modifier.heightIn(min = CapTheme.touchTarget),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        pluralStringResource(
-                            R.plurals.folder_cap_count,
-                            library.total,
-                            library.total,
-                        ),
-                        modifier = Modifier.weight(1f),
-                        style = CapType.bodyText,
-                        color = CapTheme.colors.onCanvasSecondary,
-                    )
-                    Box(Modifier.widthIn(max = 136.dp)) { sort() }
-                }
-            }
-        }
-    }
-    if (sortOpen && sortable) {
-        SortSheet(
-            library = library,
-            onDismiss = { sortOpen = false },
-            onSorted = onSorted,
-        )
+        count
     }
 }
 
 @Composable
-private fun SortControl(sort: LibrarySort, onClick: () -> Unit) {
+private fun RefreshNotice(library: LibraryModel, onRetry: (() -> Unit)?) {
     Row(
-        modifier =
-            Modifier.defaultMinSize(minHeight = CapTheme.touchTarget)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(top = 12.dp, bottom = 10.dp),
+        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = stringResource(sort.label),
-            modifier = Modifier.weight(1f, fill = false),
+            if (library.showingOfflineCache) stringResource(R.string.library_offline)
+            else library.refreshError?.description.orEmpty(),
+            Modifier.weight(1f),
             color = CapTheme.colors.onCanvasSecondary,
             style = CapType.secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
-        Icon(
-            painter = painterResource(R.drawable.ic_cap_chevron_down),
-            contentDescription = stringResource(R.string.library_sort_action),
-            modifier = Modifier.padding(start = 6.dp).size(16.dp),
-            tint = CapTheme.colors.onCanvasSecondary,
-        )
+        if (onRetry == null) {
+            CapSpinner()
+        } else {
+            LibraryTextButton(stringResource(R.string.home_try_again), onRetry)
+        }
     }
 }
 
 @Composable
-private fun SortSheet(library: LibraryModel, onDismiss: () -> Unit, onSorted: () -> Unit) {
-    LibrarySheet(
-        title = stringResource(R.string.library_sort_title),
-        closeLabel = stringResource(R.string.library_done),
-        onDismiss = onDismiss,
-    ) {
-        Column(modifier = Modifier.selectableGroup()) {
-            library.availableSorts.forEachIndexed { index, option ->
-                CapRadioRow(
-                    title = stringResource(option.label),
-                    selected = library.sort == option,
-                    onClick = {
-                        if (library.selectSort(option)) {
-                            onSorted()
-                            onDismiss()
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = 54.dp),
-                    bottomHairline = index != library.availableSorts.lastIndex,
-                )
-            }
+private fun MoreFooter(library: LibraryModel) {
+    Box(Modifier.fillMaxWidth().height(72.dp), Alignment.Center) {
+        if (library.loadMoreError != null) {
+            LibraryTextButton(
+                stringResource(R.string.home_load_more_failed),
+                { library.retryLoadMore() },
+            )
+        } else if (library.isLoadingMore) {
+            CapSpinner()
         }
     }
 }
 
-private val LibrarySort.label: Int
-    get() =
-        when (this) {
-            LibrarySort.NEWEST -> R.string.library_sort_newest
-            LibrarySort.OLDEST -> R.string.library_sort_oldest
-            LibrarySort.MOST_VIEWED -> R.string.library_sort_most_viewed
-            LibrarySort.LONGEST -> R.string.library_sort_longest
-            LibrarySort.NAME -> R.string.library_sort_name
-        }
-
-@Composable
-fun LibrarySkeleton(modifier: Modifier = Modifier) {
-    val label = stringResource(R.string.home_loading)
-    Column(
-        modifier =
-            modifier.fillMaxSize().clipToBounds().shimmering().clearAndSetSemantics {
-                contentDescription = label
-            }
-    ) {
-        repeat(SKELETON_ROWS) {
-            Row(
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .height(90.dp)
-                        .padding(horizontal = CapTheme.compactMargin),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SkeletonBlock(Modifier.size(width = 104.dp, height = 66.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    SkeletonText("A placeholder Cap title", CapType.control)
-                    SkeletonText("2 hours ago, 120 views", CapType.secondary)
-                }
-            }
-        }
-    }
+private fun deletionMessage(context: Context, one: String, deleted: Int, kept: Int): String {
+    val resources = context.resources
+    val done =
+        if (deleted == 1) one
+        else resources.getQuantityString(R.plurals.library_deleted, deleted, deleted)
+    if (kept == 0) return done
+    return "$done ${resources.getQuantityString(R.plurals.library_not_yours, kept, kept)}"
 }
-
-private const val SKELETON_ROWS = 6

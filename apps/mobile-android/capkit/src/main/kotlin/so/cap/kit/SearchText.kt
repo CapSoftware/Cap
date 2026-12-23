@@ -79,7 +79,8 @@ object RecentSearches {
     fun adding(query: String, recent: List<String>): List<String> {
         val trimmed = query.trim()
         if (trimmed.length < 2) return recent
-        return (listOf(trimmed) + recent.filterNot { it.equals(trimmed, ignoreCase = true) })
-            .take(LIMIT)
+        return (listOf(trimmed) + recent.filterNot { it.equals(trimmed, ignoreCase = true) }).take(
+            LIMIT
+        )
     }
 }

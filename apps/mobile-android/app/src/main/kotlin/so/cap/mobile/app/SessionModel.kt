@@ -73,6 +73,11 @@ class SessionModel(
     private var scopeRestoredFor: String? = null
     private val libraries = mutableMapOf<LibraryKey, LibraryModel>()
     private val edits = CapEdits()
+    val libraryPreferences = LibraryPreferences(cache, credentials.userId, scope)
+    val deletions =
+        CapDeletions(api, edits, scope, libraries::values) {
+            toasts.show(it, icon = R.drawable.ic_warning, style = Toast.Style.Error)
+        }
     private val deleting = mutableSetOf<String>()
     private val visibilityWrites = mutableMapOf<String, Mutex>()
     internal val profileWrites = Mutex()
@@ -123,6 +128,7 @@ class SessionModel(
         if (started) return null
         started = true
         return scope.launch {
+            libraryPreferences.restore()
             val cached = cache.read(Bootstrap.serializer(), credentials.userId, BOOTSTRAP_KEY)
             if (cached != null && bootstrap == null) apply(cached, bootstrapGeneration)
             joinAll(refreshBootstrap(), refreshPlan())
@@ -198,6 +204,7 @@ class SessionModel(
             }
         if (generation != bootstrapGeneration) return false
         if (organizationId != organization) {
+            deletions.finish()
             libraries.values.forEach { it.cancel() }
             libraries.clear()
         }

@@ -86,7 +86,8 @@ class LibraryTimeline(
         const val SMALL_PERIOD = 9
 
         // In a two-column grid an odd group would end beside a hole, so one picture takes the whole
-        // row. Only short, finished groups do this: a group that is still loading can change between
+        // row. Only short, finished groups do this: a group that is still loading can change
+        // between
         // odd and even, and everything below it would move under the reader's thumb.
         fun widePictures(count: Int, leads: Boolean, finished: Boolean): Set<Int> {
             if (count == 0) return emptySet()

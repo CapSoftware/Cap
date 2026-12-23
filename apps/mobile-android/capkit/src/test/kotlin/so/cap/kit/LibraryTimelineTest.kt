@@ -120,6 +120,9 @@ class LibraryTimelineTest {
             emptySet<Int>(),
             LibraryTimeline.widePictures(11, leads = false, finished = true),
         )
-        assertEquals(emptySet<Int>(), LibraryTimeline.widePictures(0, leads = true, finished = true))
+        assertEquals(
+            emptySet<Int>(),
+            LibraryTimeline.widePictures(0, leads = true, finished = true),
+        )
     }
 }
