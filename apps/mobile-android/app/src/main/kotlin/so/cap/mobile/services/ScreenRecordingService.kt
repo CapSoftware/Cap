@@ -363,7 +363,6 @@ class ScreenRecordingService : Service() {
         live.limitMillis = stops.limit?.inWholeMilliseconds
         live.stage = RecordingStage.RECORDING
         microphoneOn.value = prepared.audio?.microphone?.on
-        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
         val withOverlay =
             intent.getBooleanExtra(EXTRA_OVERLAY, false) && Settings.canDrawOverlays(this)
         bubble =
@@ -378,6 +377,7 @@ class ScreenRecordingService : Service() {
             notifications.recording(startedAt, withCamera = bubble, stopping = false),
             types,
         )
+        state.value = ScreenRecordingState.Recording(startedAt, limit = stops.limit)
         val uploads = services.recordingUploads
         RecordingUploads.markActive(job.id, true)
         uploads.begin(job)

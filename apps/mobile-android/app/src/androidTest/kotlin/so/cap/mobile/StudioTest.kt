@@ -1432,12 +1432,12 @@ class StudioTest {
         fun screenSeconds() = recordedSeconds(projects.screen(recording.name))
         fun cameraSeconds() = recordedSeconds(projects.camera(recording.name))
         try {
-            compose.waitUntil(WAIT_MILLIS) {
+            compose.waitUntil(SAVE_MILLIS) {
                 screenSeconds() >= screen && cameraSeconds() >= camera
             }
         } catch (_: ComposeTimeoutException) {
             fail(
-                "After $WAIT_MILLIS ms the recording had ${screenSeconds()} of $screen s of screen " +
+                "After $SAVE_MILLIS ms the recording had ${screenSeconds()} of $screen s of screen " +
                     "and ${cameraSeconds()} of $camera s of camera. $CAMERA_HINT"
             )
         }

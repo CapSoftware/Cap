@@ -426,7 +426,6 @@ class StudioRecordingService : Service() {
         status.limitMillis = stops.limit?.inWholeMilliseconds
         status.stage = RecordingStage.RECORDING
         microphoneOn.value = prepared.audio?.microphone?.on
-        state.value = StudioRecordingState.Recording(startedAt)
         StudioAssembly.recording(id)
         live = id
         saveProgress()
@@ -434,6 +433,7 @@ class StudioRecordingService : Service() {
             NOTIFICATION_ID,
             recordingNotification(startedAt, withCamera = prepared.camera != null),
         )
+        state.value = StudioRecordingState.Recording(startedAt)
         prepared.feed.watchSpace()
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotations, main)
         ContextCompat.registerReceiver(
