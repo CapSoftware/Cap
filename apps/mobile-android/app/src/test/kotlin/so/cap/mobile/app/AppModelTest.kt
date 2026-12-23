@@ -98,6 +98,7 @@ class AppModelTest {
             rejectedSessions.receiveAsFlow(),
             removeLocalData = removeLocalData,
             saved = saved,
+            memory = SignInMemory(folder.root.resolve("sign-in.json"), clock.dispatcher),
             now = { wallClock },
             discardUnfinishedRecordings = discardUnfinishedRecordings,
             io = io,
@@ -227,8 +228,7 @@ class AppModelTest {
             assertNull(model.open(link))
             assertNull(signIn(model).activity)
             assertEquals(
-                "Google sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-                    "or sign in with your email.",
+                "Google sign-in couldn't finish in this browser. Try Chrome, or use your email.",
                 signIn(model).errorMessage,
             )
         }
@@ -400,14 +400,17 @@ class AppModelTest {
 
         assertEquals(CapApiError.Unauthorized, (failure as CapApiException).error)
         val phase = model.phase.value as Phase.SignedOut
-        assertEquals("Your session expired. Sign in again.", phase.notice)
+        assertEquals(
+            "Your session ended. Sign in again. Your recordings are still on this phone.",
+            phase.notice,
+        )
         assertEquals(
             "Bearer ${session.apiKey}",
             checkNotNull(server).requests.single().headers["authorization"],
         )
         assertNull(vault.credentials)
         assertNull(files.store().load())
-        assertEquals(1, removals)
+        assertEquals(0, removals)
     }
 
     @Test
@@ -440,7 +443,7 @@ class AppModelTest {
     }
 
     @Test
-    fun aNewSessionWaitsForTheLastSessionsDataToBeRemoved() = runBlocking {
+    fun someoneElseSigningInAfterARejectedSessionWaitsForItsDataToBeRemoved() = runBlocking {
         val files = SessionFiles(folder.root)
         files.store().save(credentials)
         val vault = files.vault()
@@ -452,20 +455,57 @@ class AppModelTest {
                 removeLocalData = {
                     removing.await()
                     sessionSavedDuringRemoval = vault.credentials != null
+                    removals += 1
                 },
                 io = clock.dispatcher,
             )
         rejectedSessions.trySend(credentials)
+        val other = ApiKeySession("1f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_empty")
 
-        val signingIn = clock.scope.launch { model.completeSignIn(session) }
+        val signingIn = clock.scope.launch { model.completeSignIn(other) }
 
         assertTrue(model.phase.value is Phase.SignedOut)
         assertNull(files.store().load())
         removing.complete(Unit)
         signingIn.join()
         assertFalse(sessionSavedDuringRemoval)
-        assertEquals(Phase.SignedIn(credentials), model.phase.value)
-        assertEquals(credentials, files.store().load())
+        assertEquals(1, removals)
+        assertEquals("user_empty", files.store().load()?.userId)
+    }
+
+    @Test
+    fun theOwnerOfTheRecordingsOnThisPhoneOutlivesTheProcess() = runBlocking {
+        val files = SessionFiles(folder.root)
+        files.store().save(credentials)
+        model(files.vault(), CapEnvironment.PRODUCTION)
+        rejectedSessions.trySend(credentials)
+
+        val recreated = model(files.vault())
+        assertTrue((recreated.phase.value as Phase.SignedOut).notice.orEmpty().isNotEmpty())
+        recreated.completeSignIn(session)
+
+        assertEquals(0, removals)
+        assertNull(SignInMemory(folder.root.resolve("sign-in.json")).remembered.owner)
+    }
+
+    @Test
+    fun aCodeStepSurvivesTheProcessBeingRecreated() = runBlocking {
+        val files = SessionFiles(folder.root)
+        val environment = serve(::emailSignIn)
+        val first = signIn(model(files.vault(), environment))
+        first.showEmail()
+        first.email.setTextAndPlaceCursorAtEnd("richie@cap.so")
+        checkNotNull(first.sendCode()).join()
+        wallClock += 2.minutes.inWholeMilliseconds
+
+        val recreated = model(files.vault(), environment)
+        val restored = signIn(recreated)
+        assertEquals(SignInModel.Step.Code("richie@cap.so"), restored.step)
+        restored.code.setTextAndPlaceCursorAtEnd("123456")
+        checkNotNull(restored.verify()).join()
+
+        assertEquals(Phase.SignedIn(credentials), recreated.phase.value)
+        assertTrue(saved.keys().isEmpty())
     }
 
     private fun signedIn(handler: (RecordedRequest) -> Reply): Pair<AppModel, SessionFiles> {

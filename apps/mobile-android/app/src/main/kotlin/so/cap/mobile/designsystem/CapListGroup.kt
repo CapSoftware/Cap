@@ -118,6 +118,14 @@ private val Measurable.dividerInset: Dp
     get() = (parentData as? DividerInset)?.inset ?: 16.dp
 
 @Composable
+private fun titleInset(hasIcon: Boolean, hasLeading: Boolean = false): Dp =
+    when {
+        hasLeading -> 52.dp
+        hasIcon -> 28.dp + capIconSize(24.dp)
+        else -> 16.dp
+    }
+
+@Composable
 fun CapListRow(
     title: String,
     modifier: Modifier = Modifier,
@@ -133,7 +141,7 @@ fun CapListRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null || leading != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null, leading != null)))
                 .then(
                     if (onClick != null) {
                         Modifier.clickable(
@@ -171,7 +179,7 @@ fun CapSwitchRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null)))
                 .toggleable(
                     value = checked,
                     interactionSource = interactions,
@@ -207,7 +215,7 @@ fun CapChoiceRow(
     RowFrame(
         modifier =
             modifier
-                .then(DividerInset(if (icon != null || leading != null) 52.dp else 16.dp))
+                .then(DividerInset(titleInset(icon != null, leading != null)))
                 .selectable(
                     selected = selected,
                     enabled = enabled,
@@ -227,7 +235,7 @@ fun CapChoiceRow(
             Icon(
                 painterResource(CapIcons.Check),
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(capIconSize(22.dp)),
                 tint = CapTheme.colors.link,
             )
         }
@@ -262,7 +270,7 @@ private fun RowFrame(
             Icon(
                 painterResource(icon),
                 contentDescription = null,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(capIconSize(24.dp)),
                 tint = ink,
             )
         }
@@ -313,7 +321,7 @@ fun CapChevron(modifier: Modifier = Modifier) {
     Icon(
         painterResource(CapIcons.ChevronRight),
         contentDescription = null,
-        modifier = modifier.size(20.dp),
+        modifier = modifier.size(capIconSize(20.dp)),
         tint = CapTheme.colors.mutedControl,
     )
 }
