@@ -1,5 +1,8 @@
 use std::mem::MaybeUninit;
 
+// Large copies on macOS can bypass the cache just before we read the pixels back.
+const COPY_PACKED_FRAME_AT_ONCE: bool = !cfg!(target_os = "macos");
+
 pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> Option<Vec<u8>> {
     if stride == 0 || stride < row_bytes {
         return None;
@@ -12,7 +15,7 @@ pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> 
     if data.len() < required {
         return None;
     }
-    if stride == row_bytes {
+    if COPY_PACKED_FRAME_AT_ONCE && stride == row_bytes {
         return Some(data[..output_len].to_vec());
     }
     let mut tight = Vec::with_capacity(output_len);
@@ -239,7 +242,7 @@ pub fn copy_rows(
     if output_len == 0 {
         return Some(Vec::new());
     }
-    if !mirrored && stride == row_bytes {
+    if COPY_PACKED_FRAME_AT_ONCE && !mirrored && stride == row_bytes {
         return Some(data[..output_len].to_vec());
     }
     if !mirrored {
@@ -813,6 +816,7 @@ mod tests {
         assert_eq!(copy_rows(&data, 4, 4, 2, false).unwrap(), data[..8]);
         assert_eq!(unpad_rows(&data, 4, 4, 2).unwrap(), data[..8]);
     }
+
     #[test]
     #[ignore = "manual release benchmark"]
     fn benchmark_packed_frames() {
