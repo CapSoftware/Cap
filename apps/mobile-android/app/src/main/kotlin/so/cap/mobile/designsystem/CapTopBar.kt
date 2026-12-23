@@ -128,7 +128,7 @@ fun CapTopBar(
                                     start = CapTheme.compactMargin,
                                     top = 4.dp,
                                     end = CapTheme.compactMargin,
-                                    bottom = 12.dp,
+                                    bottom = 20.dp,
                                 )
                                 .semantics { heading() },
                         style = CapType.opening,

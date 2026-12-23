@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -199,11 +201,13 @@ fun MainShell(
 
     LaunchedEffect(recordings, session) { recordings.session = session }
 
+    // A page that has been popped is still on screen until its exit ends, so it keeps its model.
+    val shown = remember { mutableStateListOf<Route>() }
     LaunchedEffect(capModels, backStack) {
-        snapshotFlow { backStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
+        snapshotFlow { (backStack + shown).filterIsInstance<Route.Cap>() }.collect(capModels::keep)
     }
     LaunchedEffect(capModels, backStack) {
-        snapshotFlow { backStack.filterIsInstance<Route.Edit>().map { it.id } }
+        snapshotFlow { (backStack + shown).filterIsInstance<Route.Edit>().map { it.id } }
             .collect(capModels::keepEditors)
     }
 
@@ -411,6 +415,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Cap> { route ->
+                        WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
                             model = model,
@@ -455,6 +460,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                        WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
                             CapEditState(
@@ -616,6 +622,14 @@ internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commen
 
 private fun MutableList<NavKey>.popCurrent(route: Route) {
     if (size > 1 && lastOrNull() == route) removeAt(lastIndex)
+}
+
+@Composable
+private fun WhileShown(route: Route, shown: MutableList<Route>) {
+    DisposableEffect(route) {
+        shown += route
+        onDispose { shown -= route }
+    }
 }
 
 private fun NavKey?.isEditor() =

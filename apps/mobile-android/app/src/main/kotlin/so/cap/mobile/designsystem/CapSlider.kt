@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -172,6 +173,9 @@ fun CapSlider(
             val track = (TRACK_HEIGHT + TRACK_GROWTH * grip).toPx()
             val corner = CornerRadius(track / 2)
             val alpha = if (enabled) 1f else 0.45f
+            val knob =
+                if (enabled || !colors.isDark) Color.White
+                else lerp(colors.canvas, Color.White, 0.6f)
             val top = middle - track / 2
             drawRoundRect(
                 colors.quietFill,
@@ -197,7 +201,7 @@ fun CapSlider(
                 Offset(at, middle + 1.dp.toPx()),
                 alpha = alpha,
             )
-            drawCircle(Color.White, thumb, Offset(at, middle))
+            drawCircle(knob, thumb, Offset(at, middle))
             if (!colors.isDark) {
                 drawCircle(
                     colors.hairline,

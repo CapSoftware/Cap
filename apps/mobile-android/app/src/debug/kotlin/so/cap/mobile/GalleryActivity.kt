@@ -126,6 +126,7 @@ class GalleryActivity : ComponentActivity() {
                 LocalCapEnvironment provides environment,
             ) {
                 CapTheme(darkTheme = darkTheme) {
+                    SystemBarIcons()
                     if (section?.fullScreen == true) {
                         section.content(remember { ToastCenter(MainScope()) })
                     } else {
