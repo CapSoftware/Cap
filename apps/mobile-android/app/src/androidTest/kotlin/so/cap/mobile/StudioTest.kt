@@ -80,7 +80,6 @@ import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
 import so.cap.kit.reframed
 import so.cap.media.TrackFile
-import so.cap.mobile.features.studio.CaptionPainter
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioBatchItem
@@ -1165,7 +1164,7 @@ class StudioTest {
 
     private fun awaitZoomAnalysis() {
         compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
-        val suggested = hasContentDescription(app.getString(R.string.zoom_use_switch, ""), true)
+        val suggested = hasTestTag("studio-zoom-card")
         val none = hasText(app.getString(R.string.zoom_none_found))
         val failed = app.getString(R.string.zoom_analysis_failed)
         compose.waitUntil(SAVE_MILLIS) {
@@ -1322,7 +1321,7 @@ class StudioTest {
 
     private fun changedInCaptionBand(before: Bitmap, after: Bitmap): Double {
         val top = (before.height * 0.78).toInt()
-        val bottom = (before.height * (1 - CaptionPainter.BOTTOM_MARGIN)).toInt()
+        val bottom = (before.height * (1 - CaptionSettings.DEFAULT_LIFT)).toInt()
         val left = (before.width * 0.35).toInt()
         val right = (before.width * 0.65).toInt()
         var changed = 0

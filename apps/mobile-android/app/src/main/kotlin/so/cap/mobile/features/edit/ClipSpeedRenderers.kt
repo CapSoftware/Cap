@@ -32,7 +32,7 @@ internal val MediaItem.clipSpeed: Float
  * late by that much. The sink here changes it on the first samples of the clip instead.
  */
 @OptIn(UnstableApi::class)
-internal class ClipSpeedRenderers(context: Context) : DefaultRenderersFactory(context) {
+internal open class ClipSpeedRenderers(context: Context) : DefaultRenderersFactory(context) {
     override fun buildAudioRenderers(
         context: Context,
         extensionRendererMode: Int,
