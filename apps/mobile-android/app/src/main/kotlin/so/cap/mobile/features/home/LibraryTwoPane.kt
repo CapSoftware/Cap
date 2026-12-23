@@ -85,7 +85,7 @@ fun MutableList<NavKey>.openFromLibrary(from: NavKey, route: NavKey, twoPane: Bo
 }
 
 fun MutableList<NavKey>.closeLibrary() {
-    val library = indexOf(Route.Caps)
+    val library = lastIndexOf(Route.Caps)
     if (library >= 0) subList(library, size).clear()
 }
 
@@ -127,6 +127,7 @@ fun LibraryDisplay(
     val entryDecorators =
         listOf(
             rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+            rememberKeptPageDecorator(),
             rememberCapPageDecorator(),
             rememberCapSharedDecorator(),
         )

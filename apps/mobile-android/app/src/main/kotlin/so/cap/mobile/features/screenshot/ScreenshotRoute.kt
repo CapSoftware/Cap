@@ -20,9 +20,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -65,11 +65,7 @@ private sealed interface Opening {
 
     data object Missing : Opening
 
-    class Ready(
-        val project: ScreenshotProject,
-        val images: ScreenshotImages,
-        val taste: ScreenshotTaste,
-    ) : Opening
+    class Ready(val model: ScreenshotEditorModel, val images: ScreenshotImages) : Opening
 }
 
 @Composable
@@ -80,28 +76,55 @@ fun ScreenshotRoute(
     toasts: ToastCenter,
     onClose: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val preferences = remember(context) { ScreenshotPreferences(context) }
-    val opening by
-        produceState<Opening>(Opening.Reading, id) {
-            value =
+    val app = LocalContext.current.applicationContext
+    // Kept while a Cap or a recording covers the page, so the edit is still there on the way back.
+    var opening by retain { mutableStateOf<Opening>(Opening.Reading) }
+    LaunchedEffect(id) {
+        val project = withContext(Dispatchers.IO) { projects.load(id) }
+        if (project == null) opening = Opening.Missing
+        else if (opening !is Opening.Ready) {
+            opening =
                 withContext(Dispatchers.IO) {
-                    val project = projects.load(id) ?: return@withContext Opening.Missing
                     val images =
                         ScreenshotImages.open(projects.source(id))
                             ?: return@withContext Opening.Missing
                     project.annotations.firstNotNullOfOrNull { it.maskType }?.let(images::cover)
-                    Opening.Ready(project, images, preferences.taste)
+                    Opening.Ready(screenshotModel(app, project, images, projects, toasts), images)
                 }
         }
+    }
     when (val found = opening) {
         Opening.Reading ->
             CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) }
         Opening.Missing -> MissingScreenshot(onClose)
         is Opening.Ready ->
-            ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
+            ScreenshotSession(found.model, found.images, projects, uploads, toasts, onClose)
     }
 }
+
+private fun screenshotModel(
+    app: Context,
+    project: ScreenshotProject,
+    images: ScreenshotImages,
+    projects: ScreenshotProjects,
+    toasts: ToastCenter,
+): ScreenshotEditorModel {
+    val preferences = ScreenshotPreferences(app)
+    val text = exportTextMeasurer(app)
+    return ScreenshotEditorModel(
+        project,
+        images.map,
+        preferences.taste,
+        onChange = {
+            projects.saveLater(it) { toasts.failed(app.getString(R.string.studio_save_failed)) }
+        },
+        onTaste = { preferences.taste = it },
+        measureText = { mark, edited -> wordsSize(text, mark, edited) },
+    )
+}
+
+private fun ToastCenter.failed(message: String) =
+    show(message, CapIcons.Warning, Toast.Style.Error)
 
 @Composable
 private fun MissingScreenshot(onClose: () -> Unit) = CapMediaTheme {
@@ -182,8 +205,8 @@ private class ScreenshotFiles(
 
 @Composable
 private fun ScreenshotSession(
-    opened: Opening.Ready,
-    preferences: ScreenshotPreferences,
+    model: ScreenshotEditorModel,
+    images: ScreenshotImages,
     projects: ScreenshotProjects,
     uploads: UploadCenter,
     toasts: ToastCenter,
@@ -192,22 +215,8 @@ private fun ScreenshotSession(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    fun failed(message: Int) =
-        toasts.show(resources.getString(message), CapIcons.Warning, Toast.Style.Error)
-    val model = remember {
-        val text = exportTextMeasurer(context)
-        ScreenshotEditorModel(
-            opened.project,
-            opened.images.map,
-            opened.taste,
-            onChange = { projects.saveLater(it) { failed(R.string.studio_save_failed) } },
-            onTaste = { preferences.taste = it },
-            measureText = { mark, project -> wordsSize(text, mark, project) },
-        )
-    }
-    val files = remember {
-        ScreenshotFiles(context, projects, opened.images)
-    }
+    fun failed(message: Int) = toasts.failed(resources.getString(message))
+    val files = remember { ScreenshotFiles(context, projects, images) }
     DisposableEffect(files) { onDispose { files.forget() } }
     LaunchedEffect(files) {
         snapshotFlow {
@@ -243,7 +252,7 @@ private fun ScreenshotSession(
     }
     ScreenshotEditorScreen(
         model,
-        opened.images,
+        images,
         onClose = {
             model.finishText()
             onClose()
@@ -274,7 +283,7 @@ private fun ScreenshotSession(
                     }
                 },
                 fitsJpeg = {
-                    ScreenshotExport(context, model.project, opened.images, null).fitsJpeg
+                    ScreenshotExport(context, model.project, images, null).fitsJpeg
                 },
                 busy = waiting,
             ),
