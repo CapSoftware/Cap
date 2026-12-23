@@ -803,7 +803,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_FPS = "fps"
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
-        const val SAVED_NOTIFICATION_ID = 6
+        private const val SAVED_NOTIFICATION_ID = 6
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
