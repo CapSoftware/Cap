@@ -2773,6 +2773,10 @@ impl EditorWindow {
         crate::theme::bind_window(window, cx);
         cx.on_release(|this: &mut Self, cx| {
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+            crate::recordings_overlay::release_thumbnail_unless_shown(
+                crate::library::bundle_thumbnail_path(&this.project_path),
+                cx,
+            );
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {

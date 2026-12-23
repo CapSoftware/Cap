@@ -295,6 +295,22 @@ fn a_closed_card_keeps_the_thumbnail_its_open_editor_can_draw(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn closing_the_editor_lets_go_of_the_thumbnail_no_card_shows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
+    let editor = cx
+        .add_window(move |window, cx| crate::editor_window::EditorWindow::new(bundle, window, cx));
+    cx.run_until_parked();
+    decode(&thumbnail, cx);
+
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!decoded(&thumbnail, cx));
+}
+
+#[gpui::test]
 fn a_card_for_a_deleted_recording_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (deleted, gone) = bundle_with_thumbnail(&dir, "deleted");

@@ -474,6 +474,21 @@ fn release_thumbnails(removed: impl IntoIterator<Item = Entry>, cx: &mut App) {
     }
 }
 
+pub(crate) fn release_thumbnail_unless_shown(thumbnail: PathBuf, cx: &mut App) {
+    cx.defer(move |cx| {
+        let shown = existing_model(cx).is_some_and(|model| {
+            model
+                .read(cx)
+                .entries
+                .iter()
+                .any(|entry| entry.thumbnail.as_ref() == Some(&thumbnail))
+        });
+        if !shown {
+            gpui::ImageSource::from(thumbnail).evict(None, cx);
+        }
+    });
+}
+
 fn recording_thumbnail(project_dir: &Path) -> Option<PathBuf> {
     Some(crate::library::bundle_thumbnail_path(project_dir)).filter(|path| path.exists())
 }
