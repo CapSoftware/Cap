@@ -7,6 +7,7 @@ enum class StudioChange {
     MOVE_CLIP,
     DELETE_CLIP,
     CUT,
+    SPEED,
     ADD_ZOOM,
     FIND_ZOOMS,
     MOVE_ZOOM,
@@ -39,6 +40,7 @@ enum class StudioChange {
             val kept = after.sumOf { it.duration }
             val had = before.sumOf { it.duration }
             return when {
+                changesSpeed(before, after) -> SPEED
                 after.size == before.size && after.toSet() == before.toSet() -> MOVE_CLIP
                 after.size == before.size && after.zip(before).count { (a, b) -> a != b } == 1 ->
                     TRIM
@@ -48,6 +50,12 @@ enum class StudioChange {
                 else -> OTHER
             }
         }
+
+        private fun changesSpeed(before: List<EditRange>, after: List<EditRange>) =
+            after.any { clip ->
+                val middle = (clip.start + clip.end) / 2
+                before.any { middle in it.start..it.end && it.speed != clip.speed }
+            }
 
         private fun zooms(before: List<ZoomSegment>, after: List<ZoomSegment>): StudioChange {
             if (after.size < before.size) return DELETE_ZOOM

@@ -307,6 +307,15 @@ class TimelineTest {
         assertEquals(StudioChange.MOVE_CLIP, StudioChange.between(split, moved))
         assertEquals(StudioChange.TRIM, StudioChange.between(split, trimmed))
         assertEquals(
+            StudioChange.SPEED,
+            StudioChange.between(split, split.changingSpeed(1, 2.0)),
+        )
+        val fast = split.changingSpeed(2.0)
+        assertEquals(
+            StudioChange.TRIM,
+            StudioChange.between(fast, fast.editing(fast.timeline.trimmingEnd(0, 5.0))),
+        )
+        assertEquals(
             StudioChange.DELETE_CLIP,
             StudioChange.between(split, split.editing(checkNotNull(split.timeline.deleting(0)))),
         )
@@ -330,6 +339,22 @@ class TimelineTest {
         val history = UndoHistory(project).applying(split)
         assertEquals(project, history.previous)
         assertEquals(split, checkNotNull(history.undone()).next)
+    }
+
+    @Test
+    fun aFastClipIsShorterAndTrimsUnderTheFinger() {
+        val timeline =
+            EditTimeline.arranged(20.0, listOf(EditRange(10.0, 20.0, 2.0), EditRange(0.0, 10.0)))
+        val (fast, slow) = timeline.spans
+        assertEquals(5.0, fast.end, EXACT)
+        assertEquals(15.0, slow.end, EXACT)
+        assertEquals(2.0, fast.rate, EXACT)
+        assertEquals(14.0, fast.sourceAt(2.0), EXACT)
+        val drag = TrimDrag(timeline, 0, TrimEdge.END, grabbed = 5.2)
+        val trimmed = drag.trimmed(drag.source(4.2))
+        assertEquals(18.0, trimmed.clips[0].end, EXACT)
+        assertEquals(4.0, trimmed.spans[0].end, EXACT)
+        assertEquals(2.0, trimmed.clips[0].speed, EXACT)
     }
 
     private companion object {

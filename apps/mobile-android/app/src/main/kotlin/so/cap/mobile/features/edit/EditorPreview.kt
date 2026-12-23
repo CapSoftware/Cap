@@ -9,12 +9,12 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -105,6 +105,10 @@ class EditorPreview(
                     }
                 }
 
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    followSpeed()
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) listener.ended()
                 }
@@ -126,7 +130,7 @@ class EditorPreview(
     private fun previewPlayer(context: Context, onFailure: () -> Unit = {}): ExoPlayer {
         val failed = FailedDecoderTracker()
         val renderers =
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true).setMediaCodecSelector {
+            ClipSpeedRenderers(context).setEnableDecoderFallback(true).setMediaCodecSelector {
                 mime,
                 secure,
                 tunnelling ->
@@ -151,10 +155,13 @@ class EditorPreview(
         return preview
     }
 
+    private val speed: Double
+        get() = shown.clips.getOrNull(player.currentMediaItemIndex)?.speed ?: 1.0
+
     val position: Double
         get() =
             shown.outputStarts.getOrElse(player.currentMediaItemIndex) { 0.0 } +
-                player.currentPosition / 1000.0
+                player.currentPosition / 1000.0 / speed
 
     override fun show(timeline: EditTimeline, output: Double) {
         val (index, offset) = timeline.locate(output) ?: return
@@ -166,13 +173,24 @@ class EditorPreview(
             cameraClips = cameraClips(timeline, cameraOffset, cameraDuration)
             camera.setSeekParameters(SeekParameters.EXACT)
             camera.setMediaItems(
-                cameraClips.map { clipped(cameraUrl ?: url, it.startMs, it.endMs) },
+                cameraClips.zip(timeline.clips) { camera, clip ->
+                    clipped(cameraUrl ?: url, camera.startMs, camera.endMs, clip.speed)
+                },
                 index,
                 cameraPosition(index, millis(offset)).coerceAtLeast(0),
             )
             camera.prepare()
             cameraShown = showsCamera(index, cameraPosition(index, millis(offset)))
         }
+        followSpeed()
+    }
+
+    /** The sound follows its clip by itself; this is for clips and cameras that have none. */
+    private fun followSpeed() {
+        val parameters = PlaybackParameters(speed.toFloat())
+        if (player.playbackParameters != parameters) player.playbackParameters = parameters
+        if (cameraPlayer?.playbackParameters != parameters)
+            cameraPlayer?.playbackParameters = parameters
     }
 
     private fun clipped(timeline: EditTimeline, uri: String): List<MediaItem> =
@@ -181,12 +199,14 @@ class EditorPreview(
                 uri,
                 millis(clip.start),
                 if (clip.end >= timeline.sourceDuration) null else millis(clip.end),
+                clip.speed,
             )
         }
 
-    private fun clipped(uri: String, startMs: Long, endMs: Long?): MediaItem =
+    private fun clipped(uri: String, startMs: Long, endMs: Long?, speed: Double): MediaItem =
         MediaItem.Builder()
             .setUri(uri)
+            .setClipSpeed(speed)
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(startMs)
@@ -372,14 +392,14 @@ internal fun cameraCovers(
 ): Boolean {
     var clipStart = 0.0
     for (clip in clips) {
-        if (output < clipStart + clip.duration) {
-            val cameraTime = clip.start + (output - clipStart) - offset
+        if (output < clipStart + clip.outputDuration) {
+            val cameraTime = clip.start + (output - clipStart) * clip.speed - offset
             if (cameraDuration != null && cameraTime >= cameraDuration) return false
             if (cameraTime >= 0.0) return true
             val footage = clip.end > offset && (cameraDuration == null || cameraDuration > 0.0)
             return footage && cameraTime >= -holdMs / 1000.0
         }
-        clipStart += clip.duration
+        clipStart += clip.outputDuration
     }
     return false
 }
