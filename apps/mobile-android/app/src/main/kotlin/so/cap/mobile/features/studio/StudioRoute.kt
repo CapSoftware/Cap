@@ -463,6 +463,8 @@ private fun WordsTray(
     modifier: Modifier,
 ) {
     val connection = rememberConnection()
+    val firstRun = (LocalContext.current.applicationContext as CapApplication).services.firstRun
+    var isNew by remember { mutableStateOf(!firstRun.hasSaid(WORDS_CUT)) }
     val analysis = speech.analysis
     val unread =
         speech.isLoaded &&
@@ -486,9 +488,15 @@ private fun WordsTray(
         onTryAgain = speech::analyse,
         onDone = model::closePanel,
         modifier = modifier,
+        isNew = isNew,
+        onCut = {
+            firstRun.first(WORDS_CUT)
+            isNew = false
+        },
     )
 }
 
+private const val WORDS_CUT = "words-cut"
 private const val EDITS_KEPT = "studio-edits-kept"
 private const val STILL_LONG_EDGE = 1280
 private const val FILM_HEIGHT = 200

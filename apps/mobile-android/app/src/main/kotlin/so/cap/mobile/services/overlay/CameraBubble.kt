@@ -69,6 +69,7 @@ internal class CameraBubble(
     private var camera: CameraCapture? = null
     private var preview: Surface? = null
     private var area = OverlayArea(0, 0, 1, 1, style.density.toDouble())
+    private var room: OverlayBounds? = null
     private var spot = BubbleSpot.DEFAULT
     private var round = true
 
@@ -92,7 +93,13 @@ internal class CameraBubble(
         frame.visibility = View.GONE
     }
 
-    fun add(spot: BubbleSpot, round: Boolean, area: OverlayArea): Boolean {
+    fun add(
+        spot: BubbleSpot,
+        round: Boolean,
+        area: OverlayArea,
+        room: OverlayBounds?,
+    ): Boolean {
+        this.room = room
         this.spot = spot
         this.round = round
         this.area = area
@@ -139,7 +146,7 @@ internal class CameraBubble(
                     },
                 )
                 .also { it.open(BubbleCamera.available(context)) }
-        val placed = BubbleLayout.place(spot, area)
+        val placed = place()
         size.snapTo(placed.size.toDouble())
         midX.snapTo(placed.x + placed.size / 2.0)
         midY.snapTo(placed.y + placed.size / 2.0)
@@ -158,8 +165,9 @@ internal class CameraBubble(
         loop.start()
     }
 
-    fun relayout(area: OverlayArea) {
+    fun relayout(area: OverlayArea, room: OverlayBounds?) {
         this.area = area
+        this.room = room
         if (open && !frame.busy) settle()
     }
 
@@ -181,8 +189,11 @@ internal class CameraBubble(
         renderer = null
     }
 
+    private fun place() =
+        room?.let { BubbleLayout.rest(spot, area, it) } ?: BubbleLayout.place(spot, area)
+
     private fun settle(velocityX: Double = midX.velocity, velocityY: Double = midY.velocity) {
-        val placed = BubbleLayout.place(spot, area)
+        val placed = place()
         size.moveTo(placed.size.toDouble())
         midX.moveTo(placed.x + placed.size / 2.0, velocityX)
         midY.moveTo(placed.y + placed.size / 2.0, velocityY)
@@ -405,7 +416,7 @@ internal class CameraBubble(
                 actions.putAway()
                 return
             }
-            spot =
+            val landed =
                 BubbleLayout.land(
                     midX.value - size.value / 2,
                     midY.value - size.value / 2,
@@ -414,6 +425,8 @@ internal class CameraBubble(
                     velocityY.toDouble(),
                     area,
                 )
+            // The room it waits in can be smaller than it is.
+            spot = if (room == null) landed else landed.copy(size = spot.size)
             settle(velocityX.toDouble(), velocityY.toDouble())
             actions.settled(spot, round)
         }

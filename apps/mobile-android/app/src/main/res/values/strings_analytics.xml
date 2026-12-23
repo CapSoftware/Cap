@@ -69,6 +69,7 @@
     <string name="analytics_pro_message">Cap Pro adds views over time, your most watched Caps, where people watched from and what they used.</string>
     <string name="analytics_pro_recent">Views on your recent Caps</string>
     <string name="analytics_pro_title">Charts come with Cap Pro</string>
+    <string name="analytics_pro_where">Plans are changed on the web. The organisation\'s owner can do it at cap.so, under Settings, then Billing.</string>
     <plurals name="analytics_pro_views">
         <item quantity="one">view so far</item>
         <item quantity="other">views so far</item>
