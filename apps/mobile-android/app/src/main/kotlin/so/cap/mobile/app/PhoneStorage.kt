@@ -13,6 +13,7 @@ data class StoredProject(
     val createdAt: Long,
     val seconds: Double,
     val bytes: Long,
+    val screen: File,
 )
 
 data class StorageUse(
@@ -24,7 +25,23 @@ data class StorageUse(
     val speechBytes: Long,
     val temporaryBytes: Long,
     val freeBytes: Long,
+    val lastScreenshot: File?,
 ) {
+    val lastScreenshotId: String?
+        get() = lastScreenshot?.parentFile?.name
+
+    /** The newest thing captured on this phone, a recording or a screenshot. */
+    val lastPicture: File?
+        get() {
+            val recording = projects.maxByOrNull { it.createdAt }
+            return when {
+                recording == null -> lastScreenshot
+                lastScreenshot == null || lastScreenshot.lastModified() < recording.createdAt ->
+                    recording.screen
+                else -> lastScreenshot
+            }
+        }
+
     val studioBytes: Long
         get() = projects.sumOf { it.bytes } + unfinishedBytes
 
@@ -66,6 +83,7 @@ class PhoneStorage(
                             it.createdAt,
                             it.recording.duration,
                             projects.directory(it.id).size(),
+                            projects.screen(it.id),
                         )
                     }
                     .sortedByDescending { it.bytes }
@@ -79,6 +97,7 @@ class PhoneStorage(
                     speechBytes = folders.speech.size(),
                     temporaryBytes = folders.images.size() + stale().sumOf { it.length() },
                     freeBytes = freeBytes(),
+                    lastScreenshot = lastScreenshot(),
                 )
                 .also { measured.value = it }
         }
@@ -95,6 +114,12 @@ class PhoneStorage(
             projects.delete(id)
             !projects.directory(id).exists()
         }
+
+    private fun lastScreenshot(): File? =
+        folders.screenshots
+            .walkTopDown()
+            .filter { it.name == ScreenshotProjects.SOURCE }
+            .maxByOrNull { it.lastModified() }
 
     // A file that is still being written, shared or read for an upload was touched recently.
     private fun stale(): List<File> {

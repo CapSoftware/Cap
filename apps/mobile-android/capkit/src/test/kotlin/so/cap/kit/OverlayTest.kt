@@ -32,6 +32,31 @@ class OverlayTest {
     }
 
     @Test
+    fun aBubbleWaitsAboveTheDialWhileCapIsInFront() {
+        val above = OverlayBounds(0, 0, 1080, 632)
+        val spot = BubbleSpot(OverlaySide.RIGHT, 1.0, 100.0)
+        assertEquals(
+            OverlayPlacement(1080 - 24 - 200, 124, 200),
+            BubbleLayout.rest(spot, phone, above),
+        )
+        assertEquals(24, BubbleLayout.rest(spot.copy(side = OverlaySide.LEFT), phone, above).x)
+    }
+
+    @Test
+    fun aBubbleTooBigForTheRoomAboveTheDialShrinksToFitIt() {
+        val above = OverlayBounds(0, 0, 1080, 320)
+        val waiting = BubbleLayout.rest(BubbleSpot(OverlaySide.RIGHT, 1.0, 200.0), phone, above)
+        assertEquals(OverlayBounds(1080 - 24 - 172, 124, 1080 - 24, 296), waiting.bounds)
+    }
+
+    @Test
+    fun aBubbleBesideTheDialKeepsToItsHalfOnEitherSide() {
+        val beside = OverlayBounds(600, 0, 1080, 900)
+        val spot = BubbleSpot(OverlaySide.LEFT, 0.5, 100.0)
+        assertEquals(624, BubbleLayout.rest(spot, phone, beside).x)
+    }
+
+    @Test
     fun aBubbleLetGoSettlesInTheNearestCorner() {
         assertEquals(
             BubbleSpot(OverlaySide.LEFT, 0.0, 100.0),

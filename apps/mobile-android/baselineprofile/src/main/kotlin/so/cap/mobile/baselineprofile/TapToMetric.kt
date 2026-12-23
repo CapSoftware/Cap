@@ -7,14 +7,15 @@ import androidx.benchmark.macro.TraceMetric
 import androidx.benchmark.traceprocessor.TraceProcessor
 
 /**
- * Milliseconds from the last touch event the app received during [Journeys.TAP] to the end of the
- * first [slice] after it, or to the end of the frame that holds it.
+ * Milliseconds from the last touch event the app received during [tap] to the end of the first
+ * [slice] after it, or to the end of the frame that holds it.
  */
 @OptIn(ExperimentalMetricApi::class)
 internal class TapToMetric(
     private val name: String,
     private val slice: String,
     private val wholeFrame: Boolean = false,
+    private val tap: String = Journeys.TAP,
 ) : TraceMetric() {
     override fun getMeasurements(
         captureInfo: CaptureInfo,
@@ -25,19 +26,19 @@ internal class TapToMetric(
                 "FROM slice JOIN thread_track ON slice.track_id = thread_track.id " +
                 "JOIN thread USING (utid) JOIN process USING (upid) " +
                 "WHERE process.name = '${captureInfo.targetPackageName}'"
-        val tap =
+        val pressed =
             traceSession
-                .query("SELECT ts, dur FROM slice WHERE name = '${Journeys.TAP}' ORDER BY ts")
+                .query("SELECT ts, dur FROM slice WHERE name = '$tap' ORDER BY ts")
                 .map { it.long("ts") to it.long("dur") }
                 .last()
         val touch =
             traceSession
                 .query(
                     "SELECT ts FROM ($app) WHERE name GLOB 'deliverInputEvent*' " +
-                        "AND ts BETWEEN ${tap.first} AND ${tap.first + tap.second} ORDER BY ts"
+                        "AND ts BETWEEN ${pressed.first} AND ${pressed.first + pressed.second} ORDER BY ts"
                 )
                 .map { it.long("ts") }
-                .lastOrNull() ?: tap.first
+                .lastOrNull() ?: pressed.first
         val found =
             traceSession
                 .query(

@@ -284,24 +284,26 @@ class UploadCenter(private val services: AppServices, context: Context) {
         source: UploadSource,
         folderId: String?,
         copyShareLink: Boolean = false,
+        title: String? = null,
     ): UploadJob? {
         val session = session ?: return null
         val name =
-            try {
-                readPicked {
-                    when (source) {
-                        UploadSource.Photos ->
-                            if (pickedType(resolver, uri).startsWith("image/")) {
-                                "Photo"
-                            } else {
-                                "Video from Photos"
-                            }
-                        UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+            title
+                ?: try {
+                    readPicked {
+                        when (source) {
+                            UploadSource.Photos ->
+                                if (pickedType(resolver, uri).startsWith("image/")) {
+                                    "Photo"
+                                } else {
+                                    "Video from Photos"
+                                }
+                            UploadSource.Files -> displayName(resolver, uri) ?: "Video"
+                        }
                     }
+                } catch (_: UploadPreparationException) {
+                    "Video"
                 }
-            } catch (_: UploadPreparationException) {
-                "Video"
-            }
         val job = UploadJob(name)
         val kind =
             try {
@@ -312,9 +314,9 @@ class UploadCenter(private val services: AppServices, context: Context) {
             } catch (_: UploadPreparationException) {
                 LiveKind.Video
             }
-        val title = name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
-        start(job, owner, uri, title, folderId, kind, copyShareLink)
+        val called = title ?: name.takeIf { source == UploadSource.Photos }
+        start(job, owner, uri, called, folderId, kind, copyShareLink)
         return job
     }
 

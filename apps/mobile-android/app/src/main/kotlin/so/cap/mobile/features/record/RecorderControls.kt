@@ -54,6 +54,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
+import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
     val screenCamera: Boolean,
@@ -75,10 +76,12 @@ internal class StudioControls(
 
 internal class ScreenshotControls(
     val busy: Boolean,
+    val last: LastScreenshot?,
     val wholePage: Boolean,
     val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
+    val onResume: (String) -> Unit,
 )
 
 private val LIMIT_WARNING = 30.seconds
@@ -449,7 +452,8 @@ internal fun RecorderControls(
             add(
                 RecorderHint(
                     "storage",
-                    pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
+                    if (minutes == 0) stringResource(R.string.recorder_storage_full)
+                    else pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
                     CapIcons.Warning,
                     tag = "recorder-storage",
                     urgent = true,
@@ -486,6 +490,21 @@ internal fun RecorderControls(
                         tag = "studio-resume",
                     ) {
                         studio.onResume(id)
+                    }
+                )
+            }
+        }
+        if (shots) {
+            screenshot.last?.let { last ->
+                add(
+                    RecorderHint(
+                        "resume-screenshot",
+                        stringResource(R.string.screenshot_resume),
+                        CapIcons.Pen,
+                        tag = "screenshot-resume",
+                        picture = last.picture,
+                    ) {
+                        screenshot.onResume(last.id)
                     }
                 )
             }
@@ -541,6 +560,9 @@ internal fun RecorderControls(
             motion.space?.seat?.translate(motion.origin),
         )
     }
+    LeaveRoomForOverlay(
+        motion.space?.clear?.translate(motion.origin)?.takeIf { current && live && !cameraMode }
+    )
     val latest = rememberLatestCap(session)
     val account = session.bootstrap?.user?.displayName.orEmpty()
     RecorderHome(
