@@ -119,7 +119,7 @@ fun CapField(
                         Icon(
                             painterResource(icon),
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(capIconSize(22.dp)),
                             tint = colors.onCanvasSecondary,
                         )
                     }
