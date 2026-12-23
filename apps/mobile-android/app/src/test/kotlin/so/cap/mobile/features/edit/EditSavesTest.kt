@@ -31,7 +31,12 @@ class EditSavesTest {
         when {
             request.path.endsWith("/edit") -> json(edit)
             request.path.contains("status") -> json(Samples.statuses("cap_a" to upload))
-            else -> json("""{"cap":${Samples.cap("cap_a", title = "Fresh")},"summary":null}""")
+            else ->
+                json(
+                    """{"cap":${Samples.cap("cap_a", title = "Fresh")},"summary":null,""" +
+                        """"chapters":[],"transcriptionStatus":null,"comments":[],""" +
+                        """"shareUrl":"https://cap.so/s/cap_a","viewer":{}}"""
+                )
         }
     }
     private val saves =
