@@ -494,17 +494,32 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
-fn admit_before_copy<T, E>(
-    admit: Option<&mut impl FnMut(T) -> bool>,
+/// What a capture's pacing makes of a delivered frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// A frame that is not kept goes straight back to the pool, before any
+    /// copy of it is made.
+    pub keep: bool,
+    /// A new `MinUpdateInterval`, for Windows to hold the next frame back by.
+    pub min_update_interval: Option<TimeSpan>,
+}
+
+fn pace_before_copy<T, E>(
+    pace: Option<&mut impl FnMut(T) -> Pace>,
     read_time: impl FnOnce() -> Result<T, E>,
+    hold_next_back: impl FnOnce(TimeSpan),
 ) -> bool {
-    let Some(admit) = admit else {
+    let Some(pace) = pace else {
         return true;
     };
     let Ok(time) = read_time() else {
         return true;
     };
-    admit(time)
+    let pace = pace(time);
+    if let Some(interval) = pace.min_update_interval {
+        hold_next_back(interval);
+    }
+    pace.keep
 }
 
 impl Capturer {
@@ -515,41 +530,23 @@ impl Capturer {
         closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
         d3d_device: Option<ID3D11Device>,
     ) -> Result<Capturer, NewCapturerError> {
-        Self::new_with_admission(
+        Self::new_with_pacing(
             item,
             settings,
-            |_| true,
+            None::<fn(TimeSpan) -> Pace>,
             callback,
             closed_callback,
             d3d_device,
         )
     }
 
-    /// Like [`Capturer::new`], with `admit` deciding from a frame's
-    /// `SystemRelativeTime` whether to keep it, before any copy of the frame
-    /// is made. A refused frame goes straight back to the pool.
-    pub fn new_with_admission(
+    /// Like [`Capturer::new`], with `pace` deciding from every frame's
+    /// `SystemRelativeTime` whether to keep it, and how long Windows holds the
+    /// next one back.
+    pub fn new_with_pacing(
         item: GraphicsCaptureItem,
         settings: Settings,
-        admit: impl FnMut(TimeSpan) -> bool + Send + 'static,
-        callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
-        closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
-        d3d_device: Option<ID3D11Device>,
-    ) -> Result<Capturer, NewCapturerError> {
-        Self::new_with_optional_admission(
-            item,
-            settings,
-            Some(admit),
-            callback,
-            closed_callback,
-            d3d_device,
-        )
-    }
-
-    pub fn new_with_optional_admission(
-        item: GraphicsCaptureItem,
-        settings: Settings,
-        mut admit: Option<impl FnMut(TimeSpan) -> bool + Send + 'static>,
+        mut pace: Option<impl FnMut(TimeSpan) -> Pace + Send + 'static>,
         mut callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
         mut closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
         d3d_device: Option<ID3D11Device>,
@@ -698,6 +695,8 @@ impl Capturer {
                     let pool_size = pool_size.clone();
                     let even_dimensions = settings.even_dimensions && settings.crop.is_none();
                     let follow_item_size = settings.follow_item_size;
+                    let session = session.clone();
+                    let mut interval_refused = false;
 
                     move |frame_pool, _| {
                         let _activity_guard = callback_activity.enter();
@@ -758,7 +757,21 @@ impl Capturer {
 
                         // A frame whose time cannot be read goes on to the
                         // callback, which reports that error as before.
-                        if !admit_before_copy(admit.as_mut(), || frame.SystemRelativeTime()) {
+                        let keep = pace_before_copy(
+                            pace.as_mut(),
+                            || frame.SystemRelativeTime(),
+                            |interval| {
+                                if let Err(error) = session.SetMinUpdateInterval(interval)
+                                    && !std::mem::replace(&mut interval_refused, true)
+                                {
+                                    tracing::warn!(
+                                        %error,
+                                        "scap-direct3d: could not change the minimum update interval"
+                                    );
+                                }
+                            },
+                        );
+                        if !keep {
                             return Ok(());
                         }
 
@@ -1128,32 +1141,51 @@ impl FrameBuffer<'_> {
 }
 
 #[cfg(test)]
-mod admission_tests {
-    use super::admit_before_copy;
+mod pacing_tests {
+    use super::{Pace, TimeSpan, pace_before_copy};
+
+    fn held_back(_: TimeSpan) {
+        panic!("unexpected interval change")
+    }
 
     #[test]
-    fn disabled_admission_does_not_read_the_timestamp() {
-        assert!(admit_before_copy(
-            None::<&mut fn(i64) -> bool>,
-            || -> Result<i64, ()> { panic!("unexpected timestamp read") }
+    fn an_unpaced_capture_does_not_read_the_timestamp() {
+        assert!(pace_before_copy(
+            None::<&mut fn(i64) -> Pace>,
+            || -> Result<i64, ()> { panic!("unexpected timestamp read") },
+            held_back,
         ));
     }
 
     #[test]
-    fn unreadable_time_falls_through_without_advancing_the_gate() {
-        let mut gate = |_: i64| -> bool { panic!("unexpected gate advance") };
-        assert!(admit_before_copy(Some(&mut gate), || Err(())));
+    fn unreadable_time_falls_through_without_advancing_the_pacing() {
+        let mut pace = |_: i64| -> Pace { panic!("unexpected pacing advance") };
+        assert!(pace_before_copy(Some(&mut pace), || Err(()), held_back));
     }
 
     #[test]
-    fn enabled_admission_passes_each_timestamp_to_the_gate_once() {
+    fn each_time_reaches_the_pacing_once_and_a_new_interval_reaches_windows() {
+        let interval = TimeSpan { Duration: 104_167 };
         let mut seen = Vec::new();
-        let mut gate = |time| {
+        let mut pace = |time| {
             seen.push(time);
-            time == 20
+            Pace {
+                keep: time == 20,
+                min_update_interval: (time == 20).then_some(interval),
+            }
         };
-        assert!(!admit_before_copy(Some(&mut gate), || Ok::<_, ()>(10)));
-        assert!(admit_before_copy(Some(&mut gate), || Ok::<_, ()>(20)));
+        assert!(!pace_before_copy(
+            Some(&mut pace),
+            || Ok::<_, ()>(10),
+            held_back
+        ));
+        let mut set = None;
+        assert!(pace_before_copy(
+            Some(&mut pace),
+            || Ok::<_, ()>(20),
+            |interval| set = Some(interval)
+        ));
         assert_eq!(seen, [10, 20]);
+        assert_eq!(set, Some(interval));
     }
 }
