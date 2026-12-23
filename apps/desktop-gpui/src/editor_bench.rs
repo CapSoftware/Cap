@@ -35,6 +35,20 @@ thread_local! {
     static DRAG_HANDLE_X: Cell<f32> = const { Cell::new(0.) };
 }
 
+fn zoom_anchor(duration: f64, seconds: Option<&str>, fraction: Option<&str>) -> f64 {
+    if let Some(time) = seconds
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|time| time.is_finite() && *time >= 0.)
+    {
+        return time.min(duration);
+    }
+    let fraction = fraction
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.49);
+    duration * fraction.clamp(0., 1.)
+}
+
 #[derive(Clone, Copy)]
 enum Scenario {
     Zoom,
@@ -69,15 +83,14 @@ impl Scenario {
         match self {
             Self::Zoom => {
                 view.stop_for_measurement(cx);
-                if std::env::var_os("CAP_GPUI_AUTO_SEEK").is_none()
-                    && std::env::var_os("CAP_GPUI_AUTO_SEEK_TIME").is_none()
-                {
-                    view.seek_to_time(view.total_duration() * 0.49, cx);
-                }
-                view.bench_zoom_to(
-                    crate::editor_timeline::zoom_out_limit(view.total_duration()),
-                    cx,
+                let duration = view.total_duration();
+                let anchor = zoom_anchor(
+                    duration,
+                    std::env::var("CAP_GPUI_AUTO_SEEK_TIME").ok().as_deref(),
+                    std::env::var("CAP_GPUI_AUTO_SEEK").ok().as_deref(),
                 );
+                view.seek_to_time(anchor, cx);
+                view.bench_zoom_to(editor_timeline::zoom_out_limit(duration), cx);
             }
             Self::Tick => {
                 if !view.playing {
@@ -500,4 +513,31 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
     );
 
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_anchor;
+
+    #[test]
+    fn invalid_zoom_seeks_fall_back_to_the_fraction_then_the_default() {
+        assert_eq!(zoom_anchor(1500., None, None), 735.);
+        for invalid in ["", "-1", "NaN", "inf", "bad"] {
+            assert_eq!(zoom_anchor(100., Some(invalid), None), 49.);
+            assert_eq!(zoom_anchor(100., Some(invalid), Some("0.5")), 50.);
+        }
+        for invalid in ["", "NaN", "inf", "bad"] {
+            assert_eq!(zoom_anchor(100., None, Some(invalid)), 49.);
+        }
+    }
+
+    #[test]
+    fn zoom_prefers_an_explicit_time_and_bounds_the_target() {
+        assert_eq!(zoom_anchor(100., Some("70"), Some("0.2")), 70.);
+        assert_eq!(zoom_anchor(100., Some("0"), Some("0.5")), 0.);
+        assert_eq!(zoom_anchor(100., Some("120"), None), 100.);
+        assert_eq!(zoom_anchor(100., None, Some("0.5")), 50.);
+        assert_eq!(zoom_anchor(100., None, Some("-1")), 0.);
+        assert_eq!(zoom_anchor(100., None, Some("2")), 100.);
+    }
 }
