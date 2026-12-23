@@ -64,7 +64,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapFormat
 import so.cap.mobile.R
@@ -76,11 +75,8 @@ import so.cap.mobile.designsystem.drawCapHand
 import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
-internal val COMMENT_FIELD_HEIGHT = 56.dp
+private val COMMENT_FIELD_HEIGHT = 56.dp
 internal val COMMENT_PADDING = 8.dp
-
-internal fun canStackComposerRows(height: Dp): Boolean =
-    height >= COMMENT_FIELD_HEIGHT + CapTheme.touchTarget
 
 @Composable
 internal fun ConversationComposer(
