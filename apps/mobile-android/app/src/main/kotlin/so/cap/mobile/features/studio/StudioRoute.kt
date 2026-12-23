@@ -149,15 +149,16 @@ private fun StudioSession(
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {
         EditorPreview(
-            context,
-            client,
-            Uri.fromFile(projects.screen(initial.id)).toString(),
-            model,
-            initial.recording.duration,
-            camera?.let { Uri.fromFile(it).toString() },
-            initial.recording.cameraOffset,
-            initial.recording.cameraDuration,
-        )
+                context,
+                client,
+                Uri.fromFile(projects.screen(initial.id)).toString(),
+                model,
+                initial.recording.duration,
+                camera?.let { Uri.fromFile(it).toString() },
+                initial.recording.cameraOffset,
+                initial.recording.cameraDuration,
+            )
+            .apply { hidden = initial.hidden }
     }
     val frames = remember {
         PausedFrames(
@@ -176,6 +177,16 @@ private fun StudioSession(
             preview.release()
         }
     }
+    val screenFile = remember { projects.screen(initial.id) }
+    val hide = remember { HideModel(model, recordedFrames(screenFile), scope) }
+    val covered = remember { HideStills(scope) }
+    val hidden = model.project.hidden
+    LaunchedEffect(hidden) {
+        hide.follow()
+        preview.hidden = withContext(Dispatchers.IO) { hidden.onWholeFrames(screenFile) }
+    }
+    LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
+    LaunchedEffect(frames.screenStill, hidden) { covered.show(frames.screenStill, hidden) }
     val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
         findZooms(projects.screen(initial.id), initial.recording.duration, report)
     }
@@ -213,6 +224,10 @@ private fun StudioSession(
                         }
                         is StudioBatchResult.Done -> exports.finished(result.files)
                     }
+                },
+                ready = {
+                    hide.followed()
+                    model.project
                 },
             )
         }
@@ -257,7 +272,7 @@ private fun StudioSession(
     }
     val stills by
         produceState(StudioStills.NONE, frames) {
-            snapshotFlow { frames.screenFrame to frames.cameraFrame }
+            snapshotFlow { covered.shown to frames.cameraFrame }
                 .filter { it.first != null }
                 .collectLatest { (screen, camera) -> value = StudioStills.of(screen, camera) }
         }
@@ -278,7 +293,7 @@ private fun StudioSession(
                                 surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
                             )
                         }
-                        PausedStill(frames.screenFrame.takeUnless { model.isPlaying })
+                        PausedStill(covered.shown.takeUnless { model.isPlaying })
                     }
                 },
                 camera =
@@ -352,6 +367,8 @@ private fun StudioSession(
                         modifier = modifier,
                     )
                 },
+                hide = { modifier -> HideRow(model, hide, modifier) },
+                stage = { frame, _ -> HideStage(model, hide, frame) },
             ),
         onClose = onClose,
         onSuggestZooms = suggest,

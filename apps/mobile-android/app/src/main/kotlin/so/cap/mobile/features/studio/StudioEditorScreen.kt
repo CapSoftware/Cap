@@ -296,7 +296,7 @@ private fun Stage(
         camera = picture.camera.takeUnless { hiding },
         captions = picture.captions.takeUnless { hiding },
         insets = insets,
-        layer = slots.stage,
+        layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
         screen = picture.screen,
     )
 }
