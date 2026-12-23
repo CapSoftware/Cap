@@ -197,7 +197,7 @@ class OverlayTest {
         val pausedAt = SystemClock.elapsedRealtime()
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
         app.overlayFoldMillis = null
-        tap(RESUME)
+        resume()
         waitFor {
             ScreenRecordingService.current.first {
                 it is ScreenRecordingState.Recording && !it.paused
@@ -262,7 +262,7 @@ class OverlayTest {
         val pausedAt = SystemClock.elapsedRealtime()
         assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
         app.overlayFoldMillis = null
-        tap(RESUME)
+        resume()
         waitFor {
             StudioRecordingService.current.first {
                 it is StudioRecordingState.Recording && !it.paused
@@ -304,7 +304,7 @@ class OverlayTest {
                 }
             }
             if (pause < 2) {
-                tap(RESUME)
+                resume()
                 waitFor {
                     StudioRecordingService.current.first {
                         it is StudioRecordingState.Recording && !it.paused
@@ -357,8 +357,7 @@ class OverlayTest {
         assertEquals(pause, resume.visibleBounds)
         assertEquals(stop, device.findObject(By.desc(STOP)).visibleBounds)
         save("controls-paused")
-        tap(RESUME)
-        assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
+        resume()
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
@@ -992,12 +991,18 @@ class OverlayTest {
     }
 
     private fun tap(description: String) {
-        if (!device.hasObject(By.desc(description))) {
-            openControls()
-        }
+        val either = Pattern.compile("${Pattern.quote(description)}|${Pattern.quote(HANDLE)}")
+        val shown = device.wait(Until.findObject(By.desc(either)), WAIT_MILLIS)
+        assertNotNull(description, shown)
+        if (shown.contentDescription == HANDLE) shown.click()
         val target = device.wait(Until.findObject(By.desc(description)), WAIT_MILLIS)
         assertNotNull(description, target)
         target.click()
+    }
+
+    private fun resume() {
+        tap(RESUME)
+        assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
     }
 
     private fun screenSegmentCount(): Int =
