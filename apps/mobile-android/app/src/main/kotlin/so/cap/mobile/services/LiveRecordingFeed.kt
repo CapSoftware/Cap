@@ -26,11 +26,13 @@ internal class LiveRecordingFeed(
     private val sound = SoundLevel(AudioSource.SAMPLE_RATE) { live.level = it }
     private val jobs = mutableListOf<Job>()
 
+    private var spaceWatch: Job? = null
+
     @Volatile private var muted = false
     @Volatile private var signal = MicrophoneSignal.LIVE
 
     fun watchSpace() {
-        jobs += scope.launch {
+        spaceWatch = scope.launch {
             while (true) {
                 val space =
                     withContext(Dispatchers.IO) {
@@ -87,7 +89,12 @@ internal class LiveRecordingFeed(
         show()
     }
 
+    fun saving() {
+        spaceWatch?.cancel()
+    }
+
     fun stop() {
+        saving()
         jobs.forEach(Job::cancel)
         jobs.clear()
     }

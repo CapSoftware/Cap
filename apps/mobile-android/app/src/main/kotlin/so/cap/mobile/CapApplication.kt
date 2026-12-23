@@ -3,6 +3,9 @@ package so.cap.mobile
 import android.app.Application
 import androidx.work.Configuration
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import so.cap.kit.CapEnvironment
 import so.cap.mobile.app.AppServices
 import so.cap.mobile.app.CapturePreferences
@@ -12,6 +15,7 @@ import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.SpeechPreferences
 import so.cap.mobile.app.imageDiskCache
 import so.cap.mobile.features.cap.NowPlaying
+import so.cap.mobile.services.QuietRecording
 
 open class CapApplication : Application(), Configuration.Provider {
     private val imageCache by lazy { imageDiskCache(this) }
@@ -27,6 +31,7 @@ open class CapApplication : Application(), Configuration.Provider {
     private val settings by lazy {
         SettingsPreferences(filesDir.resolve("datastore/settings.preferences_pb"))
     }
+    val quietRecording by lazy { QuietRecording(this, settings) }
     val nowPlaying = NowPlaying()
     open val overlayFoldMillis: Long? = 3_000L
     private var provider = lazy {
@@ -50,6 +55,7 @@ open class CapApplication : Application(), Configuration.Provider {
         thread(name = "preferences") {
             settings
             capture
+            quietRecording.follow(CoroutineScope(SupervisorJob() + Dispatchers.Default))
         }
         thread(name = "services") { services.prepare() }
     }

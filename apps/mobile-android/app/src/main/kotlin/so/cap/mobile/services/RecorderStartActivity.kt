@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import so.cap.kit.DeepLink
+import so.cap.kit.PermissionMemory
 import so.cap.kit.RecorderLaunchMode
 import so.cap.mobile.CapApplication
 import so.cap.mobile.MainActivity
@@ -65,7 +66,7 @@ class RecorderStartActivity : ComponentActivity() {
         val firstRun = services.firstRun
         return QuickStartFacts(
             mode = mode,
-            ready = services.vault.credentials != null && firstRun.completed(),
+            ready = services.vault.credentials != null,
             busy = services.recorderSurfaces.state.value.status != RecorderSurfaceStatus.Idle,
             cameraSource = services.capture.instantMode() == RecordMode.CAMERA.name,
             wantsMicrophone = defaults.microphoneOn,
@@ -74,7 +75,9 @@ class RecorderStartActivity : ComponentActivity() {
             camera = RuntimeAppPermission.Camera.granted(this),
             notificationsSettled =
                 RuntimeAppPermission.Notifications.granted(this) ||
-                    firstRun.permissionAsked(RuntimeAppPermission.Notifications.manifestPermission),
+                    firstRun.permissionMemory(
+                        RuntimeAppPermission.Notifications.manifestPermission
+                    ) != PermissionMemory.Fresh,
             overlaySettled =
                 Settings.canDrawOverlays(this) || services.capture.overlayDeclined.first(),
         )

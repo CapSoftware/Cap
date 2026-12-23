@@ -69,9 +69,13 @@ class SettingsPreferences(file: File) {
 
     val shareUsageAnalytics: Flow<Boolean> = data.map { it[SHARE_USAGE_ANALYTICS] ?: false }
 
+    val quietWhileRecording: Flow<Boolean> = data.map { it[RECORDING_QUIET] ?: false }
+
     val recordingDefaults: Flow<RecordingDefaults> = data.map { it.recordingDefaults() }
 
     suspend fun recordingDefaults(): RecordingDefaults = data.first().recordingDefaults()
+
+    suspend fun quietWhileRecording(): Boolean = quietWhileRecording.first()
 
     fun setAppearance(value: Appearance) {
         write { it[APPEARANCE] = value.name }
@@ -104,6 +108,10 @@ class SettingsPreferences(file: File) {
         write { it[RECORDING_MICROPHONE] = value }
     }
 
+    fun setQuietWhileRecording(value: Boolean) {
+        write { it[RECORDING_QUIET] = value }
+    }
+
     private fun write(change: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         scope.launch {
             try {
@@ -132,5 +140,6 @@ class SettingsPreferences(file: File) {
         val RECORDING_COUNTDOWN = intPreferencesKey("recording.countdown")
         val RECORDING_CAMERA = booleanPreferencesKey("recording.camera")
         val RECORDING_MICROPHONE = booleanPreferencesKey("recording.microphone")
+        val RECORDING_QUIET = booleanPreferencesKey("recording.quiet")
     }
 }

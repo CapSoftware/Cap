@@ -73,7 +73,7 @@ class SegmentWriterTest {
         val failures = Collections.synchronizedList(ArrayList<SegmentWriterException>())
         val writer =
             SegmentWriter(
-                directory,
+                SegmentFolder(directory),
                 format,
                 audio,
                 onSegment = { segments += it },
@@ -226,7 +226,13 @@ class SegmentWriterTest {
         val segments = Collections.synchronizedList(ArrayList<Segment>())
         val format = VideoFormat(320, 568, 30, 500_000)
         val writer =
-            SegmentWriter(directory, format, false, onSegment = { segments += it }, onFailure = {})
+            SegmentWriter(
+                SegmentFolder(directory),
+                format,
+                false,
+                onSegment = { segments += it },
+                onFailure = {},
+            )
         val surface = PatternSurface(writer.inputSurface, format.width, format.height)
         for (event in frames) surface.draw(event.frame!!, (900_000_000 + event.timeUs) * 1_000)
         val finished = CompletableFuture<Result<Double>>()
@@ -247,7 +253,7 @@ class SegmentWriterTest {
         val format = VideoFormat(320, 568, 30, 500_000)
         val writer =
             SegmentWriter(
-                directory,
+                SegmentFolder(directory),
                 format,
                 false,
                 onSegment = { segments += it },
@@ -276,7 +282,7 @@ class SegmentWriterTest {
         val segments = Collections.synchronizedList(ArrayList<Segment>())
         val writer =
             SegmentWriter(
-                directory("empty"),
+                SegmentFolder(directory("empty")),
                 VideoFormat(320, 568, 30, 500_000),
                 audio = true,
                 onSegment = { segments += it },
@@ -295,7 +301,7 @@ class SegmentWriterTest {
         val failed = CompletableFuture<SegmentWriterException>()
         val writer =
             SegmentWriter(
-                directory,
+                SegmentFolder(directory),
                 format,
                 false,
                 onSegment = { if (it.isInitialization) initialised.complete(Unit) },

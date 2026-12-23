@@ -52,7 +52,7 @@ class CameraCaptureTest {
         private val notes = ArrayList<String>()
         private val writer =
             SegmentWriter(
-                directory,
+                SegmentFolder(directory),
                 FORMAT,
                 audio,
                 onSegment = {

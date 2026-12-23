@@ -1,7 +1,14 @@
 package so.cap.mobile.designsystem
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.times
 import so.cap.mobile.R
+
+/** An icon beside text grows with it, up to a point, so the pair still reads as one. */
+@Composable fun capIconSize(size: Dp): Dp = size * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
 
 object CapIcons {
     @DrawableRes val Add: Int = R.drawable.ic_add
