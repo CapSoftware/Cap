@@ -4,10 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -16,6 +16,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -117,47 +118,74 @@ class CapDetailTest {
         return checkNotNull(models.player(route))
     }
 
+    private fun pause(player: CapPlayer) {
+        checkNotNull(scenario).onActivity { player.controls.show() }
+        compose.onNode(hasContentDescription("Pause")).performClick()
+        await { !player.isPlaying }
+    }
+
     @Test
-    fun playAndPause() {
+    fun aCapPlaysAsSoonAsItOpensAndPausesOnATap() {
         open("cap://s/cap_stress")
         val player = player(Route.Cap("cap_stress"))
-
-        compose.onNode(hasContentDescription("Play")).performClick()
         await { player.isPlaying }
         await { !player.controls.visible }
-        compose.onNode(hasContentDescription("Video")).performClick()
-        compose.mainClock.advanceTimeBy(ViewConfiguration.getDoubleTapTimeout().toLong())
+
+        compose.onNode(hasContentDescription("Video")).performTouchInput { click(topCenter) }
+        await { player.controls.visible }
         compose.onNode(hasContentDescription("Pause")).performClick()
         await { !player.isPlaying }
 
-        compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Play")).performClick()
+        await { player.isPlaying }
     }
 
     @Test
     fun theDesignedPlaybackChromeIsVisible() {
         open("cap://s/cap_stress")
-        player(Route.Cap("cap_stress"))
+        val player = player(Route.Cap("cap_stress"))
+        await { player.isPlaying }
+        pause(player)
 
         compose.onNode(hasContentDescription("Play")).assertIsDisplayed()
-        compose.onNode(hasText("of 3:00")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback speed 1×")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Playback options")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Full screen")).assertIsDisplayed()
         compose.onNode(hasContentDescription("Playback position")).assertIsDisplayed()
-        compose.onNode(hasText("Share")).assertIsDisplayed()
     }
 
     @Test
     fun aChosenSpeedIsKeptAfterTheAppIsOpenedAgain() {
-        val route = Route.Cap("cap_london")
-        open("cap://s/cap_london")
-        player(route)
+        val route = Route.Cap("cap_stress")
+        open("cap://s/cap_stress")
+        val player = player(route)
+        await { player.isPlaying }
+        pause(player)
 
         compose.onNode(hasContentDescription("Playback speed 1×")).performClick()
-        compose.onNode(hasText("1.5×")).performClick()
-        await { runBlocking { app.services.playback.speed() } == 1.5f }
-        open("cap://s/cap_london")
+        await { player.rate != 1f }
+        val chosen = player.rate
+        await { runBlocking { app.services.playback.speed() } == chosen }
+        open("cap://s/cap_stress")
 
-        assertEquals(1.5f, player(route).rate)
-        compose.onNode(hasContentDescription("Playback speed 1.5×")).assertIsDisplayed()
+        assertEquals(chosen, player(route).rate)
+    }
+
+    @Test
+    fun aCapIsPickedUpWhereItWasLeft() {
+        val route = Route.Cap("cap_stress")
+        open("cap://s/cap_stress")
+        val player = player(route)
+        await { player.isPlaying }
+        checkNotNull(scenario).onActivity { player.seek(60.0, play = true) }
+        pause(player)
+        await { runBlocking { (app.services.playback.position("cap_stress") ?: 0.0) >= 60.0 } }
+
+        open("cap://s/cap_stress")
+
+        val reopened = player(route)
+        await { reopened.currentTime >= 58.0 }
+        assertTrue(reopened.currentTime < 70.0)
     }
 
     @Test
@@ -196,17 +224,10 @@ class CapDetailTest {
     fun theScreenStaysOnOnlyWhileAVideoPlays() {
         open("cap://s/cap_stress")
         val player = player(Route.Cap("cap_stress"))
-        assertFalse(screenKeptOn())
-
-        compose.onNode(hasContentDescription("Play")).performClick()
         await { player.isPlaying }
         assertTrue(screenKeptOn())
 
-        await { !player.controls.visible }
-        compose.onNode(hasContentDescription("Video")).performClick()
-        compose.mainClock.advanceTimeBy(ViewConfiguration.getDoubleTapTimeout().toLong())
-        compose.onNode(hasContentDescription("Pause")).performClick()
-        await { !player.isPlaying }
+        pause(player)
         assertFalse(screenKeptOn())
 
         compose.onNode(hasContentDescription("Play")).performClick()
@@ -227,7 +248,6 @@ class CapDetailTest {
         relay.createsRecordings = true
         open("cap://s/cap_stress")
         val player = player(Route.Cap("cap_stress"))
-        compose.onNode(hasContentDescription("Play")).performClick()
         await { player.isPlaying }
 
         Espresso.pressBack()
@@ -258,7 +278,6 @@ class CapDetailTest {
         assertFalse(model.playbackFailed)
         await { models.player(route).let { it != null && it !== failed && it.duration != null } }
 
-        compose.onNode(hasContentDescription("Play")).performClick()
         await { checkNotNull(models.player(route)).isPlaying }
         compose.onNode(hasText("This video can't play right now.")).assertDoesNotExist()
     }

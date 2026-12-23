@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -48,12 +49,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.kit.StudioFrame
+import so.cap.kit.StudioLayout
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
@@ -93,9 +96,9 @@ private val StudioEditorModel.Tool.tray: StudioTraySize
         when (this) {
             StudioEditorModel.Tool.BACKGROUND,
             StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
-            StudioEditorModel.Tool.WORDS,
-            StudioEditorModel.Tool.CAPTIONS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.WORDS -> StudioTraySize.TALL
             StudioEditorModel.Tool.ZOOM,
+            StudioEditorModel.Tool.CAPTIONS,
             StudioEditorModel.Tool.CAMERA,
             StudioEditorModel.Tool.HIDE -> StudioTraySize.ROW
         }
@@ -127,7 +130,9 @@ fun StudioEditorScreen(
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {
-            export.isOpen -> StudioTraySize.TALL
+            export.isOpen ->
+                if (export.stage == StudioExportModel.Stage.CHOOSING) StudioTraySize.TALL
+                else StudioTraySize.COVER
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
     CapMediaTheme {
@@ -150,6 +155,11 @@ fun StudioEditorScreen(
                         tray,
                         LocalDensity.current.fontScale,
                         full,
+                        StudioLayout.baseSize(model.shown)
+                            .let { (it.width / it.height).toFloat() }
+                            .takeIf {
+                                model.tool == StudioEditorModel.Tool.WORDS && !export.isOpen
+                            },
                     )
                 val bottom by
                     animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
@@ -194,6 +204,7 @@ fun StudioEditorScreen(
                             full,
                             { full = !full },
                             Modifier.fillMaxWidth().height(plan.transport),
+                            enabled = !exporting,
                         )
                         when {
                             !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
@@ -242,13 +253,17 @@ private fun Header(
             val open = !export.isOpen
             CapIconButton(
                 CapIcons.Undo,
-                stringResource(R.string.studio_undo),
+                model.undoChange?.let {
+                    stringResource(R.string.timeline_undo_change, stringResource(it.label))
+                } ?: stringResource(R.string.studio_undo),
                 model::undo,
                 enabled = open && model.canUndo,
             )
             CapIconButton(
                 CapIcons.Redo,
-                stringResource(R.string.studio_redo),
+                model.redoChange?.let {
+                    stringResource(R.string.timeline_redo_change, stringResource(it.label))
+                } ?: stringResource(R.string.studio_redo),
                 model::redo,
                 enabled = open && model.canRedo,
             )
@@ -275,7 +290,12 @@ private fun Stage(
 ) {
     val project = model.shown
     val touch = remember(model) { StudioTouchActions(model) }
-    val hiding = model.tool == StudioEditorModel.Tool.HIDE
+    val framing = remember(touch) { FramingTouch(touch) }
+    val choosing = export.isOpen && export.stage == StudioExportModel.Stage.CHOOSING
+    val sweep = rememberExportSweep(export)
+    val hiding =
+        model.tool == StudioEditorModel.Tool.HIDE ||
+            (model.selection is TimelineSelection.Hidden && !model.isPlaying)
     val previewBar = LocalStatusBarPreview.current.value
     val aim =
         model.selectedZoom
@@ -290,12 +310,19 @@ private fun Stage(
         zoom = if (previewBar || hiding) Unzoomed else zoom,
         modifier = modifier,
         aim = aim,
-        touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
+        touch =
+            when {
+                full || hiding || previewBar -> null
+                choosing -> framing
+                export.isOpen -> null
+                else -> touch
+            },
         cameraSelected = model.selection == TimelineSelection.Camera && !full,
         camera = picture.camera.takeUnless { hiding },
-        captions = picture.captions,
+        captions = picture.captions.takeUnless { hiding },
         insets = insets,
         layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
+        sweep = sweep,
         screen = picture.screen,
     )
 }
@@ -306,6 +333,8 @@ private sealed interface BenchRow {
     data object Tools : BenchRow
 
     data object Zooms : BenchRow
+
+    data object Captions : BenchRow
 
     data object Hide : BenchRow
 
@@ -325,9 +354,11 @@ private fun Bench(
 ) {
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
+    val covered = export.isOpen || over != null
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
+            tool == StudioEditorModel.Tool.CAPTIONS -> BenchRow.Captions
             tool == StudioEditorModel.Tool.HIDE && slots.hide != null -> BenchRow.Hide
             model.selection != TimelineSelection.Nothing -> BenchRow.Selected(model.selection)
             else -> BenchRow.Tools
@@ -336,6 +367,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
             AnimatedContent(
@@ -356,6 +388,7 @@ private fun Bench(
                 when (shown) {
                     BenchRow.Tools -> StudioToolRow(model, slots.hide != null, fill)
                     BenchRow.Zooms -> ZoomTray(model, onSuggestZooms, picture.frameAt, fill)
+                    BenchRow.Captions -> slots.captions(fill)
                     BenchRow.Hide -> slots.hide?.invoke(fill)
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
@@ -373,31 +406,18 @@ private fun Bench(
             label = "studio tray",
         ) { (shown, exports) ->
             val fill =
-                Modifier.fillMaxSize().background(CapTheme.colors.canvas).testTag("studio-panel")
+                Modifier.fillMaxSize()
+                    .background(CapTheme.colors.canvas)
+                    .pointerInput(Unit) {}
+                    .testTag("studio-panel")
             when {
-                exports ->
-                    slots.export(fill.padding(horizontal = 20.dp).testTag("studio-export-panel"))
+                exports -> slots.export(fill.testTag("studio-export-panel"))
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
-                shown == StudioEditorModel.Tool.CAPTIONS ->
-                    TallTray(model, shown, fill, slots.captions)
             }
         }
-    }
-}
-
-@Composable
-private fun TallTray(
-    model: StudioEditorModel,
-    tool: StudioEditorModel.Tool,
-    modifier: Modifier,
-    content: @Composable (Modifier) -> Unit,
-) {
-    Column(modifier) {
-        TrayHeader(toolLabel(tool), model::closePanel)
-        content(Modifier.fillMaxWidth().weight(1f))
     }
 }
 
@@ -408,13 +428,15 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
+        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
-                NOTE_MILLIS,
+                millis,
                 containsIcons = false,
                 containsText = true,
-                containsControls = true,
-            ) ?: NOTE_MILLIS
+                containsControls = offers,
+            ) ?: millis
         )
         model.dismissNote()
     }
@@ -431,10 +453,11 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
+        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
-                .padding(start = 16.dp, end = 8.dp)
+                .padding(start = 16.dp, end = if (offers) 8.dp else 16.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }
                 .testTag("studio-note"),
             verticalAlignment = Alignment.CenterVertically,
@@ -449,6 +472,16 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                                 shown.count,
                                 shown.count,
                             )
+                        is StudioEditorModel.Note.Undone ->
+                            stringResource(
+                                R.string.timeline_undone,
+                                stringResource(shown.change.label),
+                            )
+                        is StudioEditorModel.Note.Redone ->
+                            stringResource(
+                                R.string.timeline_redone,
+                                stringResource(shown.change.label),
+                            )
                         null -> ""
                     }
             Text(
@@ -457,6 +490,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 color = Color.White,
                 style = CapType.secondary,
             )
+            if (!offers) return@Row
             Spacer(Modifier.width(8.dp))
             EditorAction(
                 stringResource(if (failed) R.string.editor_retry else R.string.studio_undo),
@@ -469,3 +503,4 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
 }
 
 private const val NOTE_MILLIS = 8_000L
+private const val SAID_MILLIS = 2_000L

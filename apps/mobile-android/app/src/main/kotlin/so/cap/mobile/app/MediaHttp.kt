@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,8 +31,10 @@ class MediaRequestInterceptor(
     }
 }
 
-fun mediaHttpClient(interceptor: MediaRequestInterceptor): OkHttpClient =
-    OkHttpClient.Builder()
+fun mediaHttpClient(http: OkHttpClient, interceptor: MediaRequestInterceptor): OkHttpClient =
+    http
+        .newBuilder()
+        .dispatcher(Dispatcher())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .addNetworkInterceptor(interceptor)

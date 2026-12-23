@@ -33,6 +33,8 @@ class FreshAppState : ExternalResource() {
     private fun reset() {
         app.services.vault.clear()
         app.services.firstRun.reset()
+        // Android's own dialog for the tile outlives the app and keeps focus from the next test.
+        app.services.firstRun.settleTile()
         runBlocking {
             app.services.signInMemory.update { RememberedSignIn() }
             app.services.playback.setSpeed(1f)
@@ -52,7 +54,6 @@ class FreshAppState : ExternalResource() {
         val settings = app.services.settings
         val defaults = RecordingDefaults()
         settings.setAppearance(Appearance.System)
-        settings.setShareUsageAnalytics(false)
         settings.setRecordingQuality(defaults.quality)
         settings.setRecordingFramesPerSecond(defaults.framesPerSecond)
         settings.setRecordingCountdownSeconds(defaults.countdownSeconds)
@@ -62,7 +63,6 @@ class FreshAppState : ExternalResource() {
         awaitUntil("The settings to return to a fresh install's", SAVE_MILLIS) {
             settings.recordingDefaults.first() == defaults &&
                 settings.appearance.first() == Appearance.System &&
-                !settings.shareUsageAnalytics.first() &&
                 !settings.quietWhileRecording.first()
         }
     }

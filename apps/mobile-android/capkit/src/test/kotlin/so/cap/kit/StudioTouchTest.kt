@@ -71,6 +71,8 @@ class StudioTouchTest {
         assertEquals(CaptionSettings.MIN_LIFT, StudioTouch.lift(0.1, 1.0), 0.0)
         assertEquals(CaptionSettings.MAX_LIFT, StudioTouch.lift(0.1, -1.0), 0.0)
         assertEquals(CaptionSettings.DEFAULT_LIFT, StudioTouch.lift(0.3, 0.195), 0.0)
+        assertEquals(CaptionSettings.DEFAULT_LIFT, StudioTouch.lift(0.6, 0.195, 0.4), 0.0)
+        assertEquals(0.12, StudioTouch.lift(0.3, 0.18, 0.4), 1e-9)
         assertEquals(0.4, StudioTouch.lift(0.1, -0.3), 1e-9)
     }
 

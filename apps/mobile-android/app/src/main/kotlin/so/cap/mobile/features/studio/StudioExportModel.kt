@@ -1,15 +1,40 @@
 package so.cap.mobile.features.studio
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import so.cap.kit.ExportSize
 import so.cap.kit.SocialAspect
+import so.cap.kit.StudioLayout
+import so.cap.kit.reframed
+import so.cap.media.VideoFormat
+import so.cap.mobile.R
+import so.cap.mobile.app.UploadJob
+
+data class ExportProgress(
+    val files: List<SocialAspect?>,
+    val index: Int,
+    val fraction: Float,
+)
+
+enum class ExportQuality(@StringRes val label: Int, val longEdge: Int, val shortEdge: Int) {
+    HD(R.string.export_quality_720, 1280, 720),
+    FULL_HD(R.string.export_quality_1080, 1920, 1080),
+}
+
+/** Where a finished export goes without being asked again. */
+enum class ExportDestination {
+    LINK,
+    PHONE,
+}
 
 class StudioExportModel(
     private val editor: StudioEditorModel,
+    private val recordedBytes: Long = 0,
     private val saveFile: (File) -> Boolean = { true },
 ) {
     enum class Stage {
@@ -29,8 +54,8 @@ class StudioExportModel(
     var format by mutableStateOf(ExportFormat.ORIGINAL)
         private set
 
-    var motionBlur by mutableStateOf(true)
-        private set
+    val motionBlur
+        get() = editor.motionBlur
 
     var stage by mutableStateOf(Stage.CHOOSING)
         private set
@@ -44,62 +69,98 @@ class StudioExportModel(
     var unsaved by mutableStateOf<List<File>>(emptyList())
         private set
 
+    var destination by mutableStateOf<ExportDestination?>(null)
+        private set
+
+    /** The upload that carries the link, once there is one. */
+    var upload by mutableStateOf<UploadJob?>(null)
+        private set
+
+    var saved by mutableStateOf<Saved?>(null)
+        private set
+
     private var running: StudioBatch? = null
     private var saving = false
 
-    val outputOpen
-        get() = isOpen && stage != Stage.CHOOSING
-
-    val canUpload
+    val canLink
         get() = format != ExportFormat.ALL
-
-    val offersMotionBlur
-        get() = editor.project.zoomSegments.isNotEmpty()
 
     fun open() {
         editor.pause()
         editor.closePanel()
         editor.clearSelection()
-        format = if (editor.exportAll) ExportFormat.ALL else ExportFormat.of(editor.reframe)
+        editor.reframe?.let { format = ExportFormat.of(it) }
         stage = Stage.CHOOSING
         progress = null
+        startOver()
+        isOpen = true
+        showShape()
+    }
+
+    private fun startOver() {
         files = emptyList()
         unsaved = emptyList()
-        isOpen = true
+        destination = null
+        upload = null
+        saved = null
+    }
+
+    private fun showShape() {
+        editor.showReframe(format.aspects.first())
+    }
+
+    /** About how many bytes the chosen shape takes at [quality], or null if that can't be told. */
+    fun size(quality: ExportQuality): Long? {
+        val project = editor.project
+        val screen = project.recording.screen
+        return format.aspects
+            .map { aspect ->
+                val (width, height) =
+                    StudioLayout.exportSize(
+                        StudioLayout.baseSize(project.reframed(aspect)),
+                        quality.longEdge,
+                        quality.shortEdge,
+                    )
+                ExportSize.bytes(
+                    editor.timeline,
+                    recordedBytes,
+                    VideoFormat.screenBitrate(screen.width, screen.height),
+                    VideoFormat.screenBitrate(width, height),
+                    project.recording.microphone,
+                ) ?: return null
+            }
+            .sum()
     }
 
     fun choose(next: ExportFormat) {
         format = next
-        files = emptyList()
-        unsaved = emptyList()
-        editor.exportAll(next == ExportFormat.ALL)
-        if (next != ExportFormat.ALL) editor.showReframe(next.aspects.single())
+        startOver()
+        showShape()
     }
 
     fun choose(next: ExportQuality) {
         quality = next
-        files = emptyList()
-        unsaved = emptyList()
+        startOver()
     }
 
-    fun blur(on: Boolean) {
-        motionBlur = on
-        files = emptyList()
-        unsaved = emptyList()
-    }
-
-    fun start(begin: (List<SocialAspect?>) -> StudioBatch) {
+    fun start(
+        to: ExportDestination? = null,
+        begin: (List<SocialAspect?>) -> StudioBatch,
+    ) {
         if (running != null || saving || stage == Stage.EXPORTING) return
         editor.pause()
-        files = emptyList()
-        unsaved = emptyList()
+        startOver()
+        destination = to
         progress = ExportProgress(format.aspects, 0, 0f)
         stage = Stage.EXPORTING
         running = begin(format.aspects)
     }
 
     fun progressed(index: Int, fraction: Float) {
-        if (stage == Stage.EXPORTING) progress = progress?.copy(index = index, fraction = fraction)
+        val before = progress ?: return
+        if (stage != Stage.EXPORTING) return
+        progress = before.copy(index = index, fraction = fraction)
+        if (index != before.index) editor.showReframe(before.files[index])
     }
 
     fun finished(done: List<File>) {
@@ -108,6 +169,11 @@ class StudioExportModel(
         progress = null
         files = done
         stage = Stage.DONE
+        showShape()
+    }
+
+    fun uploading(job: UploadJob?) {
+        upload = job
     }
 
     fun failed() {
@@ -127,9 +193,10 @@ class StudioExportModel(
 
     fun dismiss() {
         cancel()
-        unsaved = emptyList()
+        startOver()
         stage = Stage.CHOOSING
         isOpen = false
+        editor.showReframe(null)
     }
 
     suspend fun save(toSave: List<File>): Saved? {
@@ -138,6 +205,7 @@ class StudioExportModel(
         val missing = withContext(Dispatchers.IO) { toSave.filterNot(saveFile) }
         saving = false
         unsaved = missing
-        return Saved(toSave.size - missing.size, toSave.size)
+        val total = maxOf(files.size, toSave.size)
+        return Saved(total - missing.size, total).also { saved = it }
     }
 }

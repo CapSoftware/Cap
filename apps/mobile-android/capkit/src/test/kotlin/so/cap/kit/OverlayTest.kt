@@ -23,6 +23,15 @@ class OverlayTest {
     }
 
     @Test
+    fun aBubbleStartsWhereItWasSeen() {
+        val spot = BubbleLayout.at(OverlaySide.RIGHT, 1480.0, 116.0, phone)
+        val placed = BubbleLayout.place(spot, phone)
+        assertEquals(1480, placed.y + placed.size / 2)
+        assertEquals(1.0, BubbleLayout.at(OverlaySide.LEFT, 5000.0, 116.0, phone).along, 0.0)
+        assertEquals(0.0, BubbleLayout.at(OverlaySide.LEFT, 0.0, 116.0, phone).along, 0.0)
+    }
+
+    @Test
     fun aBubbleLetGoSettlesInTheNearestCorner() {
         assertEquals(
             BubbleSpot(OverlaySide.LEFT, 0.0, 100.0),
@@ -211,8 +220,8 @@ class OverlayTest {
 
     @Test
     fun theKeyboardLiftsOnlyWhatItWouldCover() {
-        val open = OverlayArea(0, 100, 1080, 2300, 2.0, keyboardTop = 1500)
-        val shut = open.copy(keyboardTop = 2300)
+        val open = OverlayArea(0, 100, 1080, 2300, 2.0, floor = 1500)
+        val shut = open.copy(floor = 2300)
         val high = DockSpot(OverlaySide.RIGHT, 0.3)
 
         assertEquals(DockLayout.place(high, 112, shut), DockLayout.place(high, 112, open))

@@ -74,7 +74,11 @@ internal class FrameSource(
     val realtimeTimestamps: Boolean,
 )
 
-class GlFrameRenderer {
+/**
+ * Starting OpenGL takes tens of milliseconds. Without [awaitStart] the constructor returns at once
+ * and a renderer that could not start draws nothing. With it the constructor throws instead.
+ */
+class GlFrameRenderer(awaitStart: Boolean = true) {
     private class Frame(val sampling: Affine, val source: FrameSource)
 
     private class Target(val width: Int, val height: Int, val lost: (Surface) -> Unit)
@@ -176,7 +180,11 @@ class GlFrameRenderer {
                 ready.complete(error)
             }
         }
-        ready.get()?.let { throw IllegalStateException("The frame renderer couldn't start", it) }
+        if (awaitStart) {
+            ready.get()?.let {
+                throw IllegalStateException("The frame renderer couldn't start", it)
+            }
+        }
     }
 
     internal fun attachCamera(source: FrameSource, ready: (Surface) -> Unit) =

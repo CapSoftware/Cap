@@ -16,6 +16,7 @@ import java.util.IllformedLocaleException
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.sign
 
 object CapFormat {
@@ -31,6 +32,12 @@ object CapFormat {
         val secs = total % 60
         return if (hours > 0) String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
         else String.format(Locale.ROOT, "%d:%02d", minutes, secs)
+    }
+
+    /** A timestamp with tenths, for a time that is being dragged. */
+    fun precise(seconds: Double): String {
+        val tenths = floor(max(0.0, seconds) * 10 + 1e-6).toLong()
+        return timestamp(tenths / 10.0) + "." + tenths % 10
     }
 
     fun count(value: Int): String {

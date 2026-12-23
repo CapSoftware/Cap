@@ -13,8 +13,6 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -109,15 +107,14 @@ class StudioToolsTest {
             compose.waitForIdle()
             val stage = bounds("studio-preview")
             assertTrue("$tool: ${stage.height} of $half", stage.height >= half)
-            if (tool == "background" || tool == "shape")
+            if (tool == "background" || tool == "shape") {
                 assertEquals(tool, resting.height, bounds("studio-output").height, 1f)
-            compose
-                .onNode(hasTestTag("studio-back") and hasAnyAncestor(hasTestTag("studio-panel")))
-                .performClick()
+                compose.onNodeWithTag("studio-back").performClick()
+            } else compose.runOnIdle { model.closePanel() }
             compose.runOnIdle { assertNull(model.tool) }
         }
         compose.onNodeWithTag("studio-export").performClick()
-        compose.onNodeWithTag("export-start").assertExists()
+        compose.onNodeWithTag("export-link").assertExists()
         compose.waitForIdle()
         assertTrue(bounds("studio-preview").height >= half)
     }

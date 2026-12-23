@@ -9,6 +9,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
@@ -111,9 +112,14 @@ internal object MultipartBody {
 class PreparedUploadRequest
 internal constructor(internal val request: Request, val bodyFile: File, val temporaryBody: File?)
 
-class UploadEngine(private val environment: CapEnvironment) {
-    private val client =
-        OkHttpClient.Builder()
+class UploadEngine(
+    private val environment: CapEnvironment,
+    http: Lazy<OkHttpClient> = lazy { OkHttpClient() },
+) {
+    private val client by lazy {
+        http.value
+            .newBuilder()
+            .dispatcher(Dispatcher())
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -122,6 +128,7 @@ class UploadEngine(private val environment: CapEnvironment) {
             .writeTimeout(Duration.ofSeconds(60))
             .callTimeout(Duration.ofHours(24))
             .build()
+    }
 
     internal fun validatedUrl(string: String): HttpUrl {
         val url = string.toHttpUrlOrNull()

@@ -28,7 +28,7 @@ data class OverlayArea(
     val right: Int,
     val bottom: Int,
     val density: Double,
-    val keyboardTop: Int = bottom,
+    val floor: Int = bottom,
 ) {
     val width: Int
         get() = right - left
@@ -84,7 +84,7 @@ object DockLayout {
             if (spot.side == OverlaySide.LEFT) area.left + margin else area.right - margin - size
         val first = area.top + margin
         val last = max(first, area.bottom - margin - size)
-        val lowest = max(first, area.keyboardTop - margin - size)
+        val lowest = max(first, area.floor - margin - size)
         val y = min(first + (spot.along.coerceIn(0.0, 1.0) * (last - first)).roundToInt(), lowest)
         val wanted = OverlayPlacement(x, y, size)
         if (avoid == null || !wanted.bounds.touches(avoid, gap)) return wanted
@@ -113,7 +113,7 @@ object DockLayout {
     }
 
     fun opensUp(dialTop: Int, dialSize: Int, height: Int, area: OverlayArea): Boolean =
-        dialTop + height > area.keyboardTop && dialTop + dialSize - height >= area.top
+        dialTop + height > area.floor && dialTop + dialSize - height >= area.top
 }
 
 object BubbleLayout {
@@ -126,12 +126,22 @@ object BubbleLayout {
             if (spot.side == OverlaySide.LEFT) area.left + margin else area.right - margin - size
         val first = area.top + margin
         val range = max(0, area.bottom - margin - size - first)
-        val lowest = max(first, area.keyboardTop - margin - size)
+        val lowest = max(first, area.floor - margin - size)
         return OverlayPlacement(
             x,
             min(first + (spot.along.coerceIn(0.0, 1.0) * range).roundToInt(), lowest),
             size,
         )
+    }
+
+    /** The spot whose middle is at [centre], so a bubble can start exactly where it was seen. */
+    fun at(side: OverlaySide, centre: Double, size: Double, area: OverlayArea): BubbleSpot {
+        val margin = px(MARGIN, area)
+        val across = px(fitted(size, area), area)
+        val first = area.top + margin
+        val range = area.bottom - margin - across - first
+        val along = if (range <= 0) 0.0 else (centre - across / 2.0 - first) / range
+        return BubbleSpot(side, along, size).held()
     }
 
     fun land(
@@ -145,7 +155,7 @@ object BubbleLayout {
         val centre = Throwing.landing(y + size / 2.0, velocityY)
         return BubbleSpot(
             Throwing.side(x + size / 2.0, velocityX, area),
-            if (centre < (area.top + area.keyboardTop) / 2.0) 0.0 else 1.0,
+            if (centre < (area.top + area.floor) / 2.0) 0.0 else 1.0,
             size / area.density,
         )
     }

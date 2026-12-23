@@ -1,12 +1,10 @@
 package so.cap.mobile.features.launch
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.SystemClock
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +12,7 @@ import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,7 +32,8 @@ import so.cap.mobile.R
 
 /**
  * Carries the ring from the splash to the lockup on the first screen, so the app opens on one mark
- * instead of swapping two. The first frame waits for that lockup, but never for long.
+ * instead of swapping two. No frame is held back for it: until there is a screen to show, the app
+ * draws the splash's own picture.
  */
 class LaunchMark {
     internal var lockup: Rect? = null
@@ -44,33 +44,50 @@ class LaunchMark {
 
     // The system can show the app for a frame between hiding its splash and handing it over, so the
     // app draws the same picture itself and flies that one.
-    fun attach(activity: Activity) {
+    fun attach(activity: ComponentActivity) {
         val root = activity.window.decorView as ViewGroup
         val curtain = curtain(activity)
         root.addView(curtain)
+        var alone = false
+        var ready = false
         var lifted = false
-        val lift = Runnable {
-            if (lifted) return@Runnable
+        fun liftWhenReady() {
+            if (lifted || !alone || !ready) return
             lifted = true
             flyTo(curtain, curtain.getChildAt(0)) { root.removeView(curtain) }
+        }
+        activity.fullyDrawnReporter.addOnReportDrawnListener {
+            ready = true
+            liftWhenReady()
+        }
+        val handedOver = Runnable {
+            alone = true
+            liftWhenReady()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             activity.splashScreen.setOnExitAnimationListener { splash ->
                 splash.remove()
-                lift.run()
+                handedOver.run()
             }
-            root.whenReady { root.postDelayed(lift, LONGEST_HANDOVER_MILLIS) }
-        } else {
-            root.whenReady { root.post(lift) }
+        }
+        root.onFirstFrame {
+            val handover =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LONGEST_HANDOVER else 0
+            root.postDelayed(handedOver, handover)
+            root.postDelayed(
+                {
+                    ready = true
+                    liftWhenReady()
+                },
+                LONGEST_WAIT,
+            )
         }
     }
 
-    private fun View.whenReady(then: () -> Unit) {
-        val deadline = SystemClock.uptimeMillis() + LONGEST_WAIT_MILLIS
+    private fun View.onFirstFrame(then: () -> Unit) {
         viewTreeObserver.addOnPreDrawListener(
             object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
-                    if (lockup == null && SystemClock.uptimeMillis() < deadline) return false
                     viewTreeObserver.removeOnPreDrawListener(this)
                     then()
                     return true
@@ -95,39 +112,48 @@ class LaunchMark {
             done()
             return
         }
+        if (target == null || icon.width == 0) {
+            play({ cover.alpha = 1f - it }, done)
+            return
+        }
         val ground: Drawable? = cover.background?.mutate()
-        val flight = ValueAnimator.ofFloat(0f, 1f)
-        flight.duration = FLIGHT_MILLIS
-        flight.interpolator = null
-        if (target != null && icon.width > 0) {
-            val place = IntArray(2)
-            icon.getLocationInWindow(place)
-            val dx = target.left + target.height / 2 - (place[0] + icon.width / 2f)
-            val dy = target.center.y - (place[1] + icon.height / 2f)
-            val shrink = target.height * RING_IN_LOCKUP / (icon.width * RING_IN_ICON) - 1f
-            ringShown = 0f
-            flight.addUpdateListener {
-                val moved = TRAVEL.getInterpolation(it.animatedFraction)
+        val place = IntArray(2)
+        icon.getLocationInWindow(place)
+        val dx = target.left + target.height / 2 - (place[0] + icon.width / 2f)
+        val dy = target.center.y - (place[1] + icon.height / 2f)
+        val shrink = target.height * RING_IN_LOCKUP / (icon.width * RING_IN_ICON) - 1f
+        ringShown = 0f
+        play(
+            { at ->
+                val moved = TRAVEL.getInterpolation(at)
                 icon.translationX = dx * moved
                 icon.translationY = dy * moved
                 icon.scaleX = 1f + shrink * moved
                 icon.scaleY = icon.scaleX
-                val shown = after(REVEAL_FROM, it.animatedFraction)
-                ground?.alpha = ((1f - shown) * 255).roundToInt()
-                ringShown = after(LANDS_FROM, it.animatedFraction)
-            }
-        } else {
-            flight.addUpdateListener { cover.alpha = 1f - it.animatedFraction }
-        }
-        flight.addListener(
-            object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    ringShown = 1f
-                    done()
+                ground?.alpha = ((1f - after(REVEAL_FROM, at)) * 255).roundToInt()
+                ringShown = after(LANDS_FROM, at)
+            },
+            done,
+        )
+    }
+
+    // The first frames of a cold start are the slowest ones Cap draws. Counting each of them as a
+    // short step keeps the flight whole, where an animator would skip to its end.
+    private fun play(onFrame: (Float) -> Unit, done: () -> Unit) {
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback(
+            object : Choreographer.FrameCallback {
+                private var at = 0f
+                private var last = 0L
+
+                override fun doFrame(now: Long) {
+                    if (last != 0L) at += minOf(now - last, LONGEST_STEP) / FLIGHT
+                    last = now
+                    onFrame(at.coerceAtMost(1f))
+                    if (at < 1f) choreographer.postFrameCallback(this) else done()
                 }
             }
         )
-        flight.start()
     }
 
     private fun after(start: Float, fraction: Float) =
@@ -137,11 +163,12 @@ class LaunchMark {
         const val ICON_DP = 288
         const val RING_IN_ICON = 1f / 3f
         const val RING_IN_LOCKUP = 0.8f
-        const val FLIGHT_MILLIS = 420L
-        const val REVEAL_FROM = 0.4f
+        const val FLIGHT = 360_000_000f
+        const val LONGEST_STEP = 34_000_000L
+        const val REVEAL_FROM = 0.2f
         const val LANDS_FROM = 0.75f
-        const val LONGEST_WAIT_MILLIS = 600L
-        const val LONGEST_HANDOVER_MILLIS = 500L
+        const val LONGEST_WAIT = 600L
+        const val LONGEST_HANDOVER = 500L
         val TRAVEL = PathInterpolator(0.2f, 0f, 0f, 1f)
     }
 }

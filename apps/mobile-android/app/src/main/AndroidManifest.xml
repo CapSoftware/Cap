@@ -98,6 +98,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/share_in_label"
+            android:taskAffinity=""
             android:theme="@style/Theme.Cap.OverOtherApps"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -177,6 +178,16 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
+        </provider>
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
         </provider>
         <service
             android:name=".services.StudioRecordingService"

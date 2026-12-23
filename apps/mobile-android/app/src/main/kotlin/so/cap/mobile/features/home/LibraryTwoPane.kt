@@ -2,40 +2,24 @@ package so.cap.mobile.features.home
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
@@ -44,13 +28,10 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
-import so.cap.mobile.R
 import so.cap.mobile.Route
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapNavMotion
 import so.cap.mobile.designsystem.CapSharedLayout
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.rememberCapPageDecorator
 import so.cap.mobile.designsystem.rememberCapSharedDecorator
 
@@ -170,11 +151,13 @@ fun LibraryDisplay(
                 .background(MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
         ) {
-            val sidebar = (maxWidth * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
+            val library =
+                if (cap == null) maxWidth
+                else (maxWidth * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
             Row(Modifier.fillMaxSize()) {
                 NavDisplay(
                     backStack = path.library.filterNot { it is Route.Main },
-                    modifier = Modifier.width(sidebar).fillMaxHeight(),
+                    modifier = Modifier.width(library).fillMaxHeight(),
                     entryDecorators = entryDecorators,
                     onBack = { backStack.removeAt(path.library.lastIndex) },
                     transitionSpec = CapNavMotion.push,
@@ -182,11 +165,9 @@ fun LibraryDisplay(
                     predictivePopTransitionSpec = CapNavMotion.predictivePop,
                     entryProvider = entryProvider,
                 )
-                VerticalDivider(color = CapTheme.colors.hairline)
                 BackHandler(enabled = path.handlesBack, onBack = onBack)
-                if (cap == null) {
-                    PickACap(Modifier.weight(1f))
-                } else {
+                if (cap != null) {
+                    VerticalDivider(color = CapTheme.colors.hairline)
                     NavDisplay(
                         backStack = (listOf(cap) + path.trailing).filterNot { it is Route.Main },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -201,45 +182,6 @@ fun LibraryDisplay(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PickACap(modifier: Modifier) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = CapTheme.compactMargin, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            Modifier.size(64.dp).background(CapTheme.colors.panel, RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painterResource(CapIcons.Library),
-                contentDescription = null,
-                modifier = Modifier.size(32.dp),
-                tint = CapTheme.colors.link,
-            )
-        }
-        Text(
-            stringResource(R.string.library_pick_title),
-            modifier = Modifier.padding(top = 24.dp).semantics { heading() },
-            style = CapType.section,
-            textAlign = TextAlign.Center,
-            color = CapTheme.colors.onCanvas,
-        )
-        Text(
-            stringResource(R.string.library_pick_message),
-            modifier = Modifier.padding(top = 10.dp),
-            style = CapType.bodyText,
-            textAlign = TextAlign.Center,
-            color = CapTheme.colors.onCanvasSecondary,
-        )
     }
 }
 

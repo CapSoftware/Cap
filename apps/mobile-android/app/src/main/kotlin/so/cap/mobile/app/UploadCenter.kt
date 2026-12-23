@@ -38,6 +38,7 @@ import so.cap.kit.UploadPhase as ServerPhase
 import so.cap.kit.UploadRequest
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.features.home.copyLink
 import so.cap.mobile.services.UploadWorker
 
 sealed interface UploadPhase {
@@ -227,7 +228,9 @@ internal suspend fun withPreparationNotice(
 class UploadCenter(private val services: AppServices, context: Context) {
     private val applicationContext = context.applicationContext
     private val resolver = context.contentResolver
-    private val notifications = services.notifications
+    private val notifications
+        get() = services.notifications
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queue = UploadQueue(scope, services.vault)
     private var attached: SessionModel? = null
@@ -267,8 +270,14 @@ class UploadCenter(private val services: AppServices, context: Context) {
         if (!job.isActive) jobs.remove(job)
     }
 
-    fun enqueue(uri: Uri, source: UploadSource, folderId: String?, copyShareLink: Boolean = false) {
-        val session = session ?: return
+    /** Null when nobody is signed in. */
+    fun enqueue(
+        uri: Uri,
+        source: UploadSource,
+        folderId: String?,
+        copyShareLink: Boolean = false,
+    ): UploadJob? {
+        val session = session ?: return null
         val name =
             try {
                 readPicked {
@@ -298,6 +307,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val title = name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
         start(job, owner, uri, title, folderId, kind, copyShareLink)
+        return job
     }
 
     fun share(
@@ -557,7 +567,15 @@ class UploadCenter(private val services: AppServices, context: Context) {
     private fun done(job: UploadJob, capId: String) {
         job.phase = UploadPhase.Done(job.shareUrl.orEmpty(), capId)
         val session = session ?: return
-        session.toasts.show("Upload complete", icon = CapIcons.Upload)
+        val toasts = session.toasts
+        toasts.show(
+            applicationContext.getString(R.string.upload_done),
+            CapIcons.Upload,
+            action =
+                Toast.Action(applicationContext.getString(R.string.cap_action_copy_link)) {
+                    copyLink(applicationContext, job.shareUrl.orEmpty(), toasts)
+                },
+        )
         session.refreshLibraries()
     }
 

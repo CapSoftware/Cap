@@ -179,4 +179,44 @@ class StudioLayoutTest {
     private companion object {
         const val SHUTTER = 1.0 / 30
     }
+
+    @Test
+    fun captionsRestAboveACameraThatIsInTheirWayUntilSomeoneMovesThem() {
+        val portrait = StudioSize(1080.0, 1920.0)
+        val project =
+            StudioProject(
+                id = "captions",
+                title = "Captions",
+                createdAt = 0,
+                recording =
+                    StudioRecording(
+                        10.0,
+                        StudioTrack(1080, 1920),
+                        StudioTrack(720, 1280),
+                        microphone = true,
+                    ),
+                clips = listOf(EditRange(0.0, 10.0)),
+            )
+        fun lift(project: StudioProject, output: StudioSize = portrait) =
+            StudioLayout.captionLift(project, output)
+        val corner = project.copy(camera = project.camera.copy(place = CameraPlace(1.0, 1.0)))
+        val top = StudioLayout.camera(corner.camera, project.recording.camera!!, portrait).y
+        assertTrue(portrait.height * (1 - lift(corner)) < top)
+        assertEquals(
+            CaptionSettings.DEFAULT_LIFT,
+            lift(corner.copy(camera = corner.camera.copy(hide = true))),
+            0.0,
+        )
+        assertEquals(
+            CaptionSettings.DEFAULT_LIFT,
+            lift(corner.copy(camera = corner.camera.copy(place = CameraPlace(1.0, 0.0)))),
+            0.0,
+        )
+        assertEquals(
+            CaptionSettings.DEFAULT_LIFT,
+            lift(corner.copy(camera = corner.camera.copy(size = 20.0)), StudioSize(1920.0, 1080.0)),
+            0.0,
+        )
+        assertEquals(0.3, lift(corner.copy(captions = CaptionSettings(lift = 0.3))), 0.0)
+    }
 }

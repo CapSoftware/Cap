@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -102,15 +103,17 @@ fun FramePanel(model: ScreenshotEditorModel, images: ScreenshotImages) {
             contentAlignment = Alignment.Center,
             label = "frame setting",
         ) { shown ->
-            when (shown) {
-                FrameSetting.LOOKS -> Looks(model, images)
-                FrameSetting.BACKGROUND -> Backgrounds(model, images)
-                FrameSetting.PADDING,
-                FrameSetting.CORNERS,
-                FrameSetting.SHADOW -> Level(model, shown)
-                FrameSetting.SHAPE -> Shapes(model)
-                FrameSetting.PHONE -> Phone(model)
-                FrameSetting.STATUS_BAR -> StatusBar(model)
+            Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                when (shown) {
+                    FrameSetting.LOOKS -> Looks(model, images)
+                    FrameSetting.BACKGROUND -> Backgrounds(model, images)
+                    FrameSetting.PADDING,
+                    FrameSetting.CORNERS,
+                    FrameSetting.SHADOW -> Level(model, shown)
+                    FrameSetting.SHAPE -> Shapes(model)
+                    FrameSetting.PHONE -> Phone(model)
+                    FrameSetting.STATUS_BAR -> StatusBar(model)
+                }
             }
         }
         WordChoices(

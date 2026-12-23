@@ -63,11 +63,12 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlaySide
+import so.cap.media.CameraCapture
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
-import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -141,11 +142,11 @@ class OverlayTest {
 
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
-        await { controlsAre(SLIVER_WIDTH) }
+        await { controlsAreTuckedAway() }
         openControls()
         assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(BUBBLE)))
-        await { controlsAre(SLIVER_WIDTH) }
+        await { controlsAreTuckedAway() }
         app.overlayFoldMillis = null
         openControls()
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
@@ -580,7 +581,7 @@ class OverlayTest {
     fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasText(OFF)).assertExists()
         save("overlay-off-chip")
@@ -608,7 +609,7 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(true)
         waitFor { app.services.capture.overlayDeclined.first { it } }
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
@@ -623,7 +624,7 @@ class OverlayTest {
     fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -643,7 +644,7 @@ class OverlayTest {
     fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -762,7 +763,7 @@ class OverlayTest {
     fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
@@ -786,7 +787,7 @@ class OverlayTest {
     fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -859,7 +860,8 @@ class OverlayTest {
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (hasFrontCamera(app)) CameraCharacteristics.LENS_FACING_FRONT
+            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+                CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
             manager.cameraIdList.first {
@@ -932,6 +934,9 @@ class OverlayTest {
             abs(it.width() - width * app.resources.displayMetrics.density) <= 3f
         } == true
 
+    private fun controlsAreTuckedAway(): Boolean =
+        frame(CONTROLS_WINDOW)?.let { it.left < 0 || it.right > device.displayWidth } == true
+
     private fun Rect.onRightEdgeInside(width: Int, height: Int) =
         left >= 0 && top >= 0 && right <= width && bottom <= height && centerX() > width / 2
 
@@ -959,7 +964,7 @@ class OverlayTest {
     }
 
     private fun beginInstant() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -1195,7 +1200,6 @@ class OverlayTest {
         const val INK_WINDOW = "Cap drawing"
         const val DRAW = "Draw on the screen"
         const val DRAW_DONE = "Stop drawing"
-        const val SLIVER_WIDTH = 24
         const val DIAL_WIDTH = 80
         const val DRAW_STEPS = 40
         const val HANDLE = "Show recording controls"
