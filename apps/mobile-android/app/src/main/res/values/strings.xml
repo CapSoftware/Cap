@@ -99,7 +99,6 @@
     <string name="editor_keep_editing">Keep editing</string>
     <string name="editor_length_label">Edited length %1$s</string>
     <string name="editor_open_failed">Couldn\'t open the editor</string>
-    <string name="editor_playhead">Playhead</string>
     <string name="editor_pro_message">Trim, split and cut your Caps with Cap Pro.</string>
     <string name="editor_pro_title">Editing is part of Cap Pro</string>
     <string name="editor_redo">Redo</string>
