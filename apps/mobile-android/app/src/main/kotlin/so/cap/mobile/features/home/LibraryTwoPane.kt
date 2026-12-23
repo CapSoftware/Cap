@@ -1,11 +1,13 @@
 package so.cap.mobile.features.home
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
@@ -17,9 +19,17 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
@@ -29,6 +39,7 @@ import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 import so.cap.mobile.Route
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNavMotion
 import so.cap.mobile.designsystem.CapSharedLayout
 import so.cap.mobile.designsystem.CapTheme
@@ -137,6 +148,20 @@ fun LibraryDisplay(
         return
     }
     val cap = path.cap
+    // The Cap comes in from the side it will stay on, once its first frame is ready: until then the
+    // library keeps the whole window. A Cap that was already open is just there.
+    val away = remember { Animatable(if (cap == null) 1f else 0f) }
+    var isBeside by remember { mutableStateOf(cap != null) }
+    LaunchedEffect(cap == null) {
+        if (cap == null) {
+            isBeside = false
+            away.snapTo(1f)
+        } else {
+            repeat(2) { withFrameNanos {} }
+            isBeside = true
+            away.animateTo(0f, CapMotion.smooth())
+        }
+    }
     val selection =
         CapSelection(
             selected = cap?.id,
@@ -151,26 +176,39 @@ fun LibraryDisplay(
                 .background(MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
         ) {
-            val library =
-                if (cap == null) maxWidth
-                else (maxWidth * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
-            Row(Modifier.fillMaxSize()) {
-                NavDisplay(
-                    backStack = path.library.filterNot { it is Route.Main },
-                    modifier = Modifier.width(library).fillMaxHeight(),
-                    entryDecorators = entryDecorators,
-                    onBack = { backStack.removeAt(path.library.lastIndex) },
-                    transitionSpec = CapNavMotion.push,
-                    popTransitionSpec = CapNavMotion.pop,
-                    predictivePopTransitionSpec = CapNavMotion.predictivePop,
-                    entryProvider = entryProvider,
-                )
-                BackHandler(enabled = path.handlesBack, onBack = onBack)
-                if (cap != null) {
+            val sides = WindowInsets.safeDrawing
+            val whole = maxWidth
+            val sidebar = (whole * SIDEBAR_FRACTION).coerceIn(300.dp, 412.dp)
+            NavDisplay(
+                backStack = path.library.filterNot { it is Route.Main },
+                modifier =
+                    if (cap == null || !isBeside) Modifier.width(whole).fillMaxHeight()
+                    else
+                        Modifier.width(sidebar)
+                            .fillMaxHeight()
+                            .consumeWindowInsets(sides.only(WindowInsetsSides.End)),
+                entryDecorators = entryDecorators,
+                onBack = { backStack.removeAt(path.library.lastIndex) },
+                transitionSpec = CapNavMotion.push,
+                popTransitionSpec = CapNavMotion.pop,
+                predictivePopTransitionSpec = CapNavMotion.predictivePop,
+                entryProvider = entryProvider,
+            )
+            BackHandler(enabled = path.handlesBack, onBack = onBack)
+            if (cap != null) {
+                Row(
+                    Modifier.align(Alignment.CenterEnd)
+                        .width(whole - sidebar)
+                        .fillMaxHeight()
+                        .graphicsLayer { translationX = size.width * away.value }
+                ) {
                     VerticalDivider(color = CapTheme.colors.hairline)
                     NavDisplay(
                         backStack = (listOf(cap) + path.trailing).filterNot { it is Route.Main },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier =
+                            Modifier.weight(1f)
+                                .fillMaxHeight()
+                                .consumeWindowInsets(sides.only(WindowInsetsSides.Start)),
                         entryDecorators = entryDecorators,
                         onBack = { backStack.removeLastOrNull() },
                         transitionSpec =

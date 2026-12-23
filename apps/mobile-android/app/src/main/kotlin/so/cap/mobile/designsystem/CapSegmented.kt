@@ -41,6 +41,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
+/**
+ * With [position] the caller moves the thumb, 0 at the first option, for a choice that also follows
+ * a swipe elsewhere on the screen.
+ */
 @Composable
 fun <T> CapSegmented(
     options: List<T>,
@@ -49,10 +53,14 @@ fun <T> CapSegmented(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     role: Role = Role.Tab,
+    position: (() -> Float)? = null,
+    optionEnabled: (T) -> Boolean = { true },
+    optionModifier: (T) -> Modifier = { Modifier },
     label: @Composable (T) -> String = { it.toString() },
 ) {
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
-    val position = remember { Animatable(selectedIndex.toFloat()) }
+    val own = remember { Animatable(selectedIndex.toFloat()) }
+    val at = position ?: { own.value }
     var dragging by remember { mutableStateOf(false) }
     var stacked by remember { mutableStateOf(false) }
     var segment by remember { mutableFloatStateOf(1f) }
@@ -63,15 +71,15 @@ fun <T> CapSegmented(
     val colors = CapTheme.colors
 
     LaunchedEffect(selectedIndex, dragging) {
-        if (!dragging) position.animateTo(selectedIndex.toFloat(), CapMotion.snappy())
+        if (!dragging) own.animateTo(selectedIndex.toFloat(), CapMotion.snappy())
     }
 
     val drag = rememberDraggableState { delta ->
         val step = (if (rightToLeft) -delta else delta) / segment
-        val before = position.value.roundToInt()
-        val next = (position.value + step).coerceIn(0f, options.lastIndex.toFloat())
+        val before = own.value.roundToInt()
+        val next = (own.value + step).coerceIn(0f, options.lastIndex.toFloat())
         if (next.roundToInt() != before) haptics.detent()
-        scope.launch { position.snapTo(next) }
+        scope.launch { own.snapTo(next) }
     }
 
     Layout(
@@ -82,22 +90,23 @@ fun <T> CapSegmented(
                 .draggable(
                     state = drag,
                     orientation = Orientation.Horizontal,
-                    enabled = enabled && !stacked && options.size > 1,
+                    enabled = enabled && position == null && !stacked && options.size > 1,
                     onDragStarted = { dragging = true },
                     onDragStopped = {
-                        val landed = position.value.roundToInt().coerceIn(options.indices)
-                        if (landed != selectedIndex) currentSelect(options[landed])
+                        val landed = own.value.roundToInt().coerceIn(options.indices)
+                        val option = options[landed]
+                        if (landed != selectedIndex && optionEnabled(option)) currentSelect(option)
                         dragging = false
                     },
                 )
                 .drawBehind {
                     val count = options.size.coerceAtLeast(1)
-                    val at = position.value
+                    val place = at()
                     val inset = TRACK_INSET.toPx()
                     val travel = (if (stacked) size.height else size.width) - inset * 2
                     val length = travel / count
                     val along =
-                        inset + (if (rightToLeft && !stacked) count - 1 - at else at) * length
+                        inset + (if (rightToLeft && !stacked) count - 1 - place else place) * length
                     val thumb =
                         if (stacked) Size(size.width - inset * 2, length)
                         else Size(length, size.height - inset * 2)
@@ -119,12 +128,13 @@ fun <T> CapSegmented(
                 val text = label(option)
                 Box(
                     modifier =
-                        Modifier.defaultMinSize(minHeight = CapTheme.touchTarget)
+                        optionModifier(option)
+                            .defaultMinSize(minHeight = CapTheme.touchTarget)
                             .selectable(
                                 selected = index == selectedIndex,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                enabled = enabled,
+                                enabled = enabled && optionEnabled(option),
                                 role = role,
                                 onClick = {
                                     if (index != selectedIndex) {
@@ -144,7 +154,7 @@ fun <T> CapSegmented(
                                 textAlign = TextAlign.Center,
                             ),
                         color = {
-                            val near = 1f - abs(position.value - index).coerceIn(0f, 1f)
+                            val near = 1f - abs(at() - index).coerceIn(0f, 1f)
                             lerp(colors.onCanvasSecondary, colors.onCanvas, near)
                         },
                     )

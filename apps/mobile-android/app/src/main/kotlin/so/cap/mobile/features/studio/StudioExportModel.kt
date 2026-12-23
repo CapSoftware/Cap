@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import so.cap.kit.ExportSize
 import so.cap.kit.SocialAspect
 import so.cap.kit.StudioLayout
+import so.cap.kit.leavesPictureAlone
 import so.cap.kit.reframed
 import so.cap.media.VideoFormat
 import so.cap.mobile.R
@@ -19,6 +20,8 @@ data class ExportProgress(
     val files: List<SocialAspect?>,
     val index: Int,
     val fraction: Float,
+    /** Seconds left, once that can be told. */
+    val remaining: Long? = null,
 )
 
 enum class ExportQuality(@StringRes val label: Int, val longEdge: Int, val shortEdge: Int) {
@@ -79,7 +82,7 @@ class StudioExportModel(
     var saved by mutableStateOf<Saved?>(null)
         private set
 
-    private var running: StudioBatch? = null
+    private var running: StudioExportHandle? = null
     private var saving = false
 
     val canLink
@@ -113,19 +116,25 @@ class StudioExportModel(
     fun size(quality: ExportQuality): Long? {
         val project = editor.project
         val screen = project.recording.screen
+        val recorded = VideoFormat.studioBitrate(screen.width, screen.height)
         return format.aspects
             .map { aspect ->
+                val shape = project.reframed(aspect)
                 val (width, height) =
                     StudioLayout.exportSize(
-                        StudioLayout.baseSize(project.reframed(aspect)),
+                        StudioLayout.baseSize(shape),
                         quality.longEdge,
                         quality.shortEdge,
                     )
+                val copied =
+                    shape.leavesPictureAlone &&
+                        !shape.captions.enabled &&
+                        minOf(screen.width, screen.height) <= quality.shortEdge
                 ExportSize.bytes(
                     editor.timeline,
                     recordedBytes,
-                    VideoFormat.screenBitrate(screen.width, screen.height),
-                    VideoFormat.screenBitrate(width, height),
+                    recorded,
+                    if (copied) recorded else drawnBitrate(width, height),
                     project.recording.microphone,
                 ) ?: return null
             }
@@ -145,7 +154,7 @@ class StudioExportModel(
 
     fun start(
         to: ExportDestination? = null,
-        begin: (List<SocialAspect?>) -> StudioBatch,
+        begin: (List<SocialAspect?>) -> StudioExportHandle,
     ) {
         if (running != null || saving || stage == Stage.EXPORTING) return
         editor.pause()
@@ -156,10 +165,26 @@ class StudioExportModel(
         running = begin(format.aspects)
     }
 
-    fun progressed(index: Int, fraction: Float) {
+    /** Shows an export that began before this editor opened. */
+    fun follow(request: StudioExportRequest, handle: StudioExportHandle) {
+        if (stage == Stage.EXPORTING) return
+        open()
+        quality = request.quality
+        format =
+            if (request.aspects.size > 1) ExportFormat.ALL
+            else ExportFormat.of(request.aspects.single())
+        editor.motionBlur = request.motionBlur
+        destination = request.destination
+        progress = ExportProgress(request.aspects, 0, 0f)
+        stage = Stage.EXPORTING
+        running = handle
+        showShape()
+    }
+
+    fun progressed(index: Int, fraction: Float, remaining: Long? = null) {
         val before = progress ?: return
         if (stage != Stage.EXPORTING) return
-        progress = before.copy(index = index, fraction = fraction)
+        progress = before.copy(index = index, fraction = fraction, remaining = remaining)
         if (index != before.index) editor.showReframe(before.files[index])
     }
 
@@ -174,6 +199,15 @@ class StudioExportModel(
 
     fun uploading(job: UploadJob?) {
         upload = job
+    }
+
+    /** The finished video already went where it was asked to. */
+    fun delivered(delivery: StudioDelivery) {
+        destination = null
+        when (delivery) {
+            is StudioDelivery.Link -> upload = delivery.upload
+            StudioDelivery.Phone -> saved = Saved(files.size, files.size)
+        }
     }
 
     fun failed() {

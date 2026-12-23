@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,14 +13,18 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -155,6 +160,7 @@ private fun UnrecordedPicture(modifier: Modifier) {
 @Composable
 internal fun UploadTile(
     job: UploadJob,
+    ownFrame: ImageBitmap?,
     onChooseFile: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -163,9 +169,9 @@ internal fun UploadTile(
     val failed = phase as? UploadPhase.Failed
     val progress =
         when (phase) {
-            is UploadPhase.Failed -> CapProgress(fraction = null, failed = true)
             is UploadPhase.Uploading -> CapProgress(phase.fraction.toFloat())
-            UploadPhase.Preparing -> CapProgress(0f)
+            UploadPhase.Preparing,
+            is UploadPhase.Failed -> null
             UploadPhase.Finishing,
             is UploadPhase.Done -> CapProgress(1f)
         }
@@ -179,9 +185,18 @@ internal fun UploadTile(
             is UploadPhase.Done -> stringResource(R.string.upload_done)
             is UploadPhase.Failed -> stringResource(R.string.library_upload_failed, phase.message)
         }
+    if (failed != null) {
+        FailedUpload(job.fileName, status, ownFrame, onChooseFile, onDismiss, modifier)
+        return
+    }
     Column(modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).pictureProgress(progress)) {
-            BlankPicture(Modifier.fillMaxSize())
+        Box(
+            Modifier.fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(PictureShape)
+                .pictureProgress(progress)
+        ) {
+            UploadPicture(ownFrame)
         }
         Text(
             job.fileName,
@@ -197,8 +212,51 @@ internal fun UploadTile(
             color = CapTheme.colors.onCanvasSecondary,
             style = CapType.secondary,
         )
-        if (failed != null) {
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+    }
+}
+
+@Composable
+private fun UploadPicture(ownFrame: ImageBitmap?) {
+    if (ownFrame == null) {
+        BlankPicture(Modifier.fillMaxSize())
+    } else {
+        Image(
+            ownFrame,
+            contentDescription = null,
+            Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+    }
+}
+
+@Composable
+private fun FailedUpload(
+    name: String,
+    status: String,
+    ownFrame: ImageBitmap?,
+    onChooseFile: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    modifier: Modifier,
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.width(112.dp).aspectRatio(16f / 9f).clip(PictureShape)) {
+            UploadPicture(ownFrame)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                name,
+                color = CapTheme.colors.onCanvas,
+                style = CapType.control,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                status,
+                Modifier.padding(top = 1.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                color = CapTheme.colors.warning,
+                style = CapType.secondary,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (onChooseFile != null) {
                     LibraryTextButton(stringResource(R.string.library_pick_again), onChooseFile)
                 }

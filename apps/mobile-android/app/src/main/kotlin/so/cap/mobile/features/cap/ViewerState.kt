@@ -25,6 +25,9 @@ import kotlinx.coroutines.launch
 import so.cap.kit.PictureZoom
 import so.cap.mobile.designsystem.CapMotion
 
+/** How far the video has shrunk when its timeline has faded out. */
+internal const val TIMELINE_GONE = 0.25f
+
 @Stable
 internal class ViewerState(private val scope: CoroutineScope) {
     var range = 0f
@@ -47,8 +50,10 @@ internal class ViewerState(private val scope: CoroutineScope) {
     val isOpen: Boolean by derivedStateOf { shrunk == 0f }
     val isStrip: Boolean by derivedStateOf { shrunk > 0.5f }
     val showsStrip: Boolean by derivedStateOf { shrunk > 0f && !isFull }
+    val showsTimeline: Boolean by derivedStateOf { shrunk < TIMELINE_GONE || isFull }
     val isSettled: Boolean by derivedStateOf { fullness == if (isFull) 1f else 0f }
 
+    private var leftOpen = true
     private var shrinking: Job? = null
     private var filling: Job? = null
     private var zooming: Job? = null
@@ -61,6 +66,7 @@ internal class ViewerState(private val scope: CoroutineScope) {
         if (range <= 0f) return 0f
         shrinking?.cancel()
         val before = shrunk
+        if (before == 0f) leftOpen = true else if (before == 1f) leftOpen = false
         shrunk = (before + distance / range).coerceIn(0f, 1f)
         return (shrunk - before) * range
     }
@@ -76,10 +82,13 @@ internal class ViewerState(private val scope: CoroutineScope) {
         settle(target, velocity)
     }
 
-    /** A screen reader or a mouse wheel scrolls like a finger but never lets go with a fling. */
+    /**
+     * A screen reader or a mouse wheel scrolls like a finger but never lets go with a fling. Its
+     * steps can be too short to pass halfway, so any step carries the video the way it was going.
+     */
     fun rest(moved: Boolean) {
         if (shrunk <= 0f || shrunk >= 1f || shrinking?.isActive == true) return
-        if (moved) shrink() else release(0f)
+        if (moved || leftOpen) shrink() else expand()
     }
 
     private fun settle(target: Float, velocity: Float = 0f) {
