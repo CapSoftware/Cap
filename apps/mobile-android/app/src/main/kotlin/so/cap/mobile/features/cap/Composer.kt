@@ -76,7 +76,7 @@ import so.cap.mobile.designsystem.rememberCapHaptics
 
 private val COMMENT_FIELD_HEIGHT = 56.dp
 private val FIELD_INSET = 16.dp
-private const val LARGE_TEXT = 1.4f
+internal const val LARGE_TEXT = 1.4f
 internal val COMMENT_PADDING = 8.dp
 
 /** The comment box at rest, with an empty field. */
@@ -84,7 +84,7 @@ internal fun Density.composerHeight(): Float =
     (COMMENT_PADDING * 2).toPx() +
         maxOf(
             COMMENT_FIELD_HEIGHT.toPx(),
-            CapType.bodyText.lineHeight.toPx() + (FIELD_INSET * 2).toPx(),
+            lineOf(CapType.bodyText) + (FIELD_INSET * 2).toPx(),
         ) +
         if (fontScale >= LARGE_TEXT) CapTheme.touchTarget.toPx() else 0f
 

@@ -45,6 +45,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -364,6 +365,10 @@ internal fun CapTitle(title: String) {
     )
 }
 
+/** Android scales large text less than small, and a line keeps its proportion to the letters. */
+internal fun Density.lineOf(style: TextStyle): Float =
+    style.fontSize.toPx() * style.lineHeight.value / style.fontSize.value
+
 /**
  * How much of the page the conversation needs under an open video: the title, the details, whole
  * tabs, the first line of the first comment and the closed comment box. Known before the Cap has
@@ -375,7 +380,7 @@ internal fun rememberConversationRoom(title: String?): Density.(width: Int) -> F
     return remember(measurer, title) {
         { width ->
             val lines =
-                if (title.isNullOrEmpty()) CapType.panelHeading.lineHeight.toPx()
+                if (title.isNullOrEmpty()) lineOf(CapType.panelHeading)
                 else
                     measurer
                         .measure(
@@ -391,10 +396,9 @@ internal fun rememberConversationRoom(title: String?): Density.(width: Int) -> F
                         .size
                         .height
                         .toFloat()
-            val details = CapType.secondary.lineHeight.toPx()
             FEED_TOP.toPx() +
                 lines +
-                details +
+                lineOf(CapType.secondary) +
                 (HEADER_GAP * 2 + CapTheme.touchTarget).toPx() +
                 firstComment() +
                 composerHeight()
@@ -443,12 +447,32 @@ private fun CapHeader(
                     modifier = Modifier.size(15.dp),
                 )
             }
-            Text(
-                "$owner · ${CapFormat.relative(cap.createdAt)} · $views",
-                modifier = Modifier.weight(1f),
-                color = colors.onCanvasSecondary,
-                style = CapType.secondary,
-            )
+            val seen = "${CapFormat.relative(cap.createdAt)} · $views"
+            if (LocalDensity.current.fontScale < LARGE_TEXT) {
+                Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                    Text(
+                        owner,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        " · $seen",
+                        color = colors.onCanvasSecondary,
+                        style = CapType.secondary,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Text(
+                    "$owner · $seen",
+                    modifier = Modifier.weight(1f),
+                    color = colors.onCanvasSecondary,
+                    style = CapType.secondary,
+                )
+            }
             AnimatedVisibility(
                 visible = model.reactionsEnabled && model.reactions.isNotEmpty(),
                 enter = scaleIn(CapMotion.bouncy(), 0.6f) + fadeIn(CapMotion.snappy()),

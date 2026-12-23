@@ -355,7 +355,7 @@ private fun MomentLink(time: Double, player: CapPlayer?) {
             Modifier.clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { player.seek(time) }
                 .clearAndSetSemantics { contentDescription = label }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = LINK_INSET),
         color = colors.link,
         style = style,
     )
@@ -706,12 +706,13 @@ internal val MARGIN = 20.dp
 internal val ROOT_AVATAR = 32.dp
 internal val ROOT_TOP = 8.dp
 private val NAME_HEIGHT = 32.dp
+private val LINK_INSET = 6.dp
 
 /** The name and the first line of a comment, with a little air under it. */
 internal fun Density.firstComment(): Float =
     (ROOT_TOP + 6.dp).toPx() +
-        maxOf(NAME_HEIGHT.toPx(), CapType.control.lineHeight.toPx()) +
-        CapType.bodyText.lineHeight.toPx()
+        maxOf(NAME_HEIGHT.toPx(), lineOf(CapType.secondary) + (LINK_INSET * 2).toPx()) +
+        lineOf(CapType.bodyText)
 
 private val GAP = 12.dp
 private val REPLY_AVATAR = 24.dp

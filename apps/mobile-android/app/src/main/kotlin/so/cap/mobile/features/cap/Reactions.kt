@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
@@ -79,7 +80,7 @@ internal fun ReactionSummary(model: CapDetailModel, player: CapPlayer?) {
     Box(
         Modifier.layout { measurable, constraints ->
                 val area = measurable.measure(constraints)
-                val line = CapType.secondary.lineHeight.roundToPx()
+                val line = lineOf(CapType.secondary).roundToInt()
                 layout(area.width, line) {
                     area.placeRelative(0, line + TOUCH_BELOW.roundToPx() - area.height)
                 }
