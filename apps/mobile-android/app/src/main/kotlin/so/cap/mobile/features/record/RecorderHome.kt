@@ -92,7 +92,7 @@ internal fun RecorderHome(
     form: StageForm,
     clock: DialClock,
     words: DialWords,
-    primary: RecorderAction,
+    primary: RecorderAction?,
     choices: RecorderChoices,
     header: RecorderHeader,
     modifier: Modifier = Modifier,

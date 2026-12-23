@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -155,6 +156,7 @@ internal fun RecorderControls(
     val shots = captureMode == CaptureMode.SCREENSHOT
     val delay = if (shots) maxOf(delaySeconds, SHORTEST_SCREENSHOT_DELAY) else delaySeconds
     val dial = remember { DialState(delay) }
+    val heldAtZero by remember { derivedStateOf { dial.heldSeconds?.let { it == 0 } } }
 
     val limit =
         appliedLimit(
@@ -276,13 +278,7 @@ internal fun RecorderControls(
                     state = recordingClock(ticking),
                     onClick = stop,
                 )
-            saving ->
-                RecorderAction(
-                    stringResource(R.string.record_saving),
-                    null,
-                    ActionTone.Quiet,
-                    enabled = false,
-                ) {}
+            saving -> null
             notice != null && denied ->
                 RecorderAction(
                     stringResource(R.string.permission_camera_allow),
@@ -370,6 +366,7 @@ internal fun RecorderControls(
     val choices =
         when {
             result != null -> result.choices
+            saving -> RecorderChoices("saving", emptyList())
             shots -> screenshotChoices(screenshot.onImport)
             else ->
                 recordingChoices(
@@ -513,7 +510,7 @@ internal fun RecorderControls(
             dialWords(
                 visualPhase,
                 captureMode,
-                delay,
+                straightAway = heldAtZero ?: (delay == 0),
                 nearLimit,
                 videoOnly = live && cameraMode && microphoneOn == null,
                 preparing = cameraMode && phase == RecordPhase.Preparing,
@@ -568,7 +565,7 @@ internal fun RecorderControls(
 private fun dialWords(
     phase: RecorderVisualPhase,
     mode: CaptureMode,
-    delay: Int,
+    straightAway: Boolean,
     nearLimit: Boolean,
     videoOnly: Boolean,
     preparing: Boolean,
@@ -580,7 +577,7 @@ private fun dialWords(
             phase == RecorderVisualPhase.Countdown -> stringResource(R.string.recorder_starts_in)
             phase != RecorderVisualPhase.Idle -> null
             shots -> stringResource(R.string.recorder_captures_in)
-            delay == 0 -> stringResource(R.string.recorder_starts_now)
+            straightAway -> stringResource(R.string.recorder_starts_now)
             else -> stringResource(R.string.recorder_starts_in)
         }
     val caption =

@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -81,15 +82,26 @@ internal class RecorderAction(
 
 internal val RecorderActionHeight = 64.dp
 
-/** One button that changes what it says and, while recording, makes room for a second. */
+/**
+ * One button that changes what it says and, while recording, makes room for a second. Without a
+ * [primary] it keeps its place but is gone.
+ */
 @Composable
 internal fun RecorderActionBar(
-    primary: RecorderAction,
+    primary: RecorderAction?,
     leading: RecorderAction?,
     modifier: Modifier = Modifier,
 ) {
     var kept by remember { mutableStateOf(leading) }
     if (leading != null) kept = leading
+    var said by remember { mutableStateOf(primary) }
+    if (primary != null) said = primary
+    val present by
+        animateFloatAsState(
+            if (primary != null) 1f else 0f,
+            CapMotion.fade(),
+            label = "recorder-action-present",
+        )
     val room by
         animateFloatAsState(
             if (leading != null) 1f else 0f,
@@ -100,7 +112,12 @@ internal fun RecorderActionBar(
     Layout(
         modifier = modifier.fillMaxWidth(),
         content = {
-            ActionButton(primary)
+            Box(
+                Modifier.graphicsLayer { alpha = present }
+                    .then(if (primary == null) Modifier.clearAndSetSemantics {} else Modifier)
+            ) {
+                said?.let { ActionButton(it, enabled = primary?.enabled == true) }
+            }
             kept?.let { action ->
                 Box(Modifier.graphicsLayer { alpha = ((room - .4f) / .6f).coerceIn(0f, 1f) }) {
                     ActionButton(action, enabled = leading != null)

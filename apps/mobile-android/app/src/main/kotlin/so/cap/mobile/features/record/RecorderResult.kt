@@ -145,7 +145,7 @@ internal fun rememberResult(
                     is RecentStatus.Failed -> 0f
                 },
             ),
-        aspect = picture?.let { it.width / it.height.toFloat() },
+        aspect = picture?.image?.let { it.width / it.height.toFloat() },
         primary =
             if (failed) {
                 RecorderAction(

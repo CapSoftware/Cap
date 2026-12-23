@@ -25,15 +25,21 @@ import so.cap.kit.CapSummary
 import so.cap.kit.RecordingUploads
 import so.cap.mobile.designsystem.CapMotion
 
+/** What the phone has to show for a recording, null until it has been looked for. */
+internal class LocalPicture(val image: ImageBitmap?)
+
 /** A frame of what was just recorded, read from the phone so it never waits for the server. */
 @Composable
 internal fun rememberRecordingPicture(
     recordings: RecordingUploads,
     jobId: String,
-): State<ImageBitmap?> =
-    produceState<ImageBitmap?>(null, recordings, jobId) {
+): State<LocalPicture?> =
+    produceState<LocalPicture?>(null, recordings, jobId) {
         value =
-            withContext(Dispatchers.IO) { recordings.picture(jobId)?.let(::frame) }?.asImageBitmap()
+            LocalPicture(
+                withContext(Dispatchers.IO) { recordings.picture(jobId)?.let(::frame) }
+                    ?.asImageBitmap()
+            )
     }
 
 private fun frame(file: File): Bitmap? {
@@ -58,11 +64,12 @@ private fun frame(file: File): Bitmap? {
 private const val LONGEST_SIDE = 1080
 
 @Composable
-internal fun RecordingPicture(local: ImageBitmap?, cap: CapSummary?, modifier: Modifier) {
+internal fun RecordingPicture(local: LocalPicture?, cap: CapSummary?, modifier: Modifier) {
     Box(modifier.background(Night)) {
         Crossfade(local, animationSpec = CapMotion.fade(), label = "recording-picture") { shown ->
-            if (shown != null) {
-                Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (shown == null) return@Crossfade
+            if (shown.image != null) {
+                Image(shown.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else if (cap?.thumbnailUrl != null) {
                 RecordingThumbnail(cap, 320.dp, Modifier.fillMaxSize()) {}
             }

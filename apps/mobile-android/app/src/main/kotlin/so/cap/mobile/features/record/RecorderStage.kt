@@ -1,6 +1,9 @@
 package so.cap.mobile.features.record
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -281,7 +284,7 @@ private fun DialFace(
                 color = if (overPicture) ink else colors.onCanvasSecondary,
                 textAlign = TextAlign.Center,
             )
-            Readout(readout, style, ink, delay, clock)
+            Readout(readout, style, ink, delay, clock, held = dial.heldSeconds != null)
             Text(
                 words.caption,
                 style = if (words.strong) CapType.control else CapType.bodyText,
@@ -337,6 +340,9 @@ private fun DialFace(
     }
 }
 
+private val NoRoll =
+    ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+
 @Composable
 private fun Readout(
     readout: String,
@@ -344,6 +350,7 @@ private fun Readout(
     ink: Color,
     delay: DelayControl?,
     clock: DialClock,
+    held: Boolean,
 ) {
     val control =
         if (delay == null) Modifier
@@ -392,6 +399,8 @@ private fun Readout(
                 AnimatedContent(
                     char,
                     transitionSpec = {
+                        // Under a finger the number is the finger's; it has no time to roll.
+                        if (held) return@AnimatedContent NoRoll
                         val up = if (falling) -1 else 1
                         (slideInVertically(CapMotion.snappy()) { it / 4 * up } +
                             fadeIn(CapMotion.fade())) togetherWith
