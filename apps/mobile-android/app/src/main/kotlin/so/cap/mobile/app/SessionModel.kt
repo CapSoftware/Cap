@@ -482,10 +482,10 @@ class SessionModel(
 
     private fun scopeKey(organizationId: String) = "scope-$organizationId"
 
-    private companion object {
+    internal companion object {
         const val BOOTSTRAP_KEY = "bootstrap"
-        const val PLAN_KEY = "plan"
-        const val NOTIFICATIONS_KEY = "notification-preferences"
+        private const val PLAN_KEY = "plan"
+        private const val NOTIFICATIONS_KEY = "notification-preferences"
     }
 }
 

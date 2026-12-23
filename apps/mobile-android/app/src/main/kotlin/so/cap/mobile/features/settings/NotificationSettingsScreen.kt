@@ -34,12 +34,18 @@ private val activity =
         NotificationPreferences.Kind.ANONYMOUS_VIEWS to R.string.notifications_anonymous_views,
     )
 
+private val order =
+    listOf(Notifications.RECORDING, Notifications.UPLOADS, Notifications.TRANSCRIPTION)
+
 private class Alerts(val allowed: Boolean, val channels: List<NotificationChannel>)
 
 private fun alerts(context: Context) =
     Alerts(
         RuntimeAppPermission.Notifications.granted(context),
-        context.getSystemService(NotificationManager::class.java).notificationChannels,
+        context.getSystemService(NotificationManager::class.java).notificationChannels.sortedBy {
+            channel ->
+            order.indexOf(channel.id).let { if (it < 0) order.size else it }
+        },
     )
 
 @Composable
