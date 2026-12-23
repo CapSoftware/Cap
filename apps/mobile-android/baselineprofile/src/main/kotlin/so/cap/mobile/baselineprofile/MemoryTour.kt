@@ -10,12 +10,11 @@ import so.cap.mobile.baselineprofile.Journeys.awaitLibrary
 import so.cap.mobile.baselineprofile.Journeys.launchApp
 import so.cap.mobile.baselineprofile.Journeys.openFirstCap
 import so.cap.mobile.baselineprofile.Journeys.openSettings
-import so.cap.mobile.baselineprofile.Journeys.openStudioMode
+import so.cap.mobile.baselineprofile.Journeys.resumeStudio
 import so.cap.mobile.baselineprofile.Journeys.returnHome
 import so.cap.mobile.baselineprofile.Journeys.scrollLibrary
 import so.cap.mobile.baselineprofile.Journeys.switchModes
 import so.cap.mobile.baselineprofile.Journeys.tapLibrary
-import so.cap.mobile.baselineprofile.Journeys.tapResume
 
 /** Walks the app for three minutes and leaves it open on home, for `perf memory` to weigh. */
 @RunWith(AndroidJUnit4::class)
@@ -37,9 +36,7 @@ class MemoryTour {
                 returnHome()
                 openSettings()
                 returnHome()
-                openStudioMode()
-                tapResume()
-                device.waitForIdle()
+                resumeStudio()
                 returnHome()
             }
         }

@@ -135,6 +135,16 @@ internal object Journeys {
         device.waitForIdle()
     }
 
+    fun MacrobenchmarkScope.resumeStudio() {
+        openStudioMode()
+        tapResume()
+        // Home stays in the tree while the editor opens over it.
+        check(device.wait(Until.gone(By.res("recorder-library")), CONTENT_TIMEOUT)) {
+            "The Studio project didn't open"
+        }
+        device.waitForIdle()
+    }
+
     fun MacrobenchmarkScope.returnHome() {
         repeat(MOST_BACKS) {
             // The library's own title also reads "Library", so only the tag tells home apart.
