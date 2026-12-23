@@ -77,6 +77,7 @@ import so.cap.kit.DeviceFinish
 import so.cap.kit.DeviceFrames
 import so.cap.kit.DeviceStyle
 import so.cap.kit.EditRange
+import so.cap.kit.RecordingCut
 import so.cap.kit.Rgb
 import so.cap.kit.SocialAspect
 import so.cap.kit.SpokenWord
@@ -381,7 +382,7 @@ class StudioTest {
         }
 
         compose.waitUntil(WAIT_MILLIS) {
-            notificationTexts().any { it.matches(KEPT_NOTIFICATION) }
+            notificationTexts().any { "so it ends at 0:0" in it }
         }
     }
 
@@ -1165,6 +1166,7 @@ class StudioTest {
 
         val recovered = checkNotNull(StudioAssembly.finishUnfinished(projects))
         assertEquals(cutOff, recovered.id)
+        assertEquals(RecordingCut.CAP_CLOSED, recovered.recording.cut)
         val kept = recovered.recording.duration
         val video = trackDuration(projects.screen(cutOff), "video")
         assertTrue("$video vs $kept", kept >= 1.5 && abs(video - kept) < TRACK_SLACK)
@@ -1172,6 +1174,7 @@ class StudioTest {
         assertNotNull(recovered.recording.camera)
         assertTrue(checkNotNull(recovered.recording.cameraDuration) > 0.0)
         val saved = checkNotNull(projects.load(id)).recording
+        assertNull(saved.cut)
         assertEquals(saved.cameraOffset, recovered.recording.cameraOffset, 1e-6)
         assertEquals(saved.insets.size, recovered.recording.insets.size)
         assertEquals(emptyList<String>(), projects.unfinished())

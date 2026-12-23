@@ -128,6 +128,7 @@ data class StudioRecording(
     val insets: List<InsetSpan> = emptyList(),
     val cameraDuration: Double? = null,
     val cap: CapInPicture = CapInPicture(),
+    val cut: RecordingCut? = null,
 ) {
     /** The moment whose picture stands for the recording. */
     val cover: Double

@@ -41,10 +41,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import so.cap.kit.PictureArea
 import so.cap.kit.RecordingClock
+import so.cap.kit.RecordingCut
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -77,7 +79,8 @@ sealed interface StudioRecordingState {
 
     data object Saving : StudioRecordingState
 
-    data class Saved(val projectId: String) : StudioRecordingState
+    /** [ending] says why the recording stopped when nobody stopped it. */
+    data class Saved(val projectId: String, val ending: String? = null) : StudioRecordingState
 }
 
 class StudioRecordingService : Service() {
@@ -664,10 +667,21 @@ class StudioRecordingService : Service() {
         screen: Result<Double>,
         camera: Result<Double>?,
     ) {
+        val unfinished = screen.isFailure
+        val end =
+            withContext(Dispatchers.IO) {
+                (if (unfinished) RecordingEnd.WRITE_FAILED else reason.end(writerFailure))
+                    .explained {
+                        RecordingReadiness.spaceLeft(
+                            this@StudioRecordingService,
+                            RecordingKind.STUDIO,
+                        )
+                    }
+            }
         val outcome =
             withContext(Dispatchers.IO) {
                 try {
-                    projects.saveDraft(draft(current))
+                    projects.saveDraft(draft(current, end.cut))
                 } catch (_: IOException) {
                     if (projects.draft(current.id) == null) {
                         return@withContext StudioAssembled.Unfinished
@@ -678,21 +692,21 @@ class StudioRecordingService : Service() {
         current.feed.stop()
         LiveRecordings.end(
             current.feed.live,
-            reason.end(writerFailure),
+            end,
             kept = outcome != StudioAssembled.Lost,
         )
         when (outcome) {
             is StudioAssembled.Saved -> {
-                state.value = StudioRecordingState.Saved(outcome.project.id)
-                val unfinished = screen.isFailure || camera?.isFailure == true
-                val kept = outcome.project.recording.duration.toInt()
+                val seconds = outcome.project.recording.duration
+                val ending = end.cut?.message(resources, seconds)
+                state.value = StudioRecordingState.Saved(outcome.project.id, ending)
                 // With Cap on screen its editor opens by itself, so only a loss is worth saying.
-                if (unfinished) {
+                if (ending != null || camera?.isFailure == true) {
                     services.notifications.post(
                         SAVED_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
-                            getString(R.string.studio_recording_kept, kept),
+                            ending ?: getString(R.string.studio_recording_kept, seconds.toInt()),
                         ),
                     )
                 } else if (!capOnScreen()) {
@@ -703,7 +717,7 @@ class StudioRecordingService : Service() {
                 }
                 services.captureCards.recording(
                     projects.screen(outcome.project.id),
-                    outcome.project.recording.duration,
+                    seconds,
                     outcome.project.recording.cover,
                 )
             }
@@ -736,7 +750,10 @@ class StudioRecordingService : Service() {
 
     // How long it is comes from the finished file, so an interrupted recording and a normal one are
     // put together the same way.
-    private fun draft(current: Recording): StudioProject {
+    private fun draft(
+        current: Recording,
+        cut: RecordingCut? = RecordingCut.CAP_CLOSED,
+    ): StudioProject {
         val screenOrigin = current.pipeline.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
         return StudioProject(
@@ -757,6 +774,7 @@ class StudioRecordingService : Service() {
                         },
                     insets = ScreenInsetsProbe.spans(current.insets, screenOrigin, current.pauses),
                     cap = current.feed.cap.sofar(),
+                    cut = cut,
                 ),
         )
     }
@@ -895,15 +913,24 @@ class StudioRecordingService : Service() {
         }
 
         fun opened(projectId: String) {
-            state.compareAndSet(StudioRecordingState.Saved(projectId), StudioRecordingState.Idle)
+            state.update {
+                if (it is StudioRecordingState.Saved && it.projectId == projectId) {
+                    StudioRecordingState.Idle
+                } else {
+                    it
+                }
+            }
         }
 
         fun reopen(projectId: String) {
             if (ScreenshotService.isProjectId(projectId)) finished(projectId)
         }
 
-        fun finished(projectId: String) {
-            state.compareAndSet(StudioRecordingState.Idle, StudioRecordingState.Saved(projectId))
+        fun finished(projectId: String, ending: String? = null) {
+            state.compareAndSet(
+                StudioRecordingState.Idle,
+                StudioRecordingState.Saved(projectId, ending),
+            )
         }
 
         suspend fun discard(context: Context) {

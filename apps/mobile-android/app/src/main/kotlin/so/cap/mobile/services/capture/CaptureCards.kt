@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.CapFormat
 import so.cap.kit.CapId
 import so.cap.mobile.MainActivity
 import so.cap.mobile.R
@@ -188,7 +189,7 @@ class CaptureCards(
                     MainActivity::class.java,
                 )
             } ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
-        val state = CardState(picture?.asImageBitmap(), clock(seconds))
+        val state = CardState(picture?.asImageBitmap(), CapFormat.timestamp(seconds))
         val status =
             context.getString(
                 if (link != null) R.string.capture_card_link_copied
@@ -248,12 +249,6 @@ class CaptureCards(
         val card = Shown(overlay, state, text)
         current = card
         return card.open().also { if (!it) card.close() }
-    }
-
-    private fun clock(seconds: Double): String {
-        val whole = seconds.roundToInt()
-        return if (whole < 3600) "%d:%02d".format(whole / 60, whole % 60)
-        else "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60)
     }
 
     private class CardText(

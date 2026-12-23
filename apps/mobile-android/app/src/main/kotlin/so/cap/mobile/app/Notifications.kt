@@ -24,6 +24,9 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.UploadActions
 
+/** A recording that didn't upload, and whether asking again can help. */
+class FailedRecording(val jobId: String, val canRetry: Boolean)
+
 class Notifications(
     private val context: Context,
     val art: NoticeArt = NoticeArt(context.cacheDir.resolve("notices")),
@@ -235,18 +238,6 @@ class Notifications(
             .keptOnTop()
             .build()
 
-    fun recordingSaved(capId: String?, text: String): Notification =
-        builder(
-                RECORDING,
-                context.getString(R.string.screen_recording_saved),
-                capId?.let(CapId::parse)?.let(::capLink),
-            )
-            .setSmallIcon(CapIcons.CheckCircle)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .build()
-
     fun studioSaved(
         projectId: String,
         detail: String = context.getString(R.string.studio_recording_saved_detail),
@@ -307,11 +298,12 @@ class Notifications(
         kind: LiveKind,
         state: LiveState,
         stale: Boolean,
-        retryJobId: String? = null,
-    ): Notification = uploadBuilder(title, kind, state, stale, retryJobId).build()
+        failed: FailedRecording? = null,
+        ending: String? = null,
+    ): Notification = uploadBuilder(title, kind, state, stale, failed, ending).build()
 
     internal fun temporaryPreparation(title: String, kind: LiveKind): Notification =
-        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false, retryJobId = null)
+        uploadBuilder(title, kind, LiveState(LivePhase.Preparing), stale = false)
             .setTimeoutAfter(PREPARATION_TIMEOUT.inWholeMilliseconds)
             .build()
 
@@ -320,7 +312,8 @@ class Notifications(
         kind: LiveKind,
         state: LiveState,
         stale: Boolean,
-        retryJobId: String?,
+        failed: FailedRecording? = null,
+        ending: String? = null,
     ): Notification.Builder {
         val line = LiveCopy.line(kind, state, stale)
         val channel = if (state.phase == LivePhase.Failed) PROBLEMS else UPLOADS
@@ -339,7 +332,7 @@ class Notifications(
                     state.capId?.let(CapId::parse)?.let(::capLink),
                 )
                 .setSmallIcon(icon)
-                .setContentText(if (done) name else line)
+                .setContentText(if (done) ending ?: name else line)
                 .setCategory(
                     if (state.isActive) Notification.CATEGORY_PROGRESS
                     else Notification.CATEGORY_STATUS
@@ -350,6 +343,10 @@ class Notifications(
                         .setContentText(line)
                         .build()
                 )
+        if (ending != null) {
+            val whole = if (done) ending else "$line\n$ending"
+            builder.setStyle(Notification.BigTextStyle().bigText(whole))
+        }
         val capId = state.capId
         val link = state.shareUrl
         when {
@@ -396,11 +393,12 @@ class Notifications(
                     .setTimeoutAfter(READY_TIMEOUT.inWholeMilliseconds)
             }
             else -> {
-                if (retryJobId != null) {
+                if (failed != null) builder.setContentIntent(review(failed.jobId))
+                if (failed?.canRetry == true) {
                     builder.addAction(
                         action(
                             R.string.notice_try_again,
-                            UploadActions.retryRecording(context, retryJobId, capId),
+                            UploadActions.retryRecording(context, failed.jobId, capId),
                         )
                     )
                 }
@@ -508,6 +506,17 @@ class Notifications(
                     }
                 }
             )
+
+    private fun review(jobId: String): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.OPEN_RECORDING)
+                .setIdentifier(jobId)
+                .putExtra(MainActivity.OPEN_RECORDING, jobId),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
 
     private fun open(link: String): PendingIntent =
         PendingIntent.getActivity(

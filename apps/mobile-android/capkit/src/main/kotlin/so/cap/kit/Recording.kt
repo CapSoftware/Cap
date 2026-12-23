@@ -67,6 +67,8 @@ data class RecordingJob(
     val segments: List<RecordedSegment> = emptyList(),
     val durationSeconds: Double? = null,
     val failure: String? = null,
+    val problem: RecordingProblem? = null,
+    val cut: RecordingCut? = null,
 ) {
     @Serializable(with = Phase.Serializer::class)
     enum class Phase(override val rawValue: String) : RawValue {
@@ -133,12 +135,80 @@ data class RecordingJob(
     }
 }
 
+/** What ended a recording that nobody stopped. */
+@Serializable(with = RecordingCut.Serializer::class)
+enum class RecordingCut(override val rawValue: String) : RawValue {
+    NO_SPACE("noSpace"),
+    TIME_LIMIT("timeLimit"),
+    PHONE_LOCKED("phoneLocked"),
+    ENCODER_FAILED("encoderFailed"),
+    WRITE_FAILED("writeFailed"),
+    CAP_CLOSED("capClosed");
+
+    internal object Serializer : RawValueSerializer<RecordingCut>("RecordingCut", entries)
+}
+
+/** What the server's answer says about a recording that didn't upload. */
+@Serializable(with = RecordingProblem.Serializer::class)
+enum class RecordingProblem(
+    override val rawValue: String,
+    val canRetry: Boolean,
+    val canStartOver: Boolean,
+) : RawValue {
+    TEMPORARY("temporary", canRetry = true, canStartOver = false),
+    CAP_GONE("capGone", canRetry = false, canStartOver = true),
+    REFUSED("refused", canRetry = false, canStartOver = true),
+    // A new Cap meets the same limit, but the same one goes through once there's room.
+    PLAN("plan", canRetry = true, canStartOver = false),
+    INCOMPLETE("incomplete", canRetry = false, canStartOver = false);
+
+    internal object Serializer : RawValueSerializer<RecordingProblem>("RecordingProblem", entries)
+
+    companion object {
+        private const val PAYMENT_REQUIRED = 402
+        private const val TOO_LARGE = 413
+        private const val STORAGE_FULL = 507
+
+        /** Null while waiting and asking again is the whole answer. */
+        fun of(error: CapApiError, hasCap: Boolean): RecordingProblem? =
+            when (error) {
+                CapApiError.MissingSession,
+                CapApiError.Offline,
+                CapApiError.TimedOut,
+                CapApiError.RateLimited,
+                is CapApiError.Transport -> null
+                is CapApiError.Server -> PLAN.takeIf { error.status == STORAGE_FULL }
+                is CapApiError.UnexpectedStatus ->
+                    if (error.status == PAYMENT_REQUIRED) PLAN else TEMPORARY
+                CapApiError.PayloadTooLarge -> PLAN
+                CapApiError.NotFound -> if (hasCap) CAP_GONE else TEMPORARY
+                CapApiError.Forbidden,
+                CapApiError.BadRequest,
+                CapApiError.Conflict -> REFUSED
+                CapApiError.Unauthorized,
+                CapApiError.Cancelled,
+                CapApiError.InvalidResponse -> TEMPORARY
+            }
+
+        fun of(error: UploadError): RecordingProblem? = PLAN.takeIf {
+            error is UploadError.Rejected &&
+                error.status in setOf(PAYMENT_REQUIRED, TOO_LARGE, STORAGE_FULL)
+        }
+    }
+}
+
 sealed interface RecordingError {
     data object Empty : RecordingError
 
     data object MissingSegments : RecordingError
 
     data object TooLong : RecordingError
+
+    data object NoSpace : RecordingError
+
+    data object CapGone : RecordingError
+
+    data object NoAccess : RecordingError
 
     val description: String
         get() =
@@ -148,6 +218,9 @@ sealed interface RecordingError {
                 TooLong ->
                     "Recordings on the free plan can be up to 5 minutes. " +
                         "Upgrade to Cap Pro for longer ones."
+                NoSpace -> "There's no space left where this Cap is stored."
+                CapGone -> "The Cap this belonged to was deleted. The recording is still here."
+                NoAccess -> "You no longer have access to where this was going."
             }
 }
 

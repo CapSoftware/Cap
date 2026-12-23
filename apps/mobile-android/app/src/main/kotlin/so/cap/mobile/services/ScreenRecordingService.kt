@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import so.cap.kit.CapInPictureLog
 import so.cap.kit.PictureChoice
 import so.cap.kit.RecordedSegment
@@ -600,20 +601,24 @@ class ScreenRecordingService : Service() {
         val job = current.job
         val uploads = services.recordingUploads
         val duration = result.getOrElse { uploads.job(job.id)?.recordedDuration ?: 0.0 }
-        val kept = concludeScreenRecording(uploads, services.api, job.id, duration)
+        val unfinished =
+            (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
+                SegmentWriterException.Reason.UNFINISHED
+        val end =
+            withContext(Dispatchers.IO) {
+                (if (unfinished) RecordingEnd.WRITE_FAILED else reason.end(writerFailure))
+                    .explained { RecordingReadiness.spaceLeft(this@ScreenRecordingService, KIND) }
+            }
+        val kept = concludeScreenRecording(uploads, services.api, job.id, duration, end.cut)
         val finished = uploads.job(job.id)
         if (kept) services.recordingCoordinator.screenRecordingStopped(job.id)
         current.feed.stop()
-        LiveRecordings.end(current.feed.live, reason.end(writerFailure), kept)
+        LiveRecordings.end(current.feed.live, end, kept)
         val failure = uploadFailure ?: finished?.failure
         handedToUpload = kept && failure == null
         if (failure != null) {
             notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingFailed(failure))
         } else if (kept) {
-            val unfinished =
-                (result.exceptionOrNull() as? SegmentWriterException)?.reason ==
-                    SegmentWriterException.Reason.UNFINISHED
-            saved(finished, reason, duration.takeIf { unfinished })
             services.captureCards.recording(job.id, duration, finished?.capId, finished?.shareUrl)
         } else if (
             capOnScreen() &&
@@ -634,27 +639,6 @@ class ScreenRecordingService : Service() {
             )
         }
         end()
-    }
-
-    private fun saved(job: RecordingJob?, reason: ScreenRecordingStop, unfinished: Double?) {
-        if (unfinished != null) {
-            val text = getString(R.string.screen_recording_unfinished, unfinished.toInt())
-            notifications.post(
-                SAVED_NOTIFICATION_ID,
-                notifications.recordingSaved(job?.capId, text),
-            )
-            return
-        }
-        val text =
-            getString(
-                when (reason) {
-                    ScreenRecordingStop.LIMIT -> R.string.screen_recording_limit
-                    ScreenRecordingStop.NO_SPACE -> R.string.recording_ended_space_saved
-                    ScreenRecordingStop.FAILED -> R.string.screen_recording_write_failed
-                    else -> return
-                }
-            )
-        notifications.post(SAVED_NOTIFICATION_ID, notifications.recordingSaved(job?.capId, text))
     }
 
     private fun fail(blocker: RecordingBlocker) {
@@ -688,6 +672,7 @@ class ScreenRecordingService : Service() {
     companion object {
         val microphoneOn = MutableStateFlow<Boolean?>(null)
 
+        private val KIND = RecordingKind.INSTANT
         private const val ACTION_TOGGLE_PAUSE = "so.cap.mobile.screen-recording.toggle-pause"
         private const val ACTION_TOGGLE_MICROPHONE =
             "so.cap.mobile.screen-recording.toggle-microphone"

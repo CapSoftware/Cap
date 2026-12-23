@@ -264,6 +264,10 @@ class MainActivity : ComponentActivity() {
             services.putAwayFinished()
             StudioRecordingService.reopen(it)
         }
+        intent.getStringExtra(OPEN_RECORDING)?.let {
+            services.putAwayFinished()
+            services.recordingCoordinator.openAfter(it)
+        }
         intent.dataString?.let { url ->
             val link = DeepLink.parse(url)
             if (link is DeepLink.Share || link is DeepLink.OpenRecorder) services.putAwayFinished()
@@ -327,6 +331,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val STOP_SCREEN_RECORDING = "so.cap.mobile.StopScreenRecording"
         const val OPEN_SCREENSHOT = "so.cap.mobile.OpenScreenshot"
+        const val OPEN_RECORDING = "so.cap.mobile.OpenRecording"
         const val OPEN_STUDIO = "so.cap.mobile.OpenStudio"
     }
 }

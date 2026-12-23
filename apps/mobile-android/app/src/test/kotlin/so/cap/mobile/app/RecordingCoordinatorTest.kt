@@ -60,6 +60,7 @@ class RecordingCoordinatorTest {
         refusesRecordings: Boolean = false,
         sequentialCaps: Boolean = false,
         running: Boolean = true,
+        saveVideo: suspend (String, List<List<File>>) -> Boolean = { _, _ -> false },
         completion: () -> Reply = { json("{}", status = 403) },
     ): RecordingCoordinator {
         val created = java.util.concurrent.atomic.AtomicInteger(0)
@@ -108,6 +109,7 @@ class RecordingCoordinatorTest {
                 stopScreenRecording = { jobId, message ->
                     screenStopped.complete(jobId to message)
                 },
+                saveVideo = saveVideo,
             )
         coordinator.session =
             SessionModel(api, SnapshotCache(folder.newFolder("cache")), Samples.richie, clock.scope)
@@ -484,6 +486,69 @@ class RecordingCoordinatorTest {
         assertEquals(RecentStatus.Ready, coordinator.recent.single().status)
     }
 
+    private fun RecordingCoordinator.record(job: RecordingJob) {
+        recordings.begin(job)
+        cameraRecordingStopped(job.id)
+        for (index in 0..1) {
+            val segment = RecordedSegment(RecordingTrack.VIDEO, index, index * 2.0, 8)
+            File(recordings.directory(job.id), segment.fileName).writeBytes(ByteArray(8))
+            recordings.add(segment, job.id)
+        }
+        recordings.finish(job.id, 2.0)
+    }
+
+    @Test
+    fun aRecordingWhoseCapIsGoneCanBeSavedAndUploadedAsANewCap() {
+        val saves = mutableListOf<Pair<String, List<String>>>()
+        val finished = CompletableDeferred<Boolean>()
+        val completions = java.util.concurrent.atomic.AtomicInteger()
+        val coordinator =
+            coordinator(
+                sequentialCaps = true,
+                saveVideo = { title, tracks ->
+                    saves += title to tracks.flatten().map { it.name }
+                    finished.await()
+                },
+                completion = {
+                    if (completions.getAndIncrement() == 0) Reply(404)
+                    else json("""{"success":true}""")
+                },
+            )
+        val job = job()
+        coordinator.record(job)
+        val notice = awaitPhase(coordinator, LivePhase.Failed)
+        assertFalse("its notice doesn't offer what can't work", notice.canRetry)
+        val rescue = checkNotNull(coordinator.afterItem()).rescue
+        assertEquals(RecordingRescue(retry = false, startOver = true, save = true), rescue)
+
+        coordinator.saveAfter()
+        coordinator.saveAfter()
+        val saving = RecordingRescue.Saving.RUNNING
+        assertEquals(saving, coordinator.afterItem()?.rescue?.saving)
+        finished.complete(true)
+        assertEquals(RecordingRescue.Saving.DONE, coordinator.afterItem()?.rescue?.saving)
+        assertEquals(listOf(job.title to listOf("video_init.mp4", "video_000001.m4s")), saves)
+
+        coordinator.uploadAfterAsNewCap()
+        assertTrue(coordinator.failedRecordings.isEmpty())
+        awaitPhase(coordinator, LivePhase.Done)
+        val ready = checkNotNull(coordinator.afterItem())
+        assertEquals(RecentStatus.Ready, ready.status)
+        assertEquals("cap_rec_2", ready.capId)
+        assertEquals("https://cap.so/s/cap_rec_2", ready.shareUrl)
+    }
+
+    @Test
+    fun aRecordingOverThePlansLimitCanBeSavedOrTriedAgain() {
+        val coordinator = coordinator()
+        coordinator.record(job())
+        assertTrue(awaitPhase(coordinator, LivePhase.Failed).canRetry)
+        assertEquals(
+            RecordingRescue(retry = true, startOver = false, save = true, limited = true),
+            coordinator.afterItem()?.rescue,
+        )
+    }
+
     @Test
     fun aFailureAfterClosingCanBeReopenedAndRetriedWithoutAnotherCap() {
         val held = HeldReply(json("{}", status = 403))
@@ -555,6 +620,7 @@ class RecordingCoordinatorTest {
                 clipboard = {},
                 startUploads = {},
                 stopScreenRecording = { _, _ -> },
+                saveVideo = { _, _ -> false },
             )
         restored.start()
         assertTrue(restored.failedRecordings.isEmpty())
@@ -639,9 +705,10 @@ class RecordingCoordinatorTest {
         assertEquals(1, statuses.count { it is RecentStatus.Uploading })
     }
 
-    private fun awaitPhase(coordinator: RecordingCoordinator, phase: LivePhase) {
-        runBlocking {
-            withTimeout(10_000) { coordinator.updates().first { it.state?.phase == phase } }
-        }
+    private fun awaitPhase(
+        coordinator: RecordingCoordinator,
+        phase: LivePhase,
+    ): RecordingUploadUpdate = runBlocking {
+        withTimeout(10_000) { coordinator.updates().first { it.state?.phase == phase } }
     }
 }

@@ -88,6 +88,10 @@ class FixtureRelay(private val fixture: String) : Closeable {
 
     @Volatile var refusesCompletion = false
 
+    @Volatile var createdCap = "cap_rec"
+
+    @Volatile var deletedCap: String? = null
+
     @Volatile var refusesRecordings = false
 
     @Volatile var recordingHold: Hold? = null
@@ -216,11 +220,14 @@ class FixtureRelay(private val fixture: String) : Closeable {
             recordingHold?.await()
             if (refusesRecordings) return Reply(404, "application/json", "{}".toByteArray())
             if (createsRecordings) {
-                val created = """{"id":"cap_rec","shareUrl":"https://cap.so/s/cap_rec"}"""
+                val created = """{"id":"$createdCap","shareUrl":"https://cap.so/s/$createdCap"}"""
                 return Reply(200, "application/json", created.toByteArray())
             }
         }
         if (createsRecordings && target.startsWith("/api/mobile/recordings/")) {
+            if (deletedCap?.let { "/$it/" in target } == true) {
+                return Reply(404, "application/json", "{}".toByteArray())
+            }
             if (target.endsWith("/segments/targets")) {
                 val subpaths = JSONObject(String(body)).getJSONArray("subpaths")
                 val uploads = JSONObject()

@@ -1,12 +1,9 @@
 package so.cap.mobile.features.studio
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -41,7 +38,7 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.work.WorkManager
 import java.io.File
-import java.io.IOException
+import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +68,7 @@ import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.home.copyLink
+import so.cap.mobile.services.saveInMovies
 
 @Composable
 fun StudioRoute(
@@ -510,36 +508,12 @@ fun shareIntent(uris: List<Uri>): Intent =
         .setType("video/mp4")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
-internal fun saveToMovies(context: Context, file: File): Boolean {
-    val resolver = context.contentResolver
-    val values =
-        ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Cap")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-    val uri =
-        resolver.insert(
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-            values,
-        ) ?: return false
-    return try {
-        resolver.openOutputStream(uri)?.use { output ->
+internal fun saveToMovies(context: Context, file: File): Boolean =
+    saveInMovies(context, file.name) { saved ->
+        FileOutputStream(saved.fileDescriptor).use { output ->
             file.inputStream().use { it.copyTo(output) }
-        } ?: throw IOException("No output stream")
-        resolver.update(
-            uri,
-            ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) },
-            null,
-            null,
-        )
-        true
-    } catch (_: IOException) {
-        resolver.delete(uri, null, null)
-        false
-    }
-}
+        }
+    } != null
 
 private fun formatDuration(seconds: Double): String {
     val total = seconds.toInt()
