@@ -1,7 +1,6 @@
 package so.cap.mobile.features.studio
 
 import android.graphics.Bitmap
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +55,18 @@ class HideModel(
     private val unfollowed = mutableStateMapOf<String, HiddenArea>()
     private var following: Following? = null
     private var still: StillFrame? by mutableStateOf(null)
+
+    // Read once for each paused picture: the colour is picked again on every step of a drag.
+    private var pixels = IntArray(0)
+        get() {
+            val picture = still?.image ?: return field
+            if (field.isEmpty()) {
+                field = IntArray(picture.width * picture.height)
+                picture.readPixels(field)
+            }
+            return field
+        }
+
     private var reading: Job? = null
     private var drawing: HiddenArea? = null
 
@@ -92,6 +103,7 @@ class HideModel(
     fun look(next: StillFrame?) {
         if (next === still) return
         still = next
+        pixels = IntArray(0)
         reading?.cancel()
         if (next == null) return
         reading = scope.launch {
@@ -221,8 +233,7 @@ class HideModel(
                         else it
                     }
                 }
-            } catch (failure: IOException) {
-                Log.w(TAG, "A hidden area could not be followed", failure)
+            } catch (_: IOException) {
                 following = null
                 unfollowed[area.id] = area
             }
@@ -248,11 +259,8 @@ class HideModel(
 
     private fun HiddenArea.coloured(box: HideBox): HiddenArea {
         if (style != HideStyle.SOLID || colorChosen) return this
-        val picture = still?.image?.asAndroidBitmap() ?: return this
-        val width = picture.width
-        val pixels = IntArray(width * picture.height)
-        picture.getPixels(pixels, 0, width, 0, 0, width, picture.height)
-        return copy(color = HideColor.around(pixels, width, picture.height, box))
+        val picture = still?.image ?: return this
+        return copy(color = HideColor.around(pixels, picture.width, picture.height, box))
     }
 
     private fun StillFrame.luma(): LumaFrame {
@@ -272,7 +280,6 @@ class HideModel(
     }
 
     private companion object {
-        const val TAG = "HideModel"
         const val LINES_WIDTH = 360
     }
 }
