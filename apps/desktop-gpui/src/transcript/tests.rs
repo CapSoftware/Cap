@@ -1977,6 +1977,43 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 }
 
 #[test]
+fn refinement_keeps_caption_timing_when_a_cut_moves_across_recordings() {
+    let durations = [1.65, 3.51];
+    let mut cut = project(&FIRST_PASS, &durations);
+    let input = cut.captions.as_ref().unwrap().segments.clone();
+    let refined = crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+    cut_words(&mut cut, &durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, &durations);
+    let index = timeline(&cut).caption_segments.len() - 1;
+    let last = &mut timeline_mut(&mut cut).caption_segments[index];
+    last.start += 0.25;
+    last.end += 0.25;
+    assert!(cut.save_caption_display_timing(index, &durations));
+    assert_eq!(
+        timeline(&cut).caption_segments[index]
+            .display_offsets
+            .unwrap()
+            .clip_index,
+        2
+    );
+    let mut landing = super::RefinementLanding::new(&refined, &durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let last = timeline(&cut).caption_segments.last().unwrap();
+    assert_eq!(last.display_offsets.unwrap().clip_index, 1);
+    let moved = last.start;
+    timeline_mut(&mut cut)
+        .caption_segments
+        .last_mut()
+        .unwrap()
+        .display_offsets = None;
+    cap_project::synchronize_captions(&mut cut, &durations);
+    assert!(close(
+        moved - timeline(&cut).caption_segments.last().unwrap().start,
+        0.25
+    ));
+}
+
+#[test]
 fn landing_a_refinement_moves_the_cut_in_the_project_and_in_undo_entries_that_have_it() {
     let durations = [5.16];
     let uncut = project(&FIRST_PASS, &durations);

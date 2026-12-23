@@ -3540,6 +3540,9 @@ pub fn apply_caption_result(
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
 
+    for track in &mut timeline.caption_segments {
+        track.display_offsets = None;
+    }
     timeline.caption_segments =
         derive_caption_track_segments(&segments, timeline, recording_durations);
 
@@ -5744,6 +5747,31 @@ mod tests {
                 .map(|word| word.text)
                 .collect();
         assert_eq!(words, ["fresh", "take"]);
+    }
+
+    #[test]
+    fn regenerating_captions_with_reused_ids_resets_timing_but_keeps_style() {
+        let mut project = ProjectConfiguration::default();
+        let generate = |project: &mut ProjectConfiguration, text| {
+            apply_caption_result(
+                project,
+                vec![caption("segment-0", 1., 2., &[(text, 1., 2.)])],
+                "en",
+                &[10.],
+                10.,
+            );
+        };
+        generate(&mut project, "before");
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        track.fade_duration_override = Some(0.25);
+        (track.start, track.end) = (3., 4.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        generate(&mut project, "after");
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.text, "after");
+        assert_eq!((track.start, track.end), (1., 2.));
+        assert!(track.display_offsets.is_none());
+        assert_eq!(track.fade_duration_override, Some(0.25));
     }
 
     #[test]

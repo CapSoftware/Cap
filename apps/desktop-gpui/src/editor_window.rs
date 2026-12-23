@@ -18359,6 +18359,61 @@ mod tests {
     }
 
     #[test]
+    fn splitting_a_clip_uses_the_clamped_caption_after_project_shortening() {
+        let mut project = project_with_spoken_caption();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (6., 9.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.timeline.as_mut().unwrap().segments[0].end = 7.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            2.5,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!((tracks[0].start, tracks[0].end), (6., 6.25));
+        assert_eq!((tracks[1].start, tracks[1].end), (7.25, 7.5));
+    }
+
+    #[test]
+    fn a_middle_cut_interpolates_the_surviving_edge_of_a_stretched_caption() {
+        for (start, end, clip, expected) in [(0.5, 1.5, 1, (2., 7.)), (3.5, 5., 0, (2., 7.))] {
+            let mut project = project_with_spoken_caption();
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (2., 8.);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            assert_eq!(
+                edits::cut_clip_range(project.timeline.as_mut().unwrap(), 0, start, end),
+                edits::RangeCut::Applied
+            );
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 1);
+            let track = &tracks[0];
+            assert_eq!(track.display_offsets.unwrap().clip_index, clip);
+            assert_eq!((track.start, track.end), expected);
+        }
+    }
+
+    #[test]
+    fn cutting_through_the_display_time_keeps_an_edit_on_surviving_audio() {
+        let mut project = project_with_spoken_caption();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (5., 6.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        assert_eq!(
+            edits::cut_clip_range(project.timeline.as_mut().unwrap(), 0, 4.5, 6.5),
+            edits::RangeCut::Applied
+        );
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (5., 6.));
+    }
+
+    #[test]
     fn merging_a_split_stretched_caption_keeps_both_outer_edges() {
         let mut project = project_with_spoken_caption();
         let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];

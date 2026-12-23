@@ -538,6 +538,7 @@ impl ProjectConfiguration {
                 clip_index: base.clip_index,
                 left: base.start - start,
                 right: base.end - end,
+                applied: None,
             });
         true
     }
@@ -569,6 +570,7 @@ impl ProjectConfiguration {
             clip_index: offset.clip_index,
             left: track.start - base.start,
             right: track.end - base.end,
+            applied: None,
         })
     }
 }
@@ -635,8 +637,7 @@ pub fn derive_caption_track_segments(
             overrides
         });
 
-    let mut mapped =
-        map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
+    let mapped = map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
     let offsets: HashMap<_, _> = timeline
         .caption_segments
         .iter()
@@ -645,31 +646,26 @@ pub fn derive_caption_track_segments(
             Some(((source_caption_id(&track.id), offset.clip_index), offset))
         })
         .collect();
-    if !offsets.is_empty() {
-        let duration = timeline.duration();
-        for segment in &mut mapped {
-            if let Some(offset) = offsets.get(&(source_caption_id(&segment.id), segment.clip_index))
-            {
+    let duration = (!offsets.is_empty()).then(|| timeline.duration());
+    let mut tracks: Vec<_> = mapped
+        .into_iter()
+        .map(|mut segment| {
+            let source = source_caption_id(&segment.id);
+            let overrides = overrides_by_source_id
+                .as_ref()
+                .and_then(|by_id| by_id.get(source));
+            let mut display_offsets = offsets.get(&(source, segment.clip_index)).copied();
+            if let (Some(offset), Some(duration)) = (&mut display_offsets, duration) {
+                let (start, end) = (segment.start, segment.end);
                 segment.apply_display_offsets(
                     [offset.left, offset.right],
                     duration,
                     offset.right == 0.,
                 );
+                offset.applied = Some([segment.start - start, segment.end - end]);
             }
-        }
-    }
-    mapped.sort_by(|a, b| a.start.total_cmp(&b.start));
-
-    mapped
-        .into_iter()
-        .map(|segment| {
-            let overrides = overrides_by_source_id
-                .as_ref()
-                .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
             CaptionTrackSegment {
-                display_offsets: offsets
-                    .get(&(source_caption_id(&segment.id), segment.clip_index))
-                    .copied(),
+                display_offsets,
                 id: segment.id,
                 start: segment.start,
                 end: segment.end,
@@ -684,7 +680,9 @@ pub fn derive_caption_track_segments(
                 font_size_override: overrides.and_then(|o| o.font_size_override),
             }
         })
-        .collect()
+        .collect();
+    tracks.sort_by(|a, b| a.start.total_cmp(&b.start));
+    tracks
 }
 
 pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durations: &[f64]) {

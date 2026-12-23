@@ -1447,6 +1447,32 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
     }
 }
 
+fn ripple_delete_captions(
+    tracks: &mut Vec<CaptionTrackSegment>,
+    cut_start: f64,
+    cut_end: f64,
+    shift: f64,
+) {
+    tracks.retain_mut(|track| {
+        let (left, right) = track.display_offsets.map_or((0., 0.), |offset| {
+            let visible = offset.visible();
+            (visible.left, visible.right)
+        });
+        let Some((start, end)) = ripple_deleted_bounds(
+            track.start - left,
+            track.end - right,
+            cut_start,
+            cut_end,
+            shift,
+        ) else {
+            return false;
+        };
+        track.start = start + left;
+        track.end = end + right;
+        true
+    });
+}
+
 fn split_caption_clip(
     timeline: &mut TimelineConfiguration,
     index: usize,
@@ -1458,21 +1484,42 @@ fn split_caption_clip(
         let Some(mut offset) = track.display_offsets else {
             continue;
         };
+        if offset.clip_index != index {
+            if offset.clip_index > index {
+                offset.clip_index += 1;
+                track.display_offsets = Some(offset);
+            }
+            continue;
+        }
+        let offset = offset.visible();
         let start = track.start - offset.left;
         let end = track.end - offset.right;
-        if offset.clip_index > index || (offset.clip_index == index && start >= left_end) {
-            offset.clip_index += 1;
-            track.display_offsets = Some(offset);
-        } else if offset.clip_index == index && end > right_start && end > start {
+        if end <= left_end || end <= start {
+            continue;
+        }
+        let at = |time: f64| offset.at((time - start) / (end - start));
+        if end > right_start {
+            let mut right = offset;
+            right.clip_index += 1;
+            if start < right_start {
+                right.left = at(right_start);
+            }
+            if start >= left_end {
+                track.start = start.max(right_start) + right.left;
+                track.display_offsets = Some(right);
+                continue;
+            }
             let mut tail = track.clone();
-            tail.display_offsets = Some(cap_project::CaptionDisplayOffsets {
-                clip_index: index + 1,
-                left: offset.at((right_start - start) / (end - start)),
-                ..offset
-            });
-            offset.right = offset.at((left_end - start) / (end - start));
-            track.display_offsets = Some(offset);
+            tail.start = right_start + right.left;
+            tail.display_offsets = Some(right);
             tails.push(tail);
+        }
+        if start < left_end {
+            let right = at(left_end);
+            track.end = left_end + right;
+            track.display_offsets = Some(cap_project::CaptionDisplayOffsets { right, ..offset });
+        } else {
+            track.display_offsets = None;
         }
     }
     timeline.caption_segments.extend(tails);
@@ -1857,7 +1904,7 @@ fn ripple_delete_output_tracks(
     ripple_delete_mask_track(&mut timeline.mask_segments, cut_start, cut_end, shift);
     ripple_delete_track(&mut timeline.text_segments, cut_start, cut_end, shift);
     ripple_delete_track(&mut timeline.shape_segments, cut_start, cut_end, shift);
-    ripple_delete_track(&mut timeline.caption_segments, cut_start, cut_end, shift);
+    ripple_delete_captions(&mut timeline.caption_segments, cut_start, cut_end, shift);
     timeline
         .keyboard_segments
         .retain_mut(|segment| segment.ripple_delete(cut_start, cut_end, shift));

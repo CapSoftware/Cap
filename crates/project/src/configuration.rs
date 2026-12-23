@@ -2613,9 +2613,22 @@ pub struct CaptionDisplayOffsets {
     pub clip_index: usize,
     pub left: f64,
     pub right: f64,
+    // A temporary project or clip boundary can clamp the displayed span without changing the saved edit.
+    #[serde(skip)]
+    pub applied: Option<[f64; 2]>,
 }
 
 impl CaptionDisplayOffsets {
+    pub fn visible(self) -> Self {
+        let [left, right] = self.applied.unwrap_or([self.left, self.right]);
+        Self {
+            left,
+            right,
+            applied: None,
+            ..self
+        }
+    }
+
     pub fn at(self, fraction: f64) -> f64 {
         self.left + (self.right - self.left) * fraction
     }
