@@ -104,7 +104,13 @@ fun RecordModeSample(initial: CaptureMode) {
                             cameraPreview = { SampleCamera(it) },
                         )
                     CaptureMode.SCREENSHOT ->
-                        ScreenshotModePanel(delay, { delay = it }, onImport = {})
+                        ScreenshotModePanel(
+                            delay,
+                            { delay = it },
+                            wholePage = false,
+                            onWholePage = {},
+                            onImport = {},
+                        )
                     CaptureMode.INSTANT -> Unit
                 }
             }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -56,6 +58,8 @@ enum class ScreenshotDelay(val seconds: Int) {
 fun ScreenshotModePanel(
     delay: ScreenshotDelay,
     onDelay: (ScreenshotDelay) -> Unit,
+    wholePage: Boolean,
+    onWholePage: (Boolean) -> Unit,
     onImport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -123,6 +127,13 @@ fun ScreenshotModePanel(
                 }
             }
         }
+        RecorderDivider()
+        RecorderRow(
+            stringResource(R.string.long_screenshot_whole_page),
+            Modifier.toggleable(wholePage, role = Role.Switch, onValueChange = onWholePage),
+            leading = { RecorderIcon(CapIcons.LongScreenshot) },
+            trailing = { CapSwitchTrack(wholePage) },
+        )
         RecorderDivider()
         val importLabel = stringResource(R.string.screenshot_import)
         RecorderRow(

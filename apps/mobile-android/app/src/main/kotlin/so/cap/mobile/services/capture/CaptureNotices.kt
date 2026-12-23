@@ -102,6 +102,45 @@ class CaptureNotices(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+    /**
+     * While a whole page is being captured. If the control on the screen isn't [seen], this has to
+     * be noticed, because it is the only way to finish.
+     */
+    fun scrolling(seen: Boolean): Notification =
+        (if (seen) quiet() else builder(CapIcons.LongScreenshot).setOnlyAlertOnce(false))
+            .setContentTitle(context.getString(R.string.long_screenshot_scroll))
+            .setContentText(context.getString(R.string.long_screenshot_done_here))
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .addAction(
+                action(R.string.long_screenshot_done, service(ScreenshotService.ACTION_DONE))
+            )
+            .addAction(
+                action(
+                    R.string.long_screenshot_cancel_short,
+                    service(ScreenshotService.ACTION_CANCEL),
+                )
+            )
+            .build()
+
+    fun joining(): Notification =
+        quiet()
+            .setContentTitle(context.getString(R.string.long_screenshot_joining))
+            .setProgress(0, 0, true)
+            .setOngoing(true)
+            .build()
+
+    private fun quiet() =
+        Notification.Builder(context, Notifications.RECORDING).setSmallIcon(CapIcons.LongScreenshot)
+
+    private fun service(action: String) =
+        PendingIntent.getService(
+            context,
+            0,
+            Intent(context, ScreenshotService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+
     internal fun said(text: Int) =
         notifications.post(
             SCREENSHOT,

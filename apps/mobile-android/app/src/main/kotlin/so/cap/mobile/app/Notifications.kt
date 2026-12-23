@@ -319,10 +319,10 @@ class Notifications(private val context: Context) {
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    private companion object {
-        const val UPLOADS = "uploads"
+    internal companion object {
         const val RECORDING = "recording"
-        const val TRANSCRIPTION = "transcription"
-        const val ID = 1
+        private const val UPLOADS = "uploads"
+        private const val TRANSCRIPTION = "transcription"
+        private const val ID = 1
     }
 }

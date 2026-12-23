@@ -462,6 +462,7 @@ internal fun RecordScreen(
     val activity = LocalActivity.current
     val resources = LocalResources.current
     var screenshotDelay by rememberSaveable { mutableStateOf(ScreenshotDelay.THREE) }
+    var wholePage by rememberSaveable { mutableStateOf(false) }
     val screenshot by ScreenshotService.current.collectAsState()
     val screenshotConsent =
         rememberLauncherForActivityResult(ScreenCaptureConsent()) { granted ->
@@ -471,6 +472,7 @@ internal fun RecordScreen(
                     granted,
                     screenshotDelay.seconds,
                     statusBar(),
+                    wholePage,
                 )
                 activity?.moveTaskToBack(true)
             }
@@ -760,6 +762,8 @@ internal fun RecordScreen(
                     delay = screenshotDelay,
                     busy = importing || screenshot != ScreenshotState.Idle,
                     onDelay = { screenshotDelay = it },
+                    wholePage = wholePage,
+                    onWholePage = { wholePage = it },
                     onCapture = { screenshotConsent.launch(Unit) },
                     onImport = {
                         screenshotPicker.launch(
@@ -859,6 +863,8 @@ private class ScreenshotControls(
     val delay: ScreenshotDelay,
     val busy: Boolean,
     val onDelay: (ScreenshotDelay) -> Unit,
+    val wholePage: Boolean,
+    val onWholePage: (Boolean) -> Unit,
     val onCapture: () -> Unit,
     val onImport: () -> Unit,
 )
@@ -1262,6 +1268,8 @@ private fun Controls(
                         ScreenshotModePanel(
                             delay = screenshot.delay,
                             onDelay = screenshot.onDelay,
+                            wholePage = screenshot.wholePage,
+                            onWholePage = screenshot.onWholePage,
                             onImport = screenshot.onImport,
                         )
                     }
