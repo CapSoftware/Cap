@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,20 +21,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +37,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -61,10 +56,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import so.cap.kit.Rgb
 import so.cap.kit.Screenshots
 import so.cap.kit.coloured
@@ -82,37 +76,42 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
     val tools = Tool.entries
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val least = 44.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val slot = ((maxWidth - 16.dp) / tools.size).coerceIn(least, 88.dp)
+        val slot = ((maxWidth - 16.dp) / tools.size).coerceAtMost(88.dp).coerceAtLeast(least)
+        val dim = colors.onCanvasSecondary.copy(alpha = UNCHOSEN)
+        var last by remember { mutableStateOf(model.tool ?: model.taste.tool) }
+        model.tool?.let { last = it }
         val chosen by
+            animateFloatAsState(last.ordinal.toFloat(), CapMotion.snappy(), label = "tool")
+        val held by
             animateFloatAsState(
-                model.tool.ordinal.toFloat(),
-                CapMotion.snappy(),
-                label = "tool",
+                if (model.tool == null) 0f else 1f,
+                CapMotion.fade(),
+                label = "in hand",
             )
         Box(
-            Modifier.align(Alignment.Center)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp)
-        ) {
-            Box(
-                Modifier.offset { IntOffset((slot.toPx() * chosen).roundToInt(), 0) }
-                    .width(slot)
-                    .padding(top = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(44.dp, 30.dp).background(colors.selectedTray, CircleShape))
+            Modifier.align(Alignment.Center).sideways().padding(horizontal = 8.dp).drawBehind {
+                val bar = Size(20.dp.toPx(), 2.dp.toPx())
+                drawRoundRect(
+                    Color.White,
+                    Offset(slot.toPx() * (chosen + 0.5f) - bar.width / 2, size.height - bar.height),
+                    bar,
+                    CornerRadius(bar.height / 2),
+                    alpha = held,
+                )
             }
+        ) {
             Row(Modifier.selectableGroup()) {
                 for (tool in tools) {
                     val selected = model.tool == tool
                     val ink by
                         animateColorAsState(
-                            if (selected) Color.White else colors.onCanvasSecondary,
+                            if (selected) Color.White else dim,
                             CapMotion.fade(),
                             label = "ink",
                         )
                     Column(
-                        Modifier.width(slot)
+                        Modifier.inView(selected)
+                            .width(slot)
                             .heightIn(min = 60.dp)
                             .selectable(
                                 selected,
@@ -124,9 +123,9 @@ fun ToolRow(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                                 model.choose(tool)
                             }
                             .testTag("screenshot-tool-${tool.name.lowercase()}")
-                            .padding(top = 7.dp),
+                            .padding(top = 6.dp, bottom = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
                             painterResource(model.icon(tool)),
@@ -158,9 +157,9 @@ private fun ScreenshotEditorModel.icon(tool: Tool): Int =
 /** One line for the tool in hand. Its height never changes, so the picture never moves for it. */
 @Composable
 fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
-    val kind = model.kind ?: return
-    val tool = Tool.of(kind)
-    val kinds = tool.kinds
+    val kind = model.kind
+    val tool = kind?.let(Tool::of)
+    val kinds = tool?.kinds.orEmpty()
     var inks by remember(tool, model.selected) { mutableStateOf(kinds.size == 1) }
     if (kinds.size > 1 && kinds.none { it.type.coloured || it.type.size != null } && inks)
         inks = false
@@ -171,10 +170,18 @@ fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
         label = "options",
     ) { (shown, colours) ->
-        if (colours) InkLine(model, kind) { if (shown.kinds.size > 1) inks = false }
+        if (shown == null || kind == null)
+            Text(
+                stringResource(R.string.screenshot_nothing_in_hand),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                color = CapTheme.colors.onCanvasSecondary,
+                textAlign = TextAlign.Center,
+                style = CapType.secondary,
+            )
+        else if (colours) InkLine(model, kind) { if (shown.kinds.size > 1) inks = false }
         else
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
                 Arrangement.SpaceBetween,
                 Alignment.CenterVertically,
             ) {
@@ -199,7 +206,7 @@ fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
                             place,
                             model::resize,
                             model::finishResizing,
-                            Modifier.width(88.dp),
+                            Modifier.padding(start = 4.dp).width(76.dp),
                         )
                     }
             }
@@ -210,33 +217,33 @@ fun OptionLine(model: ScreenshotEditorModel, modifier: Modifier = Modifier) {
 private fun InkLine(model: ScreenshotEditorModel, kind: MarkKind, onPicked: () -> Unit) {
     val haptics = rememberCapHaptics()
     val names = COLOUR_NAMES.map { stringResource(it) }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-        Arrangement.Center,
-        Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState())) {
-            Screenshots.COLORS.forEachIndexed { index, colour ->
-                InkDot(
-                    colour,
-                    names[index],
-                    chosen = model.colour == colour,
-                    onClick = {
-                        haptics.tick()
-                        model.pick(colour)
-                        if (kind.type.size == null) onPicked()
-                    },
-                    modifier = Modifier.testTag("screenshot-colour-$index"),
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+        // The size gives way first, so every colour is whole on a narrow phone.
+        val spare = maxWidth - DOT * Screenshots.COLORS.size - 12.dp
+        Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
+            Row(Modifier.weight(1f, fill = false).sideways()) {
+                Screenshots.COLORS.forEachIndexed { index, colour ->
+                    InkDot(
+                        colour,
+                        names[index],
+                        chosen = model.colour == colour,
+                        onClick = {
+                            haptics.tick()
+                            model.pick(colour)
+                            if (kind.type.size == null) onPicked()
+                        },
+                        modifier = Modifier.testTag("screenshot-colour-$index"),
+                    )
+                }
+            }
+            model.size?.let { place ->
+                SizeWedge(
+                    place,
+                    model::resize,
+                    model::finishResizing,
+                    Modifier.padding(start = 8.dp).width(spare.coerceIn(64.dp, 104.dp)),
                 )
             }
-        }
-        model.size?.let { place ->
-            SizeWedge(
-                place,
-                model::resize,
-                model::finishResizing,
-                Modifier.padding(start = 8.dp).width(104.dp),
-            )
         }
     }
 }
@@ -264,7 +271,7 @@ fun InkDot(
         animateFloatAsState(if (chosen) 1f else 0f, CapMotion.snappy(), label = "chosen colour")
     Canvas(
         modifier
-            .size(width = 36.dp, height = 48.dp)
+            .size(width = DOT, height = 48.dp)
             .selectable(
                 chosen,
                 remember { MutableInteractionSource() },
@@ -415,25 +422,23 @@ fun <T> WordChoices(
 ) {
     val haptics = rememberCapHaptics()
     val colors = CapTheme.colors
-    Row(modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+    Row(modifier.sideways().selectableGroup()) {
         options.forEachIndexed { index, (option, label) ->
             val chosen = option == selected
             val ink by
                 animateColorAsState(
-                    if (chosen) Color.White else colors.onCanvasSecondary,
+                    if (chosen) Color.White else colors.onCanvasSecondary.copy(alpha = UNCHOSEN),
                     CapMotion.fade(),
                     label = "word",
                 )
-            val fill by
-                animateColorAsState(
-                    if (chosen) colors.selectedTray else Color.Transparent,
-                    CapMotion.fade(),
-                    label = "word fill",
+            val bar by
+                animateFloatAsState(
+                    if (chosen) 1f else 0f,
+                    CapMotion.snappy(),
+                    label = "word bar",
                 )
-            val view = remember { BringIntoViewRequester() }
-            if (chosen) LaunchedEffect(Unit) { view.bringIntoView() }
             Box(
-                Modifier.bringIntoViewRequester(view)
+                Modifier.inView(chosen)
                     .heightIn(min = 48.dp)
                     .selectable(
                         chosen,
@@ -449,8 +454,16 @@ fun <T> WordChoices(
             ) {
                 Text(
                     label,
-                    Modifier.background(fill, CircleShape)
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    Modifier.padding(horizontal = 9.dp).drawBehind {
+                        val line = Size(size.width * bar, 2.dp.toPx())
+                        drawRoundRect(
+                            Color.White,
+                            Offset((size.width - line.width) / 2, size.height + 4.dp.toPx()),
+                            line,
+                            CornerRadius(line.height / 2),
+                            alpha = bar,
+                        )
+                    },
                     color = ink,
                     style = CapType.secondary,
                     maxLines = 1,
@@ -480,3 +493,5 @@ fun DockAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier)
 }
 
 private val THUMB: Dp = 10.dp
+private val DOT: Dp = 36.dp
+const val UNCHOSEN = 0.74f

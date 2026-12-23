@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,6 +40,8 @@ class AnalyticsTest {
                 ?: "http://localhost:4310"
         )
     private val richie = "0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie"
+
+    @Before fun startWithNothingSaved() = runBlocking { app.services.cache.removeAll() }
 
     @After
     fun closeTheFixture() {

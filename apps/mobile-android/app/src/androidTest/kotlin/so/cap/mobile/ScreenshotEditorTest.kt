@@ -54,7 +54,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -62,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.Annotation
 import so.cap.kit.AnnotationType
+import so.cap.kit.LookKind
 import so.cap.kit.MaskType
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
@@ -187,6 +190,23 @@ class ScreenshotEditorTest {
         }
 
     @Test
+    fun everyColourAndLookIsWholeOnANarrowPhone() =
+        showing(
+            ScreenshotImages.of(createBitmap(540, 1200).apply { eraseColor(Color.WHITE) }),
+            widthDp = 360,
+        ) {
+            fun assertWhole(tag: String) {
+                val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+                assertEquals(tag, node.size.width.toFloat(), node.boundsInRoot.width, 0.5f)
+            }
+            for (index in Screenshots.COLORS.indices) assertWhole("screenshot-colour-$index")
+            choose(Tool.FRAME)
+            for (look in LookKind.entries) {
+                assertWhole("screenshot-look-${look.name.lowercase()}")
+            }
+        }
+
+    @Test
     fun everyToolIsReachableOnAShortNarrowScreenWithLargeText() =
         showing(widthDp = 320, heightDp = 480, fontScale = 2f) { model ->
             for (tool in Tool.entries) {
@@ -288,6 +308,42 @@ class ScreenshotEditorTest {
 
         compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
         compose.onNodeWithTag("screenshot-delete").assertDoesNotExist()
+    }
+
+    @Test
+    fun theButtonsOfAMarkStayOffThePictureAndGoWhileAFingerIsDown() = showing { model ->
+        draw(0.3f, 0.4f, 0.7f, 0.6f)
+
+        val picture = canvas.fetchSemanticsNode().boundsInRoot
+        for (tag in listOf("screenshot-duplicate", "screenshot-delete")) {
+            val button = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertFalse("$tag $button $picture", button.overlaps(picture))
+        }
+        canvas.performTouchInput { down(Offset(width * 0.5f, height * 0.5f)) }
+        compose.onNodeWithTag("screenshot-delete").assertDoesNotExist()
+        canvas.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
+        compose.onNodeWithTag("screenshot-delete").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPictureThatStandsSmallIsShrunkWithoutLosingRows() = runBlocking {
+        val stripes = createBitmap(400, 400)
+        for (y in 0 until 400) for (x in 0 until 400) {
+            stripes[x, y] = if (x % 2 == 0) Color.BLACK else Color.WHITE
+        }
+        val images = ScreenshotImages.of(stripes)
+        assertEquals(0, images.halvings(0.5f))
+        assertEquals(2, images.halvings(0.2f))
+
+        images.halve(2)
+
+        val small = images.onScreen(0.0, 400.0).single()
+        assertEquals(100, small.bitmap.width)
+        assertEquals(400, small.rows)
+        for (x in 0 until 100) assertEquals(127.0, Color.red(small.bitmap[x, 50]).toDouble(), 2.0)
+        images.halve(0)
+        assertEquals(400, images.onScreen(0.0, 400.0).single().bitmap.width)
     }
 
     @Test
@@ -474,6 +530,40 @@ class ScreenshotEditorTest {
 
             assertEquals(before, box(), 80 * density)
             compose.runOnIdle { assertEquals(Tool.FRAME, model.tool) }
+        }
+    }
+
+    @Test
+    fun aFingerScrollsALongPageUntilAToolIsPickedAndItsRailNeverDraws() {
+        val images = ScreenshotImages.of(createBitmap(200, 4000).apply { eraseColor(Color.WHITE) })
+        showing(images) { model ->
+            fun top() =
+                compose.onNodeWithTag("screenshot-canvas").fetchSemanticsNode().positionInRoot.y
+            val editor = compose.onNodeWithTag("screenshot-editor")
+            fun swipeUp() = editor.performTouchInput {
+                swipe(center, Offset(centerX, height * 0.25f), 300)
+            }
+            compose.onNodeWithText("Swipe to scroll, or pick a tool").assertIsDisplayed()
+
+            val opened = top()
+            swipeUp()
+            val scrolled = top()
+            assertTrue("$opened to $scrolled", scrolled < opened - 100)
+
+            choose(Tool.HIDE)
+            compose.onNodeWithTag("screenshot-rail").performTouchInput {
+                down(center)
+                moveBy(Offset(-60f, 40f))
+                moveBy(Offset(-60f, 40f))
+                up()
+            }
+            assertTrue(top() < scrolled)
+            compose.runOnIdle { assertTrue(model.project.annotations.isEmpty()) }
+
+            editor.performTouchInput {
+                swipe(Offset(width * 0.3f, centerY), Offset(width * 0.6f, height * 0.35f), 300)
+            }
+            compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
         }
     }
 
