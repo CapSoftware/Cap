@@ -23,7 +23,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -100,7 +99,8 @@ class RemotePreview(
         }
     }
 
-    private val video = RemoteVideo(client, url, context.cacheDir.resolve(DIRECTORY))
+    private val files = EditFiles(context.cacheDir)
+    private val video = RemoteVideo(client, url, files.folder)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = Channel<Request>(Channel.CONFLATED)
     @Volatile private var latest: Request? = null
@@ -226,12 +226,8 @@ class RemotePreview(
     private suspend fun startFilm(shape: Shape) {
         val height = (FILM_DP * context.resources.displayMetrics.density).roundToInt()
         val width = (height * shape.width.toFloat() / shape.height).roundToInt().coerceAtLeast(1)
-        val folder = context.cacheDir.resolve(DIRECTORY)
-        val kept = "$name-${(duration * 1000).roundToLong()}"
         withContext(Dispatchers.IO) {
-            folder
-                .listFiles { file -> file.name.startsWith("$name-") && !file.name.startsWith(kept) }
-                ?.forEach(File::delete)
+            files.keepOnly(name, duration)
             val metered =
                 context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered
             video.fill(if (metered == false) FILL_LIMIT else METERED_FILL_LIMIT)
@@ -239,7 +235,7 @@ class RemotePreview(
         film =
             FilmFrames(
                 video.source,
-                folder.resolve("$kept.film"),
+                files.file(name, duration, EditFiles.Kind.Film),
                 duration,
                 width,
                 height,
@@ -249,14 +245,14 @@ class RemotePreview(
         near =
             FilmFrames(
                 video.source,
-                folder.resolve("$kept.near"),
+                files.file(name, duration, EditFiles.Kind.Near),
                 duration,
                 small.width,
                 small.height,
                 scope,
             )
         latest?.let(::readNear)
-        sound = FilmSound(video.source, folder.resolve("$kept.sound"), scope)
+        sound = FilmSound(video.source, files.file(name, duration, EditFiles.Kind.Sound), scope)
         prepare()
     }
 
@@ -427,7 +423,6 @@ class RemotePreview(
     }
 
     companion object {
-        const val DIRECTORY = "edit"
         private const val VIDEO = "cap:video"
         private const val MICROS = 1_000_000
         private const val TICK_MILLIS = 33L
