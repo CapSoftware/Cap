@@ -15,7 +15,6 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.Display
 import android.view.Surface
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
@@ -25,6 +24,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -47,6 +47,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -69,12 +70,12 @@ import so.cap.kit.Rgb
 import so.cap.kit.ScreenInsets
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.StatusBars
-import so.cap.kit.StudioLayout
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioTrack
 import so.cap.mobile.app.LiveKind
 import so.cap.mobile.app.LivePhase
 import so.cap.mobile.app.LiveState
+import so.cap.mobile.features.screenshot.MarkSize
 import so.cap.mobile.features.screenshot.ScreenshotGeometry
 import so.cap.mobile.features.screenshot.ScreenshotImages
 import so.cap.mobile.features.screenshot.importScreenshot
@@ -170,22 +171,14 @@ class ScreenshotTest {
             compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasTestTag("apply-status-bar")).assertDoesNotExist()
-        compose.onNode(hasTestTag("screenshot-done")).performClick()
-        compose.waitUntil(WAIT_MILLIS) {
-            compose
-                .onAllNodes(hasText("Upload to Cap and copy the link"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        val export =
-            File(app.cacheDir, "exports/screenshots/${folder.name}").walk().single { it.isFile }
-        val rendered = checkNotNull(BitmapFactory.decodeFile(export.path))
-        assertTrue(rendered.width > source.width && rendered.height > source.height)
-        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+        uploadFromTheEditor()
         compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
         assertTrue(created, "image/jpeg" in created)
+        val export =
+            File(app.cacheDir, "exports/screenshots/${folder.name}").walk().single { it.isFile }
+        assertArrayEquals(File(folder, "source.png").readBytes(), export.readBytes())
         compose.waitUntil(UPLOAD_MILLIS) {
             app.getSystemService(ClipboardManager::class.java)
                 .primaryClip
@@ -196,7 +189,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun theDesignedEditingFlowStylesMovesAndSharesAnArrow() {
+    fun anArrowAndALookAreKeptInTheProjectAndUploaded() {
         compose.onNode(hasContentDescription("Take a screenshot")).performClick()
         acceptCaptureConsent()
         awaitCapture()
@@ -204,43 +197,25 @@ class ScreenshotTest {
         awaitEditor()
         val id = checkNotNull(shots.listFiles()).single().name
 
-        compose.onNode(hasTestTag("screenshot-tool-arrow")).performClick()
         swipeCanvas(0.2f, 0.25f, 0.7f, 0.5f)
         compose.onNode(hasContentDescription("Orange")).performClick()
-        compose.onNode(hasTestTag("screenshot-width-slider")).performTouchInput {
-            down(Offset(width * 0.3f, height * 0.85f))
-            moveTo(Offset(width * 0.8f, height * 0.85f))
+        compose.onNode(hasTestTag("screenshot-size")).performTouchInput {
+            down(centerLeft)
+            moveTo(center)
+            moveTo(centerRight)
             up()
         }
-        compose.onNode(hasText("20")).assertExists()
-        swipeCanvas(0.45f, 0.38f, 0.55f, 0.5f)
-        device.pressBack()
-
-        compose.onNode(hasTestTag("screenshot-tool-row")).performTouchInput {
-            down(Offset(width * 0.9f, height / 2f))
-            moveTo(Offset(width * 0.1f, height / 2f))
-            up()
-        }
-        compose.onNode(hasTestTag("screenshot-tool-style")).performClick()
-        compose.onNode(hasContentDescription("Dusk")).performClick()
-        device.pressBack()
-
-        compose.onNode(hasTestTag("screenshot-done")).performClick()
-        compose.waitUntil(WAIT_MILLIS) {
-            compose
-                .onAllNodes(hasText("Upload to Cap and copy the link"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+        compose.onNode(hasTestTag("screenshot-tool-frame")).performClick()
+        compose.onNode(hasTestTag("screenshot-look-ink")).performScrollTo().performClick()
+        uploadFromTheEditor()
         compose.waitUntil(UPLOAD_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val project = checkNotNull(app.services.screenshotProjects.load(id))
         val arrow = checkNotNull(project.annotations.singleOrNull())
         assertEquals(AnnotationType.ARROW, arrow.type)
         assertEquals(Rgb(0xFF, 0x8A, 0x00), arrow.strokeColor)
-        assertTrue(arrow.strokeWidth > 10.0)
-        assertEquals(BackgroundSource.Wallpaper("design/dusk"), project.background.source)
+        assertEquals(1.0, MarkSize.STROKE.place(arrow.strokeWidth, project.unit), 0.01)
+        assertEquals(BackgroundSource.Wallpaper("design/ink"), project.background.source)
     }
 
     @Test
@@ -288,17 +263,9 @@ class ScreenshotTest {
 
         val output = renderScreenshot(app, project, ScreenshotImages.of(stripes))
 
-        val base =
-            StudioLayout.baseSize(project.visibleTrack, project.background, project.aspectRatio)
-        assertEquals(
-            base.width.roundToInt() to base.height.roundToInt(),
-            output.width to output.height,
-        )
-        val geometry =
-            ScreenshotGeometry.of(
-                project,
-                StudioSize(output.width.toDouble(), output.height.toDouble()),
-            )
+        val geometry = ScreenshotGeometry.exact(project)
+        assertEquals(1.0, geometry.scale, 0.0)
+        assertEquals(StudioSize(output.width.toDouble(), output.height.toDouble()), geometry.output)
         fun at(x: Double, y: Double): Int =
             geometry.toCanvas(x, y).let { output[it.x.roundToInt(), it.y.roundToInt()] }
         assertEquals(Color.BLUE, output[2, 2])
@@ -474,6 +441,26 @@ class ScreenshotTest {
     }
 
     @Test
+    fun aLongPageIsImportedAtItsOwnWidth() {
+        val file = File(app.cacheDir, "page.png")
+        file.outputStream().use {
+            createBitmap(1080, 9000).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+
+        val id =
+            importScreenshot(
+                app.contentResolver,
+                app.services.screenshotProjects,
+                Uri.fromFile(file),
+                app.services.screenshotProjects.session(),
+            )
+        file.delete()
+
+        val project = checkNotNull(app.services.screenshotProjects.load(checkNotNull(id)))
+        assertEquals(1080 to 9000, project.width to project.height)
+    }
+
+    @Test
     fun signingOutDeletesTheScreenshotItsExportAndWhatWasCopiedFromIt() {
         val published = publicImages()
         val external = externalFiles()
@@ -482,17 +469,14 @@ class ScreenshotTest {
         awaitCapture()
         returnToCap()
         awaitEditor()
-        compose.onNode(hasTestTag("screenshot-done")).performClick()
-        compose.waitUntil(WAIT_MILLIS) {
-            compose.onAllNodes(hasText("Copy image")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNode(hasText("Copy image")).performClick()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
+        compose.onNode(hasTestTag("screenshot-copy")).performClick()
+        compose.waitUntil(WAIT_MILLIS) { clipboard.primaryClip?.getItemAt(0)?.uri != null }
         val exports = File(app.cacheDir, "exports/screenshots")
         val export = exports.walk().single { it.isFile }
         val shared = FileProvider.getUriForFile(app, app.packageName + ".files", export)
-        val copied =
-            app.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.uri
-        assertEquals(shared, copied)
+        assertEquals(shared, clipboard.primaryClip?.getItemAt(0)?.uri)
         assertNotNull(app.contentResolver.openInputStream(shared)?.use { it.read() })
         assertEquals(published, publicImages())
         assertEquals(external, externalFiles())
@@ -514,19 +498,12 @@ class ScreenshotTest {
         awaitCapture()
         returnToCap()
         awaitEditor()
-        compose.onNode(hasTestTag("screenshot-done")).performClick()
-        compose.waitUntil(WAIT_MILLIS) {
-            compose
-                .onAllNodes(hasText("Upload to Cap and copy the link"))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
         val clipboard = app.getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText("test", ""))
         val hold = FixtureRelay.Hold()
         relay.uploadHold = hold
         try {
-            compose.onNode(hasText("Upload to Cap and copy the link")).performClick()
+            uploadFromTheEditor()
             compose.waitUntil(WAIT_MILLIS) { hold.arrived }
 
             closeEditor()
@@ -580,6 +557,11 @@ class ScreenshotTest {
         tapTheReadyNotification()
 
         awaitEditor()
+    }
+
+    private fun uploadFromTheEditor() {
+        compose.onNode(hasTestTag("screenshot-more")).performClick()
+        compose.onNode(hasText("Upload and copy link")).performClick()
     }
 
     private fun captureAndCloseTheEditor() {

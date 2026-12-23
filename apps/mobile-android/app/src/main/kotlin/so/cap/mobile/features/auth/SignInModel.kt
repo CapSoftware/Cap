@@ -2,15 +2,16 @@ package so.cap.mobile.features.auth
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
-import java.util.Locale
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -25,13 +26,17 @@ import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.EmailValidator
 import so.cap.kit.VerificationCode
+import so.cap.mobile.app.SignInMemory
 
 class SignInModel(
     private val api: CapApi,
     private val scope: CoroutineScope,
-    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val memory: SignInMemory,
+    private val now: () -> Long = System::currentTimeMillis,
     pending: Pending? = null,
+    draft: Draft? = null,
     private val onProviderPending: (Pending?) -> Unit = {},
+    private val onDraft: (Draft?) -> Unit = {},
     private val onSession: suspend (ApiKeySession) -> Unit,
 ) {
     sealed interface Step {
@@ -58,10 +63,19 @@ class SignInModel(
 
     data class Pending(val provider: String, val state: String)
 
+    /** A sign-in left part way through. [sentAt] is null until a code is on its way to [email]. */
+    data class Draft(val email: String, val sentAt: Long?)
+
+    private data class SentCode(val email: String, val at: Long)
+
+    private val remembered = memory.remembered
+
     var step: Step by mutableStateOf(Step.Start)
         private set
 
-    val email = TextFieldState()
+    val lastMethod: String? = remembered.method
+
+    val email = TextFieldState(draft?.email ?: remembered.email.orEmpty())
     val code = TextFieldState()
 
     var activity: Activity? by mutableStateOf(pending?.provider?.let(Activity::Provider))
@@ -73,7 +87,10 @@ class SignInModel(
     var providerCancelled by mutableStateOf(false)
         private set
 
-    var config: AuthConfig by mutableStateOf(AuthConfig.FALLBACK)
+    var config: AuthConfig by mutableStateOf(remembered.config ?: AuthConfig.FALLBACK)
+        private set
+
+    var offline by mutableStateOf(false)
         private set
 
     var resendRemaining: Int by mutableIntStateOf(0)
@@ -82,8 +99,18 @@ class SignInModel(
     var codeNotice: CodeNotice? by mutableStateOf(null)
         private set
 
+    /** The server accepts one try per code, so a refused or expired code needs a new one. */
+    var codeSpent by mutableStateOf(false)
+        private set
+
+    var codeSentAt: Long? by mutableStateOf(null)
+        private set
+
+    /** This screen is on its way out, so its buttons stay as they are instead of coming back. */
+    private var signedIn = false
     private var submittedCode: String? by mutableStateOf(null)
-    private var cooldown: Job? = null
+    private var sent: SentCode? = null
+    private var codeClock: Job? = null
 
     private var pendingState: String? = pending?.state
 
@@ -94,27 +121,73 @@ class SignInModel(
         get() =
             VerificationCode.isComplete(code.text.toString()) &&
                 activity == null &&
+                !codeSpent &&
                 code.text.toString() != submittedCode
 
-    val isWrongCodeError: Boolean
-        get() = errorMessage == WRONG_CODE
+    val canResend: Boolean
+        get() = step is Step.Code && activity == null && resendRemaining == 0
+
+    init {
+        when {
+            draft == null -> {}
+            draft.sentAt == null -> step = Step.Email
+            else -> showCode(SentCode(draft.email, draft.sentAt))
+        }
+    }
 
     fun showEmail() {
         if (activity != null) return
-        providerCancelled = false
-        step = Step.Email
-        errorMessage = null
-        codeNotice = null
-        submittedCode = null
+        enterEmail()
     }
 
     fun showSignInOptions() {
         if (activity != null) return
-        providerCancelled = false
+        leaveCode()
         step = Step.Start
+        onDraft(null)
+    }
+
+    fun useDifferentEmail() {
+        if (activity != null) return
+        enterEmail()
+    }
+
+    private fun enterEmail() {
+        leaveCode()
+        step = Step.Email
+        onDraft(Draft(email.text.toString(), sentAt = null))
+    }
+
+    private fun leaveCode() {
+        codeClock?.cancel()
+        code.clearText()
+        providerCancelled = false
         errorMessage = null
         codeNotice = null
         submittedCode = null
+        codeSpent = false
+        codeSentAt = null
+        resendRemaining = 0
+    }
+
+    private fun showCode(code: SentCode) {
+        leaveCode()
+        sent = code
+        codeSentAt = code.at
+        step = Step.Code(code.email)
+        onDraft(Draft(code.email, code.at))
+        followCodeAge()
+    }
+
+    fun noteOnline(online: Boolean) {
+        val returned = offline && online
+        offline = !online
+        if (returned) loadConfig()
+    }
+
+    /** Time passes without the countdown while the phone sleeps. */
+    fun noteResumed() {
+        if (step is Step.Code && !codeSpent) followCodeAge()
     }
 
     fun noteCodeEdited() {
@@ -123,14 +196,25 @@ class SignInModel(
         errorMessage = null
     }
 
-    fun noteEmailEdited() {
+    fun pasteCode(copied: String) {
+        if (activity != null || codeSpent) return
+        val found = VerificationCode.find(copied)
+        noteCodeEdited()
+        if (VerificationCode.isComplete(found)) code.setTextAndPlaceCursorAtEnd(found)
+        else errorMessage = NO_CODE_COPIED
+    }
+
+    fun noteEmailEdited(typed: String) {
         providerCancelled = false
         errorMessage = null
+        onDraft(Draft(typed, sentAt = null))
     }
 
     fun loadConfig(): Job = scope.launch {
         try {
-            config = api.authConfig()
+            val loaded = api.authConfig()
+            config = loaded
+            memory.update { it.copy(config = loaded) }
         } catch (_: CapApiException) {}
     }
 
@@ -143,25 +227,25 @@ class SignInModel(
             return null
         }
         val normalized = EmailValidator.normalize(typed)
+        sent
+            ?.takeIf { it.email == normalized && age(it) < RESEND_COOLDOWN }
+            ?.let {
+                showCode(it)
+                return null
+            }
         return run(Activity.Email, Context.REQUEST) {
             api.requestEmailCode(normalized)
-            code.clearText()
-            submittedCode = null
-            codeNotice = null
-            startCooldown()
-            step = Step.Code(normalized)
+            showCode(SentCode(normalized, now()))
         }
     }
 
     fun resend(): Job? {
         val current = step as? Step.Code ?: return null
-        if (activity != null || resendRemaining > 0) return null
+        if (!canResend) return null
         return run(Activity.Resending, Context.REQUEST) {
             api.requestEmailCode(current.email)
-            code.clearText()
-            submittedCode = null
+            showCode(SentCode(current.email, now()))
             codeNotice = CodeNotice.Resent
-            startCooldown()
         }
     }
 
@@ -174,38 +258,36 @@ class SignInModel(
             Activity.Verifying,
             Context.VERIFY,
             onFailure = { error ->
-                if (
-                    error != CapApiError.Forbidden &&
-                        error != CapApiError.BadRequest &&
-                        error != CapApiError.NotFound
-                ) {
-                    submittedCode = null
-                    code.clearText()
-                }
                 codeNotice = null
-                stopCooldown()
+                when (error) {
+                    CapApiError.Forbidden,
+                    CapApiError.BadRequest,
+                    CapApiError.NotFound -> spendCode()
+                    else -> submittedCode = null
+                }
             },
         ) {
             val session = api.verifyEmailCode(current.email, typed)
             try {
                 onSession(session)
+                signedIn = true
+                memory.update { it.copy(method = EMAIL, email = current.email) }
             } catch (_: IOException) {
-                stopCooldown()
+                spendCode()
                 errorMessage = SESSION_NOT_SAVED
             }
         }
     }
 
-    fun useDifferentEmail() {
-        step = Step.Email
-        code.clearText()
-        submittedCode = null
-        codeNotice = null
-        errorMessage = null
+    private fun spendCode() {
+        codeClock?.cancel()
+        codeSpent = true
+        sent = null
+        resendRemaining = 0
     }
 
     fun startProvider(provider: String): String? {
-        if (activity != null) return null
+        if (activity != null || offline) return null
         providerCancelled = false
         val state = AuthCallback.newState()
         activity = Activity.Provider(provider)
@@ -222,9 +304,7 @@ class SignInModel(
             activity = null
             pendingState = null
             onProviderPending(null)
-            errorMessage =
-                provider.name.replaceFirstChar { it.titlecase(Locale.ROOT) } +
-                    BROWSER_COULD_NOT_FINISH
+            errorMessage = signInName(provider.name) + BROWSER_COULD_NOT_FINISH
             return null
         }
         pendingState = null
@@ -241,10 +321,12 @@ class SignInModel(
         return scope.launch {
             try {
                 onSession(session)
+                signedIn = true
+                memory.update { it.copy(method = provider.name, email = null) }
             } catch (_: IOException) {
                 errorMessage = SESSION_NOT_SAVED
             } finally {
-                activity = null
+                if (!signedIn) activity = null
             }
         }
     }
@@ -294,43 +376,67 @@ class SignInModel(
                 onFailure(error.error)
                 errorMessage = message(error.error, context)
             } finally {
-                this@SignInModel.activity = null
+                if (!signedIn) this@SignInModel.activity = null
             }
         }
     }
 
-    private fun startCooldown() {
-        cooldown?.cancel()
-        val available = timeSource.markNow() + RESEND_COOLDOWN
-        cooldown =
+    private fun age(code: SentCode): Duration = (now() - code.at).coerceAtLeast(0).milliseconds
+
+    private fun followCodeAge() {
+        val code = sent ?: return
+        codeClock?.cancel()
+        codeClock =
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 while (true) {
-                    val left = -available.elapsedNow()
+                    val left = RESEND_COOLDOWN - age(code)
                     if (!left.isPositive()) break
                     val seconds = ((left.inWholeMilliseconds + 999) / 1000).toInt()
                     resendRemaining = seconds
                     delay(maxOf(left - (seconds - 1).seconds, 1.milliseconds))
                 }
                 resendRemaining = 0
+                while (true) {
+                    val left = CODE_LIFETIME - age(code)
+                    if (!left.isPositive()) break
+                    delay(left)
+                }
+                if (activity == null) {
+                    spendCode()
+                    codeNotice = null
+                    errorMessage = CODE_EXPIRED
+                }
             }
     }
 
-    private fun stopCooldown() {
-        cooldown?.cancel()
-        resendRemaining = 0
-    }
+    private fun signInName(provider: String): String =
+        when (provider) {
+            APPLE -> "Apple sign-in"
+            SSO -> "Single sign-on"
+            else -> "Google sign-in"
+        }
 
-    private companion object {
-        val RESEND_COOLDOWN = 30.seconds
-        const val INVALID_EMAIL = "Enter a valid email address."
-        const val TOO_MANY_ATTEMPTS = "Too many attempts. Wait a few minutes and try again."
-        const val WRONG_CODE = "That code didn't match. Check the email and enter it again."
-        const val NO_CODE_SIGN_IN =
-            "This email can't sign in with a code. Try another sign in option."
-        const val COULD_NOT_START = "Sign in couldn't start. Check your connection and try again."
-        const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
-        const val BROWSER_COULD_NOT_FINISH =
-            " sign-in couldn't finish in this browser. Install or turn on Chrome, " +
-                "or sign in with your email."
+    companion object {
+        const val GOOGLE = "google"
+        const val APPLE = "apple"
+        const val SSO = "workos"
+        const val EMAIL = "email"
+
+        private val RESEND_COOLDOWN = 30.seconds
+        private val CODE_LIFETIME = 10.minutes
+        private const val INVALID_EMAIL = "Enter a valid email address."
+        private const val TOO_MANY_ATTEMPTS = "Too many attempts. Wait a few minutes and try again."
+        private const val WRONG_CODE =
+            "That code didn't match. Each code works once, so send a new one."
+        private const val NO_CODE_COPIED =
+            "There's no six-digit code in what you copied. Copy it from the email."
+        private const val CODE_EXPIRED = "That code has expired. Send a new one."
+        private const val NO_CODE_SIGN_IN =
+            "This email can't sign in with a code. Try another way to sign in."
+        private const val COULD_NOT_START =
+            "Your browser didn't open. Check that one is turned on and try again."
+        private const val SESSION_NOT_SAVED = "Cap couldn't save your session securely. Try again."
+        private const val BROWSER_COULD_NOT_FINISH =
+            " couldn't finish in this browser. Try Chrome, or use your email."
     }
 }

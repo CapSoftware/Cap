@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -16,6 +17,8 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -28,8 +31,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -68,19 +69,19 @@ import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.UploadCenter
-import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.LocalImageLoader
-import so.cap.mobile.features.auth.FirstRunScreen
 import so.cap.mobile.features.auth.SignInScreen
 import so.cap.mobile.features.auth.authTabBrowser
+import so.cap.mobile.features.auth.underLeavingKeyboard
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.LocalPictureInPicture
 import so.cap.mobile.features.cap.PictureInPicture
 import so.cap.mobile.features.cap.PictureInPictureContent
 import so.cap.mobile.features.cap.PictureInPictureParamsEffect
-import so.cap.mobile.services.RecordingUploadWorker
+import so.cap.mobile.features.launch.LaunchMark
+import so.cap.mobile.features.launch.LocalLaunchMark
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
@@ -102,7 +103,9 @@ class MainActivity : ComponentActivity() {
                     MutableCreationExtras(this)
                         .apply { set(DEFAULT_ARGS_KEY, Bundle.EMPTY) }
                         .createSavedStateHandle(),
+                    services.signInMemory,
                     discardUnfinishedRecordings = services::discardUnfinishedRecordings,
+                    resumeUploads = services::resumeUploads,
                 )
             }
         }
@@ -154,6 +157,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val launchMark = LaunchMark()
+        if (savedInstanceState == null) launchMark.attach(this)
+        followAppearance()
         val pictureInPicture = PictureInPicture(this)
         this.pictureInPicture = pictureInPicture
         addOnPictureInPictureModeChangedListener { mode ->
@@ -163,15 +169,14 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (savedInstanceState == null) intent?.let(::handle)
-        lifecycleScope.launch(Dispatchers.IO) {
-            RecordingUploadWorker.enqueueIfUnfinished(applicationContext, services.recordingUploads)
-        }
+        lifecycleScope.launch { services.resumeUploads() }
         services.recordingCoordinator.start()
         setContent {
             CompositionLocalProvider(
                 LocalImageLoader provides services.images,
                 LocalCapEnvironment provides services.environment,
                 LocalPictureInPicture provides pictureInPicture,
+                LocalLaunchMark provides launchMark,
             ) {
                 val appearance by
                     services.settings.appearance.collectAsState(initial = Appearance.System)
@@ -207,6 +212,23 @@ class MainActivity : ComponentActivity() {
                         pictureInPicture.player?.let { PictureInPictureContent(it) }
                     }
                 }
+            }
+        }
+    }
+
+    // Android remembers this for the splash, which is drawn before any of Cap's code runs.
+    private fun followAppearance() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val modes = getSystemService(UiModeManager::class.java)
+        lifecycleScope.launch {
+            services.settings.appearance.collect {
+                modes.setApplicationNightMode(
+                    when (it) {
+                        Appearance.System -> UiModeManager.MODE_NIGHT_AUTO
+                        Appearance.Light -> UiModeManager.MODE_NIGHT_NO
+                        Appearance.Dark -> UiModeManager.MODE_NIGHT_YES
+                    }
+                )
             }
         }
     }
@@ -329,6 +351,8 @@ internal fun allowsRotation(widthDp: Float, heightDp: Float): Boolean =
     maxOf(widthDp, heightDp) >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND &&
         minOf(widthDp, heightDp) >= WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND
 
+private const val PHASE_FADE_MILLIS = 300
+
 @Composable
 private fun Root(
     model: AppModel,
@@ -351,7 +375,8 @@ private fun Root(
     AnimatedContent(
         targetState = phase,
         transitionSpec = {
-            fadeIn(CapMotion.gentle()) togetherWith fadeOut(CapMotion.fade())
+            fadeIn(tween(PHASE_FADE_MILLIS, PHASE_FADE_MILLIS / 2, EaseInOut)) togetherWith
+                fadeOut(tween(PHASE_FADE_MILLIS / 2, easing = EaseInOut))
         },
         contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
     ) { current ->
@@ -361,14 +386,10 @@ private fun Root(
                 SignInScreen(current.signIn, current.notice, onProvider)
             }
             is Phase.SignedIn -> {
-                var firstRunComplete by
-                    remember(current.credentials) {
-                        mutableStateOf(firstRun.completed())
-                    }
-                if (firstRunComplete) {
-                    sessions.session
-                        ?.takeIf { it.credentials == current.credentials }
-                        ?.let { session ->
+                sessions.session
+                    ?.takeIf { it.credentials == current.credentials }
+                    ?.let { session ->
+                        Box(Modifier.fillMaxSize().underLeavingKeyboard()) {
                             MainShell(
                                 session = session,
                                 capModels = capModels,
@@ -391,13 +412,7 @@ private fun Root(
                                 speechModels = speechModels,
                             )
                         }
-                } else {
-                    SystemBarIcons()
-                    FirstRunScreen(firstRun) {
-                        firstRun.setCompleted(true)
-                        firstRunComplete = true
                     }
-                }
             }
         }
     }

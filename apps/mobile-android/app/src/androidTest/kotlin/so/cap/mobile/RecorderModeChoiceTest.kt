@@ -18,11 +18,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.kit.PermissionMemory
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 
 @RunWith(AndroidJUnit4::class)
@@ -134,7 +135,10 @@ class RecorderModeChoiceTest {
         compose.onNode(hasText("Record screen")).assertIsDisplayed().assertIsEnabled()
         compose.onNode(hasText("Use your camera?")).assertDoesNotExist()
         compose.onNode(hasText("Turn on notifications?")).assertDoesNotExist()
-        assertFalse(app.services.firstRun.permissionAsked(Manifest.permission.CAMERA))
+        assertEquals(
+            PermissionMemory.Fresh,
+            app.services.firstRun.permissionMemory(Manifest.permission.CAMERA),
+        )
         assertNull(savedInstantMode())
     }
 
@@ -157,7 +161,10 @@ class RecorderModeChoiceTest {
         compose.onNode(hasText("Use screen")).assertIsDisplayed().performClick()
         compose.waitUntil(UI_TIMEOUT) { savedInstantMode() == "SCREEN" }
         compose.onNode(hasText("Record screen")).assertIsEnabled()
-        assertFalse(app.services.firstRun.permissionAsked(Manifest.permission.CAMERA))
+        assertEquals(
+            PermissionMemory.Fresh,
+            app.services.firstRun.permissionMemory(Manifest.permission.CAMERA),
+        )
     }
 
     private fun savedInstantMode() = runBlocking { app.services.capture.instantMode() }
