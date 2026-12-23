@@ -96,9 +96,7 @@ data class RecordingTransfer(
         get() = recordedBytes > 0 && pendingBytes == 0L
 }
 
-// A Studio recording is written once as fragments and once more as the finished file, so it needs
-// room for both until it is saved.
-class RecordingSpace(private val nominalBitrate: Int, private val copies: Int) {
+class RecordingSpace(private val nominalBitrate: Int) {
     private var recordedBytes = 0L
     private var recordedSeconds = 0.0
 
@@ -108,10 +106,9 @@ class RecordingSpace(private val nominalBitrate: Int, private val copies: Int) {
     }
 
     fun secondsLeft(freeBytes: Long): Long {
-        val owed = recordedBytes * (copies - 1)
-        val usable = freeBytes - RESERVE_BYTES - owed
+        val usable = freeBytes - RESERVE_BYTES
         if (usable <= 0) return 0
-        return min((usable / (bytesPerSecond() * copies)).toLong(), MAX_SECONDS)
+        return min((usable / bytesPerSecond()).toLong(), MAX_SECONDS)
     }
 
     private fun bytesPerSecond(): Double {

@@ -4,6 +4,7 @@ import java.io.File
 import so.cap.media.Segment
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
+import so.cap.media.TrackFileSink
 import so.cap.media.VideoEndOfInput
 import so.cap.media.VideoFormat
 
@@ -15,7 +16,7 @@ enum class StudioWriterTrack {
 interface StudioWriterFactory {
     fun writer(
         track: StudioWriterTrack,
-        directory: File,
+        file: File,
         video: VideoFormat,
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
@@ -23,7 +24,7 @@ interface StudioWriterFactory {
         onStart: (Long) -> Unit = {},
     ): SegmentWriter =
         SegmentWriter(
-            directory,
+            TrackFileSink(file),
             video,
             audio = track == StudioWriterTrack.SCREEN,
             onSegment = onSegment,

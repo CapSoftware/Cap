@@ -24,11 +24,16 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,11 +43,13 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import so.cap.mobile.R
 
 /**
  * A place to type. [label] names it for a screen reader and is shown above it unless [showsLabel]
- * is off; [problem] replaces [hint] under the field.
+ * is off; [problem] replaces [hint] under the field. [takesFocus] opens the keyboard as soon as the
+ * window can hold it.
  */
 @Composable
 fun CapField(
@@ -59,11 +66,20 @@ fun CapField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     inputTransformation: InputTransformation? = null,
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
+    takesFocus: Boolean = false,
     onSubmit: (() -> Unit)? = null,
 ) {
     val colors = CapTheme.colors
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
+    val focus = remember { FocusRequester() }
+    val window = LocalWindowInfo.current
+    if (takesFocus) {
+        LaunchedEffect(window) {
+            snapshotFlow { window.isWindowFocused }.first { it }
+            focus.requestFocus()
+        }
+    }
     val outline by
         animateDpAsState(
             if (focused || problem != null) CapTheme.focusStroke else CapTheme.hairline,
@@ -89,7 +105,7 @@ fun CapField(
         BasicTextField(
             state = state,
             modifier =
-                modifier.fillMaxWidth().semantics {
+                modifier.fillMaxWidth().focusRequester(focus).semantics {
                     contentDescription = label
                     if (problem != null) error(problem)
                 },
@@ -119,7 +135,7 @@ fun CapField(
                         Icon(
                             painterResource(icon),
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(capIconSize(22.dp)),
                             tint = colors.onCanvasSecondary,
                         )
                     }
@@ -142,6 +158,7 @@ fun CapField(
                             CapIcons.Close,
                             stringResource(R.string.field_clear),
                             { state.clearText() },
+                            tint = colors.onCanvasSecondary,
                         )
                     }
                 }

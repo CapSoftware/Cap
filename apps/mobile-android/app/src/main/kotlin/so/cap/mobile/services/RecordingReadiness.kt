@@ -8,8 +8,6 @@ import so.cap.kit.RecordingSpace
 import so.cap.media.VideoFormat
 import so.cap.mobile.app.AppServices
 
-internal const val STUDIO_COPIES = 2
-
 object RecordingReadiness {
     fun blocker(context: Context, services: AppServices, kind: RecordingKind): RecordingBlocker? {
         if (kind != RecordingKind.STUDIO && services.vault.credentials == null) {
@@ -39,9 +37,12 @@ object RecordingReadiness {
     internal fun forecast(
         kind: RecordingKind,
         bitrate: Int =
-            if (kind == RecordingKind.CAMERA) VideoFormat.CAMERA_BITRATE
-            else VideoFormat.screenBitrate(1080, 1920),
-    ) = RecordingSpace(bitrate, if (kind == RecordingKind.STUDIO) STUDIO_COPIES else 1)
+            when (kind) {
+                RecordingKind.CAMERA -> VideoFormat.CAMERA_BITRATE
+                RecordingKind.INSTANT -> VideoFormat.screenBitrate(1080, 1920)
+                RecordingKind.STUDIO -> VideoFormat.studioBitrate(1080, 1920)
+            },
+    ) = RecordingSpace(bitrate)
 
     internal fun spaceLeft(directory: File, forecast: RecordingSpace): SpaceLeft {
         val free = StatFs(directory.path).availableBytes
