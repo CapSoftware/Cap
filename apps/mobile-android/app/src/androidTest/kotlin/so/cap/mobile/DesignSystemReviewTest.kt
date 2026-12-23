@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
@@ -31,10 +31,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import so.cap.mobile.designsystem.CapColorSwatch
-import so.cap.mobile.designsystem.CapEditorToolItem
 import so.cap.mobile.designsystem.CapScopeSegmentedControl
+import so.cap.mobile.designsystem.CapSlider
 import so.cap.mobile.designsystem.CapTheme
-import so.cap.mobile.designsystem.CapTickSlider
 
 class DesignSystemReviewTest {
     @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
@@ -51,7 +50,6 @@ class DesignSystemReviewTest {
                         onSelected = {},
                     )
                     CapColorSwatch("Blue", selected = true, onClick = {})
-                    CapEditorToolItem("Arrow", selected = true, onClick = {})
                 }
             }
         }
@@ -69,23 +67,23 @@ class DesignSystemReviewTest {
             )
             .assertExists()
         compose.onNode(hasContentDescription("Blue") and isSelected()).assertIsSelected()
-        compose.onNode(hasText("Arrow") and isSelected()).assertIsSelected()
     }
 
     @Test
-    fun verticalSwipeOverATickSliderScrollsItsParentWithoutChangingTheValue() {
-        val sliderValue = mutableIntStateOf(6)
+    fun verticalSwipeOverASliderScrollsItsParentWithoutChangingTheValue() {
+        val sliderValue = mutableFloatStateOf(6f)
         lateinit var scrollState: androidx.compose.foundation.ScrollState
         compose.setContent {
             scrollState = rememberScrollState()
             CapTheme {
                 Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
                     Spacer(Modifier.height(320.dp))
-                    CapTickSlider(
+                    CapSlider(
                         label = "Width",
-                        value = sliderValue.intValue,
-                        range = 0..20,
-                        onValueChange = { sliderValue.intValue = it },
+                        value = sliderValue.floatValue,
+                        range = 0f..20f,
+                        step = 1f,
+                        onValueChange = { sliderValue.floatValue = it },
                     )
                     Spacer(Modifier.height(1000.dp))
                 }
@@ -100,20 +98,21 @@ class DesignSystemReviewTest {
 
         compose.runOnIdle {
             assertTrue("the parent scrolls", scrollState.value > 0)
-            assertEquals(6, sliderValue.intValue)
+            assertEquals(6f, sliderValue.floatValue)
         }
     }
 
     @Test
-    fun tappingATickSliderSetsItsValue() {
-        val sliderValue = mutableIntStateOf(6)
+    fun tappingASliderSetsItsValue() {
+        val sliderValue = mutableFloatStateOf(6f)
         compose.setContent {
             CapTheme {
-                CapTickSlider(
+                CapSlider(
                     label = "Width",
-                    value = sliderValue.intValue,
-                    range = 0..20,
-                    onValueChange = { sliderValue.intValue = it },
+                    value = sliderValue.floatValue,
+                    range = 0f..20f,
+                    step = 1f,
+                    onValueChange = { sliderValue.floatValue = it },
                 )
             }
         }
@@ -124,19 +123,20 @@ class DesignSystemReviewTest {
                 click(Offset(visibleSize.width * 0.8f, visibleSize.height / 2f))
             }
 
-        compose.runOnIdle { assertEquals(16, sliderValue.intValue) }
+        compose.runOnIdle { assertEquals(16f, sliderValue.floatValue) }
     }
 
     @Test
-    fun draggingATickSliderHorizontallySetsItsValue() {
-        val sliderValue = mutableIntStateOf(6)
+    fun draggingASliderHorizontallySetsItsValue() {
+        val sliderValue = mutableFloatStateOf(6f)
         compose.setContent {
             CapTheme {
-                CapTickSlider(
+                CapSlider(
                     label = "Width",
-                    value = sliderValue.intValue,
-                    range = 0..20,
-                    onValueChange = { sliderValue.intValue = it },
+                    value = sliderValue.floatValue,
+                    range = 0f..20f,
+                    step = 1f,
+                    onValueChange = { sliderValue.floatValue = it },
                 )
             }
         }
@@ -147,7 +147,7 @@ class DesignSystemReviewTest {
                 swipe(center, center + Offset(visibleSize.width * 0.3f, 0f), durationMillis = 300)
             }
 
-        compose.runOnIdle { assertTrue(sliderValue.intValue > 6) }
+        compose.runOnIdle { assertTrue(sliderValue.floatValue > 6f) }
     }
 
     @Test
