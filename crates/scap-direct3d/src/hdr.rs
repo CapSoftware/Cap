@@ -206,13 +206,11 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         _pad: u32,
     }
 
-    /// Returns true if a DXGI output color space represents HDR / linear scRGB.
     pub(crate) fn is_hdr_color_space(color_space: DXGI_COLOR_SPACE_TYPE) -> bool {
         color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
             || color_space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
     }
 
-    /// Query whether `monitor` is currently outputting in an HDR color space.
     pub fn monitor_is_hdr(monitor: HMONITOR) -> Option<bool> {
         if monitor.is_invalid() {
             return None;
@@ -248,8 +246,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         a[..a_len] == b[..b_len]
     }
 
-    /// Query `monitor`'s current Windows SDR content brightness ("SDR white
-    /// level") in nits via `DISPLAYCONFIG_SDR_WHITE_LEVEL`.
+    /// `DISPLAYCONFIG_SDR_WHITE_LEVEL` encodes nits as a multiple of 80 nits
+    /// scaled by 1000.
     pub fn monitor_sdr_white_level_nits(monitor: HMONITOR) -> Option<f32> {
         if monitor.is_invalid() {
             return None;
@@ -333,9 +331,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         None
     }
 
-    /// Return `Some(HdrToneMapConfig)` if `monitor` is currently in an HDR
-    /// color space, populated with its Windows SDR white level (or
-    /// [`super::DEFAULT_SDR_WHITE_LEVEL_NITS`] if unavailable).
+    /// Falls back to [`super::DEFAULT_SDR_WHITE_LEVEL_NITS`] when Windows does
+    /// not report the SDR white level.
     pub fn monitor_hdr_tonemap_config(monitor: HMONITOR) -> Option<HdrToneMapConfig> {
         if monitor_is_hdr(monitor) != Some(true) {
             return None;
@@ -345,14 +342,37 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         Some(HdrToneMapConfig::new(nits))
     }
 
-    /// Resolve the monitor hosting `hwnd` and return its [`HdrToneMapConfig`] if
-    /// that monitor is in an HDR color space.
     pub fn window_hdr_tonemap_config(hwnd: HWND) -> Option<HdrToneMapConfig> {
         if hwnd.is_invalid() {
             return None;
         }
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         monitor_hdr_tonemap_config(monitor)
+    }
+
+    /// A monitor, or the monitor a window is currently on, whose HDR state and
+    /// SDR white level are re-read while capturing.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HdrCaptureSource {
+        Monitor(isize),
+        Window(isize),
+    }
+
+    impl HdrCaptureSource {
+        pub fn monitor(monitor: HMONITOR) -> Self {
+            Self::Monitor(monitor.0 as isize)
+        }
+
+        pub fn window(hwnd: HWND) -> Self {
+            Self::Window(hwnd.0 as isize)
+        }
+
+        pub fn current_tonemap_config(self) -> Option<HdrToneMapConfig> {
+            match self {
+                Self::Monitor(handle) => monitor_hdr_tonemap_config(HMONITOR(handle as *mut _)),
+                Self::Window(handle) => window_hdr_tonemap_config(HWND(handle as *mut _)),
+            }
+        }
     }
 
     fn compile_hlsl(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
@@ -387,6 +407,14 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
             return Err(err);
         }
         shader_blob.ok_or_else(windows::core::Error::from_win32)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct TonemapRegion {
+        pub(crate) crop_left: u32,
+        pub(crate) crop_top: u32,
+        pub(crate) width: u32,
+        pub(crate) height: u32,
     }
 
     pub(crate) struct HdrTonemapper {
@@ -458,17 +486,13 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
             })
         }
 
-        #[allow(clippy::too_many_arguments)]
         pub(crate) fn convert(
             &self,
             device: &ID3D11Device,
             context: &ID3D11DeviceContext,
             src: &ID3D11Texture2D,
             dst: &ID3D11Texture2D,
-            crop_left: u32,
-            crop_top: u32,
-            width: u32,
-            height: u32,
+            region: TonemapRegion,
             config: HdrToneMapConfig,
         ) -> windows::core::Result<()> {
             let mut srv: Option<ID3D11ShaderResourceView> = None;
@@ -481,16 +505,16 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
 
             let params = TonemapParams {
                 inv_sdr_white_scale: config.inv_sdr_white_scale(),
-                crop_left,
-                crop_top,
+                crop_left: region.crop_left,
+                crop_top: region.crop_top,
                 _pad: 0,
             };
 
             let viewport = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
-                Width: width as f32,
-                Height: height as f32,
+                Width: region.width as f32,
+                Height: region.height as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
@@ -531,12 +555,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
 }
 
 #[cfg(windows)]
-pub(crate) use win_impl::{HdrTonemapper, is_hdr_color_space};
-#[cfg(windows)]
 pub use win_impl::{
-    monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
+    HdrCaptureSource, monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
     window_hdr_tonemap_config,
 };
+#[cfg(windows)]
+pub(crate) use win_impl::{HdrTonemapper, TonemapRegion, is_hdr_color_space};
 
 #[cfg(test)]
 mod tests {

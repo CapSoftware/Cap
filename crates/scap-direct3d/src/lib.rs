@@ -13,7 +13,7 @@ pub use hdr::{
 };
 #[cfg(windows)]
 pub use hdr::{
-    monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
+    HdrCaptureSource, monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
     window_hdr_tonemap_config,
 };
 #[cfg(windows)]
@@ -52,7 +52,7 @@ use windows::{
             Dxgi::{
                 Common::{
                     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-                    DXGI_SAMPLE_DESC,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
                 },
                 DXGI_ERROR_UNSUPPORTED, IDXGIDevice,
             },
@@ -387,13 +387,34 @@ fn create_copy_texture(
     texture.ok_or_else(windows::core::Error::from_win32)
 }
 
-/// Textures for frames cropped or trimmed down from their surface. A frame
-/// hands its texture back when it is dropped, so a texture is only written
-/// again once no queued frame still reads it.
+/// Textures for frames cropped, trimmed or tone-mapped from their surface.
+/// Consumers can clone a frame's texture and keep reading it after the frame
+/// itself is dropped, so a returned texture is reused only while the pool holds
+/// its only reference.
 #[cfg(windows)]
 #[derive(Default)]
 struct TrimPool {
     free: Mutex<Vec<(ID3D11Texture2D, u32, u32)>>,
+}
+
+#[cfg(windows)]
+fn com_ref_count(texture: &ID3D11Texture2D) -> u32 {
+    use windows::core::Interface;
+
+    #[repr(C)]
+    struct UnknownVtblPrefix {
+        query_interface: usize,
+        add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    }
+
+    unsafe {
+        let this = texture.as_raw();
+        let vtbl = *this.cast::<*const UnknownVtblPrefix>();
+        let count = ((*vtbl).add_ref)(this);
+        ((*vtbl).release)(this);
+        count.saturating_sub(1)
+    }
 }
 
 /// Enough for frames waiting on the encoder; more are dropped when returned.
@@ -415,7 +436,9 @@ impl TrimPool {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             free.retain(|(_, w, h)| (*w, *h) == (width, height));
-            free.pop()
+            free.iter()
+                .rposition(|(texture, _, _)| com_ref_count(texture) == 1)
+                .map(|index| free.swap_remove(index))
         };
         match reused {
             Some((texture, _, _)) => Ok(texture),
@@ -454,7 +477,11 @@ pub struct Settings {
     /// When `Some`, capture WGC frames as 16-bit float scRGB
     /// (`R16G16B16A16Float`) and tone-map them on the GPU into `pixel_format`
     /// using the display's Windows SDR white level.
-    pub hdr_tonemap: Option<HdrToneMapConfig>,
+    /// Follows this monitor or window while capturing: frames are captured as
+    /// 16-bit float scRGB and tone-mapped into `pixel_format` with its current
+    /// Windows SDR white level whenever it is in HDR, including after it moves
+    /// between displays or HDR is toggled.
+    pub hdr_source: Option<HdrCaptureSource>,
 }
 
 #[cfg(windows)]
@@ -533,6 +560,77 @@ pub struct Capturer {
     stop_flag: Arc<AtomicBool>,
     callback_activity: Arc<CallbackActivity>,
     is_using_warp: bool,
+}
+
+#[cfg(windows)]
+const HDR_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+#[cfg(windows)]
+struct HdrCaptureState {
+    source: HdrCaptureSource,
+    tonemapper: Option<hdr::HdrTonemapper>,
+    config: Option<HdrToneMapConfig>,
+    float_capture: bool,
+    init_failed: bool,
+    last_check: Instant,
+}
+
+#[cfg(windows)]
+impl HdrCaptureState {
+    fn new(source: HdrCaptureSource) -> Self {
+        Self {
+            source,
+            tonemapper: None,
+            config: None,
+            float_capture: false,
+            init_failed: false,
+            last_check: Instant::now(),
+        }
+    }
+
+    fn due_for_check(&mut self) -> bool {
+        if self.last_check.elapsed() < HDR_RECHECK_INTERVAL {
+            return false;
+        }
+        self.last_check = Instant::now();
+        true
+    }
+
+    fn refresh(&mut self, d3d_device: &ID3D11Device) {
+        self.config = self.source.current_tonemap_config();
+        if self.config.is_some() && self.tonemapper.is_none() && !self.init_failed {
+            match hdr::HdrTonemapper::new(d3d_device) {
+                Ok(tonemapper) => self.tonemapper = Some(tonemapper),
+                Err(error) => {
+                    self.init_failed = true;
+                    tracing::warn!(
+                        %error,
+                        "scap-direct3d: failed to initialize HDR-to-SDR tonemapper, falling back to 8-bit SDR capture"
+                    );
+                }
+            }
+        }
+        self.float_capture = self.config.is_some() && self.tonemapper.is_some();
+    }
+
+    fn active(&self) -> Option<(&hdr::HdrTonemapper, HdrToneMapConfig)> {
+        if !self.float_capture {
+            return None;
+        }
+        Some((self.tonemapper.as_ref()?, self.config?))
+    }
+}
+
+#[cfg(windows)]
+fn pool_pixel_format(
+    state: Option<&HdrCaptureState>,
+    pixel_format: PixelFormat,
+) -> DirectXPixelFormat {
+    if state.is_some_and(|state| state.float_capture) {
+        DirectXPixelFormat::R16G16B16A16Float
+    } else {
+        pixel_format.as_directx()
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -684,24 +782,13 @@ impl Capturer {
 
         let item_size = item.Size().map_err(NewCapturerError::ItemSize)?;
 
-        let hdr_tonemapper = settings.hdr_tonemap.and_then(|hdr_config| {
-            match hdr::HdrTonemapper::new(&d3d_device) {
-                Ok(tonemapper) => Some((tonemapper, hdr_config)),
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "scap-direct3d: failed to initialize HDR-to-SDR tonemapper, falling back to 8-bit SDR capture"
-                    );
-                    None
-                }
-            }
+        let mut hdr_state = settings.hdr_source.map(|source| {
+            let mut state = HdrCaptureState::new(source);
+            state.refresh(&d3d_device);
+            state
         });
 
-        let capture_pixel_format = if hdr_tonemapper.is_some() {
-            DirectXPixelFormat::R16G16B16A16Float
-        } else {
-            settings.pixel_format.as_directx()
-        };
+        let capture_pixel_format = pool_pixel_format(hdr_state.as_ref(), settings.pixel_format);
 
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &direct3d_device,
@@ -760,6 +847,7 @@ impl Capturer {
                     let pool_size = pool_size.clone();
                     let even_dimensions = settings.even_dimensions && settings.crop.is_none();
                     let follow_item_size = settings.follow_item_size;
+                    let mut hdr_state = hdr_state.take();
 
                     move |frame_pool, _| {
                         let _activity_guard = callback_activity.enter();
@@ -775,6 +863,42 @@ impl Capturer {
                         let frame = frame_pool.TryGetNextFrame()?;
 
                         let size = frame.ContentSize()?;
+
+                        if let Some(state) = hdr_state.as_mut()
+                            && state.due_for_check()
+                        {
+                            let was_float = state.float_capture;
+                            state.refresh(&d3d_device);
+                            if state.float_capture != was_float {
+                                drop(frame);
+                                if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
+                                    tracing::error!(
+                                        %error,
+                                        "scap-direct3d: capture device removed, not recreating the frame pool"
+                                    );
+                                    return Err(error);
+                                }
+                                let dxgi_device = d3d_device.cast::<IDXGIDevice>()?;
+                                let direct3d_device =
+                                    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }?
+                                        .cast::<IDirect3DDevice>()?;
+                                let pool_size = pool_size
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                frame_pool.Recreate(
+                                    &direct3d_device,
+                                    pool_pixel_format(Some(state), pixel_format),
+                                    frame_pool_size,
+                                    windows::Graphics::SizeInt32 {
+                                        Width: pool_size.0,
+                                        Height: pool_size.1,
+                                    },
+                                )?;
+                                return Ok(());
+                            }
+                        }
+                        let capture_pixel_format =
+                            pool_pixel_format(hdr_state.as_ref(), pixel_format);
 
                         // The item can change size mid-capture (a recorded
                         // window is resized, or the display's resolution
@@ -852,7 +976,19 @@ impl Capturer {
                             return Ok(());
                         }
 
-                        let frame = if let Some((ref tonemapper, hdr_config)) = hdr_tonemapper {
+                        let expects_float = hdr_state
+                            .as_ref()
+                            .is_some_and(|state| state.float_capture);
+                        if hdr_state.is_some()
+                            && expects_float
+                                != (surface_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+                        {
+                            return Ok(());
+                        }
+
+                        let frame = if let Some((tonemapper, hdr_config)) =
+                            hdr_state.as_ref().and_then(HdrCaptureState::active)
+                        {
                             let (crop_left, crop_top, width, height) = if let Some(crop) = crop_data
                             {
                                 if crop.right > surface_desc.Width
@@ -890,10 +1026,12 @@ impl Capturer {
                                 &d3d_context,
                                 &texture,
                                 &tonemapped_texture,
-                                crop_left,
-                                crop_top,
-                                width,
-                                height,
+                                hdr::TonemapRegion {
+                                    crop_left,
+                                    crop_top,
+                                    width,
+                                    height,
+                                },
                                 hdr_config,
                             )?;
 
