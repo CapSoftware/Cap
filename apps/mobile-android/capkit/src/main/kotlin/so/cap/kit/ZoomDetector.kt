@@ -5,7 +5,27 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-class LumaFrame(val time: Double, val width: Int, val height: Int, val luma: ByteArray)
+class LumaFrame(val time: Double, val width: Int, val height: Int, val luma: ByteArray) {
+    /** The frame as it is meant to be seen when it was stored [degrees] short of upright. */
+    fun turned(degrees: Int): LumaFrame {
+        val angle = degrees.mod(360)
+        if (angle == 0) return this
+        val sideways = angle != 180
+        val across = if (sideways) height else width
+        val down = if (sideways) width else height
+        val result =
+            ByteArray(luma.size) { index ->
+                val x = index % across
+                val y = index / across
+                when (angle) {
+                    90 -> luma[(height - 1 - x) * width + y]
+                    180 -> luma[luma.size - 1 - index]
+                    else -> luma[x * width + width - 1 - y]
+                }
+            }
+        return LumaFrame(time, across, down, result)
+    }
+}
 
 class ZoomDetector {
     private class Box(val left: Int, val top: Int, val right: Int, val bottom: Int)
