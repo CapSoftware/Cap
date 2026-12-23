@@ -60,6 +60,11 @@ internal fun SignInHero(modifier: Modifier = Modifier) {
             }
         }
     }
+    HeroPicture({ if (still) HeroScene.Still else HeroScene.at(seconds) }, modifier)
+}
+
+@Composable
+internal fun HeroPicture(scene: () -> HeroScene, modifier: Modifier = Modifier) {
     val colors = CapTheme.colors
     val density = LocalDensity.current.density
     val measurer = rememberTextMeasurer(cacheSize = 0)
@@ -73,7 +78,7 @@ internal fun SignInHero(modifier: Modifier = Modifier) {
     val description = stringResource(R.string.sign_in_sample_description)
     val line = remember { Path() }
     Canvas(modifier.semantics { contentDescription = description }) {
-        drawHero(if (still) HeroScene.Still else HeroScene.at(seconds), words, colors, line)
+        drawHero(scene(), words, colors, line)
     }
 }
 

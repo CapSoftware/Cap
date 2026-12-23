@@ -73,7 +73,7 @@
     <string name="overlay_resume">Resume recording</string>
     <string name="overlay_stop">Stop recording</string>
     <string name="overlay_show_controls">Show recording controls</string>
-    <string name="overlay_sheet_title">Float your controls over other apps?</string>
+    <string name="overlay_sheet_title">Keep Cap on top while you record</string>
     <string name="overlay_sheet_message">Pause and Stop stay on top while you record, with your camera if it\'s on.</string>
     <string name="overlay_sheet_steps_list">Find Cap in the list and turn on its switch. You\'ll come straight back.</string>
     <string name="overlay_sheet_steps">Turn on the switch. You\'ll come straight back.</string>

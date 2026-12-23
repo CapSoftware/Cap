@@ -107,6 +107,7 @@ internal fun AddressScreen(model: SignInModel, onProvider: (String) -> Unit) {
                 stringResource(R.string.sign_in_back),
                 back,
                 Modifier.padding(4.dp),
+                enabled = model.activity == null || model.activity is Activity.Provider,
             )
             Column(
                 Modifier.weight(1f)
