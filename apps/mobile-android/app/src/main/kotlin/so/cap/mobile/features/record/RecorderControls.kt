@@ -20,17 +20,10 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
-import so.cap.kit.SoundLevel
-import so.cap.media.AudioSource
 import so.cap.media.CameraCapture.Facing
-import so.cap.media.MicrophoneCapture
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
@@ -58,6 +51,7 @@ import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
     val screenCamera: Boolean,
+    val floats: Boolean,
     val overlayOff: Boolean,
     val onToggleScreenCamera: () -> Unit,
     val onTurnOnOverlay: () -> Unit,
@@ -116,6 +110,7 @@ internal fun RecorderControls(
     onCloseResult: () -> Unit,
     current: Boolean,
     starting: Boolean,
+    launching: Boolean,
     finder: @Composable (Modifier) -> Unit,
     preview: @Composable (Modifier) -> Unit,
 ) {
@@ -132,14 +127,18 @@ internal fun RecorderControls(
         countdown.endsAtMillis
             ?: (screenState as? ScreenRecordingState.Counting)?.recordingAt
             ?: (studio.state as? StudioRecordingState.Counting)?.recordingAt
-    val live = screenRecording != null || studioRecording != null || cameraRecording != null
+    val live =
+        screenRecording != null || studioRecording != null || cameraRecording != null || launching
     val paused =
         screenRecording?.paused ?: studioRecording?.paused ?: cameraRecording?.paused ?: false
     val saving =
         phase == RecordPhase.Finishing ||
             screenState == ScreenRecordingState.Saving ||
             studio.state == StudioRecordingState.Saving
-    val after = coordinator.afterItem().takeIf { !live && endsAt == null && !saving }
+    // Opened from here, a recording stays until its own page has covered this one.
+    var opening by remember { mutableStateOf<RecentRecording?>(null) }
+    LaunchedEffect(current) { if (current) opening = null }
+    val after = (coordinator.afterItem() ?: opening).takeIf { !live && endsAt == null && !saving }
     val visualPhase =
         when {
             endsAt != null && !live -> RecorderVisualPhase.Countdown
@@ -181,6 +180,7 @@ internal fun RecorderControls(
                 coordinator,
                 dial,
                 onOpenCap = {
+                    opening = after
                     coordinator.dismissAfter()
                     onOpenCap(it)
                 },
@@ -193,7 +193,7 @@ internal fun RecorderControls(
             visualPhase == RecorderVisualPhase.Countdown -> DialClock.Counting(checkNotNull(endsAt))
             live ->
                 DialClock.Running(
-                    screenRecording ?: studioRecording ?: checkNotNull(cameraRecording),
+                    screenRecording ?: studioRecording ?: cameraRecording ?: Unit,
                     paused,
                     elapsed,
                 )
@@ -219,7 +219,6 @@ internal fun RecorderControls(
             else -> model.cameraMicrophoneOn
         }
     val voice = remember { RecorderVoice() }
-    HearTheRoom(voice, listening = current && idle && !starting && !shots && microphoneOn == true)
     val recording by LiveRecordings.current.collectAsState()
     HearTheRecording(voice, recording.takeIf { live && !paused && current })
 
@@ -276,6 +275,7 @@ internal fun RecorderControls(
                     stringResource(R.string.record_stop_short),
                     ActionGlyph.Stop,
                     ActionTone.Strong,
+                    enabled = !launching,
                     description = stringResource(R.string.recorder_stop),
                     state = recordingClock(ticking),
                     onClick = stop,
@@ -342,6 +342,7 @@ internal fun RecorderControls(
                 ),
                 ActionGlyph.Icon(if (paused) CapIcons.Play else CapIcons.Pause),
                 if (paused) ActionTone.Go else ActionTone.Quiet,
+                enabled = !launching,
                 description =
                     stringResource(
                         if (paused) R.string.recorder_resume else R.string.recorder_pause
@@ -417,7 +418,8 @@ internal fun RecorderControls(
                         if (captureMode == CaptureMode.STUDIO) studio.onToggleCamera
                         else overlay.onToggleScreenCamera,
                     microphoneOn = microphoneOn,
-                    soundsWhenMuted = screenMode && !live,
+                    // Android records an app's own sound only for apps that may use the microphone.
+                    soundsWhenMuted = screenMode && !live && model.hasMicrophone,
                     onMicrophone = microphone,
                     onDiscard = if (live && cameraMode) onConfirmCameraDiscard else null,
                 )
@@ -566,6 +568,10 @@ internal fun RecorderControls(
                 nearLimit,
                 videoOnly = live && cameraMode && microphoneOn == null,
                 trouble = recordingTrouble(recording.takeIf { live }),
+                onlyHere =
+                    !cameraMode &&
+                        !overlay.floats &&
+                        !RuntimeAppPermission.Notifications.granted(context),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
                 wholePage = screenshot.wholePage,
                 first = rememberFirstRecording(firstRun, visualPhase, clock),
@@ -641,6 +647,7 @@ internal fun dialWords(
     videoOnly: Boolean,
     preparing: Boolean,
     trouble: String? = null,
+    onlyHere: Boolean = false,
     wholePage: Boolean = false,
     first: FirstRecording? = null,
 ): DialWords {
@@ -666,6 +673,7 @@ internal fun dialWords(
                     nearLimit -> stringResource(R.string.recorder_free_limit_caption)
                     trouble != null -> trouble
                     videoOnly -> stringResource(R.string.recorder_camera_video_only)
+                    onlyHere -> stringResource(R.string.recorder_stop_here)
                     else -> stringResource(first?.caption ?: R.string.recorder_recording)
                 }
             RecorderVisualPhase.Paused ->
@@ -800,6 +808,7 @@ internal fun recordingChoices(
                         microphoneOn == true -> R.string.recorder_microphone
                         microphoneOn == null -> R.string.recorder_no_sound
                         soundsWhenMuted -> R.string.recorder_app_sound
+                        !live -> R.string.recorder_no_sound
                         else -> R.string.recorder_mic_off
                     }
                 ),
@@ -820,30 +829,6 @@ internal fun recordingChoices(
         )
     }
     return RecorderChoices(key, items)
-}
-
-/**
- * Listens only while this screen is in front, idle, and allowed to; the recording owns it after.
- */
-@Composable
-private fun HearTheRoom(voice: RecorderVoice, listening: Boolean) {
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, voice, listening) {
-        if (!listening) return@LaunchedEffect
-        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            withContext(Dispatchers.IO) {
-                val level = SoundLevel(AudioSource.SAMPLE_RATE, report = voice::heard)
-                val microphone = MicrophoneCapture { pcm, _ -> level.add(pcm) }
-                try {
-                    microphone.start()
-                    awaitCancellation()
-                } finally {
-                    microphone.stop()
-                    voice.silence()
-                }
-            }
-        }
-    }
 }
 
 /** What someone recording would want to know now, while they can still do something about it. */
@@ -868,7 +853,10 @@ private fun recordingTrouble(recording: LiveRecording?): String? {
     }
 }
 
-/** The recording already measures its own microphone, so there is nothing to open twice. */
+/**
+ * The recording measures its own microphone. Nothing listens before someone starts one: Android
+ * shows everyone that a microphone is open.
+ */
 @Composable
 private fun HearTheRecording(voice: RecorderVoice, recording: LiveRecording?) {
     LaunchedEffect(voice, recording) {

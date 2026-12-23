@@ -428,6 +428,8 @@ class RecordModel(
     }
 
     fun screenChanged(state: ScreenRecordingState) {
+        // It may have been started outside Cap while the camera was the source here.
+        if (state != ScreenRecordingState.Idle) choose(RecordMode.SCREEN)
         screen = state
     }
 

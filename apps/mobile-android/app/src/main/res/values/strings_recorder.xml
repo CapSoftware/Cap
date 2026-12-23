@@ -74,6 +74,7 @@
         <item quantity="other">%1$d seconds</item>
     </plurals>
     <string name="recorder_camera_off">No camera</string>
+    <string name="recorder_stop_here">Come back to Cap to stop</string>
     <string name="recorder_mic_off">Mic off</string>
     <string name="recorder_app_sound">App sound</string>
     <string name="recorder_no_sound">No sound</string>
