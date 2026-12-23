@@ -9,7 +9,7 @@ internal class Drain(private val scope: CoroutineScope, private val release: () 
     private var completion: ((Result<Double>) -> Unit)? = null
     private var deadline: Job? = null
 
-    fun start(pendingUs: Long, completion: (Result<Double>) -> Unit, keep: () -> Double) {
+    fun start(pendingUs: Long, completion: (Result<Double>) -> Unit, keep: suspend () -> Double) {
         this.completion = completion
         deadline = scope.launch {
             delay(deadlineMillis(pendingUs))

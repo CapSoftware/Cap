@@ -553,11 +553,7 @@ internal fun LibraryContent(
                             key = { it.key },
                             span = {
                                 GridItemSpan(
-                                    if (
-                                        it.isWide &&
-                                            columns == 2 &&
-                                            layout == LibraryLayout.GRID
-                                    )
+                                    if (it.isWide && columns == 2 && layout == LibraryLayout.GRID)
                                         maxLineSpan
                                     else 1
                                 )

@@ -8,8 +8,7 @@ import so.cap.kit.EditRange
 import so.cap.kit.InsetSpan
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioProject
-import so.cap.media.SegmentTrack
-import so.cap.media.TrackFiles
+import so.cap.media.TrackFile
 import so.cap.mobile.app.StudioProjects
 
 sealed interface StudioAssembled {
@@ -41,71 +40,34 @@ object StudioAssembly {
             return StudioAssembled.Saved(it)
         }
         val draft = projects.draft(id) ?: return StudioAssembled.Lost
-        val directory = projects.directory(id)
-        val video = File(directory, "screen-video.mp4")
-        val audio = File(directory, "screen-audio.mp4")
-        val cameraVideo = File(directory, "camera-video.mp4")
+        val screen = projects.screen(id)
         val project =
             try {
-                val screenSegments = projects.screenSegments(id)
-                val cutOff = draft.recording.duration <= 0.0
-                if (!TrackFiles.join(screenSegments, SegmentTrack.VIDEO, video, cutOff)) {
-                    return StudioAssembled.Lost
-                }
-                val hasAudio = TrackFiles.join(screenSegments, SegmentTrack.AUDIO, audio, cutOff)
-                TrackFiles.mux(
-                    listOfNotNull(video, audio.takeIf { hasAudio }),
-                    projects.screen(id),
-                    draft.recording.duration,
-                )
-                val duration =
-                    if (cutOff) TrackFiles.videoDuration(projects.screen(id))
-                    else draft.recording.duration
-                if (duration <= 0.0) return StudioAssembled.Unfinished
+                if (!TrackFile.hasVideo(screen)) return StudioAssembled.Lost
+                val duration = TrackFile.finish(screen).videoSeconds
                 if (duration < MIN_DURATION) return StudioAssembled.Lost
-                val hasCamera =
-                    draft.recording.camera != null &&
-                        TrackFiles.join(
-                            projects.cameraSegments(id),
-                            SegmentTrack.VIDEO,
-                            cameraVideo,
-                            recovering = draft.recording.cameraDuration == null,
-                        )
-                if (hasCamera)
-                    TrackFiles.mux(
-                        listOf(cameraVideo),
-                        projects.camera(id),
-                        draft.recording.cameraDuration,
-                    )
-                val recorded =
-                    draft.recording.copy(
-                        duration = duration,
-                        insets = withBarColors(draft, projects.screen(id)),
-                    )
+                val camera =
+                    projects
+                        .camera(id)
+                        .takeIf { draft.recording.camera != null && TrackFile.hasVideo(it) }
+                        ?.let(TrackFile::finish)
                 val assembled =
                     draft.copy(
                         recording =
-                            if (hasCamera) {
-                                val length =
-                                    recorded.cameraDuration
-                                        ?: TrackFiles.videoDuration(projects.camera(id))
-                                if (length <= 0.0) return StudioAssembled.Unfinished
-                                recorded.copy(cameraDuration = length)
-                            } else {
-                                recorded.copy(camera = null, cameraOffset = 0.0)
-                            },
-                        clips = if (cutOff) listOf(EditRange(0.0, duration)) else draft.clips,
+                            draft.recording.copy(
+                                duration = duration,
+                                insets = withBarColors(draft, screen),
+                                camera = draft.recording.camera.takeIf { camera != null },
+                                cameraOffset =
+                                    if (camera != null) draft.recording.cameraOffset else 0.0,
+                                cameraDuration = camera?.videoSeconds,
+                            ),
+                        clips = listOf(EditRange(0.0, duration)),
                     )
                 projects.save(assembled)
                 assembled
             } catch (_: IOException) {
                 return StudioAssembled.Unfinished
-            } catch (_: IllegalStateException) {
-                return StudioAssembled.Unfinished
-            } catch (_: IllegalArgumentException) {
-                return StudioAssembled.Unfinished
-            } finally {
-                listOf(video, audio, cameraVideo).forEach { it.delete() }
             }
         projects.finished(id)
         return StudioAssembled.Saved(project)

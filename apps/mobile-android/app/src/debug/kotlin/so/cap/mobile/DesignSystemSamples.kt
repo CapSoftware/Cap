@@ -276,7 +276,7 @@ fun FloatingSamples(toasts: ToastCenter) {
             onDismiss = { renaming = false },
             confirmEnabled = name.text.isNotBlank(),
         ) {
-            CapField(name, "Name", showsLabel = false, clearable = true)
+            CapField(name, "Name", showsLabel = false, clearable = true, takesFocus = true)
         }
     }
     if (sheet) {

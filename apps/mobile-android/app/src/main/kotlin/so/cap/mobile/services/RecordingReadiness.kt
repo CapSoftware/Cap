@@ -8,8 +8,6 @@ import so.cap.kit.RecordingSpace
 import so.cap.media.VideoFormat
 import so.cap.mobile.app.AppServices
 
-internal const val STUDIO_COPIES = 2
-
 object RecordingReadiness {
     fun blocker(context: Context, services: AppServices, kind: RecordingKind): RecordingBlocker? {
         if (kind != RecordingKind.STUDIO && services.vault.credentials == null) {
@@ -39,13 +37,25 @@ object RecordingReadiness {
     internal fun forecast(
         kind: RecordingKind,
         bitrate: Int =
-            if (kind == RecordingKind.CAMERA) VideoFormat.CAMERA_BITRATE
-            else VideoFormat.screenBitrate(1080, 1920),
-    ) = RecordingSpace(bitrate, if (kind == RecordingKind.STUDIO) STUDIO_COPIES else 1)
+            when (kind) {
+                RecordingKind.CAMERA -> VideoFormat.CAMERA_BITRATE
+                RecordingKind.INSTANT -> VideoFormat.screenBitrate(1080, 1920)
+                RecordingKind.STUDIO -> VideoFormat.studioBitrate(1080, 1920)
+            },
+    ) = RecordingSpace(bitrate)
 
     internal fun spaceLeft(directory: File, forecast: RecordingSpace): SpaceLeft {
-        val free = StatFs(directory.path).availableBytes
+        val free = freeBytes(directory)
         val seconds = forecast.secondsLeft(free)
         return SpaceLeft(free, seconds, seconds < RecordingSpace.LOW_SECONDS)
     }
+
+    // A recording's folder can be deleted at any moment, even between looking for it and asking
+    // about it, and StatFs throws when it's gone. A parent is on the same storage.
+    private fun freeBytes(directory: File): Long =
+        try {
+            StatFs(directory.path).availableBytes
+        } catch (gone: IllegalArgumentException) {
+            freeBytes(directory.parentFile ?: throw gone)
+        }
 }
