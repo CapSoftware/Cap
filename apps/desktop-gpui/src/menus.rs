@@ -1140,7 +1140,6 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 quit_with_unconfirmed_recording(cx);
                 return;
             }
-            crate::permissions::cancel_relaunch(cx);
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
                 let message = match session.error.as_deref() {
                     Some(error) => {
@@ -1165,6 +1164,8 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 );
                 if quit_anyway {
                     cx.update(quit_with_unconfirmed_recording);
+                } else {
+                    cx.update(crate::permissions::cancel_relaunch);
                 }
             })
             .detach();
