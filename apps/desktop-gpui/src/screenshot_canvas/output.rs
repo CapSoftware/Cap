@@ -2015,8 +2015,7 @@ fn write_temp_png(
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bundle.hash(&mut hasher);
-    let dir = std::env::temp_dir()
-        .join("cap-screenshot-output")
+    let dir = temp_png_root()
         .join(purpose)
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -2028,6 +2027,51 @@ fn write_temp_png(
     let path = dir.join(format!("{safe}.png"));
     write_image(image, SaveFormat::Png, &path, &meta)?;
     Ok(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+const TEMP_PNG_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[cfg(not(target_os = "linux"))]
+fn temp_png_root() -> PathBuf {
+    std::env::temp_dir().join("cap-screenshot-output")
+}
+
+/// Runs at launch, so no print, share or drag of this session can still be
+/// reading a file it removes.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sweep_temp_pngs() {
+    sweep_temp_pngs_in(&temp_png_root(), TEMP_PNG_KEEP);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sweep_temp_pngs_in(root: &Path, keep: std::time::Duration) {
+    let Ok(purposes) = std::fs::read_dir(root) else {
+        return;
+    };
+    for purpose in purposes.flatten() {
+        let Ok(captures) = std::fs::read_dir(purpose.path()) else {
+            continue;
+        };
+        for capture in captures.flatten() {
+            let dir = capture.path();
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let old = file
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > keep);
+                if old {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+            let _ = std::fs::remove_dir(&dir);
+        }
+    }
 }
 
 /// A newer file for the same capture and purpose replaces the one before, so
@@ -2082,6 +2126,33 @@ fn write_temp_png_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn the_launch_sweep_removes_only_day_old_screenshot_temp_files() {
+        let root = tempfile::tempdir().unwrap();
+        let old_dir = root.path().join("drag").join("aaaa");
+        let fresh_dir = root.path().join("share").join("bbbb");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        let old = old_dir.join("Old.png");
+        let fresh = fresh_dir.join("Fresh.png");
+        std::fs::write(&old, b"png").unwrap();
+        std::fs::write(&fresh, b"png").unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+
+        sweep_temp_pngs_in(root.path(), TEMP_PNG_KEEP);
+
+        assert!(!old.exists());
+        assert!(!old_dir.exists());
+        assert!(fresh.exists());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
