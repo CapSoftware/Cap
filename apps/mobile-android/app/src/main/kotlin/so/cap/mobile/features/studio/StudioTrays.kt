@@ -1,0 +1,611 @@
+package so.cap.mobile.features.studio
+
+import androidx.annotation.StringRes
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import java.util.Locale
+import kotlin.math.roundToInt
+import so.cap.kit.AspectRatio
+import so.cap.kit.BackgroundConfiguration
+import so.cap.kit.BackgroundSource
+import so.cap.kit.CapFormat
+import so.cap.kit.DeviceFinish
+import so.cap.kit.DeviceStyle
+import so.cap.kit.StatusBars
+import so.cap.kit.Studio
+import so.cap.kit.StudioLayout
+import so.cap.kit.StudioLook
+import so.cap.kit.StudioProject
+import so.cap.kit.StudioTouch
+import so.cap.kit.StudioTrack
+import so.cap.kit.ZoomSegment
+import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
+
+/** The way back and the name of a tray, on one line. */
+@Composable
+internal fun TrayHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        BackButton(onBack)
+        Text(
+            title,
+            Modifier.semantics { heading() },
+            style = CapType.control,
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun <T> TrayTabs(
+    tabs: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onBack: () -> Unit,
+    tag: String,
+) {
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        BackButton(onBack)
+        LazyRow(Modifier.weight(1f).selectableGroup(), contentPadding = PaddingValues(end = 8.dp)) {
+            itemsIndexed(tabs) { _, (value, label) ->
+                val active = value == selected
+                Box(
+                    Modifier.height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .selectable(active, role = Role.Tab) { onSelect(value) }
+                        .padding(horizontal = 10.dp)
+                        .testTag("$tag-${value.toString().lowercase(Locale.ROOT)}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = CapType.control,
+                        color = if (active) Color.White else CapTheme.colors.onCanvasSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class BackgroundTab(@StringRes val label: Int) {
+    Looks(R.string.background_looks),
+    Colour(R.string.background_colours),
+    Spacing(R.string.background_spacing),
+    Frame(R.string.studio_tool_frame),
+}
+
+@Composable
+internal fun BackgroundTray(
+    model: StudioEditorModel,
+    stills: StudioStills,
+    modifier: Modifier = Modifier,
+) {
+    val project = model.shown
+    val background = project.background
+    fun change(next: BackgroundConfiguration) = model.changeShown(project.copy(background = next))
+    fun adjust(next: BackgroundConfiguration) = model.adjustShown(project.copy(background = next))
+    var tab by rememberSaveable { mutableStateOf(BackgroundTab.Looks) }
+    Column(modifier) {
+        TrayTabs(
+            BackgroundTab.entries.map { it to stringResource(it.label) },
+            tab,
+            { tab = it },
+            model::closePanel,
+            "studio-background",
+        )
+        when (tab) {
+            BackgroundTab.Looks ->
+                MiniatureStrip(
+                    StudioLook.entries.map { look ->
+                        MiniatureChoice(
+                            stringResource(look.label),
+                            project.copy(background = look.on(background)),
+                            StudioLook.of(background) == look,
+                            "studio-look-${look.name.lowercase(Locale.ROOT)}",
+                        )
+                    },
+                    stills,
+                ) {
+                    change(it.background)
+                }
+            BackgroundTab.Colour ->
+                MiniatureStrip(
+                    sources().map { (source, label) ->
+                        MiniatureChoice(
+                            label,
+                            project.copy(background = background.copy(source = source)),
+                            background.source == source,
+                            "studio-background-source",
+                        )
+                    },
+                    stills,
+                ) {
+                    change(it.background)
+                }
+            BackgroundTab.Spacing ->
+                Column(
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                ) {
+                    PanelTickSlider(
+                        label = stringResource(R.string.background_padding),
+                        value = background.padding,
+                        range = 0f..StudioTouch.MAX_PADDING.toFloat(),
+                        onAdjust = { adjust(background.copy(padding = it)) },
+                        onFinished = model::finishAdjusting,
+                        modifier = Modifier.testTag("studio-background-padding"),
+                    )
+                    PanelTickSlider(
+                        label = stringResource(R.string.background_rounding),
+                        value = background.rounding,
+                        range = 0f..60f,
+                        onAdjust = { adjust(background.copy(rounding = it)) },
+                        onFinished = model::finishAdjusting,
+                        modifier = Modifier.testTag("studio-background-rounding"),
+                    )
+                    PanelTickSlider(
+                        label = stringResource(R.string.background_shadow),
+                        value = background.shadow,
+                        range = 0f..100f,
+                        onAdjust = { adjust(background.copy(shadow = it)) },
+                        onFinished = model::finishAdjusting,
+                        modifier = Modifier.testTag("studio-background-shadow"),
+                    )
+                }
+            BackgroundTab.Frame -> FrameTab(model, project, stills, ::change)
+        }
+    }
+}
+
+private val StudioLook.label: Int
+    get() =
+        when (this) {
+            StudioLook.SKY -> R.string.background_sky
+            StudioLook.PHONE -> R.string.frame_phone
+            StudioLook.PAPER -> R.string.background_paper
+            StudioLook.DUSK -> R.string.background_dusk
+            StudioLook.NIGHT -> R.string.look_night
+            StudioLook.PLAIN -> R.string.look_plain
+        }
+
+@Composable
+private fun sources(): List<Pair<BackgroundSource, String>> {
+    val design =
+        DesignWallpaper.entries.map {
+            BackgroundSource.Wallpaper(it.id) to
+                stringResource(
+                    when (it) {
+                        DesignWallpaper.Sky -> R.string.background_sky
+                        DesignWallpaper.Dusk -> R.string.background_dusk
+                        DesignWallpaper.Paper -> R.string.background_paper
+                        DesignWallpaper.Ink -> R.string.background_ink
+                        DesignWallpaper.Mint -> R.string.background_mint
+                        DesignWallpaper.Sand -> R.string.background_sand
+                    }
+                )
+        }
+    val photographs =
+        Wallpaper.entries.mapIndexed { index, it ->
+            BackgroundSource.Wallpaper(it.id) to
+                stringResource(R.string.background_wallpaper_name, index + 1)
+        }
+    val gradients =
+        Studio.GRADIENT_PRESETS.mapIndexed { index, it ->
+            it to stringResource(R.string.background_gradient_name, index + 1)
+        }
+    val colours =
+        Studio.COLORS.mapIndexed { index, it ->
+            BackgroundSource.Color(it) to stringResource(R.string.background_colour_name, index + 1)
+        }
+    return design + photographs + gradients + colours
+}
+
+@Composable
+private fun FrameTab(
+    model: StudioEditorModel,
+    project: StudioProject,
+    stills: StudioStills,
+    change: (BackgroundConfiguration) -> Unit,
+) {
+    val background = project.background
+    val device = background.device
+    fun with(frame: Boolean, line: Boolean, finish: DeviceFinish = device.finish) =
+        project.copy(
+            background =
+                background.copy(device = device.copy(frame = frame, line = line, finish = finish))
+        )
+    val statusBarKnown =
+        model.insets?.let { StatusBars.geometry(it.insets, project.recording.screen) } != null
+    val choices =
+        listOf(
+            Triple(R.string.frame_none, "none", with(frame = false, line = false)),
+            Triple(R.string.frame_thin_line, "line", with(frame = false, line = true)),
+            Triple(
+                R.string.frame_phone_dark,
+                "phone-dark",
+                with(frame = true, line = false, DeviceFinish.DARK),
+            ),
+            Triple(
+                R.string.frame_phone_light,
+                "phone-light",
+                with(frame = true, line = false, DeviceFinish.LIGHT),
+            ),
+        )
+    Row(Modifier.fillMaxSize()) {
+        MiniatureStrip(
+            choices.map { (label, tag, next) ->
+                MiniatureChoice(
+                    stringResource(label),
+                    next,
+                    next.background.device.sameFrame(device),
+                    "studio-frame-$tag",
+                )
+            },
+            stills,
+            Modifier.weight(1f),
+        ) {
+            change(it.background)
+        }
+        Column(
+            Modifier.width(168.dp)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 4.dp, end = 16.dp)
+        ) {
+            CleanStatusBarRow(
+                checked = device.cleanStatusBar,
+                needsConfirmation = project.recording.insets.any { it.insets.statusBarMayBeAbsent },
+                enabled = statusBarKnown,
+                onChange = { change(background.copy(device = device.copy(cleanStatusBar = it))) },
+                modifier = Modifier.testTag("studio-frame-status-row"),
+            )
+            if (device.frame)
+                PanelSwitchRow(
+                    title = stringResource(R.string.device_punch_hole),
+                    checked = device.punchHole,
+                    onChange = { change(background.copy(device = device.copy(punchHole = it))) },
+                    modifier = Modifier.testTag("studio-frame-hole-row"),
+                )
+        }
+    }
+}
+
+private fun DeviceStyle.sameFrame(other: DeviceStyle): Boolean =
+    frame == other.frame && line == other.line && (!frame || finish == other.finish)
+
+private val AspectRatio.label: Int
+    get() =
+        when (this) {
+            AspectRatio.AUTO -> R.string.reframe_original
+            AspectRatio.VERTICAL -> R.string.reframe_vertical
+            AspectRatio.SQUARE -> R.string.reframe_square
+            AspectRatio.WIDE -> R.string.reframe_wide
+            AspectRatio.CLASSIC -> R.string.aspect_classic
+            AspectRatio.TALL -> R.string.aspect_tall
+        }
+
+private val Shapes =
+    listOf(
+        AspectRatio.AUTO,
+        AspectRatio.VERTICAL,
+        AspectRatio.SQUARE,
+        AspectRatio.WIDE,
+        AspectRatio.TALL,
+        AspectRatio.CLASSIC,
+    )
+
+@Composable
+internal fun ShapeTray(
+    model: StudioEditorModel,
+    stills: StudioStills,
+    modifier: Modifier = Modifier,
+) {
+    val project = model.project
+    Column(modifier) {
+        TrayHeader(stringResource(R.string.studio_tool_shape), model::closePanel)
+        MiniatureStrip(
+            Shapes.map { shape ->
+                MiniatureChoice(
+                    stringResource(shape.label),
+                    project.copy(aspectRatio = shape),
+                    project.aspectRatio == shape,
+                    "studio-shape-${shape.name.lowercase(Locale.ROOT)}",
+                )
+            },
+            stills,
+        ) {
+            model.change(project.copy(aspectRatio = it.aspectRatio))
+        }
+    }
+}
+
+internal class MiniatureChoice(
+    val label: String,
+    val project: StudioProject,
+    val selected: Boolean,
+    val tag: String,
+)
+
+private val MiniatureGap = 14.dp
+private val MiniatureRing = 3.dp
+
+/** The person's own frame, once per choice. Tapping one puts it on the picture. */
+@Composable
+internal fun MiniatureStrip(
+    choices: List<MiniatureChoice>,
+    stills: StudioStills,
+    modifier: Modifier = Modifier,
+    onChoose: (StudioProject) -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val picture = (maxHeight - 40.dp).coerceIn(56.dp, 160.dp)
+        val chosen = choices.indexOfFirst { it.selected }.coerceAtLeast(0)
+        val list = rememberLazyListState((chosen - 1).coerceAtLeast(0))
+        LazyRow(
+            Modifier.fillMaxSize().selectableGroup(),
+            state = list,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(MiniatureGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            itemsIndexed(choices) { _, choice ->
+                val base = StudioLayout.baseSize(choice.project)
+                Column(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .selectable(choice.selected, role = Role.RadioButton) {
+                            onChoose(choice.project)
+                        }
+                        .testTag(choice.tag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.then(
+                                if (choice.selected)
+                                    Modifier.border(
+                                        2.dp,
+                                        Color.White,
+                                        RoundedCornerShape(6.dp + MiniatureRing),
+                                    )
+                                else Modifier
+                            )
+                            .padding(MiniatureRing)
+                    ) {
+                        StudioMiniature(
+                            choice.project,
+                            stills,
+                            Modifier.height(picture)
+                                .aspectRatio((base.width / base.height).toFloat())
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                    }
+                    Text(
+                        choice.label,
+                        Modifier.padding(top = 2.dp),
+                        style = CapType.small,
+                        color =
+                            if (choice.selected) Color.White else CapTheme.colors.onCanvasSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Every zoom as the part of the recording it shows. The timeline stays, so both can be tapped. */
+@Composable
+internal fun ZoomTray(
+    model: StudioEditorModel,
+    onSuggest: () -> Unit,
+    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    modifier: Modifier = Modifier,
+) {
+    val project = model.project
+    val analysis = model.analysis
+    Row(modifier.testTag("studio-zoom-tray"), verticalAlignment = Alignment.CenterVertically) {
+        BackButton(model::closePanel)
+        LazyRow(
+            Modifier.weight(1f).fillMaxHeight(),
+            contentPadding = PaddingValues(end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (analysis is StudioEditorModel.ZoomAnalysis.Running) {
+                item("running") {
+                    TrayStatus(
+                        stringResource(
+                            R.string.zoom_analysing,
+                            (analysis.progress * 100).roundToInt(),
+                        ),
+                        stringResource(R.string.zoom_stop),
+                        "studio-zoom-stop",
+                        model::stopSuggesting,
+                    )
+                }
+            } else if (project.zoomSegments.isEmpty()) {
+                item("empty") {
+                    val (text, action) =
+                        when (analysis) {
+                            is StudioEditorModel.ZoomAnalysis.Failed ->
+                                R.string.zoom_analysis_failed to R.string.editor_retry
+                            is StudioEditorModel.ZoomAnalysis.Finished ->
+                                R.string.zoom_none_found to R.string.zoom_find_again
+                            else -> R.string.zoom_none to R.string.zoom_suggest
+                        }
+                    TrayStatus(
+                        stringResource(text),
+                        stringResource(action),
+                        "studio-zoom-suggest",
+                        onSuggest,
+                    )
+                }
+            }
+            itemsIndexed(project.zoomSegments) { index, zoom ->
+                ZoomCard(model, zoom, frameAt) { model.select(TimelineSelection.Zoom(index)) }
+            }
+            item("add") {
+                ActionButton(
+                    StudioAction(
+                        stringResource(R.string.zoom_add_here),
+                        R.drawable.ic_add,
+                        "studio-zoom-add",
+                        enabled = !model.isPlaying && project.addingZoom(model.outputTime) != null,
+                        onClick = model::addZoom,
+                    ),
+                    76.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TrayStatus(text: String, action: String, tag: String, onAction: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text,
+            Modifier.width(196.dp),
+            style = CapType.small,
+            color = CapTheme.colors.onCanvasSecondary,
+            maxLines = 3,
+        )
+        EditorAction(
+            action,
+            onAction,
+            Modifier.padding(horizontal = 8.dp).testTag(tag),
+            foreground = CapTheme.colors.link,
+        )
+    }
+}
+
+@Composable
+private fun ZoomCard(
+    model: StudioEditorModel,
+    zoom: ZoomSegment,
+    frameAt: (suspend (Double) -> ImageBitmap?)?,
+    onClick: () -> Unit,
+) {
+    val time = CapFormat.timestamp(zoom.start)
+    val factor = String.format(Locale.ROOT, "%.1f×", zoom.amount)
+    val place = zoomPlace(zoom)
+    val label = stringResource(R.string.zoom_spoken, time, factor, place)
+    val source = model.timeline.sourceTime(zoom.start + zoom.duration / 2)
+    val image by
+        produceState<ImageBitmap?>(null, source, frameAt) { value = frameAt?.invoke(source) }
+    Row(
+        Modifier.fillMaxHeight()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = label }
+            .testTag("studio-zoom-card")
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Canvas(Modifier.size(44.dp, 52.dp).clip(RoundedCornerShape(8.dp))) {
+            drawRect(Color.White.copy(alpha = 0.1f))
+            image?.let { drawZoomed(it, zoom, model.project.recording.screen) }
+        }
+        Column {
+            Text(time, style = CapType.secondary.monospacedDigit(), color = Color.White)
+            Text(
+                factor,
+                style = CapType.small.monospacedDigit(),
+                color = CapTheme.colors.onCanvasSecondary,
+            )
+        }
+    }
+}
+
+/**
+ * The recording at the zoom's own strength, with its focus as near the middle as the edges allow.
+ */
+private fun DrawScope.drawZoomed(image: ImageBitmap, zoom: ZoomSegment, track: StudioTrack) {
+    val fill = maxOf(size.width / track.width, size.height / track.height) * zoom.amount.toFloat()
+    val whole = Size(track.width * fill, track.height * fill)
+    fun start(focus: Double, length: Float, room: Float) =
+        (room / 2 - focus.toFloat() * length).coerceIn(room - length, 0f)
+    val left = start(zoom.x, whole.width, size.width)
+    val top = start(zoom.y, whole.height, size.height)
+    clipRect { drawCropped(image, Rect(Offset(left, top), whole)) }
+}
+
+@Composable
+internal fun zoomPlace(zoom: ZoomSegment): String {
+    fun third(value: Double) =
+        when {
+            value < 1.0 / 3 -> 0
+            value > 2.0 / 3 -> 2
+            else -> 1
+        }
+    return stringResource(ZoomPlaces[third(zoom.y) * 3 + third(zoom.x)])
+}
+
+private val ZoomPlaces =
+    listOf(
+        R.string.zoom_place_top_left,
+        R.string.zoom_place_top,
+        R.string.zoom_place_top_right,
+        R.string.zoom_place_left,
+        R.string.zoom_place_centre,
+        R.string.zoom_place_right,
+        R.string.zoom_place_bottom_left,
+        R.string.zoom_place_bottom,
+        R.string.zoom_place_bottom_right,
+    )
+
+internal val TrayInset: Dp = 16.dp

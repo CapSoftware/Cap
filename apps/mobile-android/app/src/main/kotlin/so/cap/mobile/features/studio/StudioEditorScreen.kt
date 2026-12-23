@@ -1,561 +1,455 @@
 package so.cap.mobile.features.studio
 
 import androidx.activity.compose.BackHandler
-import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import java.util.Locale
-import so.cap.kit.CapFormat
-import so.cap.kit.StatusBars
+import kotlinx.coroutines.delay
+import so.cap.kit.StudioFrame
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
-import so.cap.mobile.designsystem.monospacedDigit
+
+/** What the picture is made of: the live players, or a still in a test. */
+class StudioPicture(
+    val screen: @Composable (Modifier) -> Unit,
+    val camera: (@Composable (Modifier) -> Unit)? = null,
+    val captions: StageCaptions? = null,
+    val stills: StudioStills = StudioStills.NONE,
+    /** The recording at a source time, for thumbnails. */
+    val frameAt: (suspend (Double) -> ImageBitmap?)? = null,
+)
+
+/** The parts of the editor that are built elsewhere. Each lays out from the size it is given. */
+class StudioSlots(
+    val timeline: @Composable (Modifier) -> Unit,
+    val words: @Composable (Modifier) -> Unit,
+    val captions: @Composable (Modifier) -> Unit,
+    val export: @Composable (Modifier) -> Unit,
+    /** The bottom row while Hide is open. Without it the tool is not offered. */
+    val hide: (@Composable (Modifier) -> Unit)? = null,
+    /** Drawn over the recording, inside the zoom. Read the zoom only while drawing. */
+    val stage: (@Composable (StudioFrame, () -> StudioZoom) -> Unit)? = null,
+)
+
+private val StudioEditorModel.Tool.tray: StudioTraySize
+    get() =
+        when (this) {
+            StudioEditorModel.Tool.BACKGROUND,
+            StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
+            StudioEditorModel.Tool.WORDS,
+            StudioEditorModel.Tool.CAPTIONS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.ZOOM,
+            StudioEditorModel.Tool.CAMERA,
+            StudioEditorModel.Tool.HIDE -> StudioTraySize.ROW
+        }
 
 @Composable
 fun StudioEditorScreen(
     model: StudioEditorModel,
+    export: StudioExportModel,
+    picture: StudioPicture,
+    slots: StudioSlots,
     onClose: () -> Unit,
     onSuggestZooms: () -> Unit,
     onExport: () -> Unit,
-    export: StudioExportModel,
-    exportContent: @Composable (Modifier) -> Unit,
-    camera: (@Composable (Modifier) -> Unit)?,
-    overlay: (@Composable (Modifier) -> Unit)?,
-    captions: @Composable (Modifier) -> Unit,
-    cleanup: @Composable (Modifier) -> Unit,
     onRetrySave: (() -> Unit)? = null,
-    screen: @Composable (Modifier) -> Unit,
 ) {
-    var expanded by remember(model) { mutableStateOf(false) }
-    val tray =
-        when {
-            export.isOpen -> EditorTray.OUTPUT
-            expanded -> EditorTray.PREVIEW
-            model.tool != null -> EditorTray.PANEL
-            else -> EditorTray.TOOLS
-        }
+    var full by remember(model) { mutableStateOf(false) }
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
             exporting -> export.cancel()
             export.isOpen -> export.dismiss()
-            expanded -> expanded = false
+            full -> full = false
             model.tool != null -> model.closePanel()
-            model.activeClip != null -> model.clearSelection()
+            model.selection != TimelineSelection.Nothing -> model.select(TimelineSelection.Nothing)
             else -> onClose()
         }
     }
     BackHandler(enabled = !exporting, onBack = back)
-    EditorWorkspace(
-        tray = tray,
-        video = true,
-        tag = "studio-editor",
-        header = {
-            if (exporting) {
-                Text(
-                    stringResource(R.string.recorder_mode_studio_short),
-                    style = CapType.panelHeading,
-                    color = Color.White,
-                )
-            } else
-                EditorHeader(
-                    title = stringResource(R.string.recorder_mode_studio_short),
-                    closeLabel = stringResource(R.string.studio_close),
-                    onClose = back,
-                    canUndo = model.canUndo,
-                    canRedo = model.canRedo,
-                    onUndo = model::undo,
-                    onRedo = model::redo,
-                    actionLabel = stringResource(R.string.studio_export),
-                    actionTag = "studio-export",
-                    onAction = onExport.takeUnless { export.isOpen },
-                    actionIcon = R.drawable.ic_arrow_upward,
-                )
-        },
-        media = { layout ->
-            Column(Modifier.fillMaxSize()) {
-                val opacity by
-                    animateFloatAsState(
-                        targetValue = if (exporting) 0.45f else 1f,
-                        animationSpec = CapMotion.colour(),
-                        label = "studio preview export opacity",
+    val statusBarPreview = remember { mutableStateOf(false) }
+    val tray =
+        when {
+            export.isOpen -> StudioTraySize.TALL
+            else -> model.tool?.tray ?: StudioTraySize.ROW
+        }
+    CapTheme(darkTheme = true) {
+        CompositionLocalProvider(LocalStatusBarPreview provides statusBarPreview) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize()
+                    .background(CapTheme.colors.viewer)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .testTag("studio-editor")
+            ) {
+                val window =
+                    with(LocalDensity.current) {
+                        LocalWindowInfo.current.containerSize.height.toDp()
+                    }
+                val plan =
+                    StudioPlan(
+                        maxWidth,
+                        maxHeight,
+                        minOf(window, maxHeight * 1.12f),
+                        tray,
+                        LocalDensity.current.fontScale,
+                        full,
                     )
-                PreviewFrame(
-                    model = model,
-                    expanded = expanded,
-                    cameraMovable =
-                        !export.isOpen &&
-                            !expanded &&
-                            (model.tool == null || model.tool == StudioEditorModel.Tool.CAMERA),
-                    camera = camera,
-                    overlay = overlay,
-                    screen = screen,
-                    modifier =
-                        Modifier.weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .alpha(opacity)
-                            .testTag("studio-preview"),
-                )
-                if (layout.transport > 0.dp) {
-                    PlaybackRow(
+                val bottom by animateDpAsState(plan.bottom, bench(), label = "studio bench")
+                val header by animateDpAsState(plan.header, bench(), label = "studio header")
+                val bench: @Composable (Modifier) -> Unit = { modifier ->
+                    Bench(
                         model,
-                        expanded,
-                        { expanded = !expanded },
-                        Modifier.height(layout.transport),
-                        export.isOpen,
+                        export,
+                        picture,
+                        slots,
+                        onSuggestZooms,
+                        plan,
+                        modifier,
                     )
-                    if (!expanded) {
-                        StudioTimeline(
-                            model = model,
-                            big = tray == EditorTray.TOOLS,
-                            interactive = !export.isOpen,
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .height(layout.timeline)
-                                    .padding(horizontal = 20.dp),
-                        )
-                    }
                 }
-                if (onRetrySave != null && !expanded && !export.isOpen) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(CapTheme.colors.selectedTray)
-                            .padding(horizontal = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            stringResource(R.string.studio_save_failed),
-                            Modifier.weight(1f),
-                            color = Color.White,
-                            style = CapType.secondary,
-                        )
-                        EditorAction(
-                            stringResource(R.string.editor_retry),
-                            onRetrySave,
-                            foreground = CapTheme.colors.link,
-                        )
-                    }
-                }
-            }
-        },
-        tools = {
-            val tool = model.tool
-            key(tray, tool, model.activeClip) {
-                when {
-                    export.isOpen ->
-                        exportContent(
-                            Modifier.fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
-                                .testTag("studio-export-panel")
-                        )
-                    tool != null ->
-                        Box(
-                            Modifier.fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 8.dp)
-                                .testTag("studio-panel")
-                        ) {
-                            StudioPanel(model, tool, onSuggestZooms, captions, cleanup)
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        if (!plan.beside)
+                            Header(model, export, back, onExport, Modifier.height(header))
+                        Box(Modifier.weight(1f).fillMaxWidth().testTag("studio-preview")) {
+                            Stage(
+                                model,
+                                export,
+                                picture,
+                                slots,
+                                full,
+                                Modifier.fillMaxSize()
+                                    .padding(horizontal = if (full) 0.dp else 16.dp),
+                            )
+                            Notes(
+                                model,
+                                onRetrySave.takeUnless { export.isOpen },
+                                Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                            )
                         }
-                    model.activeClip != null -> ClipActions(model)
-                    else -> RootToolRow(model)
+                        StudioTransport(
+                            model,
+                            full,
+                            { full = !full },
+                            Modifier.fillMaxWidth().height(plan.transport),
+                        )
+                        when {
+                            !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
+                            !plan.filmBesidePicture ->
+                                slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+                        }
+                    }
+                    if (plan.beside) {
+                        Column(Modifier.width(plan.pane).fillMaxHeight()) {
+                            Header(model, export, back, onExport, Modifier.height(plan.header))
+                            if (plan.filmBesidePicture)
+                                slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+                            bench(Modifier.fillMaxWidth().weight(1f))
+                        }
+                    }
                 }
             }
-        },
-    )
+        }
+    }
+}
+
+private fun <T> bench() = spring<T>(Spring.DampingRatioNoBouncy, 700f)
+
+@Composable
+private fun Header(
+    model: StudioEditorModel,
+    export: StudioExportModel,
+    onClose: () -> Unit,
+    onExport: () -> Unit,
+    modifier: Modifier,
+) {
+    val alpha by animateFloatAsState(if (export.isOpen) 0f else 1f, label = "studio header")
+    Row(
+        modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditorIcon(
+            R.drawable.ic_cap_close,
+            stringResource(R.string.studio_close),
+            true,
+            onClose,
+        )
+        Spacer(Modifier.weight(1f))
+        Row(
+            Modifier.graphicsLayer { this.alpha = alpha },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val open = !export.isOpen
+            EditorIcon(
+                R.drawable.ic_cap_undo,
+                stringResource(R.string.studio_undo),
+                open && model.canUndo,
+                model::undo,
+            )
+            EditorIcon(
+                R.drawable.ic_cap_redo,
+                stringResource(R.string.studio_redo),
+                open && model.canRedo,
+                model::redo,
+            )
+            Spacer(Modifier.width(8.dp))
+            if (open)
+                EditorAction(
+                    stringResource(R.string.studio_export),
+                    onExport,
+                    Modifier.testTag("studio-export"),
+                    background = CapTheme.colors.action,
+                )
+        }
+    }
 }
 
 @Composable
-private fun PreviewFrame(
+private fun Stage(
     model: StudioEditorModel,
-    expanded: Boolean,
-    cameraMovable: Boolean,
-    camera: (@Composable (Modifier) -> Unit)?,
-    overlay: (@Composable (Modifier) -> Unit)?,
-    screen: @Composable (Modifier) -> Unit,
-    modifier: Modifier = Modifier,
+    export: StudioExportModel,
+    picture: StudioPicture,
+    slots: StudioSlots,
+    full: Boolean,
+    modifier: Modifier,
 ) {
     val project = model.shown
-    val zooming = !expanded && model.tool == StudioEditorModel.Tool.ZOOM
-    val selectedZoom =
-        model.selectedZoom
-            ?.let { project.zoomSegments.getOrNull(it) }
-            ?.takeIf { zooming && !model.isPlaying && it.contains(model.outputTime) }
+    val touch = remember(model) { StudioTouchActions(model) }
+    val hiding = model.tool == StudioEditorModel.Tool.HIDE
     val previewBar = LocalStatusBarPreview.current.value
+    val aim =
+        model.selectedZoom
+            ?.let { model.project.zoomSegments.getOrNull(it) }
+            ?.takeIf { !full && !model.isPlaying && !export.isOpen }
+    val insets by remember(model) { derivedStateOf { model.insets } }
+    val zoom = remember(model) { { model.zoom } }
     StudioStage(
         project =
             if (previewBar) project.copy(background = project.background.withCleanStatusBar())
             else project,
-        zoom = if (selectedZoom == null && !previewBar) model.zoom else StudioZoom.NONE,
+        zoom = if (previewBar) Unzoomed else zoom,
         modifier = modifier,
-        focus = selectedZoom,
-        onTapScreen = if (selectedZoom != null) model::focusZoom else null,
-        onDragScreen = if (selectedZoom != null) model::adjustZoom else null,
-        onDragFinished = if (selectedZoom != null) model::finishAdjusting else null,
-        onMoveCamera =
-            if (cameraMovable) {
-                { model.changeShown(project.copy(camera = project.camera.copy(position = it))) }
-            } else null,
-        highlightCamera = !expanded && model.tool == StudioEditorModel.Tool.CAMERA,
-        camera = camera,
-        overlay = overlay,
-        insets = model.insets,
-        screen = screen,
+        aim = aim,
+        touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
+        cameraSelected = model.selection == TimelineSelection.Camera && !full,
+        camera = picture.camera,
+        captions = picture.captions,
+        insets = insets,
+        layer = slots.stage,
+        screen = picture.screen,
     )
 }
 
+private val Unzoomed = { StudioZoom.NONE }
+
+private sealed interface BenchRow {
+    data object Tools : BenchRow
+
+    data object Zooms : BenchRow
+
+    data object Hide : BenchRow
+
+    data class Selected(val selection: TimelineSelection) : BenchRow
+}
+
+/** The timeline and the row under it, and the trays that come up over them. */
 @Composable
-private fun PlaybackRow(
+private fun Bench(
     model: StudioEditorModel,
-    expanded: Boolean,
-    onExpand: () -> Unit,
+    export: StudioExportModel,
+    picture: StudioPicture,
+    slots: StudioSlots,
+    onSuggestZooms: () -> Unit,
+    plan: StudioPlan,
     modifier: Modifier,
-    output: Boolean,
 ) {
-    val current = CapFormat.timestamp(model.outputTime)
-    val total = CapFormat.timestamp(model.timeline.outputDuration)
-    if (model.isScrubbing) {
-        BoxWithConstraints(
-            modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            contentAlignment = AbsoluteAlignment.CenterLeft,
-        ) {
-            val fraction =
-                if (model.timeline.sourceDuration > 0)
-                    (model.playheadSource / model.timeline.sourceDuration).toFloat()
-                else 0f
-            val measurer = rememberTextMeasurer()
-            val width =
-                with(LocalDensity.current) {
-                    measurer.measure(current, CapType.control).size.width.toDp()
-                } + 24.dp
-            Text(
-                current,
-                Modifier.absoluteOffset(
-                        x =
-                            (maxWidth * fraction - width / 2).coerceIn(
-                                0.dp,
-                                (maxWidth - width).coerceAtLeast(0.dp),
-                            )
-                    )
-                    .background(CapTheme.colors.link, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                style = CapType.control,
-                color = CapTheme.colors.viewer,
-            )
+    val tool = model.tool
+    val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
+    val rest =
+        when {
+            tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
+            tool == StudioEditorModel.Tool.HIDE && slots.hide != null -> BenchRow.Hide
+            model.selection != TimelineSelection.Nothing -> BenchRow.Selected(model.selection)
+            else -> BenchRow.Tools
         }
-        return
-    }
-    val compact = LocalDensity.current.fontScale > 1.3f || current.length > 5
-    Row(
-        modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val play = !model.isPlaying
-        if (!output)
-            IconButton(
-                onClick = model::togglePlay,
-                enabled = !model.previewUnavailable,
-                modifier =
-                    Modifier.size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (model.tool == null) Color.White else CapTheme.colors.selectedTray
-                        ),
-            ) {
-                Icon(
-                    painterResource(if (play) R.drawable.ic_cap_play else R.drawable.ic_cap_pause),
-                    stringResource(if (play) R.string.player_play else R.string.player_pause),
-                    Modifier.size(24.dp).alpha(if (model.previewUnavailable) 0.35f else 1f),
-                    tint = if (model.tool == null) CapTheme.colors.viewer else Color.White,
-                )
+    Box(modifier) {
+        Column(
+            Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
+            AnimatedContent(
+                rest,
+                Modifier.fillMaxWidth().height(plan.row),
+                transitionSpec = {
+                    (fadeIn(bench()) + slideInVertically(bench()) { it / 6 }) togetherWith
+                        fadeOut(spring(stiffness = Spring.StiffnessHigh))
+                },
+                contentKey = {
+                    if (it is BenchRow.Selected) it.selection::class else it::class
+                },
+                label = "studio row",
+            ) { shown ->
+                val fill = Modifier.fillMaxSize()
+                when (shown) {
+                    BenchRow.Tools -> StudioToolRow(model, slots.hide != null, fill)
+                    BenchRow.Zooms -> ZoomTray(model, onSuggestZooms, picture.frameAt, fill)
+                    BenchRow.Hide -> slots.hide?.invoke(fill)
+                    is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
+                }
             }
+        }
+        AnimatedContent(
+            if (export.isOpen) null to true else over to false,
+            Modifier.fillMaxSize(),
+            transitionSpec = {
+                (fadeIn(bench()) + slideInVertically(bench()) { it / 8 }) togetherWith
+                    (fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                        slideOutVertically(bench()) { it / 8 })
+            },
+            label = "studio tray",
+        ) { (shown, exports) ->
+            val fill =
+                Modifier.fillMaxSize().background(CapTheme.colors.viewer).testTag("studio-panel")
+            when {
+                exports ->
+                    slots.export(fill.padding(horizontal = 20.dp).testTag("studio-export-panel"))
+                shown == StudioEditorModel.Tool.BACKGROUND ->
+                    BackgroundTray(model, picture.stills, fill)
+                shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
+                shown == StudioEditorModel.Tool.WORDS -> TallTray(model, shown, fill, slots.words)
+                shown == StudioEditorModel.Tool.CAPTIONS ->
+                    TallTray(model, shown, fill, slots.captions)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TallTray(
+    model: StudioEditorModel,
+    tool: StudioEditorModel.Tool,
+    modifier: Modifier,
+    content: @Composable (Modifier) -> Unit,
+) {
+    Column(modifier) {
+        TrayHeader(toolLabel(tool), model::closePanel)
+        content(Modifier.fillMaxWidth().weight(1f))
+    }
+}
+
+/** What Cap did on its own, or could not do, over the foot of the picture. */
+@Composable
+private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier: Modifier) {
+    val note = model.note
+    val timing = LocalAccessibilityManager.current
+    LaunchedEffect(note) {
+        if (note == null) return@LaunchedEffect
+        delay(
+            timing?.calculateRecommendedTimeoutMillis(
+                NOTE_MILLIS,
+                containsIcons = false,
+                containsText = true,
+                containsControls = true,
+            ) ?: NOTE_MILLIS
+        )
+        model.dismissNote()
+    }
+    var last by remember { mutableStateOf(note) }
+    if (note != null && note != last) last = note
+    AnimatedVisibility(
+        note != null || onRetrySave != null,
+        modifier,
+        enter = fadeIn(bench()) + slideInVertically(bench()) { it / 2 },
+        exit = fadeOut() + slideOutVertically(bench()) { it / 2 },
+    ) {
+        val failed = onRetrySave != null
         Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()).semantics(
-                mergeDescendants = true
-            ) {},
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.clip(RoundedCornerShape(12.dp))
+                .background(CapTheme.colors.tray)
+                .padding(start = 16.dp, end = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .testTag("studio-note"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                current,
-                color = Color.White,
-                style = if (compact) CapType.control.monospacedDigit() else CapType.mediaTime,
-            )
-            Text(
-                stringResource(R.string.studio_time_total, total),
-                color = CapTheme.colors.onCanvasSecondary,
-                style = CapType.bodyText.monospacedDigit(),
-            )
-        }
-        if (!output)
-            EditorIcon(
-                if (expanded) R.drawable.ic_cap_close else R.drawable.ic_fullscreen,
-                stringResource(
-                    if (expanded) R.string.player_close_fullscreen else R.string.player_fullscreen
-                ),
-                true,
-                onExpand,
-            )
-    }
-}
-
-@Composable
-private fun RootToolRow(model: StudioEditorModel) {
-    val tools =
-        listOf(
-            StudioEditorModel.Tool.ZOOM,
-            StudioEditorModel.Tool.CAMERA,
-            StudioEditorModel.Tool.CAPTIONS,
-            StudioEditorModel.Tool.BACKGROUND,
-            StudioEditorModel.Tool.FRAME,
-            StudioEditorModel.Tool.REFRAME,
-            StudioEditorModel.Tool.CLEANUP,
-        )
-    val clips =
-        EditorTool(
-            stringResource(R.string.studio_tool_clips),
-            R.drawable.ic_content_cut,
-            "studio-tool-clips",
-        ) {
-            if (model.isPlaying) model.pause()
-            model.select(model.timeline.locate(model.outputTime)?.index)
-        }
-    val items = tools.associateWith { tool ->
-        EditorTool(
-            label = toolLabel(tool),
-            icon = toolIcon(tool),
-            tag = "studio-tool-" + tool.name.lowercase(Locale.ROOT),
-            badge =
-                model.project.zoomSegments
-                    .count { it.suggested || it.cause != null }
-                    .takeIf {
-                        tool == StudioEditorModel.Tool.ZOOM &&
-                            it > 0 &&
-                            model.project.zoomsSuggested
+            val text =
+                if (failed) stringResource(R.string.studio_save_failed)
+                else
+                    when (val shown = last) {
+                        is StudioEditorModel.Note.ZoomsAdded ->
+                            pluralStringResource(
+                                R.plurals.studio_zooms_added,
+                                shown.count,
+                                shown.count,
+                            )
+                        null -> ""
                     }
-                    ?.toString(),
-        ) {
-            model.choose(tool)
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth <= 360.dp || LocalDensity.current.fontScale > 1.3f) {
-            CompactEditorTools(
-                primary =
-                    listOf(
-                        clips,
-                        items.getValue(StudioEditorModel.Tool.ZOOM),
-                        items.getValue(StudioEditorModel.Tool.CAMERA),
-                        items.getValue(StudioEditorModel.Tool.CAPTIONS),
-                        items.getValue(StudioEditorModel.Tool.FRAME),
-                    ),
-                secondary =
-                    listOf(
-                        items.getValue(StudioEditorModel.Tool.BACKGROUND),
-                        items.getValue(StudioEditorModel.Tool.REFRAME),
-                        items.getValue(StudioEditorModel.Tool.CLEANUP),
-                    ),
-                columns = 3,
-                tag = "studio",
+            Text(
+                text,
+                Modifier.weight(1f, fill = false).padding(vertical = 12.dp),
+                color = Color.White,
+                style = CapType.secondary,
             )
-        } else {
-            EditorTools(
-                listOf(clips) + items.values,
-                maximumColumns = 4,
-                height = 68.dp,
-                modifier = Modifier.testTag("studio-tool-row"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ClipActions(model: StudioEditorModel) {
-    val index = model.activeClip ?: return
-    val timeline = model.displayedTimeline
-    val start = timeline.outputStarts[index]
-    val end = start + timeline.clips[index].duration
-    Column(
-        Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.studio_clip_number, index + 1),
-                    style = CapType.panelHeading,
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
-                Text(
-                    stringResource(
-                        R.string.studio_clip_range,
-                        CapFormat.timestamp(start),
-                        CapFormat.timestamp(end),
-                    ),
-                    style = CapType.secondary.monospacedDigit(),
-                    color = CapTheme.colors.onCanvasSecondary,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
-            }
+            Spacer(Modifier.width(8.dp))
             EditorAction(
-                stringResource(R.string.cap_done),
-                model::clearSelection,
-                Modifier.testTag("studio-clip-done"),
+                stringResource(if (failed) R.string.editor_retry else R.string.studio_undo),
+                { if (onRetrySave != null) onRetrySave() else model.undoNote() },
+                Modifier.testTag("studio-note-action"),
                 foreground = CapTheme.colors.link,
             )
         }
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            EditorAction(
-                stringResource(R.string.studio_split_at, CapFormat.timestamp(model.outputTime)),
-                model::split,
-                Modifier.weight(1f).testTag("studio-split"),
-                enabled = model.canSplit && model.timeline.locate(model.outputTime)?.index == index,
-                icon = R.drawable.ic_content_cut,
-                background = CapTheme.colors.selectedTray,
-            )
-            EditorAction(
-                stringResource(R.string.studio_delete_clip),
-                model::deleteSelected,
-                Modifier.weight(1f).testTag("studio-delete-clip"),
-                enabled = model.canDelete,
-                icon = R.drawable.ic_delete,
-                foreground = Color(0xFFFFCDD7),
-            )
-        }
     }
 }
 
-@Composable
-private fun StudioPanel(
-    model: StudioEditorModel,
-    tool: StudioEditorModel.Tool,
-    onSuggestZooms: () -> Unit,
-    captions: @Composable (Modifier) -> Unit,
-    cleanup: @Composable (Modifier) -> Unit,
-) {
-    if (tool == StudioEditorModel.Tool.CLEANUP) {
-        cleanup(Modifier.fillMaxWidth())
-        return
-    }
-    CapPanelScaffold(title = toolLabel(tool), onDone = model::closePanel) {
-        val project = model.shown
-        when (tool) {
-            StudioEditorModel.Tool.BACKGROUND ->
-                BackgroundPanel(
-                    background = project.background,
-                    onChange = { model.changeShown(project.copy(background = it)) },
-                    onAdjust = { model.adjustShown(project.copy(background = it)) },
-                    onAdjusted = model::finishAdjusting,
-                    modifier = Modifier.fillMaxWidth(),
-                    aspectRatio = project.aspectRatio.takeIf { model.reframe == null },
-                    onAspectRatio = { model.changeShown(project.copy(aspectRatio = it)) },
-                )
-            StudioEditorModel.Tool.CAMERA ->
-                CameraPanel(
-                    camera = project.camera,
-                    hasCamera = project.recording.camera != null,
-                    onChange = { model.changeShown(project.copy(camera = it)) },
-                    onAdjust = { model.adjustShown(project.copy(camera = it)) },
-                    onAdjusted = model::finishAdjusting,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            StudioEditorModel.Tool.ZOOM -> ZoomPanel(model, onSuggestZooms, Modifier.fillMaxWidth())
-            StudioEditorModel.Tool.FRAME ->
-                FramePanel(
-                    device = project.background.device,
-                    needsConfirmation =
-                        project.recording.insets.any { it.insets.statusBarMayBeAbsent },
-                    statusBarKnown =
-                        model.insets?.let {
-                            StatusBars.geometry(it.insets, project.recording.screen)
-                        } != null,
-                    onChange = {
-                        model.changeShown(
-                            project.copy(background = project.background.copy(device = it))
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            StudioEditorModel.Tool.REFRAME -> ReframePanel(model, Modifier.fillMaxWidth())
-            StudioEditorModel.Tool.CAPTIONS -> captions(Modifier.fillMaxWidth())
-            StudioEditorModel.Tool.CLEANUP -> Unit
-        }
-    }
-}
-
-@Composable
-private fun toolLabel(tool: StudioEditorModel.Tool): String =
-    when (tool) {
-        StudioEditorModel.Tool.BACKGROUND -> stringResource(R.string.studio_tool_background)
-        StudioEditorModel.Tool.CAMERA -> stringResource(R.string.studio_tool_camera)
-        StudioEditorModel.Tool.ZOOM -> stringResource(R.string.studio_tool_zoom)
-        StudioEditorModel.Tool.FRAME -> stringResource(R.string.studio_tool_frame)
-        StudioEditorModel.Tool.REFRAME -> stringResource(R.string.studio_tool_reframe)
-        StudioEditorModel.Tool.CAPTIONS -> stringResource(R.string.studio_tool_captions)
-        StudioEditorModel.Tool.CLEANUP -> stringResource(R.string.studio_tool_cleanup)
-    }
-
-@DrawableRes
-private fun toolIcon(tool: StudioEditorModel.Tool): Int =
-    when (tool) {
-        StudioEditorModel.Tool.BACKGROUND -> R.drawable.ic_studio_background
-        StudioEditorModel.Tool.CAMERA -> R.drawable.ic_studio_camera
-        StudioEditorModel.Tool.ZOOM -> R.drawable.ic_studio_zoom
-        StudioEditorModel.Tool.FRAME -> R.drawable.ic_studio_frame
-        StudioEditorModel.Tool.REFRAME -> R.drawable.ic_studio_reframe
-        StudioEditorModel.Tool.CAPTIONS -> R.drawable.ic_studio_captions
-        StudioEditorModel.Tool.CLEANUP -> R.drawable.ic_studio_cleanup
-    }
+private const val NOTE_MILLIS = 8_000L

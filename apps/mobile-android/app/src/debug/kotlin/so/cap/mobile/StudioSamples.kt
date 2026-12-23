@@ -20,19 +20,27 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,14 +68,18 @@ import so.cap.kit.StudioTrack
 import so.cap.kit.Transcript
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.features.settings.CaptionSettingsContent
-import so.cap.mobile.features.studio.CaptionPreview
 import so.cap.mobile.features.studio.CaptionsPanel
 import so.cap.mobile.features.studio.CleanupPanel
+import so.cap.mobile.features.studio.StageCaptions
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioEditorScreen
 import so.cap.mobile.features.studio.StudioExportContent
 import so.cap.mobile.features.studio.StudioExportModel
+import so.cap.mobile.features.studio.StudioPicture
+import so.cap.mobile.features.studio.StudioSlots
 import so.cap.mobile.features.studio.StudioSpeech
+import so.cap.mobile.features.studio.StudioStills
+import so.cap.mobile.features.studio.StudioTimeline
 
 fun sampleStudioProject(): StudioProject =
     StudioProject(
@@ -101,9 +113,9 @@ fun sampleDevice(device: DeviceStyle): DeviceStyle =
 fun StudioEditorSample(
     tool: StudioEditorModel.Tool?,
     device: DeviceStyle = DeviceStyle(),
-    overlay: (@Composable (Modifier) -> Unit)? = null,
-    captions: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
-    cleanup: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    captions: StageCaptions? = null,
+    captionsTray: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
+    words: @Composable (StudioEditorModel, Modifier) -> Unit = { _, _ -> },
     prepareExport: (StudioExportModel) -> Unit = {},
     prepare: (StudioEditorModel) -> Unit = {},
 ) {
@@ -122,29 +134,55 @@ fun StudioEditorSample(
                 }
         }
     val exports = remember(model) { StudioExportModel(model).also(prepareExport) }
+    var stills by remember { mutableStateOf(StudioStills.NONE) }
+    val screen = rememberGraphicsLayer()
+    val camera = rememberGraphicsLayer()
+    LaunchedEffect(Unit) {
+        stills = StudioStills.of(screen.toImageBitmap(), camera.toImageBitmap())
+    }
     StudioEditorScreen(
         model = model,
+        export = exports,
+        picture =
+            StudioPicture(
+                screen = { SampleScreen(it.recordedBy(screen)) },
+                camera = { SampleCamera(it.recordedBy(camera)) },
+                captions = captions,
+                stills = stills,
+                frameAt = { stills.screen },
+            ),
+        slots =
+            StudioSlots(
+                timeline = {
+                    StudioTimeline(
+                        model = model,
+                        big = true,
+                        modifier = it.padding(horizontal = 20.dp),
+                    )
+                },
+                words = { words(model, it.padding(horizontal = 20.dp)) },
+                captions = { captionsTray(model, it.padding(horizontal = 20.dp)) },
+                export = { modifier ->
+                    StudioExportContent(
+                        exports = exports,
+                        duration = "0:42",
+                        onExport = {},
+                        onUpload = {},
+                        onShare = {},
+                        onSave = {},
+                        modifier = modifier,
+                    )
+                },
+            ),
         onClose = {},
         onSuggestZooms = {},
         onExport = exports::open,
-        export = exports,
-        exportContent = { modifier ->
-            StudioExportContent(
-                exports = exports,
-                duration = "0:42",
-                onExport = {},
-                onUpload = {},
-                onShare = {},
-                onSave = {},
-                modifier = modifier,
-            )
-        },
-        camera = { SampleCamera(it) },
-        overlay = overlay,
-        captions = { captions(model, it) },
-        cleanup = { cleanup(model, it) },
-        screen = { SampleScreen(it) },
     )
+}
+
+private fun Modifier.recordedBy(layer: GraphicsLayer): Modifier = drawWithContent {
+    layer.record { this@drawWithContent.drawContent() }
+    drawLayer(layer)
 }
 
 @Composable
@@ -326,18 +364,16 @@ fun StudioCaptionsSample(
 ) {
     StudioEditorSample(
         StudioEditorModel.Tool.CAPTIONS,
-        overlay =
+        captions =
             transcript?.let {
-                { modifier ->
-                    CaptionPreview(
-                        CaptionTrack(it.words, EditTimeline(42.0)),
-                        CaptionStyle.CLEAN,
-                        7.2,
-                        modifier,
-                    )
+                StageCaptions(
+                    CaptionTrack(it.words, EditTimeline(42.0)),
+                    CaptionSettings(enabled = true),
+                ) {
+                    7.2
                 }
             },
-        captions = { model, modifier ->
+        captionsTray = { model, modifier ->
             CaptionsPanel(
                 model = model,
                 transcript = transcript,
@@ -388,8 +424,8 @@ private val sampleCleanupCuts =
 @Composable
 fun StudioCleanupSample(fillersUnavailable: Boolean) {
     StudioEditorSample(
-        StudioEditorModel.Tool.CLEANUP,
-        cleanup = { _, modifier ->
+        StudioEditorModel.Tool.WORDS,
+        words = { _, modifier ->
             CleanupPanel(
                 cuts =
                     if (fillersUnavailable) sampleCleanupCuts.filter { it.kind == CutKind.SILENCE }

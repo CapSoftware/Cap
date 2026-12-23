@@ -120,7 +120,7 @@ fun CaptionsPanel(
             CaptionStyleChoices(model)
             EditorAction(
                 stringResource(R.string.captions_cleanup),
-                { model.choose(StudioEditorModel.Tool.CLEANUP) },
+                { model.choose(StudioEditorModel.Tool.WORDS) },
                 Modifier.fillMaxWidth(),
                 icon = R.drawable.ic_content_cut,
                 foreground = CapTheme.colors.link,
