@@ -120,6 +120,7 @@ dependencies {
     implementation(libs.androidx.browser)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material3.adaptive)
+    implementation(libs.androidx.graphics.core)
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.navigation3.ui)

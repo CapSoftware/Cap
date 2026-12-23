@@ -65,6 +65,9 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
             checked = defaults.microphoneOn,
             onChange = settings::setRecordingMicrophoneOn,
         )
+        Spacer(Modifier.height(12.dp))
+        SettingsLabel(stringResource(R.string.show_taps_heading))
+        ShowTapsGuide()
     }
 }
 
