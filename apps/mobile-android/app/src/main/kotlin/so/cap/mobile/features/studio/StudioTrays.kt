@@ -506,7 +506,7 @@ internal fun ZoomTray(
                         enabled = !model.isPlaying && project.addingZoom(model.outputTime) != null,
                         onClick = model::addZoom,
                     ),
-                    76.dp,
+                    width = 76.dp,
                 )
             }
         }

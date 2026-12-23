@@ -115,8 +115,8 @@ internal fun StudioToolRow(
 @Composable
 internal fun ActionButton(
     action: StudioAction,
-    width: Dp? = ActionWidth,
     modifier: Modifier = Modifier,
+    width: Dp? = ActionWidth,
     count: Int? = null,
 ) {
     val tint = if (action.selected) CapTheme.colors.link else Color.White
@@ -179,7 +179,7 @@ internal fun StudioSelectionRow(
             ) {
                 SelectionControl(model, selection)
             }
-            actions.forEach { ActionButton(it, button) }
+            actions.forEach { ActionButton(it, width = button) }
         }
     }
 }
