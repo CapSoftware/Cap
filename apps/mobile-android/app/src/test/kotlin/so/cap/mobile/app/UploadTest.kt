@@ -1,9 +1,5 @@
 package so.cap.mobile.app
 
-import androidx.work.Data
-import androidx.work.WorkInfo
-import androidx.work.workDataOf
-import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import org.junit.Assert.assertEquals
@@ -16,7 +12,6 @@ import org.junit.Test
 import so.cap.kit.PendingUpload
 import so.cap.mobile.features.home.loomImportUrl
 import so.cap.mobile.services.ProgressThrottle
-import so.cap.mobile.services.UploadWorker
 
 class UploadTest {
     @Test

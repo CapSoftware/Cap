@@ -362,9 +362,7 @@ class Notifications(
             builder.setRequestPromotedOngoing(true)
         }
         if (determinate) {
-            builder.setShortCriticalText(
-                context.getString(R.string.notice_percent, state.percent)
-            )
+            builder.setShortCriticalText(context.getString(R.string.notice_percent, state.percent))
         }
     }
 
@@ -385,9 +383,7 @@ class Notifications(
         if (picture == null) return this
         return setLargeIcon(picture)
             .setStyle(
-                Notification.BigPictureStyle()
-                    .bigPicture(picture)
-                    .bigLargeIcon(null as Bitmap?)
+                Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?)
             )
     }
 

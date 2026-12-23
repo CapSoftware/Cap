@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import so.cap.kit.CapId
+import so.cap.mobile.features.record.recordingClock
 
 enum class LiveKind {
     Video,

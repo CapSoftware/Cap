@@ -514,8 +514,7 @@ class ScreenRecordingService : Service() {
             ) {
                 services.recordingCoordinator.screenRecordingTooShort()
             } else if (
-                reason == ScreenRecordingStop.OVERLAY ||
-                    reason == ScreenRecordingStop.NOTIFICATION
+                reason == ScreenRecordingStop.OVERLAY || reason == ScreenRecordingStop.NOTIFICATION
             ) {
                 notifications.post(
                     SAVED_NOTIFICATION_ID,

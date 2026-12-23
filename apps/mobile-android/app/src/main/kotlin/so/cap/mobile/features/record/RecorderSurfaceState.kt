@@ -49,7 +49,8 @@ fun recorderSurfaceState(
     starting: RecorderLaunchMode? = null,
 ): RecorderSurfaceState {
     val active = captures.firstOrNull { it != null }
-    val mode = active?.mode ?: starting ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
+    val mode =
+        active?.mode ?: starting ?: recorderLaunchMode(chosenMode) ?: RecorderLaunchMode.INSTANT
     return RecorderSurfaceState(
         status =
             when {

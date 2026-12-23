@@ -18,8 +18,7 @@ class NoticeArt(private val directory: File) {
     private val decoding by lazy { Executors.newSingleThreadExecutor() }
 
     fun of(key: String): Bitmap? =
-        recent[key]
-            ?: BitmapFactory.decodeFile(file(key).path)?.also { recent.put(key, it) }
+        recent[key] ?: BitmapFactory.decodeFile(file(key).path)?.also { recent.put(key, it) }
 
     fun saveImage(key: String, source: File) {
         val picture =
@@ -107,7 +106,10 @@ class NoticeArt(private val directory: File) {
 
     private fun file(key: String): File {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-        return File(directory, digest.joinToString("", limit = 16, truncated = "") { "%02x".format(it) })
+        return File(
+            directory,
+            digest.joinToString("", limit = 16, truncated = "") { "%02x".format(it) },
+        )
     }
 
     companion object {
