@@ -547,4 +547,20 @@ describe("editTranscriptWordsToCaptionVtt", () => {
 	it("returns a header-only VTT when there are no words", () => {
 		expect(editTranscriptWordsToCaptionVtt([])).toBe("WEBVTT\n\n");
 	});
+
+	it("keeps a cue visible until the longest overlapping word finishes", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1_000, end: 1_900, speaker: "A" },
+					{ text: "Yes", start: 1_100, end: 1_300, speaker: "B" },
+				],
+			},
+			3_000,
+		);
+
+		expect(editTranscriptWordsToCaptionVtt(transcript.words)).toBe(
+			"WEBVTT\n\n1\n00:00:01.000 --> 00:00:01.900\nTomorrow Yes\n\n",
+		);
+	});
 });

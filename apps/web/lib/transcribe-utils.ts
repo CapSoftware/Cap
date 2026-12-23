@@ -34,6 +34,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 
 	let group: string[] = [];
 	let start = formatTimestamp(words[0]?.start ?? 0);
+	let maxEnd = 0;
 	let wordCount = 0;
 
 	for (let i = 0; i < words.length; i++) {
@@ -41,30 +42,29 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 		if (!word) continue;
 
 		group.push(word.text);
+		maxEnd = Math.max(maxEnd, word.end);
 		wordCount++;
 
 		const nextWord = words[i + 1];
 		const shouldBreak =
 			/[,.!?;:]$/.test(word.text) ||
-			(nextWord && nextWord.start - word.end > 500) ||
+			(nextWord && nextWord.start - maxEnd > 500) ||
 			wordCount === 8;
 
 		if (shouldBreak) {
-			const end = formatTimestamp(word.end);
+			const end = formatTimestamp(maxEnd);
 			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 			captionIndex++;
 			group = [];
 			start = nextWord ? formatTimestamp(nextWord.start) : start;
+			maxEnd = 0;
 			wordCount = 0;
 		}
 	}
 
 	if (group.length > 0) {
-		const lastWord = words[words.length - 1];
-		if (lastWord) {
-			const end = formatTimestamp(lastWord.end);
-			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
-		}
+		const end = formatTimestamp(maxEnd);
+		output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 	}
 
 	return output;
