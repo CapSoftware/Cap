@@ -5,115 +5,226 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import kotlinx.coroutines.delay
+import so.cap.kit.CapComment
 import so.cap.kit.CapFormat
 import so.cap.kit.Reactions
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapSheet
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.monospacedDigit
 
 @Composable
-internal fun ReactionBar(model: CapDetailModel, player: CapPlayer?, modifier: Modifier = Modifier) {
-    val haptics = LocalHapticFeedback.current
-    val density = LocalDensity.current
+internal fun ReactionSummary(model: CapDetailModel, player: CapPlayer?, modifier: Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val reactions = model.reactions
+    val names = reactionNames(model, reactions)
+    val spoken = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size)
+    val show = stringResource(R.string.reactions_show)
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        modifier
+            .heightIn(min = CapTheme.touchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = show) { open = true }
+            .semantics(mergeDescendants = true) { contentDescription = "$spoken, $names" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (emoji in Reactions.emojis) {
-            val label = stringResource(R.string.reaction_label, emoji)
-            val reactHint = stringResource(R.string.reaction_hint)
-            Box(
-                Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
-                    .clip(CircleShape)
-                    .background(CapTheme.colors.panel)
-                    .clickable(onClickLabel = reactHint, role = Role.Button) {
-                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        model.react(emoji, player?.currentTime ?: 0.0)
+        Text(
+            model.reactionCounts.take(MAX_SHOWN_EMOJI).joinToString("") { it.emoji },
+            modifier = Modifier.clearAndSetSemantics {},
+            style = CapType.bodyText,
+        )
+        Text(
+            names,
+            modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.secondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (open) ReactionSheet(model, player) { open = false }
+}
+
+@Composable
+private fun reactionNames(model: CapDetailModel, reactions: List<CapComment>): String {
+    val people =
+        reactions
+            .sortedByDescending { model.isMine(it) }
+            .distinctBy { it.author.id }
+            .map { personName(model, it) }
+    return when (people.size) {
+        0 -> ""
+        1 -> people[0]
+        2 -> stringResource(R.string.marker_and, people[0], people[1])
+        else ->
+            pluralStringResource(
+                R.plurals.reaction_people,
+                people.size - 2,
+                people[0],
+                people[1],
+                people.size - 2,
+            )
+    }
+}
+
+@Composable
+internal fun personName(model: CapDetailModel, comment: CapComment): String =
+    if (model.isMine(comment)) stringResource(R.string.viewer_you)
+    else comment.author.name?.trim()?.ifEmpty { null } ?: stringResource(R.string.comment_anonymous)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReactionSheet(model: CapDetailModel, player: CapPlayer?, onDismiss: () -> Unit) {
+    val colors = CapTheme.colors
+    val reactions = model.reactions
+    val at = remember { player?.currentTime ?: 0.0 }
+    CapSheet(
+        onDismiss = onDismiss,
+        title = pluralStringResource(R.plurals.marker_reactions, reactions.size, reactions.size),
+        scrollable = false,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        val sheet = this
+        Column {
+            if (model.reactionsEnabled) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    for (emoji in Reactions.emojis) {
+                        val label = stringResource(R.string.reaction_label, emoji)
+                        Box(
+                            Modifier.size(CapTheme.touchTarget)
+                                .clip(CircleShape)
+                                .background(colors.panel)
+                                .clickable(role = Role.Button) {
+                                    sheet.close { model.react(emoji, at) }
+                                }
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                emoji,
+                                modifier = Modifier.clearAndSetSemantics {},
+                                fontSize = with(LocalDensity.current) { 22.dp.toSp() },
+                            )
+                        }
                     }
-                    .semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    emoji,
-                    fontSize = with(density) { min(22.dp * fontScale, 30.dp).toSp() },
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
+                }
+            }
+            LazyColumn(Modifier.fillMaxWidth()) {
+                items(reactions, key = { model.rowKey(it.id) }, contentType = { "reaction" }) {
+                    ReactionRow(
+                        model,
+                        player,
+                        it,
+                        onPlay = { time -> sheet.close { player?.seek(time) } },
+                        Modifier.animateItem(),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun ReactionCounts(
+private fun ReactionRow(
     model: CapDetailModel,
     player: CapPlayer?,
-    modifier: Modifier = Modifier,
+    reaction: CapComment,
+    onPlay: (Double) -> Unit,
+    modifier: Modifier,
 ) {
+    val colors = CapTheme.colors
+    val time = reaction.timestamp?.takeUnless { model.isScreenshot }
+    val name = personName(model, reaction)
+    val play = time?.let { stringResource(R.string.comment_play_from, spokenTime(it)) }
     Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(
+                if (time != null && player != null)
+                    Modifier.clickable(role = Role.Button, onClickLabel = play) {
+                        onPlay(time)
+                    }
+                else Modifier
+            )
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val firstHint = stringResource(R.string.reaction_count_hint)
-        for (item in model.reactionCounts) {
-            val label =
-                pluralStringResource(R.plurals.reaction_count, item.count, item.count, item.emoji)
+        Avatar(
+            reaction.author.name.orEmpty().ifBlank { name },
+            reaction.author.imageUrl,
+            size = 32.dp,
+        )
+        Text(name, Modifier.weight(1f), style = CapType.bodyText, maxLines = 1)
+        if (model.isMine(reaction) && model.deliveries[reaction.id] == null) {
             Text(
-                "${item.emoji} ${CapFormat.count(item.count)}",
+                stringResource(R.string.reaction_remove),
                 modifier =
-                    Modifier.defaultMinSize(CapTheme.touchTarget, CapTheme.touchTarget)
-                        .clip(CircleShape)
-                        .background(CapTheme.colors.panel)
-                        .then(
-                            if (player != null && item.firstTime != null) {
-                                Modifier.clickable(onClickLabel = firstHint, role = Role.Button) {
-                                    player.seek(item.firstTime)
-                                }
-                            } else Modifier
-                        )
-                        .clearAndSetSemantics { contentDescription = label }
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
-                color = CapTheme.colors.onCanvas,
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) { model.removeReaction(reaction) }
+                        .padding(horizontal = 8.dp, vertical = 14.dp),
+                color = colors.link,
+                style = CapType.secondary,
+            )
+        }
+        if (time != null) {
+            Text(
+                CapFormat.timestamp(time),
+                color = colors.onCanvasSecondary,
                 style = CapType.secondary.monospacedDigit(),
             )
         }
+        Text(reaction.content, style = CapType.reading)
     }
 }
 
@@ -170,5 +281,6 @@ private fun BurstView(
     )
 }
 
+private const val MAX_SHOWN_EMOJI = 3
 private const val BURST_MILLIS = 1500
 private const val BURST_TAIL_MILLIS = 50L

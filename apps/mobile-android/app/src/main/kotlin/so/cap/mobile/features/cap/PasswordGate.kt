@@ -20,40 +20,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import so.cap.kit.CapApiError
-import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 
@@ -109,65 +95,6 @@ internal fun ViewerMessage(
         }
     }
 }
-
-@Composable
-internal fun PasswordGate(model: CapDetailModel) {
-    val password = rememberTextFieldState()
-    val focus = remember { FocusRequester() }
-    val canSubmit = password.text.isNotBlank() && !model.isUnlocking
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    ViewerMessage(
-        CapIcons.Lock,
-        stringResource(R.string.cap_password_title),
-        stringResource(R.string.cap_password_message),
-    ) {
-        PasswordField(
-            password = password,
-            label = stringResource(R.string.cap_password_label),
-            contentType = ContentType.Password,
-            imeAction = ImeAction.Go,
-            modifier = Modifier.focusRequester(focus),
-            onViewer = true,
-            onSubmit = { if (canSubmit) model.unlock(password.text.toString()) },
-        )
-        model.unlockError?.let {
-            val message = unlockMessage(it)
-            val label = stringResource(R.string.error_text_label, message)
-            Text(
-                message,
-                color = Color.White,
-                style = CapType.bodyText,
-                modifier =
-                    Modifier.fillMaxWidth().clearAndSetSemantics {
-                        contentDescription = label
-                        liveRegion = LiveRegionMode.Polite
-                    },
-            )
-        }
-        CapPrimaryButton(
-            onClick = { model.unlock(password.text.toString()) },
-            enabled = canSubmit,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (model.isUnlocking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                    color = LocalContentColor.current,
-                    strokeWidth = 2.dp,
-                )
-            }
-            Text(stringResource(R.string.cap_password_watch), style = CapType.control)
-        }
-    }
-}
-
-@Composable
-private fun unlockMessage(error: CapApiError): String =
-    when (error) {
-        CapApiError.Forbidden -> stringResource(R.string.cap_password_wrong)
-        CapApiError.BadRequest -> stringResource(R.string.cap_password_too_many)
-        else -> error.description
-    }
 
 @Composable
 internal fun PasswordField(

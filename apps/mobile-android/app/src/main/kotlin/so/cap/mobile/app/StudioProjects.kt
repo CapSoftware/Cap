@@ -47,6 +47,11 @@ class StudioProjects(
 
     fun camera(id: String): File = File(directory(id), "camera.mp4")
 
+    /** Pictures and sound of the timeline. They can be made again from the recording. */
+    fun film(id: String): File = File(directory(id), "film")
+
+    fun sound(id: String): File = File(directory(id), "sound")
+
     fun export(project: StudioProject, aspect: SocialAspect? = null): File {
         val name = project.title.replace(Regex("[^A-Za-z0-9 ._-]"), " ").trim().ifEmpty { "Studio" }
         val directory = File(exports, project.id).apply { mkdirs() }
