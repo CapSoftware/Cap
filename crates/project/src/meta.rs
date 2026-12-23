@@ -384,7 +384,7 @@ impl RecordingMeta {
                     .iter()
                     .map(|seg| crate::CaptionTrackSegment {
                         id: seg.id.clone(),
-                        piece_text: None,
+                        piece_clip: None,
                         start: seg.start as f64,
                         end: seg.end as f64,
                         text: seg.text.clone(),

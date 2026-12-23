@@ -69,6 +69,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 }
 
 struct SourceToEditedMapping {
+    clip_index: usize,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -106,12 +107,14 @@ fn build_source_to_edited_mappings(
         .segments
         .iter()
         .zip(edited_offsets)
-        .map(|(segment, edited_start)| {
+        .enumerate()
+        .map(|(clip_index, (segment, edited_start))| {
             let recording_offset = recording_offsets
                 .get(segment.recording_clip as usize)
                 .copied()
                 .unwrap_or(0.0);
             SourceToEditedMapping {
+                clip_index,
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -277,6 +280,7 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
 }
 
 struct MappedCaption {
+    clip_index: usize,
     id: String,
     start: f64,
     end: f64,
@@ -294,6 +298,7 @@ fn map_captions_to_edited_timeline(
             .iter()
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
+                clip_index: 0,
                 id: segment.id,
                 start: f64::from(segment.start),
                 end: f64::from(segment.end),
@@ -443,6 +448,7 @@ fn map_captions_to_edited_timeline(
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
                 result.push(MappedCaption {
+                    clip_index: mapping.clip_index,
                     id: String::new(),
                     start,
                     end,
@@ -459,6 +465,7 @@ fn map_captions_to_edited_timeline(
                 };
                 let (start, end) = hold_adjusted(start, end);
                 result.push(MappedCaption {
+                    clip_index: mapping.clip_index,
                     id: String::new(),
                     start,
                     end,
@@ -477,10 +484,69 @@ fn map_captions_to_edited_timeline(
     result
 }
 
+impl MappedCaption {
+    fn correct_text(&mut self, text: &str) {
+        for word in &self.words {
+            self.start = self.start.min(f64::from(word.start));
+            self.end = self.end.max(f64::from(word.end));
+        }
+        self.words = sync_caption_words_with_text(text, &self.words, self.start, self.end);
+        text.clone_into(&mut self.text);
+    }
+}
+
+impl TimelineConfiguration {
+    pub fn save_caption_piece_text(
+        &mut self,
+        index: usize,
+        source: &CaptionSegment,
+        durations: &[f64],
+    ) {
+        let Some(track) = self.caption_segments.get(index) else {
+            return;
+        };
+        let Some(mut base) =
+            map_captions_to_edited_timeline(std::slice::from_ref(source), self, durations)
+                .into_iter()
+                .find(|segment| segment.id == track.id)
+        else {
+            return;
+        };
+        let track = &mut self.caption_segments[index];
+        track.piece_clip = (base.text != track.text).then_some(base.clip_index);
+        if track.piece_clip.is_some() {
+            base.correct_text(&track.text);
+        }
+        track.words = base.words;
+        track.start = base.start;
+        track.end = base.end;
+    }
+}
+
 pub fn derive_caption_track_segments(
     source_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
+) -> Vec<CaptionTrackSegment> {
+    project_caption_tracks(timeline, source_segments, recording_durations, None)
+}
+
+impl TimelineConfiguration {
+    pub fn caption_tracks_after_cut(
+        &self,
+        source_id: &str,
+        pieces: &[CaptionSegment],
+        durations: &[f64],
+    ) -> Vec<CaptionTrackSegment> {
+        project_caption_tracks(self, pieces, durations, Some(source_id))
+    }
+}
+
+fn project_caption_tracks(
+    timeline: &TimelineConfiguration,
+    source_segments: &[CaptionSegment],
+    recording_durations: &[f64],
+    cut_source: Option<&str>,
 ) -> Vec<CaptionTrackSegment> {
     let overrides_by_source_id = timeline
         .caption_segments
@@ -506,41 +572,55 @@ pub fn derive_caption_track_segments(
     let edits: HashMap<_, _> = timeline
         .caption_segments
         .iter()
-        .filter_map(|track| Some((track.id.as_str(), track.piece_text.as_ref()?)))
+        .filter_map(|track| Some(((source_caption_id(&track.id), track.piece_clip?), track)))
         .collect();
-    let mut mapped =
-        map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
-    mapped.sort_by(|a, b| a.start.total_cmp(&b.start));
-
-    mapped
-        .into_iter()
-        .map(|mut segment| {
-            let piece_text = edits.get(segment.id.as_str()).copied().cloned();
-            if let Some(text) = &piece_text {
-                segment.words =
-                    sync_caption_words_with_text(text, &segment.words, segment.start, segment.end);
-                segment.text.clone_from(text);
-            }
-            let overrides = overrides_by_source_id
-                .as_ref()
-                .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
-            CaptionTrackSegment {
-                id: segment.id,
-                piece_text,
-                start: segment.start,
-                end: segment.end,
-                text: segment.text,
-                words: segment.words,
-                fade_duration_override: overrides.and_then(|o| o.fade_duration_override),
-                linger_duration_override: overrides.and_then(|o| o.linger_duration_override),
-                position_override: overrides.and_then(|o| o.position_override.clone()),
-                color_override: overrides.and_then(|o| o.color_override.clone()),
-                background_color_override: overrides
-                    .and_then(|o| o.background_color_override.clone()),
-                font_size_override: overrides.and_then(|o| o.font_size_override),
-            }
-        })
-        .collect()
+    let mut tracks: Vec<_> =
+        map_captions_to_edited_timeline(source_segments, timeline, recording_durations)
+            .into_iter()
+            .map(|mut segment| {
+                let id = std::mem::take(&mut segment.id);
+                let source = cut_source.unwrap_or_else(|| source_caption_id(&id));
+                let overrides = overrides_by_source_id
+                    .as_ref()
+                    .and_then(|by_id| by_id.get(source));
+                let piece_clip = edits.get(&(source, segment.clip_index)).map(|track| {
+                    if cut_source.is_some()
+                        && (segment.start > track.start || segment.end < track.end)
+                    {
+                        let kept = track
+                            .words
+                            .iter()
+                            .filter(|word| {
+                                f64::from(word.start) < segment.end
+                                    && f64::from(word.end) > segment.start
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        segment.correct_text(&caption_text_from_words(&kept));
+                    } else {
+                        segment.correct_text(&track.text);
+                    }
+                    segment.clip_index
+                });
+                CaptionTrackSegment {
+                    id,
+                    piece_clip,
+                    start: segment.start,
+                    end: segment.end,
+                    text: segment.text,
+                    words: segment.words,
+                    fade_duration_override: overrides.and_then(|o| o.fade_duration_override),
+                    linger_duration_override: overrides.and_then(|o| o.linger_duration_override),
+                    position_override: overrides.and_then(|o| o.position_override.clone()),
+                    color_override: overrides.and_then(|o| o.color_override.clone()),
+                    background_color_override: overrides
+                        .and_then(|o| o.background_color_override.clone()),
+                    font_size_override: overrides.and_then(|o| o.font_size_override),
+                }
+            })
+            .collect();
+    tracks.sort_by(|a, b| a.start.total_cmp(&b.start));
+    tracks
 }
 
 /// `syncCaptionWordsWithText` (`captions.ts:593-632`): keep word timings when

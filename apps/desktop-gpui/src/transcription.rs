@@ -3339,14 +3339,17 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    let split_transcript = !source.words.is_empty() && track_id != source_id;
-    if split_transcript && track_text != caption_text_from_words(&track_segment.words) {
-        // Two pieces can show the very same source word. Editing its source
-        // would change both captions and split the transcript's cut target.
-        let piece = &mut project.timeline.as_mut().unwrap().caption_segments[index];
-        piece.words =
-            sync_caption_words_with_text(&track_text, &piece.words, track_start, track_end);
-        piece.piece_text = Some(track_text);
+    let split_transcript =
+        !source.words.is_empty() && (track_id != source_id || track_segment.piece_clip.is_some());
+    if split_transcript
+        && (track_segment.piece_clip.is_some()
+            || track_text != caption_text_from_words(&track_segment.words))
+    {
+        project.timeline.as_mut().unwrap().save_caption_piece_text(
+            index,
+            source,
+            recording_durations,
+        );
         return;
     }
 
@@ -3506,6 +3509,9 @@ pub fn apply_caption_result(
         segments.sort_by(|a, b| a.start.total_cmp(&b.start));
     }
 
+    for track in &mut timeline.caption_segments {
+        track.piece_clip = None;
+    }
     timeline.caption_segments =
         derive_caption_track_segments(&segments, timeline, recording_durations);
 
@@ -4102,6 +4108,62 @@ mod tests {
         };
         cap_project::synchronize_captions(&mut project, &[10.0]);
         project
+    }
+
+    #[test]
+    fn piece_edits_follow_the_clip_but_do_not_survive_new_transcription() {
+        let mut project = cut_caption_project(
+            &[(0., 5., 1.), (6., 10., 1.)],
+            &[("one", 1., 2.), ("two", 7., 8.)],
+        );
+        edit_caption_piece(&mut project, 0, |piece| piece.text = "One".into());
+        edit_caption_piece(&mut project, 1, |piece| piece.text = "Two".into());
+        assert!(crate::editor_clips::move_clip(
+            project.timeline.as_mut().unwrap(),
+            0,
+            2
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let shown = shown_pieces(&project);
+        assert_eq!((shown[0].0.as_str(), shown[1].0.as_str()), ("Two", "One"));
+        let mut deleted = project.clone();
+        assert!(crate::editor_edits::delete_clip_segments(
+            deleted.timeline.as_mut().unwrap(),
+            &[0]
+        ));
+        cap_project::synchronize_captions(&mut deleted, &[10.]);
+        assert_eq!(shown_pieces(&deleted)[0].0, "One");
+        let new = caption(
+            "caption",
+            1.,
+            8.,
+            &[("different", 1., 2.), ("speech", 7., 8.)],
+        );
+        apply_caption_result(&mut project, vec![new], "en", &[10.], 10.);
+        assert_eq!(shown_pieces(&project)[0].0, "speech");
+    }
+
+    #[test]
+    fn retyping_a_piece_uses_source_word_times_immediately() {
+        let mut project = cut_caption_project(
+            &[(0., 5., 1.), (6., 10., 1.)],
+            &[("hello", 1., 1.25), ("there", 3., 4.), ("next", 7., 8.)],
+        );
+        for text in ["three new words", "hello ,", "hello,", "Hello There"] {
+            project.timeline.as_mut().unwrap().caption_segments[0].text = text.into();
+            write_caption_edit_to_source(&mut project, 0, &[10.]);
+            let live = shown_pieces(&project);
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            assert_eq!(live, shown_pieces(&project));
+            assert_eq!(live[0].0, text);
+        }
+        assert_eq!(shown_pieces(&project)[0].3, [(1., 1.25), (3., 4.)]);
+        let mut project = cut_caption_project(
+            &[(0., 5., 1.), (6., 10., 1.)],
+            &[("late", 4., 4.5), ("early", 1., 1.5), ("next", 7., 8.)],
+        );
+        edit_caption_piece(&mut project, 0, |piece| piece.text = "replacement".into());
+        assert_eq!(shown_pieces(&project)[0].3, [(1., 4.5)]);
     }
 
     #[test]

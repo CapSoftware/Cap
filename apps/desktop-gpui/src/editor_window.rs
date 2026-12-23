@@ -5092,7 +5092,7 @@ impl EditorWindow {
                 let word_step = caption_step * 0.08;
                 cap_project::CaptionTrackSegment {
                     id: format!("bench-caption-{index}"),
-                    piece_text: None,
+                    piece_clip: None,
                     start,
                     end: start + caption_step * 0.8,
                     text: format!("Caption line {index} with a handful of words"),
@@ -7676,7 +7676,7 @@ fn caption_cut_parts(
 struct CaptionTrim {
     source_index: usize,
     source: cap_project::CaptionSegment,
-    track_id: String,
+    piece: cap_project::CaptionTrackSegment,
 }
 
 impl CaptionTrim {
@@ -7686,8 +7686,11 @@ impl CaptionTrim {
             .as_mut()?
             .segments
             .get_mut(self.source_index)?;
+        let tracks = &mut project.timeline.as_mut()?.caption_segments;
+        let index = tracks.iter().position(|track| track.id == self.piece.id)?;
         *source = self.source;
-        Some(self.track_id)
+        tracks[index] = self.piece;
+        Some(tracks[index].id.clone())
     }
 
     fn selected_index(project: &ProjectConfiguration, track_id: &str) -> Option<usize> {
@@ -7752,9 +7755,9 @@ fn prepare_caption_trim(
         }
         source.text = caption_text_from_words(&source.words);
     }
-    let projected = cap_project::derive_caption_track_segments(
+    let projected = timeline.caption_tracks_after_cut(
+        &source.id,
         std::slice::from_ref(&source),
-        timeline,
         recording_durations,
     );
     let mut previous = timeline
@@ -7784,7 +7787,7 @@ fn prepare_caption_trim(
     Some(CaptionTrim {
         source_index,
         source,
-        track_id: piece.id,
+        piece,
     })
 }
 
@@ -7817,18 +7820,39 @@ fn split_caption_segment(
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
     };
+    tail.id = tail_id;
+    let pieces = [head, tail];
+    let source_id = &pieces[0].id;
+    let corrected = timeline
+        .caption_segments
+        .iter()
+        .any(|piece| {
+            piece.piece_clip.is_some() && cap_project::source_caption_id(&piece.id) == source_id
+        })
+        .then(|| timeline.caption_tracks_after_cut(source_id, &pieces, recording_durations));
     if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
         return false;
     }
-    timeline.caption_segments[index + 1].id.clone_from(&tail_id);
-
-    tail.id = tail_id;
+    if let Some(corrected) = corrected {
+        timeline.caption_segments.remove(index + 1);
+        timeline
+            .caption_segments
+            .retain(|track| cap_project::source_caption_id(&track.id) != source_id);
+        timeline.caption_segments.extend(corrected);
+        timeline
+            .caption_segments
+            .sort_by(|a, b| a.start.total_cmp(&b.start));
+    } else {
+        timeline.caption_segments[index + 1]
+            .id
+            .clone_from(&pieces[1].id);
+    }
     let Some(captions) = project.captions.as_mut() else {
         return false;
     };
     captions
         .segments
-        .splice(source_index..=source_index, [head, tail]);
+        .splice(source_index..=source_index, pieces);
     true
 }
 
@@ -18163,7 +18187,7 @@ mod tests {
         ];
         let track = cap_project::CaptionTrackSegment {
             id: "spoken".into(),
-            piece_text: None,
+            piece_clip: None,
             start: 1.0,
             end: 4.0,
             text: "hello world".into(),
@@ -18419,6 +18443,49 @@ mod tests {
                 assert_eq!((key.time, key.value), pair);
             }
         }
+    }
+
+    #[test]
+    fn trimming_or_splitting_a_corrected_piece_keeps_only_the_matching_words() {
+        let mut project = project_with_spoken_caption();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 5.;
+        let mut next = timeline.segments[0].clone();
+        next.start = 6.;
+        next.end = 10.;
+        timeline.segments.push(next);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.end = 8.;
+        source.words.push(cap_project::CaptionWord {
+            text: "again".into(),
+            start: 7.,
+            end: 8.,
+        });
+        source.text = caption_text_from_words(&source.words);
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        for (index, text) in ["Hello World", "Again"].into_iter().enumerate() {
+            project.timeline.as_mut().unwrap().caption_segments[index].text = text.into();
+            crate::transcription::write_caption_edit_to_source(&mut project, index, &[10.]);
+        }
+        let mut trimmed = project.clone();
+        prepare_caption_trim(&trimmed, 0, 2.5, &[10.], edits::TrimSide::End)
+            .unwrap()
+            .apply(&mut trimmed)
+            .unwrap();
+        assert!(split_caption_segment(&mut project, 0, 1.5, &[10.]));
+        let texts = |project: &mut ProjectConfiguration| {
+            cap_project::synchronize_captions(project, &[10.]);
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|track| track.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&mut trimmed), ["Hello", "Again"]);
+        assert_eq!(texts(&mut project), ["Hello", "World", "Again"]);
     }
 
     #[test]

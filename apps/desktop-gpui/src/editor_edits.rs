@@ -1410,6 +1410,46 @@ pub fn reorder_track_lane(
     }
 }
 
+fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merged: bool) {
+    for track in &mut timeline.caption_segments {
+        if let Some(clip) = track.piece_clip {
+            if clip == index && !merged {
+                track.piece_clip = None;
+            } else if clip >= index {
+                track.piece_clip = clip.checked_sub(1);
+            }
+        }
+    }
+}
+
+fn split_caption_clip(
+    timeline: &mut TimelineConfiguration,
+    index: usize,
+    left_end: f64,
+    right_start: f64,
+) {
+    let mut tails = Vec::new();
+    for track in &mut timeline.caption_segments {
+        let Some(clip) = track.piece_clip else {
+            continue;
+        };
+        if clip > index || (clip == index && track.start >= left_end) {
+            track.piece_clip = Some(clip + 1);
+        } else if clip == index && track.end > right_start {
+            let mut tail = track.clone();
+            tail.piece_clip = Some(index + 1);
+            tail.words.retain(|w| f64::from(w.end) > right_start);
+            track.words.retain(|w| f64::from(w.start) < left_end);
+            track.text = cap_project::caption_text_from_words(&track.words);
+            tail.text = cap_project::caption_text_from_words(&tail.words);
+            track.end = left_end;
+            tail.start = right_start;
+            tails.push(tail);
+        }
+    }
+    timeline.caption_segments.extend(tails);
+}
+
 /// `deleteClipSegment` (`ED/context.ts:581-600`), including the guard that
 /// makes it the one track a selection cannot empty: **the last clip cannot be
 /// deleted**. The Delete binding sorts descending and deletes one at a time
@@ -1440,6 +1480,7 @@ pub fn delete_clip_segments(timeline: &mut TimelineConfiguration, indices: &[usi
         let duration_before = clip_timeline_duration(timeline);
 
         timeline.segments.remove(index);
+        remove_caption_clip(timeline, index, false);
         // `transitionsAfterClipDelete` (`ED/clip-transitions.ts:259-275`): the
         // transitions on both sides of the deleted clip go, and everything
         // after it shifts down one.
@@ -1868,6 +1909,7 @@ pub fn cut_clip_range(
     let source_end = segment.start + local_end * segment.timescale;
     if whole {
         timeline.segments.remove(index);
+        remove_caption_clip(timeline, index, false);
         timeline.transitions.retain(|transition| {
             let at = transition.segment_index as usize;
             at != index && at != index + 1
@@ -1886,6 +1928,7 @@ pub fn cut_clip_range(
         tail.start = source_end;
         segment.end = source_start;
         timeline.segments.insert(index + 1, tail);
+        split_caption_clip(timeline, index, output_start, output_end);
         for transition in timeline.transitions.iter_mut() {
             if transition.segment_index as usize > index {
                 transition.segment_index += 1;
@@ -2887,6 +2930,7 @@ pub fn split_clip_segment(
     let mut tail = segment.clone();
     tail.start = boundary;
     timeline.segments.insert(index + 1, tail);
+    split_caption_clip(timeline, index, output_time, output_time);
     timeline.segments[index].end = boundary;
 
     // `transitionsAfterClipSplit` -- everything after the split point shifts
@@ -3471,6 +3515,7 @@ pub fn merge_clip_segments(
 
     let settings = timeline.segments[index].clone();
     let right = timeline.segments.remove(kept + 1);
+    remove_caption_clip(timeline, kept + 1, true);
     let left = &mut timeline.segments[kept];
     let custom_name = |name: &Option<String>| {
         name.as_deref()
