@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -25,17 +27,21 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -48,6 +54,8 @@ import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.features.cap.CapDetailModel
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapPlayer
+import so.cap.mobile.services.ScreenshotService
+import so.cap.mobile.services.ScreenshotState
 
 @RunWith(AndroidJUnit4::class)
 class CapDetailTest {
@@ -133,6 +141,32 @@ class CapDetailTest {
     }
 
     @Test
+    fun aLinkOpensItsCapAheadOfACaptureThatFinishedWhileCapWasAway() {
+        open("cap://s/cap_demo")
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressHome()
+        val projects = app.services.screenshotProjects
+        val shot =
+            projects.create(40, 80, session = projects.session()) {
+                createBitmap(40, 80).compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        ScreenshotService.reopen(shot.id)
+        try {
+            app.startActivity(
+                Intent(Intent.ACTION_VIEW, "cap://s/cap_stress".toUri())
+                    .setClass(app, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            player(Route.Cap("cap_stress"))
+
+            compose.onNode(hasTestTag("screenshot-editor")).assertDoesNotExist()
+            assertEquals(ScreenshotState.Idle, ScreenshotService.current.value)
+            assertNotNull(projects.load(shot.id))
+        } finally {
+            projects.removeAll()
+        }
+    }
+
+    @Test
     fun aCapPlaysAsSoonAsItOpensAndPausesOnATap() {
         open("cap://s/cap_stress")
         val player = player(Route.Cap("cap_stress"))
@@ -185,6 +219,22 @@ class CapDetailTest {
         }
         compose.onNode(opensTheVideo).assertIsNotDisplayed()
         assertEquals(before, player(Route.Cap("cap_london")).currentTime, 0.0)
+    }
+
+    @Test
+    fun backStillLeavesTheCapWhileTheVideoIsSmall() {
+        open("cap://s/cap_london")
+        pause(player(Route.Cap("cap_london")))
+        val step = with(compose.density) { 48.dp.toPx() }
+        compose.onNode(hasScrollToNodeAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
+            it(0f, step)
+        }
+
+        compose
+            .onNode(hasContentDescription(app.getString(R.string.navigate_back)))
+            .performTouchInput { click() }
+
+        compose.onNode(hasText("Transcript")).assertDoesNotExist()
     }
 
     @Test
