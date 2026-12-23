@@ -443,10 +443,7 @@ private fun MatchRow(
 @Composable
 internal fun TranscriptSearch(
     model: CapDetailModel,
-    text: TranscriptText,
-    toasts: ToastCenter,
     reading: TranscriptReading,
-    modifier: Modifier,
 ) {
     val colors = CapTheme.colors
     val label = stringResource(R.string.transcript_search)
@@ -459,7 +456,7 @@ internal fun TranscriptSearch(
     }
     BackHandler(enabled = searching) { stop() }
     Row(
-        modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -511,15 +508,14 @@ internal fun TranscriptSearch(
                 }
             },
         )
-        TranscriptOptions(model.detail?.cap?.title, text, toasts)
     }
 }
 
 @Composable
-private fun TranscriptOptions(title: String?, text: TranscriptText, toasts: ToastCenter) {
+internal fun TranscriptOptions(title: String, text: TranscriptText, toasts: ToastCenter) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    val subject = title ?: stringResource(R.string.cap_section_transcript)
+    val subject = title.ifEmpty { stringResource(R.string.cap_section_transcript) }
     Box {
         CapIconButton(
             CapIcons.Copy,

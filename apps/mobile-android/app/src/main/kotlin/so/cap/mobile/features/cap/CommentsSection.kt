@@ -86,6 +86,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
+import so.cap.mobile.designsystem.CapIconButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMenu
 import so.cap.mobile.designsystem.CapMenuItem
@@ -110,9 +111,6 @@ internal fun LazyListScope.commentsSection(
             EmptyDiscussion(model, player, session, appear)
         }
         return
-    }
-    if (showsCommentOrder(model)) {
-        item(key = ORDER_KEY, contentType = ORDER_KEY) { CommentOrderRow(model, appear) }
     }
     items(rows, key = { model.rowKey(it.key) }, contentType = { it::class }) { row ->
         val modifier = appear.animateItem()
@@ -147,44 +145,26 @@ internal fun LazyListScope.commentsSection(
 internal fun showsCommentOrder(model: CapDetailModel): Boolean = model.orderedThreads.size > 1
 
 @Composable
-private fun CommentOrderRow(model: CapDetailModel, modifier: Modifier) {
+internal fun CommentOrder(model: CapDetailModel) {
     var choosing by remember { mutableStateOf(false) }
-    val colors = CapTheme.colors
     val order = stringResource(model.commentOrder.title)
-    val label = stringResource(R.string.comments_sort_label, order)
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.End,
-    ) {
-        Box {
-            Row(
-                Modifier.heightIn(min = CapTheme.touchTarget)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(role = Role.Button) { choosing = true }
-                    .clearAndSetSemantics { contentDescription = label }
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(order, color = colors.onCanvasSecondary, style = CapType.secondary)
-                Icon(
-                    painterResource(CapIcons.ChevronDown),
-                    null,
-                    tint = colors.onCanvasSecondary,
-                    modifier = Modifier.size(18.dp),
+    Box {
+        CapIconButton(
+            CapIcons.Sort,
+            stringResource(R.string.comments_sort_label, order),
+            onClick = { choosing = true },
+            tint = CapTheme.colors.onCanvasSecondary,
+        )
+        CapMenu(expanded = choosing, onDismiss = { choosing = false }) {
+            for (option in CapDetailModel.CommentOrder.entries) {
+                CapMenuItem(
+                    stringResource(option.title),
+                    onClick = {
+                        model.commentOrder = option
+                        choosing = false
+                    },
+                    selected = option == model.commentOrder,
                 )
-            }
-            CapMenu(expanded = choosing, onDismiss = { choosing = false }) {
-                for (option in CapDetailModel.CommentOrder.entries) {
-                    CapMenuItem(
-                        stringResource(option.title),
-                        onClick = {
-                            model.commentOrder = option
-                            choosing = false
-                        },
-                        selected = option == model.commentOrder,
-                    )
-                }
             }
         }
     }
@@ -723,7 +703,6 @@ private val GAP = 12.dp
 private val REPLY_AVATAR = 24.dp
 private val REPLY_INSET = 44.dp
 private val REPLY_TOP = 6.dp
-private const val ORDER_KEY = "comment-order"
 private const val COMMENTS_EMPTY_KEY = "comments-empty"
 private const val PENDING_ALPHA = 0.6f
 private const val FOLD_LINES = 8

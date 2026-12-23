@@ -49,7 +49,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
-import so.cap.mobile.designsystem.CapSegmented
+import so.cap.mobile.designsystem.CapTabs
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.cap.CapDetailModel.Section
@@ -143,7 +143,6 @@ internal fun ConversationFeed(
 ) {
     val current = model.currentSection
     val sections = model.sections
-    val hasTabs = sections.size > 1
     val reading = state.reading
     val list = state.list(current)
     val text = (model.transcript as? CapDetailModel.Transcript.Loaded)?.text
@@ -198,6 +197,8 @@ internal fun ConversationFeed(
                 }
             },
         )
+    val showsReactions = model.reactions.isNotEmpty() && model.reactionsEnabled
+    val lead = 1 + listOf(showsReactions, current != null).count { it }
     LaunchedEffect(current) { if (current == Section.Transcript) model.loadTranscript() }
     LaunchedEffect(model.sectionRevealRequests, reading.query) {
         if (
@@ -205,12 +206,10 @@ internal fun ConversationFeed(
                 current == Section.Transcript &&
                 reading.query.isNotEmpty()
         ) {
-            reading.list.scrollToItem(if (hasTabs) 1 else 0)
+            reading.list.scrollToItem(lead - 1)
         }
     }
     FollowTheVideo(reading, text, player, shown = current == Section.Transcript)
-    val showsReactions = model.reactions.isNotEmpty() && model.reactionsEnabled
-    val lead = 1 + listOf(showsReactions, hasTabs, showsCommentOrder(model)).count { it }
     RevealComment(model, session, state.comments, lead)
     val appear = remember { Animatable(1f) }
     var before by remember { mutableStateOf(current) }
@@ -244,22 +243,29 @@ internal fun ConversationFeed(
                 }
             }
             val searches = current == Section.Transcript && text != null
-            if (hasTabs || searches) {
+            if (current != null) {
                 stickyHeader(key = SECTIONS_KEY, contentType = SECTIONS_KEY) {
                     Column(Modifier.fillMaxWidth().background(CapTheme.colors.canvas)) {
-                        if (hasTabs && current != null) {
-                            SectionPicker(model, sections, current) {
+                        SectionPicker(
+                            model,
+                            sections,
+                            current,
+                            onSelect = {
                                 state.carry(current, it)
                                 model.section = it
+                            },
+                        ) {
+                            if (searches) {
+                                TranscriptOptions(detail.cap.title, text, session.toasts)
+                            } else if (current == Section.Comments && showsCommentOrder(model)) {
+                                CommentOrder(model)
                             }
                         }
-                        if (searches) {
-                            TranscriptSearch(model, text, session.toasts, reading, Modifier)
-                        }
+                        if (searches) TranscriptSearch(model, reading)
                     }
                 }
             }
-            reading.lead = 1 + listOf(showsReactions, hasTabs || searches).count { it }
+            reading.lead = lead
             when (current) {
                 Section.Comments -> commentsSection(model, player, session, activeComment, entrance)
                 Section.Summary -> summarySection(model, player, contents, activeChapter, entrance)
@@ -311,20 +317,21 @@ private fun SectionPicker(
     sections: List<Section>,
     current: Section,
     onSelect: (Section) -> Unit,
+    trailing: @Composable () -> Unit,
 ) {
     val ordered = sections.sortedBy { it == Section.Summary }
-    val count = if (LocalDensity.current.fontScale < LARGE_TEXT) model.threadedCommentCount else 0
-    CapSegmented(
-        ordered,
-        current,
-        onSelect,
-        Modifier.background(CapTheme.colors.canvas)
-            .padding(horizontal = CapTheme.compactMargin, vertical = 6.dp),
-    ) { section ->
-        if (section == Section.Comments && count > 0) {
-            stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
-        } else stringResource(section.title)
-    }
+    val count = model.threadedCommentCount
+    CapTabs(
+        ordered.map { section ->
+            if (section == Section.Comments && count > 0) {
+                stringResource(R.string.cap_section_comments_count, CapFormat.count(count))
+            } else stringResource(section.title)
+        },
+        ordered.indexOf(current),
+        onSelect = { onSelect(ordered[it]) },
+        modifier = Modifier.padding(start = MARGIN, end = 8.dp),
+        trailing = trailing,
+    )
 }
 
 @Composable
@@ -379,7 +386,6 @@ private fun CapHeader(detail: CapDetail, owned: Boolean, modifier: Modifier) {
     }
 }
 
-private const val LARGE_TEXT = 1.3f
 private const val HEADER_KEY = "header"
 private const val REACTIONS_KEY = "reactions"
 internal const val SECTIONS_KEY = "sections"
