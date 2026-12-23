@@ -29,6 +29,11 @@ class RecorderTileService : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var listening: Job? = null
 
+    override fun onTileAdded() {
+        super.onTileAdded()
+        (application as CapApplication).services.firstRun.settleTile()
+    }
+
     override fun onStartListening() {
         super.onStartListening()
         listening?.cancel()

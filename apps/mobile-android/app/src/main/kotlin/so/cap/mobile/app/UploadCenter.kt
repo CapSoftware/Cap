@@ -57,6 +57,8 @@ enum class UploadSource {
     Files,
 }
 
+class UploadOwner(val userId: String, val organizationId: String?)
+
 class UploadJob(val fileName: String) {
     val id = UUID.randomUUID().toString()
     var phase: UploadPhase by mutableStateOf(UploadPhase.Preparing)
@@ -239,7 +241,11 @@ class UploadCenter(private val services: AppServices, context: Context) {
         get() = jobs.lastOrNull { it.isActive } ?: jobs.lastOrNull()
 
     fun attach(session: SessionModel) {
-        val userId = session.credentials.userId
+        own(session.credentials.userId)
+        attached = session
+    }
+
+    private fun own(userId: String) {
         if (queue.switchTo(userId)) {
             for (record in services.pendingUploads.records.filter { it.userId == userId }) {
                 val job = UploadJob(record.title)
@@ -255,7 +261,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 restore(job, record)
             }
         }
-        attached = session
     }
 
     fun dismiss(job: UploadJob) {
@@ -297,13 +302,41 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 LiveKind.Video
             }
         val title = name.takeIf { source == UploadSource.Photos }
+        val owner = UploadOwner(session.credentials.userId, session.organizationId)
+        start(job, owner, uri, title, folderId, kind, copyShareLink)
+    }
+
+    fun share(
+        uri: Uri,
+        title: String,
+        isVideo: Boolean,
+        owner: UploadOwner,
+        folderId: String?,
+        copyShareLink: Boolean,
+    ): UploadJob {
+        own(owner.userId)
+        val job = UploadJob(title)
+        val kind = if (isVideo) LiveKind.Video else LiveKind.Image
+        start(job, owner, uri, title, folderId, kind, copyShareLink)
+        return job
+    }
+
+    private fun start(
+        job: UploadJob,
+        owner: UploadOwner,
+        uri: Uri,
+        title: String?,
+        folderId: String?,
+        kind: LiveKind,
+        copyShareLink: Boolean,
+    ) {
         queue.launch(job) {
-            val notice = notifications.temporaryPreparation(name, kind)
+            val notice = notifications.temporaryPreparation(job.fileName, kind)
             withPreparationNotice(
                 show = { notifications.post(job.id, notice) },
                 visible = { notifications.isPosted(job.id) },
             ) {
-                run(job, session, uri, title, folderId, kind, copyShareLink)
+                run(job, owner, uri, title, folderId, kind, copyShareLink)
             }
         }
         return job
@@ -311,7 +344,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
 
     private suspend fun run(
         job: UploadJob,
-        session: SessionModel,
+        owner: UploadOwner,
         uri: Uri,
         title: String?,
         folderId: String?,
@@ -320,7 +353,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
     ) {
         var prepared: PreparedUpload? = null
         var handedOff = false
-        val organizationId = session.organizationId
         try {
             val upload =
                 withContext(Dispatchers.IO) {
@@ -333,7 +365,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
             val created =
                 services.api.createUpload(
                     UploadRequest(
-                        organizationId = organizationId,
+                        organizationId = owner.organizationId,
                         folderId = folderId,
                         fileName = upload.fileName,
                         contentType = upload.contentType,
@@ -352,7 +384,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
                     rawFileKey = created.rawFileKey,
                     contentLength = upload.size,
                     title = job.fileName,
-                    userId = session.credentials.userId,
+                    userId = owner.userId,
                     isImage = upload.isImage,
                     sourceFile = upload.file.path,
                     temporaryBody = null,
@@ -386,11 +418,11 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 created.upload,
             )
             handedOff = true
-            if (copyShareLink) copyShareLink(created.shareUrl, session)
+            if (copyShareLink) copyShareLink(created.shareUrl)
             job.capId = created.id
             job.shareUrl = created.shareUrl
             job.phase = UploadPhase.Uploading(0.0)
-            session.refreshLibraries()
+            session?.refreshLibraries()
             follow(job, created.id)
         } catch (error: UploadPreparationException) {
             failed(job, kind, error.message ?: FAILED)
@@ -404,7 +436,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         }
     }
 
-    private fun copyShareLink(link: String, session: SessionModel) {
+    private fun copyShareLink(link: String) {
         applicationContext
             .getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(
@@ -414,15 +446,21 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 )
             )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            session.toasts.show(
-                applicationContext.getString(R.string.cap_link_copied),
-                CapIcons.Link,
-            )
+            session
+                ?.toasts
+                ?.show(
+                    applicationContext.getString(R.string.cap_link_copied),
+                    CapIcons.Link,
+                )
         }
     }
 
     private fun failed(job: UploadJob, kind: LiveKind, message: String) {
         job.phase = UploadPhase.Failed(message)
+        if (applicationContext.capOnScreen()) {
+            notifications.cancel(job.id)
+            return
+        }
         notifications.post(
             job.id,
             notifications.upload(
