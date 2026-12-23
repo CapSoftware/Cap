@@ -57,9 +57,13 @@ class StudioEditorModel(
         data object Failed : ZoomAnalysis
     }
 
-    /** Something Cap did on its own, said once with a way back. */
+    /** Something said once: what Cap did on its own, with a way back, or what Undo took back. */
     sealed interface Note {
         data class ZoomsAdded(val count: Int) : Note
+
+        data class Undone(val change: StudioChange) : Note
+
+        data class Redone(val change: StudioChange) : Note
     }
 
     var history by mutableStateOf(UndoHistory(initial))
@@ -223,7 +227,7 @@ class StudioEditorModel(
         when (note) {
             is Note.ZoomsAdded ->
                 change(project.copy(zoomSegments = project.zoomSegments.filterNot { it.suggested }))
-            null -> Unit
+            else -> Unit
         }
         note = null
     }
@@ -545,11 +549,15 @@ class StudioEditorModel(
     }
 
     fun undo() {
+        val change = undoChange ?: return
         restore(history.undone() ?: return)
+        note = Note.Undone(change)
     }
 
     fun redo() {
+        val change = redoChange ?: return
         restore(history.redone() ?: return)
+        note = Note.Redone(change)
     }
 
     fun close() {

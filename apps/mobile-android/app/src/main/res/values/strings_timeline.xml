@@ -14,6 +14,8 @@
     <string name="timeline_clip_length">Clip lasts %1$s</string>
     <string name="timeline_undo_change">Undo %1$s</string>
     <string name="timeline_redo_change">Redo %1$s</string>
+    <string name="timeline_undone">Undid %1$s</string>
+    <string name="timeline_redone">Redid %1$s</string>
     <string name="timeline_change_split">split</string>
     <string name="timeline_change_trim">trim</string>
     <string name="timeline_change_move_clip">clip move</string>

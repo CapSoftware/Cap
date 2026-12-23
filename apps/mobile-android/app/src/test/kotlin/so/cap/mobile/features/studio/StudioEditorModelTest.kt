@@ -19,6 +19,7 @@ import so.cap.kit.EditTimeline
 import so.cap.kit.LumaFrame
 import so.cap.kit.ReframeOverride
 import so.cap.kit.SocialAspect
+import so.cap.kit.StudioChange
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
@@ -438,6 +439,62 @@ class StudioEditorModelTest {
         assertEquals(listOf(EditRange(0.0, 10.0), EditRange(10.0, 20.0)), model.timeline.clips)
         assertEquals(1, model.selectedClip)
         assertEquals(1, model.activeClip)
+    }
+
+    @Test
+    fun undoAndRedoSayWhatTheyChanged() {
+        val model = model()
+        assertNull(model.undoChange)
+        model.splitAt(10.0)
+        model.moveClip(1, 0)
+        assertEquals(listOf(EditRange(10.0, 20.0), EditRange(0.0, 10.0)), model.timeline.clips)
+        assertEquals(TimelineSelection.Clip(0), model.selection)
+        assertEquals(StudioChange.MOVE_CLIP, model.undoChange)
+
+        model.undo()
+
+        assertEquals(StudioEditorModel.Note.Undone(StudioChange.MOVE_CLIP), model.note)
+        assertEquals(StudioChange.SPLIT, model.undoChange)
+        model.redo()
+        assertEquals(StudioEditorModel.Note.Redone(StudioChange.MOVE_CLIP), model.note)
+        assertNull(model.redoChange)
+        model.undo()
+        model.undo()
+        model.dismissNote()
+        model.undo()
+        assertNull(model.note)
+    }
+
+    @Test
+    fun aDraggedZoomIsOneUndoStepAndLeavesThePlayheadAlone() {
+        val model = model(ZoomSegment(4.0, 6.0))
+        model.seek(5.0)
+
+        model.dragZoom(0, 5.0, 7.0)
+        model.dragZoom(0, 8.0, 10.0)
+        model.finishAdjusting()
+
+        assertEquals(8.0, model.project.zoomSegments.single().start, 0.0)
+        assertEquals(5.0, model.outputTime, 0.0)
+        assertEquals(StudioChange.MOVE_ZOOM, model.undoChange)
+        model.undo()
+        assertEquals(ZoomSegment(4.0, 6.0), model.project.zoomSegments.single())
+        assertFalse(model.canUndo)
+    }
+
+    @Test
+    fun aPickedClipComesUnderThePlayheadByTheShortestWay() {
+        val model = model()
+        model.splitAt(8.0)
+        model.seek(12.0)
+
+        model.select(TimelineSelection.Clip(0))
+        assertEquals(8.0, model.outputTime, 0.05)
+        assertTrue(model.outputTime < 8.0)
+
+        model.seek(2.0)
+        model.select(TimelineSelection.Clip(1))
+        assertEquals(8.0, model.outputTime, 0.0)
     }
 
     @Test
