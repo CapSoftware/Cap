@@ -4,18 +4,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import so.cap.kit.AnalyticsData
+import so.cap.kit.AnalyticsMetric
 import so.cap.kit.AnalyticsRange
+import so.cap.kit.AnalyticsSnapshot
 import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapApiException
 import so.cap.kit.CapId
 import so.cap.kit.SnapshotCache
-import so.cap.mobile.app.ToastCenter
 
 sealed interface AnalyticsScope {
     data object Organization : AnalyticsScope
@@ -28,13 +30,13 @@ class AnalyticsModel(
     private val api: CapApi,
     private val cache: SnapshotCache,
     private val userId: String,
-    private val toasts: ToastCenter,
     private val coroutineScope: CoroutineScope,
+    private val now: () -> Instant = Instant::now,
 ) {
     sealed interface State {
         data object Loading : State
 
-        data class Loaded(val data: AnalyticsData) : State
+        data class Loaded(val snapshot: AnalyticsSnapshot) : State
 
         data object ProRequired : State
 
@@ -43,11 +45,20 @@ class AnalyticsModel(
 
     data class Key(val organizationId: String?, val range: AnalyticsRange, val spaceId: String?)
 
+    data class Shown(val range: AnalyticsRange, val snapshot: AnalyticsSnapshot)
+
+    var metric by mutableStateOf(AnalyticsMetric.VIEWS)
+
     var range by mutableStateOf(AnalyticsRange.WEEK)
+        private set
+
     var spaceId: String? by mutableStateOf(null)
     var organizationId: String? by mutableStateOf(null)
+        private set
 
+    private var previousRange by mutableStateOf(AnalyticsRange.WEEK)
     private val states = mutableStateMapOf<Key, State>()
+    private val problems = mutableStateMapOf<Key, CapApiError>()
     private val refreshing = mutableStateMapOf<Key, Unit>()
     private val loads = mutableMapOf<Key, Job>()
     private var spaceOrganizationId: String? = null
@@ -61,6 +72,28 @@ class AnalyticsModel(
     val isRefreshing: Boolean
         get() = key in refreshing
 
+    val problem: CapApiError?
+        get() = problems[key]
+
+    // The range left behind stays up, under its own name, until the chosen one has numbers.
+    val shown: Shown?
+        get() =
+            loaded(range)?.let { Shown(range, it) }
+                ?: loaded(previousRange)
+                    ?.takeIf { state == State.Loading }
+                    ?.let { Shown(previousRange, it) }
+
+    fun loaded(range: AnalyticsRange): AnalyticsSnapshot? =
+        (states[key.copy(range = range)] as? State.Loaded)?.snapshot
+
+    fun isLoading(range: AnalyticsRange): Boolean = key.copy(range = range) in refreshing
+
+    fun select(next: AnalyticsRange) {
+        if (next == range) return
+        if (state is State.Loaded) previousRange = range
+        range = next
+    }
+
     fun organizationChanged(id: String?) {
         if (id == organizationId) return
         loads.values.toList().forEach { it.cancel() }
@@ -73,16 +106,44 @@ class AnalyticsModel(
 
     fun load(force: Boolean = false): Job? {
         val key = key
-        if (key.organizationId == null || key in refreshing) return null
-        if (!force && states[key] is State.Loaded) return null
+        if (key.organizationId == null) return null
+        loads[key]?.let {
+            return it
+        }
+        if (!force && isFresh(key)) {
+            prefetchAround(key)
+            return null
+        }
+        if (states[key] is State.Failed) states.remove(key)
+        return start(key, force)
+    }
+
+    private fun isFresh(key: Key): Boolean {
+        val snapshot = (states[key] as? State.Loaded)?.snapshot ?: return false
+        return Duration.between(snapshot.fetchedAt, now()) < FRESH_FOR
+    }
+
+    private fun prefetchAround(key: Key) {
+        val ranges = AnalyticsRange.entries
+        for (step in listOf(1, -1)) {
+            val neighbour = key.copy(range = ranges.getOrNull(key.range.ordinal + step) ?: continue)
+            if (neighbour !in loads && !isFresh(neighbour)) start(neighbour, force = false)
+        }
+    }
+
+    private fun start(key: Key, force: Boolean): Job {
         refreshing[key] = Unit
         val job =
             coroutineScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    fetch(key)
+                    restore(key)
+                    if (force || !isFresh(key)) fetch(key)
                 } finally {
                     refreshing.remove(key)
                     loads.remove(key)
+                }
+                if (key == this@AnalyticsModel.key && states[key] is State.Loaded) {
+                    prefetchAround(key)
                 }
             }
         loads[key] = job
@@ -90,13 +151,16 @@ class AnalyticsModel(
         return job
     }
 
-    private suspend fun fetch(key: Key) {
+    private suspend fun restore(key: Key) {
         val cacheKey = cacheKey(key)
-        if (states[key] == null && cacheKey != null) {
-            cache.read(AnalyticsData.serializer(), userId, cacheKey)?.let {
-                states[key] = State.Loaded(it)
-            }
+        if (states[key] != null || cacheKey == null) return
+        val saved = cache.read(AnalyticsSnapshot.serializer(), userId, cacheKey) ?: return
+        if (states[key] == null && key.organizationId == organizationId) {
+            states[key] = State.Loaded(saved)
         }
+    }
+
+    private suspend fun fetch(key: Key) {
         val response =
             try {
                 when (scope) {
@@ -109,18 +173,20 @@ class AnalyticsModel(
                 ) {
                     return
                 }
-                if (states[key] is State.Loaded) toasts.show(failure.error)
-                else states[key] = State.Failed(failure.error)
+                if (states[key] is State.Loaded) problems[key] = failure.error
+                else if (key == this.key) states[key] = State.Failed(failure.error)
                 return
             }
         if (key.organizationId != organizationId) return
+        problems.remove(key)
         val data = response.data
         if (!response.available || data == null) {
             states[key] = State.ProRequired
             return
         }
-        states[key] = State.Loaded(data)
-        if (cacheKey != null) cache.write(AnalyticsData.serializer(), data, userId, cacheKey)
+        val snapshot = AnalyticsSnapshot(data, now())
+        states[key] = State.Loaded(snapshot)
+        cacheKey(key)?.let { cache.write(AnalyticsSnapshot.serializer(), snapshot, userId, it) }
     }
 
     private fun cacheKey(key: Key): String? {
@@ -128,5 +194,9 @@ class AnalyticsModel(
         val organization = key.organizationId ?: return null
         return listOf("analytics", organization, key.spaceId ?: "all", key.range.rawValue)
             .joinToString("-")
+    }
+
+    private companion object {
+        val FRESH_FOR: Duration = Duration.ofMinutes(5)
     }
 }

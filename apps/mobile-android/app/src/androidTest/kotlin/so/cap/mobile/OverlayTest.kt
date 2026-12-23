@@ -60,6 +60,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BubbleSpot
+import so.cap.kit.DockSpot
+import so.cap.kit.InkChoice
 import so.cap.kit.OverlaySide
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
@@ -96,6 +98,8 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(false)
         waitFor {
             app.services.capture.setBubble(BubbleSpot.DEFAULT)
+            app.services.capture.setDock(DockSpot.DEFAULT)
+            app.services.capture.setInk(InkChoice())
             app.services.capture.overlayDeclined.first { !it }
         }
         relay.createsRecordings = true
@@ -137,10 +141,13 @@ class OverlayTest {
 
         val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
         assertNotNull(bubble)
+        await { controlsAre(SLIVER_WIDTH) }
+        openControls()
         assertTrue(device.wait(Until.gone(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(BUBBLE)))
+        await { controlsAre(SLIVER_WIDTH) }
         app.overlayFoldMillis = null
-        bubble.click()
+        openControls()
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
         assertNotNull(device.findObject(By.desc(STOP)))
         save("overlay-instant")
@@ -179,6 +186,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
+        openControls()
         app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
@@ -189,7 +197,7 @@ class OverlayTest {
         val pausedAt = SystemClock.elapsedRealtime()
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
         app.overlayFoldMillis = null
-        tap(RESUME)
+        resume()
         waitFor {
             ScreenRecordingService.current.first {
                 it is ScreenRecordingState.Recording && !it.paused
@@ -243,6 +251,7 @@ class OverlayTest {
         val started = SystemClock.elapsedRealtime()
         device.pressHome()
 
+        openControls()
         app.overlayFoldMillis = AUTO_HIDE_MILLIS
         tap(PAUSE)
         waitFor {
@@ -253,7 +262,7 @@ class OverlayTest {
         val pausedAt = SystemClock.elapsedRealtime()
         assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
         app.overlayFoldMillis = null
-        tap(RESUME)
+        resume()
         waitFor {
             StudioRecordingService.current.first {
                 it is StudioRecordingState.Recording && !it.paused
@@ -295,7 +304,7 @@ class OverlayTest {
                 }
             }
             if (pause < 2) {
-                tap(RESUME)
+                resume()
                 waitFor {
                     StudioRecordingService.current.first {
                         it is StudioRecordingState.Recording && !it.paused
@@ -325,10 +334,10 @@ class OverlayTest {
         overlay(allowed = true)
         startInstant()
         device.pressHome()
-        val grip = device.wait(Until.findObject(By.desc("Move recording controls")), WAIT_MILLIS)
-        assertNotNull(grip)
-        val before = grip.visibleBounds
-        grip.drag(Point(device.displayWidth / 2, 0), DRAG_SPEED)
+        val handle = device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+        assertNotNull(handle)
+        val before = handle.visibleBounds
+        handle.drag(Point(device.displayWidth / 2, 0), DRAG_SPEED)
         val moved =
             checkNotNull(
                 device.wait({ frame(CONTROLS_WINDOW)?.takeUnless { it.isEmpty } }, WAIT_MILLIS)
@@ -337,6 +346,7 @@ class OverlayTest {
         assertTrue(moved.top >= 0)
         val bubble = checkNotNull(device.findObject(By.desc(BUBBLE)))
         assertFalse(Rect.intersects(moved, bubble.visibleBounds))
+        openControls()
         val pause = checkNotNull(device.findObject(By.desc(PAUSE))).visibleBounds
         val stop = checkNotNull(device.findObject(By.desc(STOP))).visibleBounds
         save("controls-live")
@@ -347,11 +357,110 @@ class OverlayTest {
         assertEquals(pause, resume.visibleBounds)
         assertEquals(stop, device.findObject(By.desc(STOP)).visibleBounds)
         save("controls-paused")
-        tap(RESUME)
-        assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
+        resume()
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
         assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun drawingTakesTouchesUntilDoneAndThenTheAppHasThemBack() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        openControls()
+        assertTrue(checkNotNull(window(INK_WINDOW)).contains("NOT_TOUCHABLE"))
+
+        tap(DRAW)
+        assertNotNull(device.wait(Until.findObject(By.desc(DRAW_DONE)), WAIT_MILLIS))
+        await { window(INK_WINDOW)?.contains("NOT_TOUCHABLE") == false }
+        device.findObject(By.desc("Fade after 3 seconds")).click()
+        val before = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        val x = device.displayWidth / 4
+        val y = device.displayHeight * 3 / 4
+        device.swipe(x, y, device.displayWidth / 2, y, DRAW_STEPS)
+        val middle = device.displayWidth * 3 / 8
+        await { screenPixel(middle, y) != before.getPixel(middle, y) }
+        save("overlay-ink")
+
+        device.findObject(By.desc(DRAW_DONE)).click()
+        assertTrue(device.wait(Until.gone(By.desc(DRAW_DONE)), WAIT_MILLIS))
+        await { window(INK_WINDOW)?.contains("NOT_TOUCHABLE") == true }
+        assertTrue(screenPixel(middle, y) != before.getPixel(middle, y))
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
+    }
+
+    @Test
+    fun undoTakesTheLastMarkBack() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        openControls()
+        tap(DRAW)
+        device.wait(Until.findObject(By.desc("Fade after 3 seconds")), WAIT_MILLIS).click()
+        val x = device.displayWidth / 4
+        val y = device.displayHeight * 3 / 4
+        val middle = device.displayWidth * 3 / 8
+        val before = screenPixel(middle, y)
+        device.swipe(x, y, device.displayWidth / 2, y, DRAW_STEPS)
+        await { screenPixel(middle, y) != before && controlsAre(DIAL_WIDTH) }
+
+        device.wait(Until.findObject(By.desc("Undo the last mark")), WAIT_MILLIS).click()
+
+        await { screenPixel(middle, y) == before }
+        device.findObject(By.desc(DRAW_DONE)).click()
+    }
+
+    @Test
+    fun controlsDroppedAtTheBottomHideAndUndoBringsThemBack() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val handle = device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+        assertNotNull(handle)
+        val density = app.resources.displayMetrics.density
+        val bottom = device.displayHeight - (90 * density).toInt()
+
+        handle.drag(Point(device.displayWidth / 2, bottom), DRAG_SPEED)
+
+        assertTrue(device.wait(Until.gone(By.desc(HANDLE)), WAIT_MILLIS))
+        assertTrue(ScreenRecordingService.current.value is ScreenRecordingState.Recording)
+        val undo = device.wait(Until.findObject(By.desc("Undo")), WAIT_MILLIS)
+        assertNotNull(undo)
+        undo.click()
+        assertNotNull(device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS))
+    }
+
+    @Test
+    fun theCameraAndMicrophoneTurnOffAndOnFromTheControls() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+
+        tap("Turn the camera off")
+        assertTrue(device.wait(Until.gone(By.desc(BUBBLE)), WAIT_MILLIS))
+        await { postedTexts().contains(WITHOUT_CAMERA) }
+        tap("Turn the camera on")
+        assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
+        await { postedTexts().contains(WITH_CAMERA) }
+        tap("Mute the microphone")
+        assertNotNull(device.wait(Until.findObject(By.desc("Unmute the microphone")), WAIT_MILLIS))
+    }
+
+    @Test
+    fun aTapOnTheBubbleChangesItsShapeAndTheShapeIsKept() {
+        overlay(allowed = true)
+        startInstant()
+        device.pressHome()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        assertTrue(waitFor { app.services.capture.bubbleRound() })
+
+        bubble.click()
+
+        await { runBlocking { !app.services.capture.bubbleRound() } }
+        save("overlay-bubble-rounded")
     }
 
     @Test
@@ -745,6 +854,9 @@ class OverlayTest {
         }
     }
 
+    private fun screenPixel(x: Int, y: Int): Int =
+        checkNotNull(instrumentation.uiAutomation.takeScreenshot()).getPixel(x, y)
+
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
@@ -816,6 +928,11 @@ class OverlayTest {
         return Rect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
     }
 
+    private fun controlsAre(width: Int): Boolean =
+        frame(CONTROLS_WINDOW)?.let {
+            abs(it.width() - width * app.resources.displayMetrics.density) <= 3f
+        } == true
+
     private fun Rect.onRightEdgeInside(width: Int, height: Int) =
         left >= 0 && top >= 0 && right <= width && bottom <= height && centerX() > width / 2
 
@@ -866,13 +983,26 @@ class OverlayTest {
         withTimeout(WAIT_MILLIS) { block() }
     }
 
+    private fun openControls() {
+        val handle = device.wait(Until.findObject(By.desc(HANDLE)), WAIT_MILLIS)
+        assertNotNull(handle)
+        handle.click()
+        assertNotNull(device.wait(Until.findObject(By.desc(STOP)), WAIT_MILLIS))
+    }
+
     private fun tap(description: String) {
-        if (!device.hasObject(By.desc(description))) {
-            (device.findObject(By.desc(BUBBLE)) ?: device.findObject(By.desc(HANDLE)))?.click()
-        }
+        val either = Pattern.compile("${Pattern.quote(description)}|${Pattern.quote(HANDLE)}")
+        val shown = device.wait(Until.findObject(By.desc(either)), WAIT_MILLIS)
+        assertNotNull(description, shown)
+        if (shown.contentDescription == HANDLE) shown.click()
         val target = device.wait(Until.findObject(By.desc(description)), WAIT_MILLIS)
         assertNotNull(description, target)
         target.click()
+    }
+
+    private fun resume() {
+        tap(RESUME)
+        assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
     }
 
     private fun screenSegmentCount(): Int =
@@ -1058,10 +1188,17 @@ class OverlayTest {
                 )
                 .use { it.readBytes().decodeToString() }
 
-        const val BUBBLE = "Camera bubble. Drag to move, pinch to resize, tap for controls."
+        const val BUBBLE =
+            "Camera bubble. Drag to move, pinch or double-tap to resize, tap to change shape."
         const val PAUSE = "Pause recording"
         const val RESUME = "Resume recording"
         const val STOP = "Stop recording"
+        const val INK_WINDOW = "Cap drawing"
+        const val DRAW = "Draw on the screen"
+        const val DRAW_DONE = "Stop drawing"
+        const val SLIVER_WIDTH = 24
+        const val DIAL_WIDTH = 80
+        const val DRAW_STEPS = 40
         const val HANDLE = "Show recording controls"
         const val OFF = "Floating controls off"
         const val SHEET_TITLE = "Keep Cap on top while you record"
