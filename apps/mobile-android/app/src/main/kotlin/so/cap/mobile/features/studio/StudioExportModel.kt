@@ -54,8 +54,8 @@ class StudioExportModel(
     var format by mutableStateOf(ExportFormat.ORIGINAL)
         private set
 
-    var motionBlur by mutableStateOf(true)
-        private set
+    val motionBlur
+        get() = editor.motionBlur
 
     var stage by mutableStateOf(Stage.CHOOSING)
         private set
@@ -84,9 +84,6 @@ class StudioExportModel(
 
     val canLink
         get() = format != ExportFormat.ALL
-
-    val offersMotionBlur
-        get() = editor.project.zoomSegments.isNotEmpty()
 
     fun open() {
         editor.pause()
@@ -143,11 +140,6 @@ class StudioExportModel(
 
     fun choose(next: ExportQuality) {
         quality = next
-        startOver()
-    }
-
-    fun blur(on: Boolean) {
-        motionBlur = on
         startOver()
     }
 

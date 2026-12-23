@@ -533,6 +533,15 @@ internal fun ZoomTray(
                     width = 76.dp,
                 )
             }
+            if (project.zoomSegments.isNotEmpty())
+                item("blur") {
+                    PanelSwitchRow(
+                        stringResource(R.string.export_motion_blur),
+                        model.motionBlur,
+                        { model.motionBlur = it },
+                        Modifier.width(176.dp).testTag("studio-zoom-blur"),
+                    )
+                }
         }
     }
 }

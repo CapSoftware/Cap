@@ -116,6 +116,9 @@ class StudioEditorModel(
     var reframe: SocialAspect? by mutableStateOf(null)
         private set
 
+    /** Zooms are drawn with motion blur in the export; the picture here shows them sharp. */
+    var motionBlur by mutableStateOf(true)
+
     val shown: StudioProject
         get() = project.reframed(reframe)
 
@@ -188,14 +191,19 @@ class StudioEditorModel(
 
     fun closePanel() {
         tool = null
-        if (chosen is TimelineSelection.Hidden) chosen = TimelineSelection.Nothing
+        if (chosen is TimelineSelection.Hidden || chosen is TimelineSelection.Caption)
+            chosen = TimelineSelection.Nothing
     }
 
     /** A paused zoom is shown where it is fully in, so the picture says what it does. */
     fun select(next: TimelineSelection) {
         chosen = next
-        if (next is TimelineSelection.Hidden) tool = Tool.HIDE
-        else if (next != TimelineSelection.Nothing) tool = null
+        when (next) {
+            is TimelineSelection.Hidden -> tool = Tool.HIDE
+            is TimelineSelection.Caption -> tool = Tool.CAPTIONS
+            TimelineSelection.Nothing -> Unit
+            else -> tool = null
+        }
         val range = loop ?: return
         if (next is TimelineSelection.Zoom && !isPlaying) {
             val settled = range.start + minOf(range.duration / 2, StudioLayout.ZOOM_RAMP)

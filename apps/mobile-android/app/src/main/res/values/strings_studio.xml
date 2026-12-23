@@ -67,7 +67,7 @@
     <string name="zoom_stop">Stop</string>
     <string name="zoom_none_found">Nothing here to zoom in on. Add one where you like.</string>
     <string name="zoom_analysis_failed">Cap couldn\'t look through this recording.</string>
-    <string name="export_motion_blur">Motion blur on zooms</string>
+    <string name="export_motion_blur">Motion blur</string>
     <string name="export_title">Export</string>
     <string name="export_quality_720">720p</string>
     <string name="export_quality_1080">1080p</string>
@@ -109,7 +109,7 @@
         <item quantity="one">Saved %1$d of %2$d videos.</item>
         <item quantity="other">Saved %1$d of %2$d videos.</item>
     </plurals>
-    <string name="studio_opening">Opening Studio</string>
+    <string name="studio_edits_kept">Your edits are saved with the recording</string>
     <string name="studio_missing">Project unavailable on this device</string>
     <string name="editor_retry">Try again</string>
     <string name="zoom_find_again">Look again</string>

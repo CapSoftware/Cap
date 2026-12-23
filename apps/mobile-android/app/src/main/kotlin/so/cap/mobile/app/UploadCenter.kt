@@ -304,6 +304,7 @@ class UploadCenter(private val services: AppServices, context: Context) {
         val title = name.takeIf { source == UploadSource.Photos }
         val owner = UploadOwner(session.credentials.userId, session.organizationId)
         start(job, owner, uri, title, folderId, kind, copyShareLink)
+        return job
     }
 
     fun share(
@@ -339,7 +340,6 @@ class UploadCenter(private val services: AppServices, context: Context) {
                 run(job, owner, uri, title, folderId, kind, copyShareLink)
             }
         }
-        return job
     }
 
     private suspend fun run(

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.OptIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import so.cap.kit.SafeUrl
 import so.cap.kit.StudioProject
 import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
+import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
@@ -63,6 +65,7 @@ import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapMediaTheme
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.features.edit.EditorPreview
 import so.cap.mobile.features.home.copyLink
@@ -83,12 +86,15 @@ fun StudioRoute(
             value = if (found == null) EditorLoad.Missing else EditorLoad.Ready(found)
         }
     val state = project
+    if (state == EditorLoad.Loading) {
+        CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.canvas)) }
+        return
+    }
     if (state !is EditorLoad.Ready) {
-        val missing = state == EditorLoad.Missing
         EditorOpening(
             stringResource(R.string.recorder_mode_studio_short),
-            stringResource(if (missing) R.string.studio_missing else R.string.studio_opening),
-            missing,
+            stringResource(R.string.studio_missing),
+            true,
             onClose,
         )
         return
@@ -361,7 +367,12 @@ private fun StudioSession(
                 hide = { modifier -> HideRow(model, hide, modifier) },
                 stage = { frame, _ -> HideStage(model, hide, frame) },
             ),
-        onClose = onClose,
+        onClose = {
+            val first = (context.applicationContext as CapApplication).services.firstRun
+            if (model.canUndo && first.first(EDITS_KEPT))
+                toasts.show(resources.getString(R.string.studio_edits_kept), CapIcons.Check)
+            onClose()
+        },
         onSuggestZooms = suggest,
         onExport = {
             exportFailure = null
@@ -434,6 +445,7 @@ private fun WordsTray(
     )
 }
 
+private const val EDITS_KEPT = "studio-edits-kept"
 private const val STILL_LONG_EDGE = 1280
 
 private fun shareText(context: Context, link: String) {
