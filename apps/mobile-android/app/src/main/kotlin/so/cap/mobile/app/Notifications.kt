@@ -219,6 +219,7 @@ class Notifications(
 
     fun screenshotReady(id: String): Notification =
         builder(RECORDING, context.getString(R.string.screenshot_ready), null)
+            .setGroup(RECORDING)
             .setSmallIcon(CapIcons.CheckCircle)
             .setContentText(context.getString(R.string.screenshot_ready_detail))
             .setContentIntent(

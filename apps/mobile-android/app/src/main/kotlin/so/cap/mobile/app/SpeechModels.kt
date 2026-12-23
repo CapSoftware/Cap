@@ -127,6 +127,9 @@ class SpeechModels(context: Context, val preferences: SpeechPreferences) {
 
     private val installed by lazy { MutableStateFlow(store.installed(model) != null) }
 
+    val isInstalled: Boolean
+        get() = installed.value
+
     val status: Flow<SpeechModelStatus> = flow {
         emitAll(
             combine(workManager.getWorkInfosForUniqueWorkFlow(WORK), installed) { infos, ready ->
