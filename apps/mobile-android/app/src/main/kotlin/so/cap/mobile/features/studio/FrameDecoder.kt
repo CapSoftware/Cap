@@ -58,9 +58,10 @@ private constructor(
 
     /**
      * The frame on show at [time], or null when it is the one given last. Moving forward carries on
-     * from where the decoder is, which makes following a finger much cheaper than [read].
+     * from where the decoder is, which makes following a finger much cheaper than [read]. A frame
+     * passed on the way is given instead when [isEnough] says so; asking again carries on from it.
      */
-    fun follow(time: Long, sampler: FrameSampler): Bitmap? {
+    fun follow(time: Long, sampler: FrameSampler, isEnough: () -> Boolean = { false }): Bitmap? {
         val sync = group(time)
         if (sync < 0) return null
         val target = shown(time, sync)
@@ -73,11 +74,11 @@ private constructor(
         while (true) {
             while (waiting.isNotEmpty()) {
                 val frame = waiting.removeFirst()
-                if (frame.time < target) {
+                if (frame.time < target && !isEnough()) {
                     codec.releaseOutputBuffer(frame.buffer, false)
                     continue
                 }
-                position = target
+                position = minOf(frame.time, target)
                 val image = codec.getOutputImage(frame.buffer)
                 val bitmap = image?.use { sampler.sample(it, format) }
                 codec.releaseOutputBuffer(frame.buffer, false)
