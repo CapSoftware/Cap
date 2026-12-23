@@ -674,17 +674,22 @@ class StudioRecordingService : Service() {
                 state.value = StudioRecordingState.Saved(outcome.project.id)
                 val unfinished = screen.isFailure || camera?.isFailure == true
                 val kept = outcome.project.recording.duration.toInt()
-                services.notifications.post(
-                    SAVED_NOTIFICATION_ID,
-                    if (unfinished) {
+                // Opening the editor takes the saved notice down. This one says something was lost,
+                // so it has its own number and stays until it has been read.
+                if (unfinished) {
+                    services.notifications.post(
+                        CUT_SHORT_NOTIFICATION_ID,
                         services.notifications.studioSaved(
                             outcome.project.id,
                             getString(R.string.studio_recording_kept, kept),
-                        )
-                    } else {
-                        services.notifications.studioSaved(outcome.project.id)
-                    },
-                )
+                        ),
+                    )
+                } else {
+                    services.notifications.post(
+                        SAVED_NOTIFICATION_ID,
+                        services.notifications.studioSaved(outcome.project.id),
+                    )
+                }
             }
             StudioAssembled.Unfinished -> {
                 state.value = StudioRecordingState.Idle
@@ -799,6 +804,7 @@ class StudioRecordingService : Service() {
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
         const val SAVED_NOTIFICATION_ID = 6
+        private const val CUT_SHORT_NOTIFICATION_ID = 9
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)
