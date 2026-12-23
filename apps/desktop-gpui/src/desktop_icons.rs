@@ -601,6 +601,7 @@ fn observe_spaces(cx: &mut App) {
                                 let _ = window.drop_image(old);
                             }
                             cx.notify();
+                            window.refresh();
                         })
                         .ok();
                 }
