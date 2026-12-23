@@ -5,15 +5,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import androidx.compose.foundation.Canvas as ComposeCanvas
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
 import kotlin.math.min
 import so.cap.kit.CaptionFrame
+import so.cap.kit.CaptionSettings
 import so.cap.kit.CaptionStyle
-import so.cap.kit.CaptionTrack
 
 class CaptionPainter(
     private val look: CaptionStyle,
@@ -51,14 +46,33 @@ class CaptionPainter(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** The highest any caption of [lines] lines reaches. */
-    fun top(lines: Int): Float {
+    fun top(lines: Int, lift: Double): Float {
         text.textSize = baseSize
-        return height * (1 - BOTTOM_MARGIN) - lineHeight() * lines - baseSize * 0.25f
+        return height * (1 - lift.toFloat()) - lineHeight() * lines - baseSize * 0.25f
     }
 
     private fun lineHeight(): Float = text.fontMetrics.run { (descent - ascent) * 1.08f }
 
-    fun draw(canvas: Canvas, frame: CaptionFrame) {
+    /** Where [frame] is drawn, for picking the captions up with a finger. */
+    fun bounds(frame: CaptionFrame, lift: Double): RectF {
+        text.textSize = baseSize
+        val widest = frame.page.lines.maxOf { line -> measure(line.map { it.text }) }
+        val limit = width * 0.86f
+        val size = if (widest > limit) baseSize * limit / widest else baseSize
+        val metrics = text.fontMetrics
+        val block =
+            (metrics.descent - metrics.ascent) * 1.08f * size / baseSize * frame.page.lines.size
+        val bottom = height * (1 - lift.toFloat())
+        val half = minOf(widest, limit) / 2 + size
+        return RectF(
+            width / 2f - half,
+            bottom - block - size / 2,
+            width / 2f + half,
+            bottom + size / 2,
+        )
+    }
+
+    fun draw(canvas: Canvas, frame: CaptionFrame, lift: Double = CaptionSettings.DEFAULT_LIFT) {
         val lines =
             frame.page.lines.map { line ->
                 line.map { if (look == CaptionStyle.BOLD) it.text.uppercase() else it.text }
@@ -74,7 +88,7 @@ class CaptionPainter(
         val padX = text.textSize * 0.45f
         val padY = text.textSize * 0.25f
         val block = lineHeight * lines.size
-        val bottom = height * (1 - BOTTOM_MARGIN)
+        val bottom = height * (1 - lift.toFloat())
         val top = bottom - block
         if (look == CaptionStyle.CLEAN) {
             val boxWidth = lines.maxOf { measure(it) } + padX * 2
@@ -133,19 +147,9 @@ class CaptionPainter(
     private fun measure(words: List<String>): Float = text.measureText(words.joinToString(" "))
 
     companion object {
-        const val BOTTOM_MARGIN = 0.1f
         val BRAND = Color.rgb(0x47, 0x85, 0xFF)
         private val BOX = Color.argb(0xB3, 0x10, 0x10, 0x12)
         private val UNSPOKEN = Color.argb(0x99, 0xFF, 0xFF, 0xFF)
         private val SHADOW = Color.argb(0xCC, 0, 0, 0)
-    }
-}
-
-@Composable
-fun CaptionPreview(track: CaptionTrack, style: CaptionStyle, time: Double, modifier: Modifier) {
-    val frame = track.at(time) ?: return
-    ComposeCanvas(modifier) {
-        val painter = CaptionPainter(style, size.width.toInt(), size.height.toInt())
-        drawIntoCanvas { painter.draw(it.nativeCanvas, frame) }
     }
 }

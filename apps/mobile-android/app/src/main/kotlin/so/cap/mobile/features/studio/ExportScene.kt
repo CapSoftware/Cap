@@ -178,9 +178,12 @@ private class CaptionLayer(
     width: Int,
     height: Int,
 ) {
+    private val lift = project.captions.lift
     private val painter = CaptionPainter(project.captions.style, width, height)
     private val top =
-        floor(painter.top(track.pages.maxOf { it.lines.size })).toInt().coerceIn(0, height - 1)
+        floor(painter.top(track.pages.maxOf { it.lines.size }, lift))
+            .toInt()
+            .coerceIn(0, height - 1)
     private val bitmap: Bitmap = createBitmap(width, height - top)
     private val surface = BitmapCanvas(bitmap).apply { translate(0f, -top.toFloat()) }
     private val picture = canvas.upload(bitmap)
@@ -193,7 +196,7 @@ private class CaptionLayer(
         if (frame != shown) {
             shown = frame
             bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
-            painter.draw(surface, frame)
+            painter.draw(surface, frame, lift)
             canvas.replace(picture, bitmap)
         }
         canvas.draw(picture, at)

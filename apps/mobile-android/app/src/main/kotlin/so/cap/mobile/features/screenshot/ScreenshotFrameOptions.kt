@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import so.cap.kit.DeviceFinish
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -61,7 +62,7 @@ internal fun ScreenshotStyleOptions(
                     style = CapType.bodyText,
                     color = CapTheme.colors.onCanvasSecondary,
                 )
-                Icon(painterResource(R.drawable.ic_expand_more), null, tint = CapTheme.colors.link)
+                Icon(painterResource(CapIcons.ChevronDown), null, tint = CapTheme.colors.link)
             }
             return@CapPanelScaffold
         }

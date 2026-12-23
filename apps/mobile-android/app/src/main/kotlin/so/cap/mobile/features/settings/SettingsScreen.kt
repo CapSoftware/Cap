@@ -35,6 +35,7 @@ import so.cap.mobile.app.Appearance
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
 import so.cap.mobile.designsystem.Avatar
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
@@ -98,24 +99,24 @@ fun SettingsScreen(
         SettingsLink(
             label = active?.name ?: stringResource(R.string.organisation_title),
             detail = active?.let { stringResource(R.string.organisation_title) },
-            icon = R.drawable.ic_person,
+            icon = CapIcons.Person,
             enabled = !session.isSwitchingOrganization,
         ) {
             onOpen(SettingsDestination.Organization)
         }
-        SettingsLink(stringResource(R.string.settings_analytics), R.drawable.ic_monitoring) {
+        SettingsLink(stringResource(R.string.settings_analytics), CapIcons.Chart) {
             onOpen(SettingsDestination.Analytics)
         }
         SettingsLink(
             label = stringResource(R.string.settings_folders),
-            icon = R.drawable.ic_cap_folder,
+            icon = CapIcons.Folder,
             enabled = session.canCreateFolder,
             actionLabel = stringResource(R.string.settings_folders_action),
             onClick = onOpenFolders,
         )
         SettingsLink(
             label = stringResource(R.string.settings_import_loom),
-            icon = R.drawable.ic_open_in_new,
+            icon = CapIcons.External,
             actionLabel = stringResource(R.string.settings_import_loom_action),
             enabled = !session.isSwitchingOrganization && session.organizationId != null,
             onClick = onImportLoom,
@@ -123,11 +124,11 @@ fun SettingsScreen(
         SettingsLabel(stringResource(R.string.settings_preferences))
         SettingsLink(
             stringResource(R.string.settings_recording_defaults),
-            R.drawable.ic_settings_record,
+            CapIcons.Record,
         ) {
             onOpen(SettingsDestination.RecordingDefaults)
         }
-        SettingsLink(stringResource(R.string.settings_notifications), R.drawable.ic_settings_bell) {
+        SettingsLink(stringResource(R.string.settings_notifications), CapIcons.Bell) {
             onOpen(SettingsDestination.Notifications)
         }
         extraSections()
@@ -149,7 +150,7 @@ fun SettingsScreen(
         SettingsToggle(
             label = stringResource(R.string.settings_share_usage_analytics),
             detail = stringResource(R.string.settings_share_usage_analytics_detail),
-            icon = R.drawable.ic_monitoring,
+            icon = CapIcons.Chart,
             checked = shareAnalytics,
             onChange = settings::setShareUsageAnalytics,
         )
@@ -157,14 +158,14 @@ fun SettingsScreen(
         SettingsLabel(stringResource(R.string.settings_support))
         SettingsLink(
             stringResource(R.string.settings_permissions),
-            R.drawable.ic_lock,
+            CapIcons.Lock,
             external = true,
         ) {
             openSystemSettings(context, ::openAppSettings)
         }
         SettingsLink(
             stringResource(R.string.settings_help),
-            R.drawable.ic_open_in_new,
+            CapIcons.External,
             external = true,
         ) {
             openInAppBrowser(context, environment.supportUrl)
@@ -176,12 +177,12 @@ fun SettingsScreen(
             openInAppBrowser(context, environment.termsUrl)
         }
         SettingsLabel(stringResource(R.string.settings_account))
-        SettingsLink(stringResource(R.string.settings_sign_out), R.drawable.ic_open_in_new) {
+        SettingsLink(stringResource(R.string.settings_sign_out), CapIcons.External) {
             confirmSignOut = true
         }
         SettingsLink(
             label = stringResource(R.string.settings_delete_account),
-            icon = R.drawable.ic_delete,
+            icon = CapIcons.Delete,
             destructive = true,
         ) {
             onOpen(SettingsDestination.DeleteAccount)
@@ -228,7 +229,7 @@ private fun SettingsProfileRow(session: SessionModel, onClick: () -> Unit) {
             user?.email?.let { SettingsNote(it) }
         }
         Icon(
-            painterResource(R.drawable.ic_cap_chevron_right),
+            painterResource(CapIcons.ChevronRight),
             null,
             Modifier.size(20.dp),
             tint = CapTheme.colors.onCanvasSecondary,
@@ -262,7 +263,7 @@ private fun PlanSection(session: SessionModel) {
                         R.string.settings_free_detail,
                         CapFormat.timestamp(RecordModel.FREE_LIMIT.inWholeSeconds.toDouble()),
                     ),
-            icon = R.drawable.ic_person,
+            icon = CapIcons.Person,
             external = true,
         ) {
             openInAppBrowser(context, environment.dashboardUrl)

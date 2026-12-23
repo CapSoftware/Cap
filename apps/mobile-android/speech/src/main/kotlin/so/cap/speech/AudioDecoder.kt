@@ -16,7 +16,18 @@ class NoAudioTrackException : Exception("The file has no audio track")
 object AudioDecoder {
     private const val TIMEOUT_US = 10_000L
 
-    suspend fun decode(path: String): FloatArray =
+    suspend fun decode(path: String): FloatArray {
+        val chunks = mutableListOf<FloatArray>()
+        decode(path) { chunks += it }
+        val samples = FloatArray(chunks.sumOf { it.size })
+        chunks.fold(0) { at, chunk ->
+            chunk.copyInto(samples, at)
+            at + chunk.size
+        }
+        return samples
+    }
+
+    suspend fun decode(path: String, onSamples: (FloatArray) -> Unit) =
         withContext(Dispatchers.IO) {
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
@@ -39,13 +50,6 @@ object AudioDecoder {
                 var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                 var resampler =
                     Resampler(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), Pcm.SPEECH_RATE)
-                val output =
-                    FloatCollector(
-                        if (format.containsKey(MediaFormat.KEY_DURATION))
-                            (format.getLong(MediaFormat.KEY_DURATION) * Pcm.SPEECH_RATE / 1_000_000)
-                                .toInt() + Pcm.SPEECH_RATE
-                        else Pcm.SPEECH_RATE * 60
-                    )
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 var outputDone = false
@@ -101,33 +105,17 @@ object AudioDecoder {
                                 .asShortBuffer()
                                 .get(shorts, 0, count)
                             decoder.releaseOutputBuffer(index, false)
-                            output.add(resampler.process(Pcm.mono(shorts, count, channels)))
+                            onSamples(resampler.process(Pcm.mono(shorts, count, channels)))
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0)
                                 outputDone = true
                         }
                     }
                 }
-                output.add(resampler.finish())
-                output.toArray()
+                onSamples(resampler.finish())
             } finally {
                 runCatching { codec?.stop() }
                 codec?.release()
                 extractor.release()
             }
         }
-
-    private class FloatCollector(capacity: Int) {
-        private var samples = FloatArray(capacity)
-        private var size = 0
-
-        fun add(chunk: FloatArray) {
-            if (size + chunk.size > samples.size) {
-                samples = samples.copyOf(maxOf(samples.size * 2, size + chunk.size))
-            }
-            chunk.copyInto(samples, size)
-            size += chunk.size
-        }
-
-        fun toArray(): FloatArray = samples.copyOf(size)
-    }
 }

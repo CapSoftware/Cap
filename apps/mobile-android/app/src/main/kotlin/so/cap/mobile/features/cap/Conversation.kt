@@ -55,6 +55,7 @@ import so.cap.kit.CapFormat
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapScopeSegmentedControl
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -157,8 +158,7 @@ internal fun ConversationFeed(
         val offset = if (model.commentsEnabled) commentThreadIndex(model, id) else null
         if (offset == null) {
             model.highlightedCommentId = null
-            if (id == model.target.commentId)
-                session.toasts.show(missingComment, R.drawable.ic_forum)
+            if (id == model.target.commentId) session.toasts.show(missingComment, CapIcons.Comment)
             return@LaunchedEffect
         }
         model.section = Section.Comments
@@ -264,7 +264,7 @@ private fun ReactionMenu(model: CapDetailModel, player: CapPlayer?, maxWidth: Dp
                 color = CapTheme.colors.link,
                 style = CapType.control,
             )
-            Icon(painterResource(R.drawable.ic_cap_chevron_down), null, tint = CapTheme.colors.link)
+            Icon(painterResource(CapIcons.ChevronDown), null, tint = CapTheme.colors.link)
         }
         DropdownMenu(
             expanded = open,
@@ -320,7 +320,7 @@ private fun SectionPicker(model: CapDetailModel, sections: List<Section>, curren
                     color = colors.link,
                     style = CapType.control,
                 )
-                Icon(painterResource(R.drawable.ic_cap_chevron_down), null, tint = colors.link)
+                Icon(painterResource(CapIcons.ChevronDown), null, tint = colors.link)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 labels.forEachIndexed { i, label ->
@@ -333,7 +333,7 @@ private fun SectionPicker(model: CapDetailModel, sections: List<Section>, curren
                         },
                         trailingIcon =
                             if (i == index) {
-                                { Icon(painterResource(R.drawable.ic_cap_check), null) }
+                                { Icon(painterResource(CapIcons.Check), null) }
                             } else null,
                     )
                 }
@@ -362,10 +362,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean) {
             }
             if (owned) {
                 Icon(
-                    painter =
-                        painterResource(
-                            if (cap.isPublic) R.drawable.ic_public else R.drawable.ic_lock
-                        ),
+                    painter = painterResource(if (cap.isPublic) CapIcons.Globe else CapIcons.Lock),
                     contentDescription =
                         stringResource(
                             if (cap.isPublic) R.string.cap_public else R.string.cap_private
@@ -400,7 +397,7 @@ private fun CapHeader(detail: CapDetail, owned: Boolean) {
             Text(
                 text = upload.statusText,
                 color = secondary,
-                style = CapType.small,
+                style = CapType.caption,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
