@@ -15,14 +15,17 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -30,12 +33,16 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
@@ -234,6 +241,24 @@ class ScreenshotEditorTest {
         val after = compose.runOnIdle { model.project.annotations.single() }
         assertTrue("${after.strokeWidth}", after.strokeWidth > before.strokeWidth * 1.4)
         assertEquals("Look here", after.text)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aKeyboardWorksOnThePictureAtOnceAndAgainAfterTyping() = showing { model ->
+        draw(0.3f, 0.4f, 0.7f, 0.6f)
+        compose.onRoot().performKeyInput { pressKey(Key.Delete) }
+        compose.runOnIdle { assertTrue(model.project.annotations.isEmpty()) }
+
+        choose(Tool.TEXT)
+        canvas.performTouchInput { click(Offset(width * 0.3f, height * 0.4f)) }
+        compose.onNodeWithTag("screenshot-text-field").performTextInput("Look here")
+        canvas.performTouchInput { click(Offset(width * 0.8f, height * 0.9f)) }
+        compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
+        compose.onRoot().performKeyInput {
+            withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) }
+        }
+        compose.runOnIdle { assertTrue(model.project.annotations.isEmpty()) }
     }
 
     @Test
