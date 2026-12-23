@@ -195,6 +195,7 @@ internal fun rememberResult(
                             haptics.confirm()
                             coordinator.copyLink(item)
                         },
+                        anotherChoice,
                         RecorderChoice(
                             "open",
                             openLabel,
@@ -205,7 +206,6 @@ internal fun rememberResult(
                         ) {
                             item.capId?.let(onOpenCap)
                         },
-                        anotherChoice,
                     )
                 },
             ),
@@ -213,6 +213,7 @@ internal fun rememberResult(
         info = {
             ResultInfo(
                 item,
+                cap,
                 cap?.title ?: item.title.orEmpty(),
                 editable = item.capId != null && !failed,
                 onRename = coordinator::renameAfter,
@@ -227,6 +228,13 @@ private fun RecordingCoordinator.capOf(item: RecentRecording): CapSummary? {
     return item.capId?.let { id -> session.library(key).caps.firstOrNull { it.id == id } }
 }
 
+private fun CapSummary?.reach(): Int =
+    when {
+        this == null -> R.string.after_live_unknown
+        isPublic && !isProtected && linkRestricted != true -> R.string.after_live
+        else -> R.string.after_live_private
+    }
+
 private fun Context.share(item: RecentRecording) {
     val send =
         Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, item.shareUrl)
@@ -236,6 +244,7 @@ private fun Context.share(item: RecentRecording) {
 @Composable
 private fun ResultInfo(
     item: RecentRecording,
+    cap: CapSummary?,
     title: String,
     editable: Boolean,
     onRename: (String) -> Unit,
@@ -248,12 +257,23 @@ private fun ResultInfo(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (item.status is RecentStatus.Failed) {
-            Text(
-                recordingLabel(item),
-                style = CapType.panelHeading.copy(fontSize = CapType.control.fontSize * 1.25f),
-                color = colors.onCanvas,
-                textAlign = TextAlign.Center,
-            )
+            Row(
+                Modifier.heightIn(min = 40.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_warning),
+                    null,
+                    Modifier.size(20.dp),
+                    colors.onCanvas,
+                )
+                Text(
+                    stringResource(R.string.after_not_uploaded),
+                    style = resultTitle(),
+                    color = colors.onCanvas,
+                )
+            }
         } else {
             TitleField(title, editable, onRename)
         }
@@ -261,7 +281,7 @@ private fun ResultInfo(
         val line =
             when {
                 status is RecentStatus.Failed -> status.message
-                status == RecentStatus.Ready -> stringResource(R.string.after_live)
+                status == RecentStatus.Ready -> stringResource(cap.reach())
                 !online -> stringResource(R.string.after_offline)
                 item.shareUrl == null -> stringResource(R.string.after_uploading_waiting)
                 else ->
@@ -275,14 +295,6 @@ private fun ResultInfo(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (status is RecentStatus.Failed) {
-                Icon(
-                    painterResource(R.drawable.ic_warning),
-                    null,
-                    Modifier.size(18.dp),
-                    colors.onCanvas,
-                )
-            }
             AnimatedContent(
                 line,
                 transitionSpec = {
@@ -321,6 +333,8 @@ private fun ResultInfo(
     }
 }
 
+private fun resultTitle() = CapType.panelHeading.copy(fontSize = CapType.control.fontSize * 1.375f)
+
 @Composable
 private fun TitleField(title: String, editable: Boolean, onRename: (String) -> Unit) {
     val colors = CapTheme.colors
@@ -343,8 +357,7 @@ private fun TitleField(title: String, editable: Boolean, onRename: (String) -> U
             enabled = editable,
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle =
-                CapType.panelHeading
-                    .copy(fontSize = CapType.control.fontSize * 1.375f)
+                resultTitle()
                     .merge(TextStyle(color = colors.onCanvas, textAlign = TextAlign.Center)),
             cursorBrush = SolidColor(colors.link),
             keyboardOptions =

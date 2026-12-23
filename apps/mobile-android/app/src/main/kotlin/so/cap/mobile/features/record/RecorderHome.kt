@@ -3,6 +3,7 @@ package so.cap.mobile.features.record
 import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
@@ -133,10 +136,19 @@ internal fun RecorderHome(
         contentAlignment = Alignment.TopCenter,
     ) {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            val window = maxHeight
             val wide = maxWidth > maxHeight && maxHeight < 560.dp
             LaunchedEffect(wide) { motion.turned(wide) }
             val barHeight = if (wide) RecorderActionHeight + 16.dp else RecorderActionHeight + 28.dp
-            val bodyHeight = if (wide) maxHeight else maxHeight - barHeight
+            // Android shows what was copied over the bottom left corner, on top of whatever is
+            // there. After a recording that must be the choice that says the same, not Share.
+            val raised by
+                animateFloatAsState(
+                    if (after && !wide) 1f else 0f,
+                    if (after) snap() else CapMotion.smooth(),
+                    label = "recorder-share-raised",
+                )
+            val stripHeight = recorderStripHeight()
             Box(
                 (if (wide) Modifier else Modifier.widthIn(max = 560.dp)).fillMaxSize(),
                 contentAlignment = if (wide) Alignment.BottomEnd else Alignment.BottomCenter,
@@ -146,11 +158,12 @@ internal fun RecorderHome(
                     wide = wide,
                     after = after,
                     reserved = barHeight,
+                    raised = { raised },
                     modifier =
                         Modifier.align(Alignment.TopCenter)
-                            .height(bodyHeight)
+                            .height(window)
                             .verticalScroll(rememberScrollState()),
-                    height = bodyHeight,
+                    height = window,
                     stage = {
                         RecorderStage(
                             motion,
@@ -200,7 +213,11 @@ internal fun RecorderHome(
                         Modifier.fillMaxWidth(.5f)
                             .padding(horizontal = CapTheme.compactMargin, vertical = 8.dp)
                     else
-                        Modifier.padding(horizontal = CapTheme.compactMargin)
+                        Modifier.offset {
+                                IntOffset(0, -((stripHeight - 8.dp) * raised).roundToPx())
+                            }
+                            .background(colors.canvas)
+                            .padding(horizontal = CapTheme.compactMargin)
                             .padding(top = 12.dp, bottom = 16.dp),
                 )
             }
@@ -218,6 +235,7 @@ private fun RecorderBody(
     wide: Boolean,
     after: Boolean,
     reserved: Dp,
+    raised: () -> Float,
     height: Dp,
     modifier: Modifier,
     stage: @Composable () -> Unit,
@@ -246,13 +264,12 @@ private fun RecorderBody(
         val hintsHeight = hints.maxOfOrNull { it.height } ?: 0
         val inputsHeight = inputs.maxOfOrNull { it.height } ?: 0
         val resultsHeight = results.maxOfOrNull { it.height } ?: 0
-        val gap = if (wide) 0 else 8.dp.roundToPx()
+        val gap = if (wide) 0 else 14.dp.roundToPx()
         val smallest = 196.dp.roundToPx()
         val viewport = height.roundToPx()
-        val stack = topHeight + tabsHeight + hintsHeight + inputsHeight
-        val total =
-            if (wide) maxOf(viewport, stack + reserved.roundToPx())
-            else maxOf(viewport, stack + gap * 2 + smallest)
+        val bar = reserved.roundToPx()
+        val stack = topHeight + tabsHeight + hintsHeight + inputsHeight + bar
+        val total = maxOf(viewport, if (wide) stack else stack + gap * 2 + smallest)
         val margin = CapTheme.pageMargin.toPx()
         val area: Rect
         val infoTop: Float
@@ -261,7 +278,7 @@ private fun RecorderBody(
             infoTop = area.bottom + 20.dp.toPx()
         } else {
             val from = (topHeight + tabsHeight + gap).toFloat()
-            val to = (total - inputsHeight - hintsHeight - gap).toFloat()
+            val to = (total - bar - inputsHeight - hintsHeight - gap).toFloat()
             area = Rect(12.dp.toPx(), from, width - 12.dp.toPx(), to)
             infoTop = to + hintsHeight - resultsHeight
         }
@@ -279,9 +296,9 @@ private fun RecorderBody(
             val x = width - pane
             top.forEach { it.place(x, 0) }
             tabs.forEach { it.place(x, topHeight) }
-            val inputsTop =
-                if (wide) total - reserved.roundToPx() - inputsHeight else total - inputsHeight
-            inputs.forEach { it.place(x, inputsTop) }
+            val inputsTop = total - bar - inputsHeight
+            val lowered = (bar * raised()).toInt()
+            inputs.forEach { it.place(x, inputsTop + lowered) }
             hints.forEach { it.place(x, inputsTop - hintsHeight) }
             results.forEach { it.place(x, if (wide) topHeight else infoTop.toInt()) }
         }

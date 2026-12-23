@@ -371,10 +371,17 @@ internal fun RecorderControls(
             shots -> screenshotChoices(screenshot.onImport)
             else ->
                 recordingChoices(
-                    model = model,
                     key =
                         "${captureMode.name}-${model.mode.name.takeIf { instant }}-" +
                             "${if (live) "live" else "open"}",
+                    flip =
+                        if (!cameraMode) null
+                        else
+                            CameraFlip(
+                                back = model.facing == Facing.BACK,
+                                enabled = !model.isFlipping && (phase == RecordPhase.Ready || live),
+                                onFlip = model::flip,
+                            ),
                     source =
                         if (instant && !live) {
                             { mode ->
@@ -385,7 +392,6 @@ internal fun RecorderControls(
                         } else null,
                     enabled = idle || live,
                     live = live,
-                    cameraMode = cameraMode,
                     camera =
                         when {
                             live || cameraMode -> null
@@ -563,7 +569,7 @@ internal fun RecorderControls(
 }
 
 @Composable
-private fun dialWords(
+internal fun dialWords(
     phase: RecorderVisualPhase,
     mode: CaptureMode,
     straightAway: Boolean,
@@ -620,14 +626,16 @@ private fun dialWords(
     return DialWords(label, caption, strong = nearLimit || videoOnly)
 }
 
+/** Turning the viewfinder's camera round. Its presence means the camera is the source. */
+internal class CameraFlip(val back: Boolean, val enabled: Boolean, val onFlip: () -> Unit)
+
 @Composable
-private fun recordingChoices(
-    model: RecordModel,
+internal fun recordingChoices(
     key: String,
+    flip: CameraFlip?,
     source: ((RecordMode) -> Unit)?,
     enabled: Boolean,
     live: Boolean,
-    cameraMode: Boolean,
     camera: Boolean?,
     onCamera: () -> Unit,
     microphoneOn: Boolean?,
@@ -636,6 +644,7 @@ private fun recordingChoices(
     onDiscard: (() -> Unit)?,
 ): RecorderChoices {
     var choosing by remember { mutableStateOf(false) }
+    val cameraMode = flip != null
     val items = buildList {
         if (source != null) {
             add(
@@ -662,7 +671,7 @@ private fun recordingChoices(
                             containerColor = CapTheme.colors.canvas,
                         ) {
                             ModePicker(
-                                model.mode,
+                                if (cameraMode) RecordMode.CAMERA else RecordMode.SCREEN,
                                 onChoose = {
                                     choosing = false
                                     source(it)
@@ -686,21 +695,21 @@ private fun recordingChoices(
                 )
             )
         }
-        if (cameraMode) {
-            val back = model.facing == Facing.BACK
+        if (flip != null) {
+            val back = flip.back
             add(
                 RecorderChoice(
                     "flip",
                     stringResource(if (back) R.string.recorder_back else R.string.recorder_front),
                     R.drawable.ic_cameraswitch,
-                    enabled = !model.isFlipping && (model.phase == RecordPhase.Ready || live),
+                    enabled = flip.enabled,
                     description =
                         stringResource(
                             if (back) R.string.recorder_flip_to_front
                             else R.string.recorder_flip_to_back
                         ),
                     tag = "recorder-camera-flip",
-                    onClick = model::flip,
+                    onClick = flip.onFlip,
                 )
             )
         }

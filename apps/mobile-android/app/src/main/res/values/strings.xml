@@ -345,6 +345,9 @@
     <string name="after_try_again">Try again</string>
     <string name="after_open">Open</string>
     <string name="after_share_link">Share link</string>
+    <string name="after_not_uploaded">Not uploaded</string>
+    <string name="after_live_unknown">Live. The link works now.</string>
+    <string name="after_live_private">Live. Only people with access can watch.</string>
     <string name="after_live">Live. Anyone with the link can watch.</string>
     <string name="after_offline">Waiting for a network. It uploads by itself.</string>
     <string name="after_uploading_percent">Uploading %1$d%%. The link already works.</string>

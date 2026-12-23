@@ -68,13 +68,21 @@ private const val SLOTS = 3
 
 @Composable internal fun choicesAreStacked(): Boolean = LocalDensity.current.fontScale > 1.3f
 
+@Composable
+private fun choiceRow(): Dp {
+    val line = with(LocalDensity.current) { CapType.secondary.lineHeight.toDp() }
+    return if (choicesAreStacked()) maxOf(CapTheme.touchTarget, line + 20.dp) else line + 52.dp
+}
+
 /** The same height whatever is in it, so nothing above it moves when the choices change. */
+@Composable
+internal fun recorderStripHeight(): Dp = choiceRow() * if (choicesAreStacked()) SLOTS else 1
+
 @Composable
 internal fun RecorderChoiceStrip(choices: RecorderChoices, modifier: Modifier = Modifier) {
     val stacked = choicesAreStacked()
-    val line = with(LocalDensity.current) { CapType.secondary.lineHeight.toDp() }
-    val row = maxOf(CapTheme.touchTarget, line + 20.dp)
-    val height = if (stacked) row * SLOTS else line + 52.dp
+    val row = choiceRow()
+    val height = recorderStripHeight()
     AnimatedContent(
         choices,
         modifier = modifier.fillMaxWidth().height(height),
