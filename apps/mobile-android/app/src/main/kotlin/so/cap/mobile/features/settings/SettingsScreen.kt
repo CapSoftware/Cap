@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,10 +28,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.launch
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
@@ -40,7 +45,6 @@ import so.cap.mobile.designsystem.Avatar
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
-import so.cap.mobile.designsystem.OrganizationIcon
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
@@ -67,28 +71,22 @@ fun SettingsScreen(
         if (session.plan?.upgraded == false || session.planError != null) session.refreshPlan()
         onPauseOrDispose {}
     }
-    LaunchedEffect(storage) { storage.measure() }
+    val scope = rememberCoroutineScope()
+    LifecycleResumeEffect(storage) {
+        val measuring = scope.launch { storage.measure() }
+        onPauseOrDispose { measuring.cancel() }
+    }
     LaunchedEffect(Unit) { PhoneFrameRates.load() }
     SettingsPage(
         title = stringResource(R.string.settings_title),
         onBack = onClose,
         backLabel = stringResource(R.string.settings_close),
     ) {
+        ContentMark("settings")
         SettingsGroup {
-            Identity(session, selected == SettingsDestination.Profile) {
-                onOpen(SettingsDestination.Profile)
-            }
-            OrganizationRow(session, selected == SettingsDestination.Organization) {
-                onOpen(SettingsDestination.Organization)
-            }
-            SettingsRow(
-                title = stringResource(R.string.settings_plan),
-                value = planName(session),
-                selected = selected == SettingsDestination.Plan,
-            ) {
-                onOpen(SettingsDestination.Plan)
-            }
+            Identity(session, selected) { onOpen(SettingsDestination.Profile) }
         }
+        AccountGroup(session, selected, onOpen)
         PhoneGroup(sources.preferences, sources.speech, use, selected, onOpen)
         CapGroup(session, sources.version, selected, onOpen)
         SettingsGroup {
@@ -100,6 +98,51 @@ fun SettingsScreen(
             use = use,
             onStay = { confirmSignOut = false },
             onSignOut = onSignOut,
+        )
+    }
+}
+
+@Composable
+private fun PageRow(
+    title: Int,
+    destination: SettingsDestination,
+    selected: SettingsDestination?,
+    onOpen: (SettingsDestination) -> Unit,
+    value: String? = null,
+) {
+    SettingsRow(
+        title = stringResource(title),
+        value = value,
+        selected = destination == selected,
+        arrow = selected == null || destination == SettingsDestination.Analytics,
+    ) {
+        onOpen(destination)
+    }
+}
+
+@Composable
+private fun AccountGroup(
+    session: SessionModel,
+    selected: SettingsDestination?,
+    onOpen: (SettingsDestination) -> Unit,
+) {
+    val organization =
+        session.switchingTo
+            ?: session.bootstrap?.organizations?.firstOrNull { it.id == session.organizationId }
+    SettingsGroup {
+        PageRow(
+            R.string.organisation_title,
+            SettingsDestination.Organization,
+            selected,
+            onOpen,
+            organization?.name,
+        )
+        PageRow(
+            R.string.settings_plan,
+            SettingsDestination.Plan,
+            selected,
+            onOpen,
+            planName(session),
         )
     }
 }
@@ -122,34 +165,34 @@ private fun PhoneGroup(
         onPauseOrDispose {}
     }
     SettingsGroup(stringResource(R.string.settings_group_phone)) {
-        SettingsRow(
-            title = stringResource(R.string.settings_recording),
-            value = defaults?.let { stringResource(R.string.recording_resolution, it.quality) },
-            selected = selected == SettingsDestination.RecordingDefaults,
-        ) {
-            onOpen(SettingsDestination.RecordingDefaults)
-        }
-        SettingsRow(
-            title = stringResource(R.string.settings_notifications),
-            value = stringResource(if (alerts) R.string.settings_on else R.string.settings_off),
-            selected = selected == SettingsDestination.Notifications,
-        ) {
-            onOpen(SettingsDestination.Notifications)
-        }
-        SettingsRow(
-            title = stringResource(R.string.settings_captions),
-            value = captions?.summary(),
-            selected = selected == SettingsDestination.Captions,
-        ) {
-            onOpen(SettingsDestination.Captions)
-        }
-        SettingsRow(
-            title = stringResource(R.string.settings_storage),
-            value = use?.let { fileSize(it.totalBytes) },
-            selected = selected == SettingsDestination.Storage,
-        ) {
-            onOpen(SettingsDestination.Storage)
-        }
+        PageRow(
+            R.string.settings_recording,
+            SettingsDestination.RecordingDefaults,
+            selected,
+            onOpen,
+            defaults?.let { stringResource(R.string.recording_resolution, it.quality) },
+        )
+        PageRow(
+            R.string.settings_notifications,
+            SettingsDestination.Notifications,
+            selected,
+            onOpen,
+            stringResource(if (alerts) R.string.settings_on else R.string.settings_off),
+        )
+        PageRow(
+            R.string.settings_captions,
+            SettingsDestination.Captions,
+            selected,
+            onOpen,
+            captions?.summary(),
+        )
+        PageRow(
+            R.string.settings_storage,
+            SettingsDestination.Storage,
+            selected,
+            onOpen,
+            use?.let { fileSize(it.totalBytes) },
+        )
         SettingsChoice(
             title = stringResource(R.string.settings_appearance),
             options = Appearance.entries,
@@ -170,26 +213,25 @@ private fun CapGroup(
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
     SettingsGroup(stringResource(R.string.settings_group_cap)) {
-        SettingsRow(
-            title = stringResource(R.string.settings_analytics),
-            selected = selected == SettingsDestination.Analytics,
-        ) {
-            onOpen(SettingsDestination.Analytics)
-        }
+        PageRow(
+            R.string.settings_analytics,
+            SettingsDestination.Analytics,
+            selected,
+            onOpen,
+        )
         SettingsRow(title = stringResource(R.string.settings_help), leavesApp = true) {
             openInAppBrowser(context, environment.supportUrl)
         }
         SettingsRow(title = stringResource(R.string.settings_feedback), leavesApp = true) {
             sendFeedback(context, version, session.toasts)
         }
-        SettingsRow(
-            title = stringResource(R.string.settings_about),
-            value = version.name,
-            selected =
-                selected == SettingsDestination.About || selected == SettingsDestination.Licences,
-        ) {
-            onOpen(SettingsDestination.About)
-        }
+        PageRow(
+            R.string.settings_about,
+            SettingsDestination.About,
+            selected,
+            onOpen,
+            version.name,
+        )
     }
 }
 
@@ -222,7 +264,12 @@ internal fun planName(session: SessionModel): String? =
     }
 
 @Composable
-private fun Identity(session: SessionModel, selected: Boolean, onClick: () -> Unit) {
+private fun Identity(
+    session: SessionModel,
+    page: SettingsDestination?,
+    onClick: () -> Unit,
+) {
+    val selected = page == SettingsDestination.Profile
     val user = session.bootstrap?.user
     val name = user?.displayName.orEmpty()
     Row(
@@ -252,26 +299,18 @@ private fun Identity(session: SessionModel, selected: Boolean, onClick: () -> Un
                 user?.email.orEmpty(),
                 style = CapType.bodyText,
                 color = CapTheme.colors.onCanvasSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                autoSize =
+                    TextAutoSize.StepBased(
+                        minFontSize = 12.sp,
+                        maxFontSize = CapType.bodyText.fontSize,
+                        stepSize = 0.5.sp,
+                    ),
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
             )
         }
-        RowChevron()
+        if (page == null) RowChevron()
     }
-}
-
-@Composable
-private fun OrganizationRow(session: SessionModel, selected: Boolean, onClick: () -> Unit) {
-    val current =
-        session.switchingTo
-            ?: session.bootstrap?.organizations?.firstOrNull { it.id == session.organizationId }
-    SettingsRow(
-        title = current?.name ?: stringResource(R.string.organisation_title),
-        value = current?.role?.displayName,
-        selected = selected,
-        leading = current?.let { { OrganizationIcon(it.name, it.iconUrl, size = 28.dp) } },
-        onClick = onClick,
-    )
 }
 
 @Composable

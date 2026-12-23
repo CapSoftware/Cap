@@ -10,6 +10,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.designsystem.LocalCapEnvironment
@@ -21,6 +22,7 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
     val context = LocalContext.current
     val environment = LocalCapEnvironment.current
     SettingsPage(stringResource(R.string.about_title), onBack) {
+        ContentMark("settings-about")
         SettingsNote(stringResource(R.string.about_version, version.name, version.build))
         SettingsGroup(stringResource(R.string.about_group_new)) {
             whatsNew.forEach { SettingsRow(stringResource(it)) }

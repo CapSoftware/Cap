@@ -60,9 +60,9 @@ internal object Journeys {
         error("None of $selectors is on screen. On screen: $shown")
     }
 
-    fun MacrobenchmarkScope.tap(selectors: List<BySelector>) {
+    fun MacrobenchmarkScope.tap(selectors: List<BySelector>, mark: String = TAP) {
         val at: Point = find(selectors).visibleCenter
-        Trace.beginSection(TAP)
+        Trace.beginSection(mark)
         try {
             device.click(at.x, at.y)
         } finally {
@@ -101,6 +101,21 @@ internal object Journeys {
         }
     }
 
+    fun MacrobenchmarkScope.scrollPage() {
+        val bounds = find(listOf(By.scrollable(true))).visibleBounds
+        val x = bounds.centerX()
+        val low = bounds.top + bounds.height() * 4 / 5
+        val high = bounds.top + bounds.height() * 2 / 5
+        repeat(2) {
+            device.swipe(x, low, x, high, FLING_STEPS)
+            device.waitForIdle()
+        }
+        repeat(2) {
+            device.swipe(x, high, x, low, FLING_STEPS)
+            device.waitForIdle()
+        }
+    }
+
     fun MacrobenchmarkScope.switchModes() {
         listOf(studio, screenshot, instant).forEach {
             tap(it)
@@ -116,8 +131,12 @@ internal object Journeys {
 
     fun MacrobenchmarkScope.tapResume() = tap(resume)
 
+    fun MacrobenchmarkScope.tapSettings() = tap(settings, "cap:tap-settings")
+
+    fun MacrobenchmarkScope.tapSettingsPage(page: SettingsPage) = tap(listOf(page.row), page.tap)
+
     fun MacrobenchmarkScope.openSettings() {
-        tap(settings)
+        tapSettings()
         device.waitForIdle()
         device.wait(Until.hasObject(By.scrollable(true)), CONTENT_TIMEOUT)
         device.findObject(By.scrollable(true))?.fling(Direction.DOWN)
@@ -147,4 +166,19 @@ internal object Journeys {
 
     private const val FLING_STEPS = 8
     private const val MOST_BACKS = 4
+}
+
+/** A page that opens from the settings front page, with the marks of its tap and its content. */
+internal enum class SettingsPage(val row: BySelector, private val id: String) {
+    Profile(By.textContains("@"), "profile"),
+    Organisation(By.text("Organisation"), "organisation"),
+    Plan(By.text("Plan"), "plan"),
+    Recording(By.text("Recording"), "recording"),
+    Notifications(By.text("Notifications"), "notifications"),
+    Captions(By.text("Captions"), "captions"),
+    Storage(By.text("Storage"), "storage");
+
+    val tap = "cap:tap-settings-$id"
+    val content = "cap:settings-$id"
+    val metric = "tapTo$name"
 }

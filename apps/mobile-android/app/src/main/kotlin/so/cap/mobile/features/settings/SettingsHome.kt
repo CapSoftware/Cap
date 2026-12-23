@@ -119,7 +119,13 @@ fun SettingsDetail(
         SettingsDestination.Organization -> OrganizationScreen(session, onBack)
         SettingsDestination.Plan -> PlanScreen(session, onBack)
         SettingsDestination.RecordingDefaults ->
-            RecordingDefaultsScreen(sources.preferences, sources.capture, session, onBack)
+            RecordingDefaultsScreen(
+                sources.preferences,
+                sources.capture,
+                sources.storage,
+                session,
+                onBack,
+            )
         SettingsDestination.Notifications ->
             NotificationSettingsScreen(session.notificationSettings, sources.firstRun, onBack)
         SettingsDestination.Captions -> CaptionSettingsScreen(sources.speech, onBack)

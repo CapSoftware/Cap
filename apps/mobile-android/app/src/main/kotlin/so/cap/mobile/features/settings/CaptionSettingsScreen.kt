@@ -17,8 +17,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import so.cap.kit.ModelFailure
-import so.cap.kit.SpeechCatalogue
 import so.cap.mobile.R
+import so.cap.mobile.app.ContentMark
 import so.cap.mobile.app.SpeechModelStatus
 import so.cap.mobile.app.SpeechModels
 import so.cap.mobile.designsystem.CapTheme
@@ -37,7 +37,6 @@ fun CaptionSettingsScreen(models: SpeechModels, onBack: (() -> Unit)?) {
         status = current,
         mobileData = allowed,
         size = models.model.bytes,
-        lighter = models.model == SpeechCatalogue.TINY_EN,
         onDownload = { models.download() },
         onCancel = models::cancel,
         onDelete = { models.delete() },
@@ -54,7 +53,6 @@ fun CaptionSettingsContent(
     status: SpeechModelStatus,
     mobileData: Boolean,
     size: Long,
-    lighter: Boolean,
     onDownload: suspend () -> Unit,
     onCancel: () -> Unit,
     onDelete: suspend () -> Unit,
@@ -77,6 +75,7 @@ fun CaptionSettingsContent(
     }
     val failure = (status as? SpeechModelStatus.Failed)?.failure
     SettingsPage(stringResource(R.string.settings_captions), onBack) {
+        ContentMark("settings-captions")
         SettingsNote(stringResource(R.string.captions_lead))
         SettingsGroup(
             stringResource(R.string.captions_group_model),
@@ -139,18 +138,6 @@ fun CaptionSettingsContent(
                     )
                 }
             }
-            SettingsRow(
-                stringResource(R.string.captions_language),
-                value = stringResource(R.string.captions_language_value),
-            )
-            SettingsRow(
-                stringResource(R.string.captions_accuracy),
-                value =
-                    stringResource(
-                        if (lighter) R.string.captions_accuracy_tiny
-                        else R.string.captions_accuracy_base
-                    ),
-            )
             if (status == SpeechModelStatus.Ready)
                 SettingsRow(stringResource(R.string.captions_size), value = fileSize(size))
             when (status) {
