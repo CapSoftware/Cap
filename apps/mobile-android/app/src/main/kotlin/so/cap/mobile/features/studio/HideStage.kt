@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -77,6 +78,7 @@ import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
 import so.cap.mobile.designsystem.rememberCapHaptics
 
 /**
@@ -390,17 +392,19 @@ private fun HiddenOutline(
         )
     val colour = CapTheme.colors.focus
     Canvas(Modifier.fillMaxSize()) {
+        // A line of text is not much taller than a full handle, which would hide what it holds.
+        val handle = (place.height * 0.5f).coerceIn(SMALLEST_HANDLE.toPx(), HANDLE.toPx())
         if (line > 0f)
             outline(place, colour.copy(alpha = line), if (selected) 2.dp.toPx() else 1.dp.toPx())
         if (handles > 0f)
             for (corner in
                 listOf(place.topLeft, place.topRight, place.bottomLeft, place.bottomRight)) {
-                drawCircle(Color.White, HANDLE.toPx() / 2 * handles, corner)
+                drawCircle(Color.White, handle / 2 * handles, corner)
                 drawCircle(
                     colour,
-                    (HANDLE.toPx() / 2 - 1.dp.toPx()) * handles,
+                    (handle / 2 - 0.75.dp.toPx()) * handles,
                     corner,
-                    style = Stroke(2.dp.toPx() * handles),
+                    style = Stroke(1.5.dp.toPx() * handles),
                 )
             }
     }
@@ -542,9 +546,12 @@ private fun notice(hide: HideModel): HideNotice? {
 /** What following is doing and where a person should look, over the top of the picture. */
 @Composable
 private fun BoxScope.HideStatus(editor: StudioEditorModel, hide: HideModel) {
+    val high = hide.current?.let(hide::shown)?.let { it.y < 0.3 } ?: false
     AnimatedContent(
         notice(hide),
-        Modifier.align(Alignment.TopCenter).padding(8.dp),
+        Modifier.align(if (high) Alignment.BottomCenter else Alignment.TopCenter)
+            .wrapContentWidth(unbounded = true)
+            .padding(4.dp),
         transitionSpec = {
             fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade())
         },
@@ -586,7 +593,8 @@ private fun BoxScope.HideStatus(editor: StudioEditorModel, hide: HideModel) {
                 text,
                 Modifier.background(CapTheme.colors.tray, RoundedCornerShape(CapTheme.pillRadius))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-                style = CapType.secondary,
+                style = CapType.secondary.monospacedDigit(),
+                maxLines = 1,
                 color = if (act == null) Color.White else CapTheme.colors.link,
             )
         }
@@ -597,6 +605,7 @@ private val SNAP = 8.dp
 private val GRIP = 28.dp
 private val TAP = 12.dp
 private val HANDLE = 14.dp
+private val SMALLEST_HANDLE = 8.dp
 private val REMOVE = 48.dp
 private const val NUDGE = 0.02
 private val MIDDLE = HideBox(0.25, 0.45, 0.5, 0.1)

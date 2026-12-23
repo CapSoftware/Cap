@@ -177,10 +177,10 @@
     <string name="hide_throughout">Whole video</string>
     <string name="hide_remove">Remove</string>
     <string name="hide_for_good">What is under a box is left out of exports. The original on this phone keeps it.</string>
-    <string name="hide_following">Following it, %1$d%%</string>
+    <string name="hide_following">Following it %1$d%%</string>
     <string name="hide_lost">Lost it at %1$s. Check there</string>
-    <string name="hide_earlier">Also on screen from %1$s. Hide it there</string>
-    <string name="hide_not_followed">The box stays still. This video could not be read</string>
+    <string name="hide_earlier">Hide it from %1$s too</string>
+    <string name="hide_not_followed">Can’t follow this video</string>
     <string name="hide_area_label">Hidden area %1$d, %2$s</string>
     <string name="hide_move_up">Move up</string>
     <string name="hide_move_down">Move down</string>

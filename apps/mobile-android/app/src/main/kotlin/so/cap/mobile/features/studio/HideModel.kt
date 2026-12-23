@@ -55,7 +55,7 @@ class HideModel(
     private val earlier = mutableStateMapOf<String, HideEarlier>()
     private val unfollowed = mutableStateMapOf<String, HiddenArea>()
     private var following: Following? = null
-    private var still: StillFrame? = null
+    private var still: StillFrame? by mutableStateOf(null)
     private var reading: Job? = null
     private var drawing: HiddenArea? = null
 
