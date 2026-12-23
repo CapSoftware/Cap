@@ -62,6 +62,7 @@ export const TrimmingTool = () => {
 		destination: MediaStreamAudioDestinationNode;
 	} | null>(null);
 	const recordedChunksRef = useRef<Blob[]>([]);
+	const durationReadRef = useRef<AbortController | null>(null);
 
 	const isVideoFile = (file: File): boolean => {
 		return (
@@ -80,6 +81,7 @@ export const TrimmingTool = () => {
 	};
 
 	const cleanupResources = () => {
+		durationReadRef.current?.abort();
 		if (fileState.videoSrc) {
 			URL.revokeObjectURL(fileState.videoSrc);
 		}
@@ -207,27 +209,25 @@ export const TrimmingTool = () => {
 	const handleVideoLoaded = async () => {
 		if (videoPreviewRef.current) {
 			const video = videoPreviewRef.current;
+			const controller = new AbortController();
+			const { signal } = controller;
+			durationReadRef.current = controller;
 
-			if (Number.isNaN(video.duration) || video.duration === 0) {
-				return;
-			}
-
-			const src = video.src;
-			let duration: number;
-			try {
-				duration = await resolveMediaDuration(video);
-			} catch {
-				if (video.src !== src) return;
+			const duration = await resolveMediaDuration(video, { signal }).catch(
+				() => null,
+			);
+			if (signal.aborted) return;
+			if (duration === null) {
 				setFileState((prev) => ({
 					...prev,
+					file: null,
 					isLoading: false,
 					error:
+						prev.error ??
 						"Could not read the video's length. Please try a different file.",
 				}));
 				return;
 			}
-			// Another file was chosen while this one's duration was being read.
-			if (video.src !== src) return;
 
 			const dimensions = `${video.videoWidth}x${video.videoHeight}`;
 
@@ -745,6 +745,7 @@ export const TrimmingTool = () => {
 
 	useEffect(() => {
 		return () => {
+			durationReadRef.current?.abort();
 			if (latestVideoSrcRef.current) {
 				URL.revokeObjectURL(latestVideoSrcRef.current);
 			}

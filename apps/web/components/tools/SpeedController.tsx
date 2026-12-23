@@ -38,6 +38,7 @@ export const SpeedController = () => {
 	const videoRef = useRef<HTMLVideoElement | null>(null);
 	const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 	const recordedChunksRef = useRef<Blob[]>([]);
+	const durationReadRef = useRef<AbortController | null>(null);
 
 	const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
 		const selectedFile = e.target.files?.[0];
@@ -86,10 +87,11 @@ export const SpeedController = () => {
 		if (!file) return;
 		const videoElement = document.createElement("video");
 		const url = URL.createObjectURL(file);
-		let disposed = false;
+		const controller = new AbortController();
+		const { signal } = controller;
 		const dispose = () => {
-			if (disposed) return;
-			disposed = true;
+			if (signal.aborted) return;
+			controller.abort();
 			videoElement.onloadedmetadata = null;
 			videoElement.onerror = null;
 			videoElement.removeAttribute("src");
@@ -97,25 +99,24 @@ export const SpeedController = () => {
 		};
 		videoElement.preload = "metadata";
 		videoElement.onloadedmetadata = async () => {
-			if (disposed) return;
-			let duration: number;
-			try {
-				duration = await resolveMediaDuration(videoElement);
-			} catch {
-				dispose();
-				return;
+			const duration = await resolveMediaDuration(videoElement, {
+				signal,
+			}).catch(() => null);
+			if (signal.aborted) return;
+			if (duration !== null) {
+				setVideoInfo({
+					duration,
+					dimensions: `${videoElement.videoWidth}x${videoElement.videoHeight}`,
+				});
 			}
-			if (disposed) return;
-			setVideoInfo({
-				duration,
-				dimensions: `${videoElement.videoWidth}x${videoElement.videoHeight}`,
-			});
 			dispose();
 		};
 		videoElement.onerror = dispose;
 		videoElement.src = url;
 		return dispose;
 	}, [file]);
+
+	useEffect(() => () => durationReadRef.current?.abort(), []);
 
 	const handleDragOver = (e: React.DragEvent) => {
 		e.preventDefault();
@@ -144,6 +145,10 @@ export const SpeedController = () => {
 		setError(null);
 		setProgress(0);
 
+		const controller = new AbortController();
+		const { signal } = controller;
+		durationReadRef.current = controller;
+
 		const action = selectedSpeed < 1 ? "slowing_down" : "speeding_up";
 		trackEvent("speed_controller_action_started", {
 			action,
@@ -158,11 +163,12 @@ export const SpeedController = () => {
 
 			const fileUrl = URL.createObjectURL(file);
 			try {
-				await adjustVideoSpeed(fileUrl);
+				await adjustVideoSpeed(fileUrl, signal);
 			} finally {
 				URL.revokeObjectURL(fileUrl);
 			}
 		} catch (err: any) {
+			if (err === signal.reason) return;
 			console.error("Detailed processing error:", err);
 
 			let errorMessage = "Processing failed: ";
@@ -188,7 +194,10 @@ export const SpeedController = () => {
 		}
 	};
 
-	const adjustVideoSpeed = async (videoUrl: string): Promise<void> => {
+	const adjustVideoSpeed = async (
+		videoUrl: string,
+		signal: AbortSignal,
+	): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
 			videoRef.current = video;
@@ -199,7 +208,7 @@ export const SpeedController = () => {
 				// Reading a WebM's duration seeks the video, which fires canplay again.
 				video.oncanplay = null;
 				try {
-					const duration = await resolveMediaDuration(video);
+					const duration = await resolveMediaDuration(video, { signal });
 					const canvas = document.createElement("canvas");
 					canvas.width = video.videoWidth;
 					canvas.height = video.videoHeight;
