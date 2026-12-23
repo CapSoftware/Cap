@@ -79,7 +79,7 @@ internal class LibraryMorph(private val grid: LazyGridState) {
     }
 
     fun caption(scope: GraphicsLayerScope) {
-        if (isRunning) scope.alpha = ((progress.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
+        if (isRunning) scope.alpha = ((progress.value - 0.75f) / 0.25f).coerceIn(0f, 1f)
     }
 
     private companion object {
