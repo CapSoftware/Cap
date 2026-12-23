@@ -530,7 +530,7 @@ class CaptureCards(
         const val STAGE_TITLE = "Cap capture picture"
         const val FRAME_PIXELS = 360
         const val TIME_MILLIS = 6_000
-        const val DONE_MILLIS = 900L
+        const val DONE_MILLIS = 700L
         const val FAILED_MILLIS = 2_500L
         const val HIDDEN_AFTER_MILLIS = 1_000L
         const val EDGE = 12f
