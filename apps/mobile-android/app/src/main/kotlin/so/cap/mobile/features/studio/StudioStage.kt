@@ -135,7 +135,10 @@ private class StageGeometry(
     val cameraSelected: Boolean,
     val camera: (StudioZoom) -> StudioRect?,
     val captions: () -> Rect?,
-)
+) {
+    val captionLift = StudioLayout.captionLift(project, output)
+    val captionRest = StudioLayout.captionRest(project, output)
+}
 
 private fun StudioZoom.towardsNone(share: Float): StudioZoom =
     if (share <= 0f) this
@@ -178,6 +181,7 @@ fun StudioStage(
         if (bounds.width < 1 || bounds.height < 1) return@BoxWithConstraints
         val output = fitStudioPreview(base, bounds)
         val frame = StudioLayout.frame(project, output)
+        val lift = StudioLayout.captionLift(project, output)
         val painter = captions?.let {
             remember(it.settings.style, output) {
                 CaptionPainter(
@@ -208,7 +212,7 @@ fun StudioStage(
                     captions = {
                         captions
                             ?.let { it.track.at(it.time()) }
-                            ?.let { page -> painter?.bounds(page, captions.settings.lift) }
+                            ?.let { page -> painter?.bounds(page, lift) }
                             ?.let { Rect(it.left, it.top, it.right, it.bottom) }
                     },
                 )
@@ -252,9 +256,7 @@ fun StudioStage(
             if (captions != null && painter != null) {
                 Canvas(Modifier.fillMaxSize()) {
                     val page = captions.track.at(captions.time()) ?: return@Canvas
-                    drawIntoCanvas {
-                        painter.draw(it.nativeCanvas, page, captions.settings.lift)
-                    }
+                    drawIntoCanvas { painter.draw(it.nativeCanvas, page, lift) }
                 }
             }
             val place = guide
@@ -262,11 +264,17 @@ fun StudioStage(
             if (sweep != null) SweepHand(sweep)
         }
         if (touch != null) {
-            val aims = aim?.let { aimActions(it, touch) }.orEmpty()
+            val moves =
+                when {
+                    aim != null -> aimActions(aim, touch)
+                    captions != null ->
+                        liftActions(lift, StudioLayout.captionRest(project, output), touch)
+                    else -> emptyList()
+                }
             Box(
                 Modifier.fillMaxSize()
                     .testTag("studio-touch")
-                    .semantics { if (aims.isNotEmpty()) customActions = aims }
+                    .semantics { if (moves.isNotEmpty()) customActions = moves }
                     .pointerInput(touch) {
                         stageGestures(
                             { geometry },
@@ -296,6 +304,17 @@ private fun aimActions(zoom: ZoomSegment, touch: StageTouch) =
                 true
             }
         }
+
+@Composable
+private fun liftActions(lift: Double, rest: Double, touch: StageTouch) =
+    listOf(R.string.captions_move_up to -LIFT_STEP, R.string.captions_move_down to LIFT_STEP).map {
+        (label, down) ->
+        CustomAccessibilityAction(stringResource(label)) {
+            touch.lift(StudioTouch.lift(lift, down, rest))
+            touch.finish()
+            true
+        }
+    }
 
 private suspend fun PointerInputScope.stageGestures(
     geometry: () -> StageGeometry,
@@ -380,8 +399,12 @@ private suspend fun PointerInputScope.stageGestures(
         change.consume()
         when {
             target == StageTarget.CAPTIONS -> {
-                val lift = geometryLift(start)
-                val next = StudioTouch.lift(lift, moved.y / start.output.height)
+                val next =
+                    StudioTouch.lift(
+                        start.captionLift,
+                        moved.y / start.output.height,
+                        start.captionRest,
+                    )
                 catchAt(next.takeIf { it == CaptionSettings.DEFAULT_LIFT })
                 touch.lift(next)
             }
@@ -425,8 +448,7 @@ private suspend fun PointerInputScope.stageGestures(
 private val CAPTION_SLACK = 12.dp
 private const val PINCH_SLOP = 0.03f
 private const val AIM_STEP = 0.1
-
-private fun geometryLift(geometry: StageGeometry) = geometry.project.captions.lift
+private const val LIFT_STEP = 0.05
 
 private fun resting(value: Double): Double? = value.takeIf(StudioTouch::isResting)
 
@@ -434,13 +456,14 @@ private fun resting(value: Double): Double? = value.takeIf(StudioTouch::isRestin
 @Composable
 private fun SweepHand(sweep: ExportSweep) {
     val colour = CapTheme.colors.playhead
+    val shade = CapTheme.colors.canvas
     Canvas(Modifier.fillMaxSize()) {
         val shown = sweep.shown.value.coerceIn(0f, 1f)
         if (shown == 0f) return@Canvas
         val margin = 7.dp.toPx()
         val x = margin + (size.width - margin * 2) * sweep.made.value.coerceIn(0f, 1f)
         drawRect(
-            Color.Black.copy(alpha = 0.62f * shown),
+            shade.copy(alpha = 0.72f * shown),
             Offset(x, 0f),
             Size(size.width - x, size.height),
         )
@@ -659,6 +682,7 @@ private fun ZoomWindow(
     zoom: ZoomSegment,
     shown: () -> Float,
 ) {
+    val shade = CapTheme.colors.canvas
     Canvas(Modifier.fillMaxSize()) {
         val alpha = shown()
         if (alpha <= 0f) return@Canvas
@@ -668,7 +692,7 @@ private fun ZoomWindow(
         val area = Size(size.width / zoom.amount.toFloat(), size.height / zoom.amount.toFloat())
         val corner = CornerRadius(8.dp.toPx())
         val hole = Path().apply { addRoundRect(RoundRect(Rect(Offset(left, top), area), corner)) }
-        clipPath(hole, ClipOp.Difference) { drawRect(Color.Black.copy(alpha = 0.5f * alpha)) }
+        clipPath(hole, ClipOp.Difference) { drawRect(shade.copy(alpha = 0.6f * alpha)) }
         drawRoundRect(
             Color.White.copy(alpha = alpha),
             topLeft = Offset(left, top),

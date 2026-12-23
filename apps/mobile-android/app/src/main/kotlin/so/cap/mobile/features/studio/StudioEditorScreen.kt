@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -48,12 +49,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.kit.StudioFrame
+import so.cap.kit.StudioLayout
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
@@ -78,6 +81,7 @@ class StudioPicture(
 /** The parts of the editor that are built elsewhere. Each lays out from the size it is given. */
 class StudioSlots(
     val timeline: @Composable (Modifier) -> Unit,
+    /** Draws its own title row: search, progress and the way back share it. */
     val words: @Composable (Modifier) -> Unit,
     val captions: @Composable (Modifier) -> Unit,
     val export: @Composable (Modifier) -> Unit,
@@ -151,6 +155,11 @@ fun StudioEditorScreen(
                         tray,
                         LocalDensity.current.fontScale,
                         full,
+                        StudioLayout.baseSize(model.shown)
+                            .let { (it.width / it.height).toFloat() }
+                            .takeIf {
+                                model.tool == StudioEditorModel.Tool.WORDS && !export.isOpen
+                            },
                     )
                 val bottom by
                     animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
@@ -341,6 +350,7 @@ private fun Bench(
 ) {
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
+    val covered = export.isOpen || over != null
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
@@ -353,6 +363,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
             AnimatedContent(
@@ -391,28 +402,18 @@ private fun Bench(
             label = "studio tray",
         ) { (shown, exports) ->
             val fill =
-                Modifier.fillMaxSize().background(CapTheme.colors.canvas).testTag("studio-panel")
+                Modifier.fillMaxSize()
+                    .background(CapTheme.colors.canvas)
+                    .pointerInput(Unit) {}
+                    .testTag("studio-panel")
             when {
                 exports -> slots.export(fill.testTag("studio-export-panel"))
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
-                shown == StudioEditorModel.Tool.WORDS -> TallTray(model, shown, fill, slots.words)
+                shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
             }
         }
-    }
-}
-
-@Composable
-private fun TallTray(
-    model: StudioEditorModel,
-    tool: StudioEditorModel.Tool,
-    modifier: Modifier,
-    content: @Composable (Modifier) -> Unit,
-) {
-    Column(modifier) {
-        TrayHeader(toolLabel(tool), model::closePanel)
-        content(Modifier.fillMaxWidth().weight(1f))
     }
 }
 

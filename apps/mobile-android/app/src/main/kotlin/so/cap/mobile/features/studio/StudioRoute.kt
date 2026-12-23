@@ -10,13 +10,9 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,8 +48,8 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
 import so.cap.kit.SafeUrl
 import so.cap.kit.StudioProject
-import so.cap.kit.UndoHistory
 import so.cap.kit.ZoomSegment
+import so.cap.kit.fixedWith
 import so.cap.mobile.CapApplication
 import so.cap.mobile.R
 import so.cap.mobile.app.ContentMark
@@ -142,11 +138,13 @@ private fun StudioSession(
         SpeechStart(speech::analyse) { scope.launch { speechModels.download() } }
     }
     LaunchedEffect(modelStatus) { listening.follow(modelStatus) }
-    val words = speech.analysis?.transcript?.words
+    val spoken = speech.analysis?.transcript?.words
+    val fixes = model.project.wordFixes
+    val captionWords = remember(spoken, fixes) { spoken?.fixedWith(fixes) }
     val captionTimeline = model.project.timeline
     val captionTrack =
-        remember(words, captionTimeline.sourceDuration, captionTimeline.clips) {
-            words?.takeIf { it.isNotEmpty() }?.let { CaptionTrack(it, captionTimeline) }
+        remember(captionWords, captionTimeline.sourceDuration, captionTimeline.clips) {
+            captionWords?.takeIf { it.isNotEmpty() }?.let { CaptionTrack(it, captionTimeline) }
         }
     val camera = projects.camera(initial.id).takeIf { initial.recording.camera != null }
     val preview = remember {
@@ -394,54 +392,30 @@ private fun WordsTray(
     scope: CoroutineScope,
     modifier: Modifier,
 ) {
+    val connection = rememberConnection()
     val analysis = speech.analysis
-    val timeline = model.timeline
-    val cuts =
-        remember(analysis, timeline.sourceDuration, timeline.clips) {
-            analysis?.let { cleanupCuts(it, timeline) }
-        }
-    var applied by remember { mutableStateOf<Pair<UndoHistory<StudioProject>, Double>?>(null) }
-    val result = applied?.takeIf { it.first === model.history }
-    val inset = modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
-    if (result != null) {
-        Column(inset) {
-            EditorMessage(
-                stringResource(R.string.cuts_applied),
-                stringResource(R.string.cuts_applied_detail, formatDuration(result.second)),
-            )
-            EditorAction(
-                stringResource(R.string.studio_undo),
-                model::undo,
-                Modifier.fillMaxWidth(),
-                foreground = CapTheme.colors.link,
-            )
-        }
-        return
+    val unread =
+        speech.isLoaded &&
+            analysis?.finished != true &&
+            (analysis == null || modelStatus == SpeechModelStatus.Ready)
+    LaunchedEffect(unread) {
+        if (unread && speech.state == StudioSpeech.State.Idle) speech.analyse()
     }
-    CleanupPanel(
-        cuts = cuts,
-        fillersUnavailable = false,
+    WordsPanel(
+        words = remember(model) { WordsModel(model) },
+        editor = model,
+        analysis = analysis,
         state = speech.state,
         modelStatus = modelStatus,
         modelBytes = speechModels.model.bytes,
-        onTranscribe = speech::analyse,
-        onCancel = speech::cancel,
-        onDownloadModel = { scope.launch { speechModels.download() } },
-        onUseMobileData = { speechModels.allowMobileData(true) },
-        onPlay = { model.playSource(it.start, it.end) },
-        onApply = { selected ->
-            val before = model.timeline.outputDuration
-            model.applyCuts(selected)
-            val removed = before - model.timeline.outputDuration
-            if (removed > 0) applied = model.history to removed
+        connection = connection,
+        onShowWords = {
+            scope.launch { speechModels.download(connection == Connection.METERED) }
         },
-        previewing = model.isPlaying,
-        onStopPreview = model::pause,
-        onClose = {
-            model.pause()
-            model.closePanel()
-        },
-        modifier = inset,
+        onUseMobileData = { scope.launch { speechModels.download(onMobileData = true) } },
+        onTryAgain = speech::analyse,
+        onDone = model::closePanel,
+        modifier = modifier,
     )
 }
 

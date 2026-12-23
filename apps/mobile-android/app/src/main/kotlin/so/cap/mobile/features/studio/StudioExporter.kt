@@ -193,7 +193,7 @@ fun startStudioExport(
                                             project.captions.style,
                                             width,
                                             height,
-                                            project.captions.lift,
+                                            StudioLayout.captionLift(project, output),
                                         )
                                     )
                                 ),

@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -111,12 +112,13 @@ internal fun StudioExportSheet(
     failure: String? = null,
 ) {
     val haptics = rememberCapHaptics()
+    val title = stringResource(R.string.export_title)
     LaunchedEffect(exports.stage) {
         if (exports.stage == StudioExportModel.Stage.DONE) haptics.confirm()
     }
     AnimatedContent(
         exports.stage,
-        modifier,
+        modifier.semantics { paneTitle = title },
         transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
         label = "studio export",
     ) { stage ->
@@ -138,10 +140,16 @@ private fun Choosing(
 ) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val strip = (maxHeight - 184.dp * fontScale).coerceIn(108.dp, 176.dp)
+        val strip = (maxHeight - 132.dp * fontScale).coerceIn(100.dp, 176.dp)
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                TrayHeader(stringResource(R.string.export_title), exports::dismiss)
+                Row(
+                    Modifier.fillMaxWidth().padding(end = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BackButton(exports::dismiss)
+                    QualityChoice(exports, Modifier.weight(1f))
+                }
                 if (failure != null)
                     Text(
                         failure,
@@ -153,7 +161,6 @@ private fun Choosing(
                         color = CapTheme.colors.warning,
                     )
                 Shapes(model, exports, stills, Modifier.height(strip))
-                QualityChoice(exports, Modifier.padding(horizontal = 20.dp).padding(top = 8.dp))
             }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),

@@ -27,9 +27,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import java.io.File
@@ -37,8 +37,9 @@ import so.cap.kit.Annotation
 import so.cap.kit.AnnotationPoint
 import so.cap.kit.AnnotationType
 import so.cap.kit.DeviceStyle
+import so.cap.kit.LookKind
 import so.cap.kit.MaskType
-import so.cap.kit.Rgb
+import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
 import so.cap.mobile.app.UploadJob
@@ -55,11 +56,13 @@ import so.cap.mobile.features.record.StudioModePanel
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
-import so.cap.mobile.features.screenshot.ScreenshotShareContent
-import so.cap.mobile.features.screenshot.textSize
+import so.cap.mobile.features.screenshot.ScreenshotOutput
+import so.cap.mobile.features.screenshot.Tool
+import so.cap.mobile.features.screenshot.wordsSize
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportProgress
 import so.cap.mobile.features.studio.StudioBatch
+import so.cap.mobile.features.studio.exportTextMeasurer
 
 @Composable
 fun RecordModeSample(initial: CaptureMode) {
@@ -191,102 +194,83 @@ fun sampleScreenshotProject(): ScreenshotProject =
         barColor = SampleBarColor,
         annotations =
             listOf(
-                Annotation("b", AnnotationType.RECTANGLE, 70.0, 640.0, 940.0, 400.0),
                 Annotation(
-                    "c",
+                    "hidden",
                     AnnotationType.MASK,
-                    380.0,
-                    360.0,
-                    560.0,
-                    60.0,
+                    240.0,
+                    356.0,
+                    390.0,
+                    62.0,
                     maskType = MaskType.BLUR,
                 ),
                 Annotation(
-                    "d",
+                    "marked",
                     AnnotationType.HIGHLIGHT,
-                    84.0,
-                    450.0,
+                    88.0,
+                    446.0,
                     520.0,
                     80.0,
                     strokeColor = Screenshots.HIGHLIGHT_COLOR,
                 ),
                 Annotation(
-                    "e",
-                    AnnotationType.TEXT,
-                    520.0,
-                    1060.0,
-                    0.0,
-                    0.0,
-                    strokeColor = Rgb(0xFF, 0x8A, 0x00),
-                    strokeWidth = 12.0,
-                    text = "Up 18% this week",
+                    "arrow",
+                    AnnotationType.ARROW,
+                    470.0,
+                    1010.0,
+                    430.0,
+                    -230.0,
+                    strokeColor = Screenshots.COLORS[1],
+                    strokeWidth = 16.0,
+                    bend = AnnotationPoint(740.0, 985.0),
                 ),
                 Annotation(
-                    "f",
-                    AnnotationType.DRAW,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    strokeColor = Rgb(0x30, 0xA4, 0x6C),
-                    points =
-                        (0..20).map {
-                            AnnotationPoint(
-                                150.0 + it * 22,
-                                1270.0 + 18 * kotlin.math.sin(it / 2.0),
-                            )
-                        },
+                    "words",
+                    AnnotationType.TEXT,
+                    110.0,
+                    950.0,
+                    350.0,
+                    110.0,
+                    strokeColor = Screenshots.COLORS[1],
+                    strokeWidth = 14.0,
+                    text = "Up 18%",
                 ),
-                Annotation("a", AnnotationType.ARROW, 720.0, 1000.0, -200.0, -280.0),
+                Annotation("one", AnnotationType.STEP, 890.0, 1120.0, 100.0, 100.0),
+                Annotation("two", AnnotationType.STEP, 890.0, 1290.0, 100.0, 100.0),
             ),
     )
 
 @Composable
-fun ScreenshotEditorSample(tool: ScreenshotEditorModel.Tool, device: DeviceStyle = DeviceStyle()) {
+fun ScreenshotEditorSample(
+    tool: Tool,
+    look: LookKind = LookKind.PLAIN,
+    cleanStatusBar: Boolean = false,
+    prepare: (ScreenshotEditorModel) -> Unit = {},
+) {
     val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
-    val text = rememberTextMeasurer()
-    val style = sampleDevice(device)
-    val model =
-        remember(tool, style) {
-            val project = sampleScreenshotProject()
-            ScreenshotEditorModel(
-                    project.copy(background = project.background.copy(device = style)),
-                    {},
-                    { textSize(text, it) },
-                )
-                .also {
-                    it.choose(tool)
-                    if (tool == ScreenshotEditorModel.Tool.SELECT)
-                        it.tap(AnnotationPoint(500.0, 840.0), 10.0)
-                }
-        }
-    ScreenshotEditorScreen(model, images, onClose = {}, onDone = {})
-}
-
-@Composable
-fun ScreenshotShareSample() {
-    val images = remember { ScreenshotImages.of(sampleScreenshotBitmap()) }
-    val text = rememberTextMeasurer()
+    val text = exportTextMeasurer(LocalContext.current)
+    val device = sampleDevice(DeviceStyle(cleanStatusBar = cleanStatusBar))
     val model = remember {
-        ScreenshotEditorModel(sampleScreenshotProject(), {}, { textSize(text, it) }).also {
-            it.choose(ScreenshotEditorModel.Tool.SELECT)
-        }
+        val project = sampleScreenshotProject()
+        val background =
+            ScreenshotLooks.all(project.visibleTrack, images.map.palette, device)
+                .first { it.kind == look }
+                .background
+        ScreenshotEditorModel(
+                project.copy(background = background),
+                images.map,
+                onChange = {},
+                measureText = { mark, shown -> wordsSize(text, mark, shown) },
+            )
+            .also {
+                it.choose(tool)
+                prepare(it)
+            }
     }
     ScreenshotEditorScreen(
         model,
         images,
         onClose = {},
-        onDone = {},
-        sharePanel = {
-            ScreenshotShareContent(
-                width = 1080,
-                height = 2340,
-                onCopy = {},
-                onShare = {},
-                onSave = {},
-                onUpload = {},
-            )
-        },
+        output = ScreenshotOutput(onCopy = {}, onShare = {}, onSave = {}, onUpload = {}),
     )
 }
 

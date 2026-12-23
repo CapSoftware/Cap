@@ -72,9 +72,13 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         get() = (SystemClock.elapsedRealtime() - started) / 1000.0
 
     override suspend fun doWork(): Result {
-        try {
-            setForeground(foreground(null, null))
-        } catch (_: IllegalStateException) {}
+        // Without the model only the sound is measured, which is over before a notification is
+        // read.
+        if (services.speechModels.isInstalled) {
+            try {
+                setForeground(foreground(null, null))
+            } catch (_: IllegalStateException) {}
+        }
         setProgress(workDataOf(PHASE to WAITING))
         return running.withLock { analyse() }
     }
@@ -133,17 +137,10 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 model to WhisperEngine.load(file, model.id.removePrefix("ggml-"))
             }
             model.invokeOnCompletion { failure -> if (failure != null) sound.cancel() }
-            val pauses =
-                async(Dispatchers.Default) {
-                    val levels = sound.await()
-                    SpeechAnalysis(
-                        silences = Silence.detect(levels),
-                        speech = SpeechBursts.find(levels),
-                        heardUntil = 0.0,
-                    )
-                }
+            val pauses = async { measured(sound.await()) }
             val loaded = model.await()
             if (loaded == null) {
+                listen(spool, sound, grown, before)
                 save(resumed(pauses.await(), before))
                 return@coroutineScope
             }
@@ -156,6 +153,34 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
             withContext(NonCancellable + Dispatchers.IO) { spool.close() }
         }
     }
+
+    /** Shows where people speak while the rest is still being read, for long recordings. */
+    private suspend fun listen(
+        spool: SpeechSpool,
+        sound: Deferred<SoundLevels>,
+        grown: Channel<Unit>,
+        before: SpeechAnalysis?,
+    ) {
+        if (before != null) return
+        var wanted = FIRST_LISTEN
+        while (!sound.isCompleted) {
+            grown.receiveCatching()
+            val seconds = spool.seconds
+            if (seconds < wanted) continue
+            save(measured(spool.levels()))
+            setProgress(workDataOf(PHASE to LISTENING, HEARD to seconds))
+            wanted = seconds * 2
+        }
+    }
+
+    private suspend fun measured(levels: SoundLevels) =
+        withContext(Dispatchers.Default) {
+            SpeechAnalysis(
+                silences = Silence.detect(levels),
+                speech = SpeechBursts.find(levels),
+                heardUntil = 0.0,
+            )
+        }
 
     // The model may still be downloading. Its worker looks for this mark when it finishes, so the
     // mark has to be there before the check.
@@ -208,7 +233,9 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
                 heard = piece.until
                 pieces++
                 rate = TranscriptionEstimate.rate(elapsed, heard - from)
-                val found = if (pauses.isCompleted) pauses.await() else SpeechAnalysis(emptyList())
+                val found =
+                    if (pauses.isCompleted) pauses.await()
+                    else before?.takeIf { it.speech.isNotEmpty() } ?: measured(spool.levels())
                 save(found.copy(transcript = engine.transcript(words), heardUntil = heard))
                 publish(heard, maxOf(seconds, spool.seconds), rate)
             }
@@ -299,6 +326,7 @@ class TranscriptionWorker(context: Context, parameters: WorkerParameters) :
         const val TRANSCRIBING = "transcribing"
         private const val PROJECT = "project"
         private const val SHORTEST_PIECE = 0.3
+        private const val FIRST_LISTEN = 10.0
         private val running = Mutex()
 
         fun name(projectId: String) = "transcribe-$projectId"
