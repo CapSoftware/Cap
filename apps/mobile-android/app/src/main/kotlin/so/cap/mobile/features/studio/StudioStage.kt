@@ -342,6 +342,7 @@ private suspend fun PointerInputScope.stageGestures(
     val display = StudioLayout.frame(start.project, start.output).display
     var moved = Offset.Zero
     var dragging = false
+    var strayed = false
     var pinch = 1f
     var pinching = false
     var caught: Any? = null
@@ -355,7 +356,7 @@ private suspend fun PointerInputScope.stageGestures(
         if (event.changes.any { it.isConsumed }) break
         val pressed = event.changes.count { it.pressed }
         if (pressed == 0) {
-            if (!dragging && !pinching) {
+            if (!strayed && !pinching) {
                 val x = (point.x - display.x) / display.width
                 val y = (point.y - display.y) / display.height
                 touch.tap(target, x, y)
@@ -391,6 +392,7 @@ private suspend fun PointerInputScope.stageGestures(
         moved += change.positionChange()
         if (!dragging) {
             if (hypot(moved.x, moved.y) < viewConfiguration.touchSlop) continue
+            strayed = true
             if (start.aim == null && target != StageTarget.CAMERA && target != StageTarget.CAPTIONS)
                 continue
             dragging = true
