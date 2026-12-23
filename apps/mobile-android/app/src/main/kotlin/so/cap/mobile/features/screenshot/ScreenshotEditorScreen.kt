@@ -71,6 +71,7 @@ import so.cap.kit.Screenshots
 import so.cap.kit.Studio
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapColorSwatch
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPanelScaffold
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -407,8 +408,8 @@ private fun EditorToolPanel(model: ScreenshotEditorModel, tool: ScreenshotEditor
             ScreenshotEditorModel.Tool.PIXELATE ->
                 Text(
                     text = stringResource(R.string.screenshot_mask_hint),
-                    color = CapTheme.colors.textSecondary,
-                    style = CapType.body,
+                    color = CapTheme.colors.onCanvasSecondary,
+                    style = CapType.bodyText,
                     modifier = Modifier.padding(top = 12.dp),
                 )
             else -> Unit
@@ -518,8 +519,8 @@ private fun TextControls(model: ScreenshotEditorModel) {
     } else {
         Text(
             text = stringResource(R.string.screenshot_text_hint),
-            color = CapTheme.colors.textSecondary,
-            style = CapType.body,
+            color = CapTheme.colors.onCanvasSecondary,
+            style = CapType.bodyText,
             modifier = Modifier.padding(top = 12.dp),
         )
     }
@@ -590,7 +591,7 @@ private fun DeleteAnnotationButton(model: ScreenshotEditorModel, tool: Screensho
             ),
         onClick = model::deleteSelected,
         modifier = Modifier.fillMaxWidth().testTag("screenshot-delete-annotation"),
-        icon = R.drawable.ic_delete,
+        icon = CapIcons.Delete,
         foreground = Color(0xFFFFCDD7),
     )
 }
@@ -751,8 +752,7 @@ private fun WallpaperSwatch(
         Box(Modifier.size(size - 4.dp).clip(shape)) {
             Canvas(Modifier.fillMaxSize()) { drawDesignWallpaperSwatch(wallpaper) }
         }
-        if (selected)
-            Box(Modifier.size(size - 4.dp).border(2.dp, CapTheme.colors.editorText, shape))
+        if (selected) Box(Modifier.size(size - 4.dp).border(2.dp, CapTheme.colors.onCanvas, shape))
     }
 }
 

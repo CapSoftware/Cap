@@ -78,7 +78,7 @@
             android:background="@drawable/widget_record_button"
             android:contentDescription="@string/widget_start_recording"
             android:padding="12dp"
-            android:src="@drawable/ic_cap_play" />
+            android:src="@drawable/ic_play" />
     </LinearLayout>
 
     <LinearLayout
@@ -99,7 +99,7 @@
             android:id="@+id/widget_mode_studio"
             style="@style/RecorderWidgetButton"
             android:layout_marginStart="6dp"
-            android:drawableTop="@drawable/ic_content_cut"
+            android:drawableTop="@drawable/ic_widget_studio"
             android:text="@string/surface_mode_studio" />
 
         <TextView

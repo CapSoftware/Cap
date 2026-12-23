@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import so.cap.mobile.R
+import so.cap.mobile.designsystem.CapIcons
+import so.cap.mobile.designsystem.CapType
 
 @Composable
 fun ScreenModePanel(capturing: Boolean, modifier: Modifier = Modifier) {
@@ -58,9 +59,7 @@ fun ScreenModePanel(capturing: Boolean, modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(
-                    if (capturing) R.drawable.ic_radio_button_checked else R.drawable.ic_smartphone
-                ),
+                painterResource(if (capturing) CapIcons.Record else CapIcons.Phone),
                 contentDescription = null,
                 modifier = Modifier.size(40.dp),
                 tint = if (capturing) Color(0xFFFF3B30) else Color.White.copy(alpha = 0.85f),
@@ -75,15 +74,15 @@ fun ScreenModePanel(capturing: Boolean, modifier: Modifier = Modifier) {
                     if (capturing) R.string.screen_panel_recording else R.string.screen_panel_title
                 ),
                 modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = CapType.panelHeading,
+                fontWeight = FontWeight.Medium,
                 color = Color.White,
                 textAlign = TextAlign.Center,
             )
             if (capturing) {
                 Text(
                     stringResource(R.string.screen_panel_recording_hint),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = CapType.bodyText,
                     color = Color.White.copy(alpha = 0.7f),
                     textAlign = TextAlign.Center,
                 )
@@ -110,14 +109,14 @@ private fun Step(number: Int, @StringRes text: Int) {
         ) {
             Text(
                 number.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
+                style = CapType.label,
+                fontWeight = FontWeight.Medium,
                 color = Color.White,
             )
         }
         Text(
             stringResource(text),
-            style = MaterialTheme.typography.bodyMedium,
+            style = CapType.bodyText,
             color = Color.White.copy(alpha = 0.8f),
         )
     }

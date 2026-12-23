@@ -66,6 +66,7 @@ import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.designsystem.CapHairline
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapTopBar
 import so.cap.mobile.designsystem.CapType
@@ -108,7 +109,7 @@ fun AnalyticsScreen(
                 navigation = {
                     if (onBack != null) {
                         CapIconButton(
-                            R.drawable.ic_arrow_back,
+                            CapIcons.Back,
                             stringResource(R.string.navigate_back),
                             onClick = onBack,
                         )
@@ -160,20 +161,20 @@ fun AnalyticsScreen(
                     when (val state = model.state) {
                         State.Loading ->
                             EmptyState(
-                                icon = R.drawable.ic_schedule,
+                                icon = CapIcons.Clock,
                                 title = stringResource(R.string.analytics_loading),
                                 modifier = Modifier.padding(top = 40.dp),
                             )
                         State.ProRequired ->
                             EmptyState(
-                                icon = R.drawable.ic_monitoring,
+                                icon = CapIcons.Chart,
                                 title = stringResource(R.string.analytics_pro_title),
                                 modifier = Modifier.padding(top = 40.dp),
                                 description = stringResource(R.string.analytics_pro_message),
                             )
                         is State.Failed ->
                             EmptyState(
-                                icon = R.drawable.ic_warning,
+                                icon = CapIcons.Warning,
                                 title = stringResource(R.string.analytics_unavailable),
                                 modifier = Modifier.padding(top = 40.dp),
                                 description = state.error.description,
@@ -258,7 +259,7 @@ private fun SpaceFilter(spaces: List<Space>, selected: String?, onSelect: (Strin
                 color = CapTheme.colors.link,
             )
             Icon(
-                painterResource(R.drawable.ic_cap_chevron_down),
+                painterResource(CapIcons.ChevronDown),
                 null,
                 tint = CapTheme.colors.link,
                 modifier = Modifier.size(18.dp),
@@ -278,7 +279,7 @@ private fun SpaceFilter(spaces: List<Space>, selected: String?, onSelect: (Strin
                     modifier = Modifier.semantics { this.selected = id == selected },
                     leadingIcon = {
                         if (id == selected) {
-                            Icon(painterResource(R.drawable.ic_check), contentDescription = null)
+                            Icon(painterResource(CapIcons.Check), contentDescription = null)
                         }
                     },
                 )
@@ -370,7 +371,7 @@ private fun TopCapsCard(caps: List<AnalyticsBreakdown>, total: Int, onOpenCap: (
                     modifier = Modifier.widthIn(min = 22.dp),
                     color = CapTheme.colors.onCanvasSecondary,
                     style =
-                        CapType.subheadline.copy(fontWeight = FontWeight.Bold).monospacedDigit(),
+                        CapType.secondary.copy(fontWeight = FontWeight.Medium).monospacedDigit(),
                 )
                 Text(
                     text = name,
@@ -380,7 +381,7 @@ private fun TopCapsCard(caps: List<AnalyticsBreakdown>, total: Int, onOpenCap: (
                     overflow = TextOverflow.Ellipsis,
                 )
                 Icon(
-                    painterResource(R.drawable.ic_visibility),
+                    painterResource(CapIcons.Eye),
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                     tint = CapTheme.colors.onCanvasSecondary,
@@ -388,11 +389,10 @@ private fun TopCapsCard(caps: List<AnalyticsBreakdown>, total: Int, onOpenCap: (
                 Text(
                     text = views,
                     color = CapTheme.colors.onCanvasSecondary,
-                    style =
-                        CapType.footnote.copy(fontWeight = FontWeight.SemiBold).monospacedDigit(),
+                    style = CapType.caption.copy(fontWeight = FontWeight.Medium).monospacedDigit(),
                 )
                 Icon(
-                    painterResource(R.drawable.ic_cap_chevron_right),
+                    painterResource(CapIcons.ChevronRight),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = CapTheme.colors.link,

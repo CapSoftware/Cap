@@ -8,6 +8,7 @@ FetchContent_Declare(
     URL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz
     URL_HASH SHA256=7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/flash-dtw.cmake
 )
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)

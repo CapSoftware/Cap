@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun ScrimBadge(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null) {
-    val style = CapType.caption.copy(fontWeight = FontWeight.SemiBold).monospacedDigit()
+    val style = CapType.label.copy(fontWeight = FontWeight.Medium).monospacedDigit()
     val iconSize = with(LocalDensity.current) { style.fontSize.toDp() }
     Row(
         modifier =

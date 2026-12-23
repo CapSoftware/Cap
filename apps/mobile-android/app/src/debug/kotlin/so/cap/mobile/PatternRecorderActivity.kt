@@ -56,6 +56,7 @@ import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoFormat
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.services.RecordingUploadWorker
 
 class PatternRecorderActivity : ComponentActivity() {
@@ -73,7 +74,7 @@ class PatternRecorderActivity : ComponentActivity() {
                             Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text("Test pattern recorder", style = MaterialTheme.typography.titleLarge)
+                        Text("Test pattern recorder", style = CapType.panelHeading)
                         val recording = model.recording
                         if (recording == null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

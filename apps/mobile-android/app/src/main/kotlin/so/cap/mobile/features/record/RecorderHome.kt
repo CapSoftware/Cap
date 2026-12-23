@@ -74,6 +74,7 @@ import kotlin.math.abs
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapIconButton
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTheme
@@ -308,8 +309,7 @@ fun RecorderHome(
                                     onToggle = onMicrophone,
                                 ) {
                                     RecorderIcon(
-                                        if (microphoneOn == true) R.drawable.ic_cap_mic
-                                        else R.drawable.ic_cap_mic_off
+                                        if (microphoneOn == true) CapIcons.Mic else CapIcons.MicOff
                                     )
                                 }
                             }
@@ -375,7 +375,7 @@ private fun RecorderHeader(
         actions = {
             if (!compact) RecorderLibraryTile(latest, saved, enabled = true, onClick = onLibrary)
             CapIconButton(
-                icon = R.drawable.ic_recorder_settings,
+                icon = CapIcons.Settings,
                 label = stringResource(R.string.recorder_open_settings),
                 onClick = onSettings,
                 tint = colors.onCanvas,
@@ -428,7 +428,7 @@ private fun ModeTabs(
                         color = colors.onCanvas,
                         modifier = Modifier.weight(1f),
                     )
-                    RecorderIcon(R.drawable.ic_cap_chevron_down)
+                    RecorderIcon(CapIcons.ChevronDown)
                 }
                 DropdownMenu(
                     expanded = expanded,
@@ -653,7 +653,7 @@ fun RecorderCameraFlipButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painterResource(R.drawable.ic_cameraswitch),
+            painterResource(CapIcons.FlipCamera),
             contentDescription = null,
             modifier = Modifier.size(20.dp).graphicsLayer { rotationY = turn },
             tint = CapTheme.colors.onCanvas,
@@ -749,11 +749,11 @@ private fun CameraInput(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                RecorderIcon(R.drawable.ic_cap_camera, CapTheme.colors.onCanvasSecondary)
+                RecorderIcon(CapIcons.Camera, CapTheme.colors.onCanvasSecondary)
                 preview?.invoke(Modifier.fillMaxSize())
             }
         } else {
-            RecorderIcon(R.drawable.ic_cap_camera_off)
+            RecorderIcon(CapIcons.CameraOff)
         }
     }
     if (interactive) {
@@ -826,7 +826,7 @@ private fun RecorderActions(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RecorderIcon(
-                    if (paused) R.drawable.ic_cap_play else R.drawable.ic_cap_pause,
+                    if (paused) CapIcons.Play else CapIcons.Pause,
                     foreground,
                 )
                 Text(
@@ -875,8 +875,8 @@ private fun RecorderActions(
                             .clip(RoundedCornerShape(3.dp))
                             .background(colors.playhead)
                     )
-                counting -> RecorderIcon(R.drawable.ic_cap_close, ink)
-                screenshot -> RecorderIcon(R.drawable.ic_photo_camera, ink)
+                counting -> RecorderIcon(CapIcons.Close, ink)
+                screenshot -> RecorderIcon(CapIcons.PhotoCamera, ink)
                 else ->
                     Canvas(Modifier.size(26.dp)) {
                         drawCircle(

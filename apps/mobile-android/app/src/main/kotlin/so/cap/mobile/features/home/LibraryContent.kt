@@ -66,6 +66,7 @@ import so.cap.mobile.app.LibrarySort
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapHairline
+import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapPrimaryButton
 import so.cap.mobile.designsystem.CapRadioRow
 import so.cap.mobile.designsystem.CapSecondaryButton
@@ -362,7 +363,7 @@ internal fun LibraryContent(
                                 Alignment.Center,
                             ) {
                                 EmptyState(
-                                    icon = R.drawable.ic_warning,
+                                    icon = CapIcons.Warning,
                                     title = stringResource(R.string.home_load_failed),
                                     description = status.error.description,
                                     actions = {
@@ -509,7 +510,7 @@ private fun SortControl(sort: LibrarySort, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Icon(
-            painter = painterResource(R.drawable.ic_cap_chevron_down),
+            painter = painterResource(CapIcons.ChevronDown),
             contentDescription = stringResource(R.string.library_sort_action),
             modifier = Modifier.padding(start = 6.dp).size(16.dp),
             tint = CapTheme.colors.onCanvasSecondary,
