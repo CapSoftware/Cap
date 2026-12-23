@@ -49,8 +49,8 @@
         <item quantity="other">%1$d seconds</item>
     </plurals>
     <string name="recording_resolution">%1$dp</string>
-    <string name="recording_size">About %1$s a minute</string>
-    <string name="recording_size_a_minute">a minute</string>
+    <string name="recording_size">Up to %1$s a minute</string>
+    <string name="recording_size_a_minute">a minute at most</string>
     <string name="recording_not_on_phone">This phone can\'t record this</string>
     <string name="recording_not_at_quality">Not at %1$dp on this phone</string>
     <string name="recording_camera">Camera</string>
@@ -68,7 +68,7 @@
     <string name="recording_camera_medium">Medium</string>
     <string name="recording_camera_large">Large</string>
     <string name="recording_microphone">Microphone</string>
-    <string name="recording_size_studio">About %1$s in Studio, which keeps more detail. Less when little moves.</string>
+    <string name="recording_size_studio">Up to %1$s in Studio, which keeps more detail. A still screen takes far less.</string>
     <string name="recording_quiet_blocked">Android hasn\'t allowed this for Cap yet</string>
     <string name="recording_camera_drag">You can also drag the camera in the picture above.</string>
     <string name="recording_preview_description">Preview of your recording</string>
@@ -202,7 +202,7 @@
     <string name="about_new_draw">Draw on the screen while you record</string>
     <string name="about_new_hide">Hide private things in a Studio video</string>
     <string name="about_new_share">Share videos into Cap from any app</string>
-    <string name="about_new_storage">See and free the space Cap uses</string>
+    <string name="about_new_cut">Cut a Cap you have already uploaded</string>
     <string name="about_group_app">This app</string>
     <string name="about_permissions">App permissions</string>
     <string name="about_licences">Open source licences</string>

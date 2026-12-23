@@ -609,13 +609,14 @@ class CapDetailModel(
         if (composerTimestamp == null) composerTimestamp = feedbackTimestamp(playbackTime)
     }
 
-    var composerRequests by mutableIntStateOf(0)
-        private set
+    var wantsComposer by mutableStateOf(false)
+
+    var pinsComments by mutableStateOf(true)
 
     fun requestComposer() {
         if (!commentsEnabled) return
         section = Section.Comments
-        composerRequests += 1
+        wantsComposer = true
     }
 
     fun startReply(comment: CapComment) {

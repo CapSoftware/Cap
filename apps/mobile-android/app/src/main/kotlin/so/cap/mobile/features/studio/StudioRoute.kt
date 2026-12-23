@@ -3,9 +3,11 @@ package so.cap.mobile.features.studio
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -229,6 +231,7 @@ private fun StudioSession(
     val studioExports = remember {
         (context.applicationContext as CapApplication).services.studioExports
     }
+    TurnsWithThePhone()
     LifecycleStartEffect(studioExports) {
         studioExports.watch(initial.id)
         onStopOrDispose { studioExports.unwatch(initial.id) }
@@ -423,6 +426,17 @@ private fun StudioSession(
                 { save(latest) }
             } else null,
     )
+}
+
+/** Phones stay upright in Cap, but a video being edited can be turned to fill the screen. */
+@Composable
+private fun TurnsWithThePhone() {
+    val activity = LocalActivity.current ?: return
+    DisposableEffect(activity) {
+        val before = activity.requestedOrientation
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        onDispose { activity.requestedOrientation = before }
+    }
 }
 
 @Composable

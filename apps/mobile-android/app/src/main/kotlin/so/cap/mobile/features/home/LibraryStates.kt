@@ -1,6 +1,7 @@
 package so.cap.mobile.features.home
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +18,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -155,6 +159,7 @@ private fun UnrecordedPicture(modifier: Modifier) {
 @Composable
 internal fun UploadTile(
     job: UploadJob,
+    ownFrame: ImageBitmap?,
     onChooseFile: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -165,7 +170,7 @@ internal fun UploadTile(
         when (phase) {
             is UploadPhase.Failed -> CapProgress(fraction = null, failed = true)
             is UploadPhase.Uploading -> CapProgress(phase.fraction.toFloat())
-            UploadPhase.Preparing -> CapProgress(0f)
+            UploadPhase.Preparing -> null
             UploadPhase.Finishing,
             is UploadPhase.Done -> CapProgress(1f)
         }
@@ -180,8 +185,22 @@ internal fun UploadTile(
             is UploadPhase.Failed -> stringResource(R.string.library_upload_failed, phase.message)
         }
     Column(modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).pictureProgress(progress)) {
-            BlankPicture(Modifier.fillMaxSize())
+        Box(
+            Modifier.fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(PictureShape)
+                .pictureProgress(progress)
+        ) {
+            if (ownFrame == null) {
+                BlankPicture(Modifier.fillMaxSize())
+            } else {
+                Image(
+                    ownFrame,
+                    contentDescription = null,
+                    Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
         }
         Text(
             job.fileName,

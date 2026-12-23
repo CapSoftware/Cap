@@ -7,6 +7,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -182,6 +184,34 @@ class CapSocialTest {
             compose.onNode(hasText("more repl", substring = true)).performClick()
         }
         reveal(hasText(text))
+        compose.onNode(hasText(text)).assertIsDisplayed()
+    }
+
+    @Test
+    fun comingBackToCommentsAfterAReplyDoesNotAskForAnother() {
+        val model = open("cap_london")
+        reveal(hasContentDescription("Reply to Ana Ortiz"))
+        compose.onNode(hasContentDescription("Reply to Ana Ortiz")).performClick()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+        compose.onNode(hasSetTextAction()).performTextInput("Once ${UUID.randomUUID()}")
+        compose.onNode(hasContentDescription("Send reply")).performClick()
+        await { model.pendingCommentIds.isEmpty() }
+
+        checkNotNull(scenario).onActivity { model.section = CapDetailModel.Section.Transcript }
+        compose.waitForIdle()
+        checkNotNull(scenario).onActivity { model.section = CapDetailModel.Section.Comments }
+
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+    }
+
+    @Test
+    fun aSentCommentIsInViewWithoutLookingForIt() {
+        open("cap_london")
+        val text = "Seen ${UUID.randomUUID()}"
+
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        compose.onNode(hasContentDescription("Send comment")).performClick()
+
         compose.onNode(hasText(text)).assertIsDisplayed()
     }
 

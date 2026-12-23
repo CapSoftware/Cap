@@ -76,11 +76,13 @@ fun OrganizationScreen(session: SessionModel, onBack: (() -> Unit)?) {
         when {
             current != null -> key(current.id) { OrganizationForm(session, model, current) }
             failure != null ->
-                SettingsFailure(
-                    stringResource(R.string.organisation_unavailable),
-                    failure.description,
-                ) {
-                    scope.launch { model.load() }
+                SettingsGroup {
+                    SettingsFailure(
+                        stringResource(R.string.organisation_unavailable),
+                        failure.description,
+                    ) {
+                        scope.launch { model.load() }
+                    }
                 }
             else -> SettingsLoading(rows = 3)
         }

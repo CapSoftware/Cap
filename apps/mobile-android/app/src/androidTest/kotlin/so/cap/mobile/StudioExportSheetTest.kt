@@ -3,7 +3,7 @@ package so.cap.mobile
 import android.content.Intent
 import android.text.format.Formatter
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -35,6 +35,7 @@ import so.cap.mobile.features.studio.ExportActions
 import so.cap.mobile.features.studio.ExportDestination
 import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportQuality
+import so.cap.mobile.features.studio.ExportQualityChoice
 import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioExportHandle
 import so.cap.mobile.features.studio.StudioExportModel
@@ -64,7 +65,8 @@ class StudioExportSheetTest {
             scenario.onActivity {
                 it.setContent {
                     CapMediaTheme {
-                        Box(Modifier.height(height)) {
+                        Column(Modifier.height(height)) {
+                            ExportQualityChoice(exports)
                             StudioExportSheet(
                                 editor,
                                 exports,
