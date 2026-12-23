@@ -27,5 +27,4 @@
     <string name="shortcut_latest">Latest Cap</string>
     <string name="shortcut_instant">New Instant recording</string>
     <string name="shortcut_studio">New Studio recording</string>
-    <string name="app_package" translatable="false">so.cap.mobile</string>
 </resources>

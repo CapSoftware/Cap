@@ -274,6 +274,9 @@ class ScreenRecordingService : Service() {
                 scope,
                 onNoSpace = { stop(ScreenRecordingStop.NO_SPACE) },
             )
+        // The sound encoder can hand over its opening segment before SegmentWriter returns.
+        RecordingUploads.markActive(job.id, true)
+        uploads.begin(job)
         val writer =
             try {
                 SegmentWriter(
@@ -294,11 +297,10 @@ class ScreenRecordingService : Service() {
                     onStart = { main.post { firstFrame(it) } },
                 )
             } catch (_: SegmentWriterException) {
+                RecordingUploads.markActive(job.id, false)
                 uploads.discard(job.id)
                 return fail(RecordingBlocker.NO_ENCODER)
             }
-        RecordingUploads.markActive(job.id, true)
-        uploads.begin(job)
         val capture =
             try {
                 ScreenCapture(
