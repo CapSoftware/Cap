@@ -4268,6 +4268,27 @@ mod tests {
         assert_eq!(shown_pieces(&p)[0].0, "One");
     }
     #[test]
+    fn trimming_keeps_the_spacing_between_retained_words() {
+        use crate::editor_edits::{RangeCut, cut_clip_range};
+        let mut p = cut_caption_project(
+            &[(0., 5., 1.), (6., 10., 1.)],
+            &[
+                ("one", 1., 1.5),
+                ("two", 2., 2.5),
+                ("three", 3., 3.5),
+                ("next", 7., 8.),
+            ],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "One   Two Three".into());
+        assert_eq!(
+            cut_clip_range(p.timeline.as_mut().unwrap(), 0, 2.75, 5.),
+            RangeCut::Applied
+        );
+        cap_project::synchronize_captions(&mut p, &[10.]);
+        assert_eq!(shown_pieces(&p)[0].0, "One   Two");
+    }
+
+    #[test]
     fn cuts_keep_only_corrected_words_on_retained_audio() {
         use crate::editor_edits::{RangeCut, cut_clip_range};
         for (start, end, expected) in [

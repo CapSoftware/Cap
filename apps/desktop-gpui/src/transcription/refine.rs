@@ -230,6 +230,30 @@ pub fn apply_refined_captions(
         return false;
     };
     if words_signature(&captions.segments) == refined.input_signature {
+        if let Some(timeline) = &mut project.timeline
+            && timeline
+                .caption_segments
+                .iter()
+                .any(|track| track.piece_clip.is_some())
+        {
+            fn by_id(segments: &[CaptionSegment]) -> HashMap<&str, &[CaptionWord]> {
+                segments
+                    .iter()
+                    .map(|s| (s.id.as_str(), s.words.as_slice()))
+                    .collect()
+            }
+            let old = by_id(&captions.segments);
+            let new = by_id(&refined.segments);
+            for track in &mut timeline.caption_segments {
+                let id = cap_project::source_caption_id(&track.id);
+                if track.piece_clip.is_some()
+                    && let (Some(before), Some(after)) = (old.get(id), new.get(id))
+                    && after.len() > before.len()
+                {
+                    track.follow_recovered_words(before, after);
+                }
+            }
+        }
         captions.segments = refined.segments.clone();
     } else {
         let mut changed = false;

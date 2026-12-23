@@ -504,6 +504,16 @@ fn map_caption_pieces(
     result
 }
 
+fn typed_tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = text;
+    text.split_whitespace().map(move |token| {
+        let end = rest.len() - rest.trim_start().len() + token.len();
+        let (typed, remaining) = rest.split_at(end);
+        rest = remaining;
+        (typed, token)
+    })
+}
+
 impl CaptionTrackSegment {
     pub fn remap_clip(&mut self, clip: Option<usize>) {
         self.projected_clip = clip;
@@ -512,13 +522,44 @@ impl CaptionTrackSegment {
         }
     }
 
+    pub fn follow_recovered_words(&mut self, before: &[CaptionWord], after: &[CaptionWord]) {
+        let mut next = 0;
+        let positions: Vec<_> = before
+            .iter()
+            .map(|word| {
+                let index = next + after[next..].iter().position(|new| new.text == word.text)?;
+                next = index + 1;
+                Some(index)
+            })
+            .collect();
+        for edit in &mut self.piece_edits {
+            for index in &mut edit.source_words {
+                if let Some(Some(position)) = positions.get(*index) {
+                    *index = *position;
+                }
+            }
+        }
+    }
+
+    fn filtered_text(&self, keep: impl Fn(&CaptionWord) -> bool) -> String {
+        if self.text.split_whitespace().count() != self.words.len() {
+            return caption_text_from_words(self.words.iter().filter(|word| keep(word)));
+        }
+        let mut text = String::new();
+        for (word, (typed, token)) in self.words.iter().zip(typed_tokens(&self.text)) {
+            if keep(word) {
+                text.push_str(if text.is_empty() { token } else { typed });
+            }
+        }
+        text
+    }
+
     pub fn retain_display_words(&mut self, start: f64, end: f64) {
-        let previous = self.words.len();
-        self.words
-            .retain(|word| word.end > start as f32 && word.start < end as f32);
-        if self.words.len() != previous {
+        let keep = |word: &CaptionWord| word.end > start as f32 && word.start < end as f32;
+        if !self.words.iter().all(keep) {
+            self.text = self.filtered_text(keep);
+            self.words.retain(keep);
             self.piece_edits.clear();
-            self.text = caption_text_from_words(&self.words);
         }
     }
 }
@@ -555,11 +596,9 @@ impl MappedCaption {
                 continue;
             };
             if edit.text.split_whitespace().count() == edit.source_words.len() {
-                let mut rest = edit.text.as_str();
-                for (source, token) in edit.source_words.iter().zip(edit.text.split_whitespace()) {
-                    let end = rest.len() - rest.trim_start().len() + token.len();
-                    let (typed, remaining) = rest.split_at(end);
-                    rest = remaining;
+                for (source, (typed, token)) in
+                    edit.source_words.iter().zip(typed_tokens(&edit.text))
+                {
                     if let Ok(position) = self.source_words.binary_search(source) {
                         let mut word = self.words[position].clone();
                         word.text = token.into();
@@ -751,11 +790,9 @@ fn project_caption_tracks(
                         )
                     });
                 let right = source_caption_id(&id) == tail.id;
-                let kept = track
-                    .words
-                    .iter()
-                    .filter(|word| (f64::from(word.start.midpoint(word.end)) >= cut) == right);
-                text = caption_text_from_words(kept);
+                text = track.filtered_text(|word| {
+                    (f64::from(word.start.midpoint(word.end)) >= cut) == right
+                });
             }
             piece_edits.push(segment.correction(&text));
             segment.correct_text(&text);

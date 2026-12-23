@@ -2007,6 +2007,34 @@ fn refinement_preserves_styles_on_unrelated_unordered_captions() {
 }
 
 #[test]
+fn refining_a_cut_reveals_recovered_words_before_a_corrected_piece() {
+    let durations = &[5.16];
+    let mut cut = project(&FIRST_PASS, durations);
+    let mut after = captions(&REFINED).segments;
+    after[0].words.insert(
+        3,
+        CaptionWord {
+            text: "recovered".into(),
+            start: 1.33,
+            end: 1.43,
+        },
+    );
+    after[0].text = cap_project::caption_text_from_words(&after[0].words);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&cut.captions.as_ref().unwrap().segments, after);
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    timeline_mut(&mut cut).caption_segments[1].text = "Works Very".into();
+    crate::transcription::write_caption_edit_to_source(&mut cut, 1, durations);
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let tracks = &timeline(&cut).caption_segments;
+    assert_eq!(tracks[0].text, "feels the same, recovered");
+    assert_eq!(tracks[0].piece_clip, None);
+    assert_eq!(tracks[1].text, "Works Very");
+}
+
+#[test]
 fn refining_a_cut_keeps_the_correction_on_the_words_after_it() {
     for durations in [&[5.16][..], &[1.65, 3.51]] {
         let mut cut = project(&FIRST_PASS, durations);
