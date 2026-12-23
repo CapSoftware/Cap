@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -287,7 +288,7 @@ internal fun CommentComposer(
             val left = MAX_COMMENT - model.draft.length
             if (left <= COUNTDOWN) {
                 Text(
-                    stringResource(R.string.composer_left, left),
+                    pluralStringResource(R.plurals.composer_left, left, left),
                     modifier = Modifier.padding(start = 18.dp, bottom = 10.dp),
                     color = colors.onCanvasSecondary,
                     style = CapType.secondary.monospacedDigit(),
