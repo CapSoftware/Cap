@@ -61,6 +61,8 @@ class CaptureNotices(
                 PictureOutput.shareSheet(PictureOutput.uri(context, file)),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+        // Replacing the quiet one that is there would stay quiet.
+        manager.cancel(SCREENSHOT)
         notifications.post(
             SCREENSHOT,
             builder(R.drawable.ic_check_circle)
@@ -147,7 +149,7 @@ class CaptureNoticeReceiver : BroadcastReceiver() {
                 val saved = PictureOutput.save(context, file)
                 notices.said(
                     if (saved) R.string.capture_card_saved_place
-                    else R.string.capture_card_not_saved
+                    else R.string.capture_card_not_saved_place
                 )
             } finally {
                 pending.finish()

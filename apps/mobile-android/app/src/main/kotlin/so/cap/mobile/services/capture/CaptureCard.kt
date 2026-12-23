@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -205,11 +206,14 @@ private fun CardPicture(state: CardState, label: String, onOpen: () -> Unit) {
                 drawContent()
                 val left = state.time.value
                 if (!state.kept && state.done == null && left < 1f) {
-                    val line = 3.dp.toPx()
-                    drawRect(
+                    val inset = 12.dp.toPx()
+                    val y = size.height - 7.dp.toPx()
+                    drawLine(
                         colors.playhead,
-                        Offset(0f, size.height - line),
-                        Size(size.width * left, line),
+                        Offset(inset, y),
+                        Offset(inset + (size.width - 2 * inset) * left, y),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round,
                     )
                 }
             }

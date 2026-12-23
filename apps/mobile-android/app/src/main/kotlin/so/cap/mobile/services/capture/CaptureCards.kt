@@ -59,6 +59,7 @@ import so.cap.mobile.services.ScreenshotService
 class CaptureCards(
     private val context: Context,
     private val screenshots: ScreenshotProjects,
+    private val notices: CaptureNotices,
     private val appearance: Flow<Appearance>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main)
@@ -84,7 +85,14 @@ class CaptureCards(
                     act(file)
                 }
             }
-            scope.launch { if (saved.await() == null) card.close() }
+            scope.launch {
+                val id = saved.await() ?: return@launch card.close()
+                delay(HIDDEN_AFTER_MILLIS)
+                if (current === card && overlaysHidden()) {
+                    card.close()
+                    withContext(Dispatchers.IO) { notices.screenshot(id, picture) }
+                }
+            }
             CardText(
                 title = context.getString(R.string.capture_card_screenshot),
                 openLabel = context.getString(R.string.capture_card_edit),
@@ -250,7 +258,7 @@ class CaptureCards(
     }
 
     private fun show(state: CardState, text: (Shown) -> CardText): Boolean {
-        val overlay = if (context.capOnScreen()) null else overlayContext(context)
+        val overlay = if (capOnScreen()) null else overlayContext(context)
         if (overlay == null) return false
         current?.close()
         val card = Shown(overlay, state, text)
@@ -310,7 +318,7 @@ class CaptureCards(
             state.picture
                 ?.takeIf { moves && state.length == null }
                 ?.let { picture ->
-                    OverlayWindow(overlay, STAGE_TITLE, touchable = false) {
+                    OverlayWindow(overlay, STAGE_TITLE) {
                             CaptureStage(picture, { state.spot }, ::landed)
                         }
                         .apply {
@@ -509,6 +517,7 @@ class CaptureCards(
         const val DONE_MILLIS = 900L
         const val FAILED_MILLIS = 2_500L
         const val LEAVE_MILLIS = 180
+        const val HIDDEN_AFTER_MILLIS = 1_000L
         const val EDGE = 12f
         const val REACH = 72f
         const val ROOM = 120f

@@ -10,7 +10,8 @@
     <string name="capture_card_copied">Copied</string>
     <string name="capture_card_save">Save</string>
     <string name="capture_card_saved">Saved</string>
-    <string name="capture_card_not_saved">Not saved</string>
+    <string name="capture_card_not_saved">Failed</string>
+    <string name="capture_card_not_saved_place">Cap couldn\'t save the screenshot to your phone.</string>
     <string name="capture_card_saved_place">Saved to Pictures/Cap</string>
     <string name="capture_card_open">Open</string>
     <string name="capture_card_link_copied">Link copied</string>

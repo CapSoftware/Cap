@@ -39,7 +39,6 @@ internal fun overlayContext(context: Context): Context? {
 internal class OverlayWindow(
     context: Context,
     title: String,
-    touchable: Boolean = true,
     frame: (Context) -> FrameLayout = ::FrameLayout,
     content: @Composable () -> Unit,
 ) : LifecycleOwner, SavedStateRegistryOwner {
@@ -69,7 +68,6 @@ internal class OverlayWindow(
             .apply {
                 this.title = title
                 gravity = Gravity.BOTTOM or Gravity.RIGHT
-                if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
