@@ -85,6 +85,7 @@ class SegmentWriter(
     private val earlyAudio = ArrayDeque<Pair<ByteArray, Long>>()
     private var audioPacketsEnd = 0L
     private var requestedMark = -1L
+    private var lastSync = 0L
     private var audioBroken = false
     private var finishing = false
     private var paused = false
@@ -311,8 +312,12 @@ class SegmentWriter(
             if (!finishing) audio(pcm, start, offset)
         }
         if (finishing) return
-        if (!sync && time >= writer.nextMark && requestedMark != writer.nextMark) {
-            requestedMark = writer.nextMark
+        if (sync) lastSync = time
+        val syncDue =
+            if (sink.sharesOneFile) lastSync + VideoTimeline.ticks90k((interval * MICROS).toLong())
+            else writer.nextMark
+        if (!sync && time >= syncDue && requestedMark != syncDue) {
+            requestedMark = syncDue
             videoEncoder.requestSyncFrame()
         }
         appendSilence(audioTimeline.silenceBehindVideo(videoTimeline.endUs))
@@ -391,9 +396,14 @@ class SegmentWriter(
     }
 
     private fun open(track: SegmentTrack, format: Fmp4Track): Fmp4Writer {
-        val trackId = if (sink.sharesOneFile) track.ordinal + 1 else 1
+        // A segment is played on its own, so it has to start on a key frame. A struggling encoder
+        // can take ten seconds to answer a request for one, and nothing would be on disk until it
+        // did. One file is only ever played whole, so its fragments are written on time instead.
+        val whole = sink.sharesOneFile
+        val trackId = if (whole) track.ordinal + 1 else 1
+        val length = if (whole) FRAGMENT_SECONDS else interval
         val writer =
-            Fmp4Writer(format, Math.round(interval * format.timescale), trackId) { fragment ->
+            Fmp4Writer(format, Math.round(length * format.timescale), trackId, !whole) { fragment ->
                 val seconds = fragment.duration.toDouble() / format.timescale
                 files.write(
                     Segment(track, fragment.index, seconds, fragment.bytes.toLong()),
@@ -457,6 +467,7 @@ class SegmentWriter(
         const val MICROS = 1_000_000.0
         const val EARLY_AUDIO_BUFFERS = 64
         const val MOST_RESTARTS = 3
+        const val FRAGMENT_SECONDS = 1.0
 
         // MediaCodec holds its Java object only weakly, so a writer whose owner has let go of it
         // while it waits for the end of stream would be finalised with its codecs and never
