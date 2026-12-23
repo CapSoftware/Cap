@@ -121,7 +121,7 @@ class LongScreenshotTest {
         device.pressHome()
         awaiting { ScreenshotService.current.value == ScreenshotState.Scrolling }
 
-        val done = By.pkg(app.packageName).text("Done").enabled(true)
+        val done = By.clickable(true).enabled(true).hasDescendant(By.text("Done"))
         awaiting { device.hasObject(done) }
         device.findObject(done).click()
 
