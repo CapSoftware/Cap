@@ -253,6 +253,7 @@ pub struct Overlay {
     window: Option<WindowHandle<OverlayView>>,
     shown_cards: usize,
     card_limit: Option<usize>,
+    kept_for_editors: Vec<(PathBuf, PathBuf)>,
 }
 
 struct OverlayGlobal(Entity<Overlay>);
@@ -460,31 +461,14 @@ pub fn thumbnails_written(cx: &mut App) {
     }
 }
 
-fn release_thumbnails(removed: impl IntoIterator<Item = Entry>, cx: &mut App) {
-    let drawn: Vec<PathBuf> = removed
-        .into_iter()
-        .filter(|entry| {
-            entry.kind != MediaKind::Recording
-                || crate::library::ensure_not_open_in_editor(&entry.path).is_ok()
-        })
-        .filter_map(|entry| entry.thumbnail)
-        .collect();
-    if !drawn.is_empty() {
-        crate::pinned_screenshots::release_images(drawn, cx);
-    }
-}
-
-pub(crate) fn release_thumbnail_unless_shown(thumbnail: PathBuf, cx: &mut App) {
-    cx.defer(move |cx| {
-        let shown = existing_model(cx).is_some_and(|model| {
-            model
-                .read(cx)
-                .entries
-                .iter()
-                .any(|entry| entry.thumbnail.as_ref() == Some(&thumbnail))
-        });
-        if !shown {
-            gpui::ImageSource::from(thumbnail).evict(None, cx);
+pub(crate) fn editor_closed(cx: &mut App) {
+    cx.defer(|cx| {
+        let Some(model) = existing_model(cx) else {
+            return;
+        };
+        let drawn = model.update(cx, |overlay, _| overlay.take_released_by_editors());
+        if !drawn.is_empty() {
+            crate::pinned_screenshots::release_images(drawn, cx);
         }
     });
 }
@@ -817,7 +801,7 @@ impl Overlay {
             .into_iter()
             .map(|index| self.entries.remove(index))
             .collect();
-        release_thumbnails(removed, cx);
+        self.release_thumbnails(removed, cx);
     }
 
     fn prune_missing(&mut self, cx: &mut Context<Self>) {
@@ -825,7 +809,43 @@ impl Overlay {
             .into_iter()
             .partition(|entry| entry.state.is_busy() || entry.path.exists());
         self.entries = kept;
-        release_thumbnails(removed, cx);
+        self.release_thumbnails(removed, cx);
+    }
+
+    fn release_thumbnails(&mut self, removed: impl IntoIterator<Item = Entry>, cx: &mut App) {
+        let mut drawn = Vec::new();
+        for entry in removed {
+            let Some(thumbnail) = entry.thumbnail else {
+                continue;
+            };
+            if entry.kind == MediaKind::Recording
+                && crate::library::ensure_not_open_in_editor(&entry.path).is_err()
+            {
+                self.kept_for_editors.push((entry.path, thumbnail));
+            } else {
+                drawn.push(thumbnail);
+            }
+        }
+        if !drawn.is_empty() {
+            crate::pinned_screenshots::release_images(drawn, cx);
+        }
+    }
+
+    fn take_released_by_editors(&mut self) -> Vec<PathBuf> {
+        let (open, closed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept_for_editors)
+            .into_iter()
+            .partition(|(bundle, _)| crate::library::ensure_not_open_in_editor(bundle).is_err());
+        self.kept_for_editors = open;
+        closed
+            .into_iter()
+            .map(|(_, thumbnail)| thumbnail)
+            .filter(|thumbnail| {
+                !self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.thumbnail.as_ref() == Some(thumbnail))
+            })
+            .collect()
     }
 
     fn add(&mut self, path: PathBuf, kind: MediaKind, cx: &mut Context<Self>) {
@@ -901,7 +921,7 @@ impl Overlay {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
             let entry = self.entries.remove(index);
             entry.cancel.store(true, Ordering::Release);
-            release_thumbnails([entry], cx);
+            self.release_thumbnails([entry], cx);
             cx.notify();
         }
     }

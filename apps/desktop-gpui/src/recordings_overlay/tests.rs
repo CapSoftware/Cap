@@ -275,33 +275,30 @@ fn a_closed_or_pushed_out_card_lets_go_of_its_thumbnail(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_closed_card_keeps_the_thumbnail_its_open_editor_can_draw(cx: &mut TestAppContext) {
+fn a_thumbnail_kept_for_an_open_editor_goes_when_the_editor_closes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
     let overlay = cx.new(|_| Overlay::default());
+    cx.update(|cx| cx.set_global(OverlayGlobal(overlay.clone())));
     overlay.update(cx, |overlay, cx| {
         overlay.add(bundle.clone(), MediaKind::Recording, cx)
     });
     decode(&thumbnail, cx);
-    let editor = crate::library::ProjectOpenInEditor::begin(&bundle).unwrap();
+    let key = bundle.canonicalize().unwrap();
+    let held = crate::library::ProjectOpenInEditor::begin(&key).unwrap();
+    let editor = cx.add_window(move |window, cx| {
+        let mut editor = crate::editor_window::EditorWindow::new(key, window, cx);
+        editor.hold_project(held);
+        editor
+    });
+    cx.run_until_parked();
 
     overlay.update(cx, |overlay, cx| {
         let id = overlay.entries[0].id;
         overlay.remove(id, cx);
     });
     cx.run_until_parked();
-    assert!(decoded(&thumbnail, cx));
-    drop(editor);
-}
-
-#[gpui::test]
-fn closing_the_editor_lets_go_of_the_thumbnail_no_card_shows(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
-    let editor = cx
-        .add_window(move |window, cx| crate::editor_window::EditorWindow::new(bundle, window, cx));
-    cx.run_until_parked();
-    decode(&thumbnail, cx);
+    assert!(decoded(&thumbnail, cx), "the open editor can still draw it");
 
     editor
         .update(cx, |_, window, _| window.remove_window())
