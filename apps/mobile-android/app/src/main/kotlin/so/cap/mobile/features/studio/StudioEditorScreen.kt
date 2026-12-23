@@ -420,7 +420,7 @@ private fun ClipActions(model: StudioEditorModel) {
     val index = model.activeClip ?: return
     val timeline = model.displayedTimeline
     val start = timeline.outputStarts[index]
-    val end = start + timeline.clips[index].duration
+    val end = start + timeline.clips[index].outputDuration
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())

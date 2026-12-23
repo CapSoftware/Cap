@@ -93,7 +93,6 @@ fun CaptionsPanel(
                 state = state,
                 modelStatus = modelStatus,
                 modelBytes = modelBytes,
-                transcribeAgain = false,
                 onTranscribe = onTranscribe,
                 onCancel = onCancel,
                 onDownloadModel = onDownloadModel,
@@ -132,12 +131,11 @@ fun CaptionsPanel(
                 style = CapType.secondary,
                 modifier = Modifier.padding(top = 10.dp),
             )
-            if (state != StudioSpeech.State.Idle || modelStatus != SpeechModelStatus.Ready) {
+            if (state != StudioSpeech.State.Idle) {
                 SpeechSetup(
                     state = state,
                     modelStatus = modelStatus,
                     modelBytes = modelBytes,
-                    transcribeAgain = true,
                     onTranscribe = onTranscribe,
                     onCancel = onCancel,
                     onDownloadModel = onDownloadModel,
@@ -205,7 +203,6 @@ internal fun SpeechSetup(
     state: StudioSpeech.State,
     modelStatus: SpeechModelStatus,
     modelBytes: Long,
-    transcribeAgain: Boolean,
     onTranscribe: () -> Unit,
     onCancel: () -> Unit,
     onDownloadModel: () -> Unit,
@@ -239,11 +236,7 @@ internal fun SpeechSetup(
         }
         is StudioSpeech.State.Failed -> {
             EditorMessage(stringResource(R.string.captions_stopped), stringResource(state.message))
-            if (
-                state.message == R.string.captions_no_audio ||
-                    state.message == R.string.captions_too_long
-            )
-                return
+            if (state.message == R.string.captions_no_audio) return
         }
         StudioSpeech.State.Idle -> Unit
     }
@@ -258,7 +251,6 @@ internal fun SpeechSetup(
             stringResource(
                 when {
                     state is StudioSpeech.State.Failed -> R.string.captions_try_again
-                    transcribeAgain -> R.string.captions_transcribe_again
                     else -> R.string.captions_transcribe
                 }
             ),
@@ -368,7 +360,6 @@ fun CleanupPanel(
                     state,
                     modelStatus,
                     modelBytes,
-                    false,
                     onTranscribe,
                     onCancel,
                     onDownloadModel,
