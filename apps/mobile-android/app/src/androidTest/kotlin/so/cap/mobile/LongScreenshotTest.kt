@@ -19,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import java.io.File
 import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -124,10 +125,9 @@ class LongScreenshotTest {
         awaiting { device.hasObject(done) }
         device.findObject(done).click()
 
-        awaiting {
-            compose.onAllNodes(hasTestTag("screenshot-editor")).fetchSemanticsNodes().isNotEmpty()
-        }
-        assertTrue(device.wait(Until.gone(By.text("Putting it together")), WAIT_MILLIS))
+        // Compose waits for a frame of any window it knows, and one that is closing never draws it.
+        awaiting { device.hasObject(By.text("Share")) && !device.hasObject(By.text(JOINING)) }
+        compose.onNode(hasTestTag("screenshot-editor")).assertExists()
     }
 
     private fun startOverSettings() {
@@ -183,10 +183,12 @@ class LongScreenshotTest {
             .use { it.readBytes() }
     }
 
+    /** Looks for the picture itself, because Cap can take note of a new one before this does. */
     private fun captured(): ScreenshotProject {
-        awaiting { ScreenshotService.current.value is ScreenshotState.Captured }
-        val state = ScreenshotService.current.value as ScreenshotState.Captured
-        return checkNotNull(projects.load(state.id))
+        val folder = File(app.noBackupFilesDir, "screenshots")
+        fun project() = folder.list()?.singleOrNull()?.let(projects::load)
+        awaiting { project() != null }
+        return checkNotNull(project())
     }
 
     /** Through the rule, because the screens and windows of Cap stand still while it waits. */
@@ -203,6 +205,7 @@ class LongScreenshotTest {
 
     private companion object {
         const val WAIT_MILLIS = 20_000L
+        const val JOINING = "Putting it together"
         const val CHOICE_MILLIS = 3_000L
         val SINGLE_APP: Pattern =
             Pattern.compile("A single app|Share one app", Pattern.CASE_INSENSITIVE)

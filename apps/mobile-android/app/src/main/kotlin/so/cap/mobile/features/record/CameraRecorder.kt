@@ -58,6 +58,9 @@ class CameraRecorder(
                 capture()?.open(command.facing) ?: model.cameraFailed(UNAVAILABLE)
             RecorderCommand.Flip -> camera?.flip()
             RecorderCommand.Close -> camera?.close()
+            is RecorderCommand.Zoom -> camera?.zoom(command.ratio)
+            is RecorderCommand.Focus ->
+                camera?.focus(command.x, command.y, rotation, command.width, command.height)
             is RecorderCommand.Rotate -> {
                 rotation = command.degrees
                 renderer?.setDisplayRotation(command.degrees)
@@ -113,7 +116,7 @@ class CameraRecorder(
 
     private fun handle(event: CameraCapture.Event) {
         when (event) {
-            is CameraCapture.Event.Running -> model.cameraRunning(event.facing)
+            is CameraCapture.Event.Running -> model.cameraRunning(event.facing, event.zoom)
             CameraCapture.Event.Interrupted -> model.cameraInterrupted()
             is CameraCapture.Event.Failed -> model.cameraFailed(event.message)
         }

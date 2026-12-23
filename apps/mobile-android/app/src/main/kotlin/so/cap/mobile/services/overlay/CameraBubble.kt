@@ -31,7 +31,7 @@ import so.cap.kit.SpringValue
 import so.cap.media.CameraCapture
 import so.cap.media.GlFrameRenderer
 import so.cap.mobile.R
-import so.cap.mobile.services.hasFrontCamera
+import so.cap.mobile.services.BubbleCamera
 
 internal class CameraBubble(
     private val context: Context,
@@ -138,12 +138,7 @@ internal class CameraBubble(
                         }
                     },
                 )
-                .also {
-                    it.open(
-                        if (hasFrontCamera(context)) CameraCapture.Facing.FRONT
-                        else CameraCapture.Facing.BACK
-                    )
-                }
+                .also { it.open(BubbleCamera.available(context)) }
         val placed = BubbleLayout.place(spot, area)
         size.snapTo(placed.size.toDouble())
         midX.snapTo(placed.x + placed.size / 2.0)

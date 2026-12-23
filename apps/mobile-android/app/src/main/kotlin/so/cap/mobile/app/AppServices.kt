@@ -74,27 +74,32 @@ class AppServices(
 
     val unauthorized: Flow<CredentialSnapshot> = rejectedSessions.receiveAsFlow()
 
+    // Every client is cut from this one, so a connection to Cap opened for the API also carries
+    // the thumbnails and the video, and the trusted certificates are read once.
+    private val http = lazy { OkHttpClient() }
+
     val api =
         CapApi(
             environment = environment,
             userAgent = "Cap-Android/${version.name} (${version.build})",
             credentials = { vault.credentials },
             onUnauthorized = { rejectedSessions.trySend(it) },
+            http = http,
         )
 
     val media: OkHttpClient by lazy {
-        mediaHttpClient(MediaRequestInterceptor(environment, api::mediaHeaders))
+        mediaHttpClient(http.value, MediaRequestInterceptor(environment, api::mediaHeaders))
     }
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 
-    val uploads = UploadEngine(environment)
+    val uploads = UploadEngine(environment, http)
 
     val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
 
-    val workManager = WorkManager.getInstance(context)
+    val workManager by lazy { WorkManager.getInstance(context) }
 
-    val notifications = Notifications(context)
+    val notifications by lazy { Notifications(context) }
 
     val uploadCenter = UploadCenter(this, context)
 
@@ -170,7 +175,12 @@ class AppServices(
     val images: ImageLoader =
         imageLoader(
             context,
-            imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
+            lazy {
+                imageHttpClient(
+                    http.value,
+                    ImageRequestInterceptor(environment, headers = api::mediaHeaders),
+                )
+            },
             imageCache,
         )
 
@@ -213,7 +223,7 @@ class AppServices(
             cache,
             images,
             userId = { vault.credentials?.userId },
-            takenHere = notifications.art::of,
+            takenHere = { notifications.art.of(it) },
             wanted = { RecorderWidgetProvider.capsShown(context) },
         )
 
@@ -237,6 +247,13 @@ class AppServices(
     suspend fun refreshLatestCaps() {
         latestCaps.refresh()
         RecorderWidgetProvider.redraw(context, this)
+    }
+
+    /** Builds what the first screen is about to ask for. Call it off the main thread. */
+    fun prepare() {
+        api.prepare()
+        recordingUploads
+        notifications
     }
 
     suspend fun discardUnfinishedRecordings() {
