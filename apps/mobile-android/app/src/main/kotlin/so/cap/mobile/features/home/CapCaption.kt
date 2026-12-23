@@ -96,7 +96,7 @@ internal fun capDetail(cap: CapSummary, stamp: String, owned: Boolean): String {
         upload != null && upload.phase == UploadPhase.ERROR ->
             upload.processingError ?: upload.statusText
         upload != null && cap.isProcessing -> upload.statusText
-        !owned && cap.ownerName.isNotEmpty() -> "${cap.ownerName} · $stamp"
+        !owned && cap.ownerName.isNotEmpty() -> "$stamp · ${cap.ownerName}"
         cap.viewCount == 0 -> stamp
         else -> {
             val count = CapFormat.count(cap.viewCount)

@@ -6,6 +6,7 @@ import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,7 +46,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -330,17 +335,29 @@ internal fun SettingsText(
         }
     }
     DisposableEffect(Unit) { onDispose { if (editing) commit() } }
-    StackedRow(title) {
+    val field = remember { FocusRequester() }
+    StackedRow(
+        title,
+        Modifier.pointerInput(field) {
+            detectTapGestures {
+                state.edit { placeCursorAtEnd() }
+                field.requestFocus()
+            }
+        },
+    ) {
         BasicTextField(
             state = state,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = title },
+            modifier =
+                Modifier.fillMaxWidth().focusRequester(field).semantics {
+                    contentDescription = title
+                },
             textStyle = CapType.reading.copy(color = colors.onCanvas),
             keyboardOptions = keyboardOptions,
             onKeyboardAction = { focus.clearFocus() },
             lineLimits = TextFieldLineLimits.SingleLine,
             interactionSource = interactions,
             cursorBrush = SolidColor(colors.link),
-            decorator = { field ->
+            decorator = { text ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (state.text.isEmpty() && hint != null)
                         Text(
@@ -349,7 +366,7 @@ internal fun SettingsText(
                             style = CapType.reading,
                             color = colors.onCanvasSecondary,
                         )
-                    field()
+                    text()
                 }
             },
         )
@@ -374,9 +391,14 @@ internal fun SettingsFact(title: String, value: String, state: String? = null) {
 }
 
 @Composable
-private fun StackedRow(title: String, content: @Composable () -> Unit) {
+private fun StackedRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     Column(
-        Modifier.fillMaxWidth()
+        modifier
+            .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
             .padding(horizontal = SettingsInset, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),

@@ -51,8 +51,7 @@ internal fun RefreshDial(
         modifier
             .graphicsLayer {
                 val shown = state.distanceFraction.coerceIn(0f, 1f)
-                alpha = shown
-                scaleX = 0.6f + 0.4f * shown
+                scaleX = shown
                 scaleY = scaleX
                 translationY = (state.distanceFraction * 56.dp.toPx()) - size.height
             }

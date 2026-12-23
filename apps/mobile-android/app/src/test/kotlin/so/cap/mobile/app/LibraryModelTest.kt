@@ -414,7 +414,7 @@ class LibraryModelTest {
     }
 
     @Test
-    fun aRefreshThatFailsKeepsTheListAndShowsAToast() = runBlocking {
+    fun aRefreshThatFailsKeepsTheListAndSaysWhyInThePage() = runBlocking {
         var status = 200
         val model = model { json(Samples.page(listOf(Samples.cap("a"))), status) }
         model.loadIfNeeded().join()
@@ -424,9 +424,11 @@ class LibraryModelTest {
 
         assertEquals(Status.Loaded, model.status)
         assertEquals(listOf("a"), model.ids)
-        val toast = checkNotNull(toasts.current.value)
-        assertEquals("Cap is having trouble right now. Try again shortly.", toast.message)
-        assertEquals(Toast.Style.Error, toast.style)
+        assertEquals(
+            "Cap is having trouble right now. Try again shortly.",
+            model.refreshError?.description,
+        )
+        assertEquals(null, toasts.current.value)
     }
 
     @Test
@@ -440,10 +442,7 @@ class LibraryModelTest {
         assertEquals(Status.Loaded, model.status)
         assertEquals(listOf("cached"), model.ids)
         assertEquals(true, model.showingOfflineCache)
-        assertEquals(
-            "You're offline. Check your connection and try again.",
-            toasts.current.value?.message,
-        )
+        assertEquals(null, toasts.current.value)
     }
 
     @Test
