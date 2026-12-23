@@ -34,8 +34,9 @@ object FilmstripPlan {
     }
 
     /**
-     * Slots still missing, most useful first: an overview of everything, then what is on screen
-     * from the middle out, then the screen either side, then the rest of the film at this level.
+     * Slots still missing, most useful first: the first few on screen, so that a film never seen
+     * before starts where it is looked at, then an overview of everything, what is on screen from
+     * the middle out, the screen either side and the rest of the film at this level.
      */
     fun missing(
         duration: Double,
@@ -57,12 +58,14 @@ object FilmstripPlan {
                 .sortedBy { if (it >= middle) (it - middle) * 2 else (middle - it) * 2 - 1 }
                 .forEach { if (!held(it * step)) wanted += it * step }
         }
+        if (!has(0)) {
+            wanted += 0
+            for (range in visible) add(range.start, range.end, step, (range.start + range.end) / 2)
+            return wanted.take(limit)
+        }
         val overview = overview(duration)
         add(0.0, duration, overview, 0.0)
-        if (wanted.isNotEmpty())
-            return wanted
-                .sortedByDescending { if (it == 0) Int.MAX_VALUE else Integer.lowestOneBit(it) }
-                .take(limit)
+        if (wanted.isNotEmpty()) return wanted.sortedByDescending(Integer::lowestOneBit).take(limit)
         val span = visible.sumOf { it.duration }
         for (range in visible) add(range.start, range.end, step, (range.start + range.end) / 2)
         if (wanted.isNotEmpty()) return wanted.take(limit)

@@ -202,19 +202,21 @@ class TimelineTest {
     }
 
     @Test
-    fun theFilmstripFillsFromAnOverviewToTheScreenToTheRest() {
+    fun theFilmstripStartsOnScreenThenFillsFromAnOverviewToTheRest() {
         val have = mutableSetOf<Int>()
         val clips = listOf(EditRange(0.0, 300.0))
         val visible = listOf(EditRange(100.0, 110.0))
         fun next(limit: Int = Int.MAX_VALUE) =
             FilmstripPlan.missing(300.0, visible, 32, clips, limit, has = { it in have })
 
-        assertEquals(0, next().first())
-        assertTrue(next(4).size == 4)
+        assertEquals(listOf(0, 105 * 32, 104 * 32, 106 * 32), next(4))
+        have += next(4)
+        assertTrue(next().all { it % FilmstripPlan.overview(300.0) == 0 })
+        assertEquals(4, next(4).size)
         have += next()
         val screen = next()
         assertEquals((100..110).map { it * 32 }.toSet() - have, screen.toSet())
-        assertEquals(105 * 32, screen.first())
+        assertEquals(103 * 32, screen.first())
         have += screen
         assertTrue(next().all { FilmstripPlan.time(it) in 90.0..120.0 })
         have += next()
@@ -388,6 +390,24 @@ class TimelineTest {
             moved.played(3.0, 6.0),
         )
         assertEquals(emptyList<EditRange>(), moved.played(4.0, 5.0))
+    }
+
+    @Test
+    fun zoomsStayInPlayingOrderWhenClipsSwapAndCanStillBeMoved() {
+        val cut =
+            StudioProject(
+                    "a",
+                    "",
+                    0,
+                    StudioRecording(10.0, StudioTrack(100, 200)),
+                    zoomSegments = listOf(ZoomSegment(1.0, 2.0), ZoomSegment(6.0, 8.0)),
+                )
+                .let { it.editing(checkNotNull(it.timeline.splitting(5.0))) }
+        val swapped = cut.editing(checkNotNull(cut.timeline.moving(0, 1)))
+        assertEquals(listOf(1.0, 6.0), swapped.zoomSegments.map { it.start })
+        assertEquals(listOf(3.0, 7.0), swapped.zoomSegments.map { it.end })
+        val moved = swapped.movingZoom(0, 2.0, 4.0)
+        assertEquals(2.0, moved.zoomSegments.first().start, 1e-9)
     }
 
     @Test
