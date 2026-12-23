@@ -28,12 +28,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
@@ -321,7 +321,8 @@ internal fun SystemBarIcons(
 ) {
     val window = LocalActivity.current?.window ?: return
     val canvas = CapTheme.colors.canvas.toArgb()
-    SideEffect {
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(window, configuration, darkStatusBar, darkNavigationBar) {
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         insets.isAppearanceLightStatusBars = !darkStatusBar
         insets.isAppearanceLightNavigationBars = !darkNavigationBar

@@ -253,13 +253,17 @@ private fun Header(
             val open = !export.isOpen
             CapIconButton(
                 CapIcons.Undo,
-                stringResource(R.string.studio_undo),
+                model.undoChange?.let {
+                    stringResource(R.string.timeline_undo_change, stringResource(it.label))
+                } ?: stringResource(R.string.studio_undo),
                 model::undo,
                 enabled = open && model.canUndo,
             )
             CapIconButton(
                 CapIcons.Redo,
-                stringResource(R.string.studio_redo),
+                model.redoChange?.let {
+                    stringResource(R.string.timeline_redo_change, stringResource(it.label))
+                } ?: stringResource(R.string.studio_redo),
                 model::redo,
                 enabled = open && model.canRedo,
             )
@@ -424,13 +428,15 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
     val timing = LocalAccessibilityManager.current
     LaunchedEffect(note) {
         if (note == null) return@LaunchedEffect
+        val offers = note is StudioEditorModel.Note.ZoomsAdded
+        val millis = if (offers) NOTE_MILLIS else SAID_MILLIS
         delay(
             timing?.calculateRecommendedTimeoutMillis(
-                NOTE_MILLIS,
+                millis,
                 containsIcons = false,
                 containsText = true,
-                containsControls = true,
-            ) ?: NOTE_MILLIS
+                containsControls = offers,
+            ) ?: millis
         )
         model.dismissNote()
     }
@@ -447,10 +453,11 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it / 2 },
     ) {
         val failed = onRetrySave != null
+        val offers = failed || last is StudioEditorModel.Note.ZoomsAdded
         Row(
             Modifier.clip(RoundedCornerShape(12.dp))
                 .background(CapTheme.colors.panel)
-                .padding(start = 16.dp, end = 8.dp)
+                .padding(start = 16.dp, end = if (offers) 8.dp else 16.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite }
                 .testTag("studio-note"),
             verticalAlignment = Alignment.CenterVertically,
@@ -465,6 +472,16 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                                 shown.count,
                                 shown.count,
                             )
+                        is StudioEditorModel.Note.Undone ->
+                            stringResource(
+                                R.string.timeline_undone,
+                                stringResource(shown.change.label),
+                            )
+                        is StudioEditorModel.Note.Redone ->
+                            stringResource(
+                                R.string.timeline_redone,
+                                stringResource(shown.change.label),
+                            )
                         null -> ""
                     }
             Text(
@@ -473,6 +490,7 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
                 color = Color.White,
                 style = CapType.secondary,
             )
+            if (!offers) return@Row
             Spacer(Modifier.width(8.dp))
             EditorAction(
                 stringResource(if (failed) R.string.editor_retry else R.string.studio_undo),
@@ -485,3 +503,4 @@ private fun Notes(model: StudioEditorModel, onRetrySave: (() -> Unit)?, modifier
 }
 
 private const val NOTE_MILLIS = 8_000L
+private const val SAID_MILLIS = 2_000L

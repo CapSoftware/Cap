@@ -22,7 +22,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +44,6 @@ class EditorPreview(
     client: OkHttpClient,
     private val url: String,
     private val listener: PreviewListener,
-    duration: Double,
     private val cameraUrl: String? = null,
     private val cameraOffset: Double = 0.0,
     private val cameraDuration: Double? = null,
@@ -60,7 +58,15 @@ class EditorPreview(
 
     val player: ExoPlayer = previewPlayer(context, cover, listener::previewFailed)
 
-    val sourcePlayer: ExoPlayer = previewPlayer(context, sourceCover)
+    private val source = lazy {
+        previewPlayer(context, sourceCover).apply {
+            if (covering) setVideoEffects(listOf(sourceCover.effect))
+            setMediaItem(MediaItem.fromUri(url))
+            prepare()
+        }
+    }
+
+    val sourcePlayer: ExoPlayer by source
 
     /** What to cover, in source seconds. Nothing is drawn through effects until there is any. */
     var hidden: List<HiddenArea> = emptyList()
@@ -89,14 +95,6 @@ class EditorPreview(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
-    val filmstrip =
-        Filmstrip(
-            client,
-            url,
-            duration,
-            (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
-            scope,
-        )
     private var shown = EditTimeline(0.0)
 
     init {
@@ -134,14 +132,16 @@ class EditorPreview(
                 }
             }
         )
-        sourcePlayer.setMediaItem(MediaItem.fromUri(url))
-        sourcePlayer.prepare()
     }
 
     /** Effects only take hold when a player prepares, so both start again where they were. */
     private fun startCovering() {
         covering = true
-        for ((player, cover) in listOf(player to cover, sourcePlayer to sourceCover)) {
+        val covers = buildList {
+            add(player to cover)
+            if (source.isInitialized()) add(sourcePlayer to sourceCover)
+        }
+        for ((player, cover) in covers) {
             val clip = player.currentMediaItemIndex
             val position = player.currentPosition
             player.setVideoEffects(listOf(cover.effect))
@@ -304,14 +304,13 @@ class EditorPreview(
     fun release() {
         scope.cancel()
         player.release()
-        sourcePlayer.release()
+        if (source.isInitialized()) sourcePlayer.release()
         cameraPlayer?.release()
     }
 
     private companion object {
         const val TICK_MILLIS = 33L
         const val CAMERA_DRIFT_MILLIS = 120L
-        const val THUMBNAIL_DP = 96
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f
     }

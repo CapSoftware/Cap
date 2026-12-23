@@ -342,7 +342,7 @@ private fun SpaceChooser(model: AnalyticsModel, session: SessionModel) {
             Text(
                 name,
                 modifier = Modifier.widthIn(max = 148.dp),
-                color = CapTheme.colors.onCanvas,
+                color = CapTheme.colors.link,
                 style = CapType.control,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -351,7 +351,7 @@ private fun SpaceChooser(model: AnalyticsModel, session: SessionModel) {
                 painterResource(CapIcons.ChevronDown),
                 null,
                 Modifier.size(18.dp),
-                tint = CapTheme.colors.onCanvasSecondary,
+                tint = CapTheme.colors.link,
             )
         }
         CapMenu(isOpen, onDismiss = { isOpen = false }) {
