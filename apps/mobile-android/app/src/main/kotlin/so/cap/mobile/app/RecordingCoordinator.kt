@@ -189,9 +189,40 @@ class RecordingCoordinator(
 
     fun openAfter(jobId: String) {
         if (recent.none { it.jobId == jobId }) {
-            insert(failedRecordings.firstOrNull { it.jobId == jobId } ?: return)
+            insert(
+                failedRecordings.firstOrNull { it.jobId == jobId }
+                    ?: waitingRecordings().firstOrNull { it.jobId == jobId }
+                    ?: return
+            )
         }
         afterJobId = jobId
+    }
+
+    /** Recorded and not sent yet, newest first. */
+    fun waitingRecordings(): List<RecentRecording> {
+        val userId = session?.credentials?.userId
+        return recordings.jobs
+            .filter {
+                it.userId == userId &&
+                    !it.isFinished &&
+                    it.phase != RecordingJob.Phase.RECORDING &&
+                    !RecordingUploads.isActive(it.id)
+            }
+            .map { job ->
+                recent.firstOrNull { it.jobId == job.id }
+                    ?: RecentRecording(
+                        job.id,
+                        RecentStatus.Uploading(
+                            job.uploadedBytes.toDouble() / job.totalBytes.coerceAtLeast(1)
+                        ),
+                        job.capId,
+                        job.shareUrl,
+                        durationSeconds = job.durationSeconds,
+                        createdAt = job.createdAt,
+                        title = job.title,
+                    )
+            }
+            .asReversed()
     }
 
     fun recoveryExplained(jobId: String) = update(jobId) { it.copy(recovered = false) }

@@ -19,6 +19,7 @@ import so.cap.mobile.features.record.CameraSeat
 import so.cap.mobile.features.record.CaptureMode
 import so.cap.mobile.features.record.DelayControl
 import so.cap.mobile.features.record.DialClock
+import so.cap.mobile.features.record.RecordSource
 import so.cap.mobile.features.record.RecorderAction
 import so.cap.mobile.features.record.RecorderChoice
 import so.cap.mobile.features.record.RecorderChoices
@@ -28,6 +29,7 @@ import so.cap.mobile.features.record.RecorderHint
 import so.cap.mobile.features.record.RecorderHome
 import so.cap.mobile.features.record.RecorderNotice
 import so.cap.mobile.features.record.RecorderVisualPhase
+import so.cap.mobile.features.record.SourceChoice
 import so.cap.mobile.features.record.StageForm
 import so.cap.mobile.features.record.dialWords
 import so.cap.mobile.features.record.recordingChoices
@@ -43,6 +45,7 @@ internal class RecorderHomeSample {
     var elapsedMillis by mutableLongStateOf(0L)
     var notice by mutableStateOf<RecorderNotice?>(null)
     var failed by mutableStateOf(false)
+    var almostFull by mutableStateOf(false)
     var latestCap by mutableStateOf<CapSummary?>(null)
     var countdownEnds by mutableLongStateOf(0L)
     var corner by mutableStateOf(BubbleCorner.BottomEnd)
@@ -149,7 +152,13 @@ internal class RecorderHomeSample {
                         key = "${mode.name}-$fromCamera-$live",
                         flip =
                             if (fromCamera) CameraFlip(back = false, enabled = true) {} else null,
-                        source = if (mode == CaptureMode.INSTANT && !live) ({}) else null,
+                        source =
+                            if (live) null
+                            else
+                                SourceChoice(
+                                    if (fromCamera) RecordSource.CAMERA else RecordSource.SCREEN,
+                                    RecordSource.entries,
+                                ) {},
                         live = live,
                         camera = if (live || fromCamera) null else true,
                         onCamera = {},
@@ -172,6 +181,16 @@ internal class RecorderHomeSample {
                     ),
             hints =
                 buildList {
+                    if (almostFull)
+                        add(
+                            RecorderHint(
+                                "storage",
+                                "About a minute of space left",
+                                CapIcons.Warning,
+                                "recorder-storage",
+                                urgent = true,
+                            ) {}
+                        )
                     if (failed)
                         add(
                             RecorderHint(

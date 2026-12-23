@@ -2,6 +2,8 @@ package so.cap.mobile.features.record
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import so.cap.kit.RecordingSpace
 import so.cap.media.CameraCapture.Facing
 import so.cap.mobile.R
 import so.cap.mobile.app.CapturePreferences
@@ -45,12 +48,14 @@ import so.cap.mobile.services.RecordingKind
 import so.cap.mobile.services.RecordingReadiness
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.SharedScreen
+import so.cap.mobile.services.SpaceLeft
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.overlay.LeaveRoomForOverlay
 
 internal class OverlayControls(
-    val screenCamera: Boolean,
+    val screenCamera: Boolean?,
     val floats: Boolean,
     val overlayOff: Boolean,
     val onToggleScreenCamera: () -> Unit,
@@ -110,6 +115,9 @@ internal fun RecorderControls(
     failedRecordings: List<RecentRecording>,
     onOpenFailedRecording: (jobId: String) -> Unit,
     onCloseResult: () -> Unit,
+    oneApp: Boolean,
+    onOneApp: (Boolean) -> Unit,
+    onRecordAgain: () -> Unit,
     current: Boolean,
     starting: Boolean,
     launching: Boolean,
@@ -186,7 +194,7 @@ internal fun RecorderControls(
                     coordinator.dismissAfter()
                     onOpenCap(it)
                 },
-                onRecordAnother = coordinator::dismissAfter,
+                onRecordAnother = onRecordAgain,
                 onDiscard = coordinator::discardFailed,
             )
     BackHandler(enabled = after != null && current, onBack = onCloseResult)
@@ -247,11 +255,22 @@ internal fun RecorderControls(
             else -> StageForm.Finder
         }
 
-    val useScreen = {
+    val source =
+        when {
+            cameraMode -> RecordSource.CAMERA
+            oneApp -> RecordSource.ONE_APP
+            else -> RecordSource.SCREEN
+        }
+    val chooseSource: (RecordSource) -> Unit = {
         onCancelCountdown()
-        capture.setInstantMode(RecordMode.SCREEN.name)
-        model.choose(RecordMode.SCREEN)
+        if (it != RecordSource.CAMERA) onOneApp(it == RecordSource.ONE_APP)
+        if (instant) {
+            val mode = if (it == RecordSource.CAMERA) RecordMode.CAMERA else RecordMode.SCREEN
+            capture.setInstantMode(mode.name)
+            model.choose(mode)
+        }
     }
+    val useScreen = { chooseSource(RecordSource.SCREEN) }
     val stop = {
         haptics.stop()
         when {
@@ -320,7 +339,11 @@ internal fun RecorderControls(
             else ->
                 RecorderAction(
                     stringResource(
-                        if (cameraMode) R.string.record_from_camera else R.string.record_from_screen
+                        when (source) {
+                            RecordSource.CAMERA -> R.string.record_from_camera
+                            RecordSource.SCREEN -> R.string.record_from_screen
+                            RecordSource.ONE_APP -> R.string.record_from_one_app
+                        }
                     ),
                     ActionGlyph.Record,
                     ActionTone.Go,
@@ -402,13 +425,18 @@ internal fun RecorderControls(
                                 onFlip = model::flip,
                             ),
                     source =
-                        if (instant && !live) {
-                            { mode ->
-                                onCancelCountdown()
-                                capture.setInstantMode(mode.name)
-                                model.choose(mode)
-                            }
-                        } else null,
+                        if (live) null
+                        else
+                            RecordSource.entries
+                                .filter {
+                                    when (it) {
+                                        RecordSource.CAMERA -> instant
+                                        RecordSource.SCREEN -> true
+                                        RecordSource.ONE_APP -> SharedScreen.canBeOneApp
+                                    }
+                                }
+                                .takeIf { it.size > 1 }
+                                ?.let { SourceChoice(source, it, chooseSource) },
                     live = live,
                     camera =
                         when {
@@ -440,8 +468,13 @@ internal fun RecorderControls(
             },
         )
     }
-    val minutes =
-        rememberMinutesLeft(
+    val online by rememberOnline()
+    val waiting =
+        remember(online, idle, coordinator.recent) {
+            if (online || !idle) emptyList() else coordinator.waitingRecordings()
+        }
+    val space =
+        rememberSpaceLeft(
             idle,
             when {
                 captureMode == CaptureMode.STUDIO -> RecordingKind.STUDIO
@@ -450,11 +483,13 @@ internal fun RecorderControls(
             },
         )
     val hints = buildList {
-        if (minutes != null && !shots) {
+        if (space != null && !shots) {
+            val minutes = (space.seconds / 60).toInt().coerceAtLeast(1)
             add(
                 RecorderHint(
                     "storage",
-                    if (minutes == 0) stringResource(R.string.recorder_storage_full)
+                    if (space.seconds < RecordingSpace.MINIMUM_START_SECONDS)
+                        stringResource(R.string.recorder_storage_full)
                     else pluralStringResource(R.plurals.recorder_storage_low, minutes, minutes),
                     CapIcons.Warning,
                     tag = "recorder-storage",
@@ -479,6 +514,18 @@ internal fun RecorderControls(
                 ) {
                     val only = failedRecordings.singleOrNull()
                     if (only != null) onOpenFailedRecording(only.jobId) else choosingFailure = true
+                }
+            )
+        }
+        waiting.firstOrNull()?.let { newest ->
+            add(
+                RecorderHint(
+                    "waiting",
+                    pluralStringResource(R.plurals.recordings_waiting, waiting.size, waiting.size),
+                    CapIcons.Offline,
+                    tag = "recorder-waiting",
+                ) {
+                    coordinator.openAfter(newest.jobId)
                 }
             )
         }
@@ -552,7 +599,7 @@ internal fun RecorderControls(
     val bubbleFacing by BubbleCamera.facing.collectAsState()
     val withCamera =
         idle &&
-            ((screenMode && overlay.screenCamera) ||
+            ((screenMode && overlay.screenCamera == true) ||
                 (captureMode == CaptureMode.STUDIO && studio.camera))
     if (withCamera) {
         SeatFloatingCamera(
@@ -591,6 +638,7 @@ internal fun RecorderControls(
                         !RuntimeAppPermission.Notifications.granted(context),
                 preparing = cameraMode && phase == RecordPhase.Preparing,
                 wholePage = screenshot.wholePage,
+                offline = !online,
                 first = rememberFirstRecording(firstRun, visualPhase, clock),
             ),
         primary = primary,
@@ -665,6 +713,7 @@ internal fun dialWords(
     preparing: Boolean,
     trouble: String? = null,
     onlyHere: Boolean = false,
+    offline: Boolean = false,
     wholePage: Boolean = false,
     first: FirstRecording? = null,
 ): DialWords {
@@ -712,11 +761,24 @@ internal fun dialWords(
                             )
                         }
                     mode == CaptureMode.STUDIO -> stringResource(R.string.recorder_studio_caption)
+                    offline -> stringResource(R.string.recorder_offline_caption)
                     else -> stringResource(first?.caption ?: R.string.recorder_instant_caption)
                 }
         }
     return DialWords(label, caption, strong = nearLimit || videoOnly || trouble != null)
 }
+
+internal enum class RecordSource(@StringRes val title: Int, @DrawableRes val icon: Int) {
+    CAMERA(R.string.recorder_mode_camera, CapIcons.PhotoCamera),
+    SCREEN(R.string.recorder_mode_screen, CapIcons.Phone),
+    ONE_APP(R.string.recorder_mode_one_app, CapIcons.OneApp),
+}
+
+internal class SourceChoice(
+    val chosen: RecordSource,
+    val options: List<RecordSource>,
+    val onChoose: (RecordSource) -> Unit,
+)
 
 /** Turning the viewfinder's camera round. Its presence means the camera is the source. */
 internal class CameraFlip(val back: Boolean, val enabled: Boolean, val onFlip: () -> Unit)
@@ -725,7 +787,7 @@ internal class CameraFlip(val back: Boolean, val enabled: Boolean, val onFlip: (
 internal fun recordingChoices(
     key: String,
     flip: CameraFlip?,
-    source: ((RecordMode) -> Unit)?,
+    source: SourceChoice?,
     live: Boolean,
     camera: Boolean?,
     onCamera: () -> Unit,
@@ -741,26 +803,20 @@ internal fun recordingChoices(
             add(
                 RecorderChoice(
                     "source",
-                    stringResource(
-                        if (cameraMode) R.string.recorder_mode_camera
-                        else R.string.recorder_mode_screen
-                    ),
-                    if (cameraMode) CapIcons.PhotoCamera else CapIcons.Phone,
+                    stringResource(source.chosen.title),
+                    source.chosen.icon,
                     opens = true,
                     description = stringResource(R.string.record_source),
-                    state =
-                        stringResource(
-                            if (cameraMode) R.string.recorder_mode_camera
-                            else R.string.recorder_mode_screen
-                        ),
+                    state = stringResource(source.chosen.title),
                     tag = "recording-source",
                     menu = {
                         CapMenu(choosing, onDismiss = { choosing = false }) {
                             ModePicker(
-                                if (cameraMode) RecordMode.CAMERA else RecordMode.SCREEN,
+                                source.options,
+                                source.chosen,
                                 onChoose = {
                                     choosing = false
-                                    source(it)
+                                    source.onChoose(it)
                                 },
                             )
                         }
@@ -895,22 +951,21 @@ private fun HearTheRecording(voice: RecorderVoice, recording: LiveRecording?) {
 }
 
 private const val LEVEL_MILLIS = 33L
-private const val FEW_MINUTES = 10
+private const val FEW_SECONDS = 10 * 60
 
+/** What is left to record into, once that is little enough to matter. */
 @Composable
-private fun rememberMinutesLeft(idle: Boolean, kind: RecordingKind): Int? {
+private fun rememberSpaceLeft(idle: Boolean, kind: RecordingKind): SpaceLeft? {
     val context = LocalContext.current
-    val minutes by
-        produceState<Int?>(null, idle, kind) {
+    val left by
+        produceState<SpaceLeft?>(null, idle, kind) {
             if (!idle) return@produceState
             value =
                 withContext(Dispatchers.IO) {
-                    (RecordingReadiness.spaceLeft(context, kind).seconds / 60).toInt().takeIf {
-                        it < FEW_MINUTES
-                    }
+                    RecordingReadiness.spaceLeft(context, kind).takeIf { it.seconds < FEW_SECONDS }
                 }
         }
-    return minutes
+    return left
 }
 
 private fun Context.openStorageSettings() {
@@ -923,22 +978,23 @@ private fun Context.openStorageSettings() {
 
 @Composable
 internal fun ModePicker(
-    mode: RecordMode,
-    onChoose: (RecordMode) -> Unit,
+    options: List<RecordSource>,
+    chosen: RecordSource,
+    onChoose: (RecordSource) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
-        for ((option, title, icon) in
-            listOf(
-                Triple(RecordMode.CAMERA, R.string.recorder_mode_camera, CapIcons.PhotoCamera),
-                Triple(RecordMode.SCREEN, R.string.recorder_mode_screen, CapIcons.Phone),
-            )) {
+        for (option in options) {
             CapMenuItem(
-                stringResource(title),
+                stringResource(option.title),
                 onClick = { onChoose(option) },
                 modifier = Modifier.testTag("source-${option.name}"),
-                icon = icon,
-                selected = option == mode,
+                icon = option.icon,
+                detail =
+                    if (option == RecordSource.ONE_APP)
+                        stringResource(R.string.recorder_mode_one_app_detail)
+                    else null,
+                selected = option == chosen,
             )
         }
     }

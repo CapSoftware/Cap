@@ -47,7 +47,11 @@ class RecorderStartActivity : ComponentActivity() {
         lifecycleScope.launch {
             val mode = mode()
             when (quickStartStep(facts(mode))) {
-                QuickStartStep.AskConsent -> consent.launch(Unit)
+                QuickStartStep.AskConsent ->
+                    consent.launch(
+                        if (mode != RecorderLaunchMode.SCREENSHOT && oneApp()) SharedScreen.ONE_APP
+                        else SharedScreen.WHOLE
+                    )
                 QuickStartStep.StartInCap -> openCap(mode, start = true)
                 QuickStartStep.OpenCap -> openCap(mode, start = false)
             }
@@ -60,6 +64,8 @@ class RecorderStartActivity : ComponentActivity() {
             requested ?: recorderLaunchMode(services.capture.mode())
         )
     }
+
+    private suspend fun oneApp() = SharedScreen.canBeOneApp && services.capture.selection().oneApp
 
     private suspend fun facts(mode: RecorderLaunchMode): QuickStartFacts {
         val defaults = services.settings.recordingDefaults()

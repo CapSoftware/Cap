@@ -471,7 +471,7 @@ private val OneLine = InputTransformation {
 private const val TITLE_LINES = 3
 
 @Composable
-private fun rememberOnline(): State<Boolean> {
+internal fun rememberOnline(): State<Boolean> {
     val context = LocalContext.current.applicationContext
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     val online = remember(manager) { mutableStateOf(manager.connected()) }

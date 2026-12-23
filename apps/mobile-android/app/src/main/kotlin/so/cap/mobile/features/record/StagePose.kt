@@ -32,7 +32,7 @@ internal data class StageSpace(
     val beside: Rect?,
     val pictureTop: Float,
 ) {
-    private val seatSize = min(min(area.width, area.height), 392f * density)
+    private val seatSize = min(min(area.width, area.height), DIAL * density)
 
     val seat: Rect = Rect(area.center, seatSize / 2f)
 
@@ -118,6 +118,7 @@ internal data class StageSpace(
     }
 
     companion object {
+        const val DIAL = 392f
         const val DOCKED = .27f
         const val CORNER = .155f
     }

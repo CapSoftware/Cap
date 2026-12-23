@@ -155,6 +155,9 @@ internal fun RecorderHome(
                     label = "recorder-share-raised",
                 )
             val stripHeight = recorderStripHeight()
+            // Two lines above each other need the room of a tall window, or of one that scrolls.
+            val roomy = window >= 680.dp || LocalDensity.current.fontScale > 1.15f
+            val hintHeight = recorderHintHeight()
             // When everything can't fit it scrolls, and must stop above the bar: what is behind the
             // bar counts as on screen for TalkBack, so it would never be brought into view.
             var cramped by remember { mutableStateOf(false) }
@@ -169,6 +172,8 @@ internal fun RecorderHome(
                     wide = wide,
                     after = after,
                     reserved = if (aboveBar) 0.dp else barHeight,
+                    hint = hintHeight,
+                    secondHint = if (roomy) hintHeight else 0.dp,
                     onCramped = { cramped = it },
                     raised = { raised },
                     smallest = if (notice != null && choicesAreStacked()) 360.dp else 196.dp,
@@ -208,6 +213,7 @@ internal fun RecorderHome(
                     shelf = {
                         RecorderShelf(
                             if (idle) hints else emptyList(),
+                            stacked = roomy && finder == null,
                             Modifier.padding(horizontal = CapTheme.compactMargin),
                         )
                     },
@@ -249,6 +255,8 @@ private fun RecorderBody(
     wide: Boolean,
     after: Boolean,
     reserved: Dp,
+    hint: Dp,
+    secondHint: Dp,
     onCramped: (Boolean) -> Unit,
     raised: () -> Float,
     smallest: Dp,
@@ -279,14 +287,15 @@ private fun RecorderBody(
         val results = infos.map { it.measure(line) }
         val topHeight = top.maxOfOrNull { it.height } ?: 0
         val tabsHeight = tabs.maxOfOrNull { it.height } ?: 0
-        val hintsHeight = hints.maxOfOrNull { it.height } ?: 0
+        val hintHeight = hint.roundToPx()
+        val secondHeight = secondHint.roundToPx()
         val inputsHeight = inputs.maxOfOrNull { it.height } ?: 0
         val resultsHeight = results.maxOfOrNull { it.height } ?: 0
         val keyboardHeight = (keyboard.getBottom(this) - safe.getBottom(this)).coerceAtLeast(0)
         val gap = if (wide) 0 else 14.dp.roundToPx()
         val viewport = height.roundToPx()
         val bar = reserved.roundToPx()
-        val stack = topHeight + tabsHeight + hintsHeight + inputsHeight + bar
+        val stack = topHeight + tabsHeight + hintHeight + secondHeight + inputsHeight + bar
         val needed = if (wide) stack else stack + gap * 2 + smallest.roundToPx()
         onCramped(needed > viewport)
         val total = maxOf(viewport, needed)
@@ -298,12 +307,17 @@ private fun RecorderBody(
             infoTop = area.bottom + 20.dp.toPx()
         } else {
             val from = (topHeight + tabsHeight + gap).toFloat()
-            val to = (total - bar - inputsHeight - hintsHeight - gap).toFloat()
+            val floorOfOne = (total - bar - inputsHeight - hintHeight - gap).toFloat()
+            // The dial is round, so on a tall window there is room under it that a second line
+            // can use without the dial giving any of its own.
+            val round = minOf(width - 24.dp.toPx(), StageSpace.DIAL * density)
+            val spare = floorOfOne - from - round
+            val to = floorOfOne - (secondHeight * 2 - spare).coerceIn(0f, secondHeight.toFloat())
             area = Rect(12.dp.toPx(), from, width - 12.dp.toPx(), to)
             // Whoever renames the recording sees what they type: it rides up on the keyboard, and
             // the
             // picture makes the room.
-            val floor = minOf(to + hintsHeight, (viewport - keyboardHeight - gap).toFloat())
+            val floor = minOf(floorOfOne + hintHeight, (viewport - keyboardHeight - gap).toFloat())
             infoTop = floor - resultsHeight
         }
         val space =
@@ -333,7 +347,7 @@ private fun RecorderBody(
             val inputsTop = total - bar - inputsHeight
             val lowered = (bar * raised()).toInt()
             inputs.forEach { it.place(x, inputsTop + lowered) }
-            hints.forEach { it.place(x, inputsTop - hintsHeight) }
+            hints.forEach { it.place(x, inputsTop - it.height) }
             results.forEach { it.place(x, if (wide) topHeight else infoTop.toInt()) }
         }
     }

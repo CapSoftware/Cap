@@ -91,6 +91,7 @@ import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
+import so.cap.mobile.services.SharedScreen
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -116,6 +117,9 @@ private fun loadedStart(
     val defaults = settings.loadedRecordingDefaults ?: return null
     return defaults to (capture.loadedSelection ?: return null)
 }
+
+/** The same choices as last time, which is what the recorder keeps, and straight into it. */
+internal val RecordAgain = DeepLink.OpenRecorder(RecorderLaunchMode.INSTANT, start = true)
 
 internal class RecorderLaunchRequests {
     class Request(val link: DeepLink.OpenRecorder) {
@@ -205,6 +209,10 @@ internal fun RecordScreen(
     var screenCamera by rememberSaveable {
         mutableStateOf(defaults.cameraOn && RuntimeAppPermission.Camera.granted(context))
     }
+    var oneApp by rememberSaveable {
+        mutableStateOf(selection.oneApp && SharedScreen.canBeOneApp)
+    }
+    val shared = if (oneApp) SharedScreen.ONE_APP else SharedScreen.WHOLE
     var withOverlay by rememberSaveable { mutableStateOf(false) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var overlayFlow by
@@ -291,7 +299,7 @@ internal fun RecordScreen(
                     context,
                     granted,
                     model.screenMicrophone,
-                    camera = screenCamera,
+                    camera = screenCamera && !oneApp,
                     overlay = withOverlay,
                     folderId = folderId,
                     quality = defaults.quality,
@@ -337,8 +345,8 @@ internal fun RecordScreen(
                 overlayGranted = Settings.canDrawOverlays(context)
                 withOverlay = step.overlay
                 when (overlayFor) {
-                    CaptureMode.INSTANT -> consent.launch(Unit)
-                    CaptureMode.STUDIO -> studioConsent.launch(Unit)
+                    CaptureMode.INSTANT -> consent.launch(shared)
+                    CaptureMode.STUDIO -> studioConsent.launch(shared)
                     else -> Unit
                 }
                 overlayFor = null
@@ -584,7 +592,7 @@ internal fun RecordScreen(
     }
     val startScreenRecording = {
         val askCamera: () -> Unit = {
-            if (screenCamera && !RuntimeAppPermission.Camera.granted(context)) {
+            if (screenCamera && !oneApp && !RuntimeAppPermission.Camera.granted(context)) {
                 permissions.ask(RuntimeAppPermission.Camera) { outcome ->
                     if (outcome != PermissionOutcome.Cancelled) {
                         if (!RuntimeAppPermission.Camera.granted(context)) screenCamera = false
@@ -748,7 +756,7 @@ internal fun RecordScreen(
                 handled(request)
             }
             RecorderLaunchMode.SCREENSHOT -> {
-                if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(Unit)
+                if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(SharedScreen.WHOLE)
                 handled(request)
             }
         }
@@ -805,7 +813,7 @@ internal fun RecordScreen(
                         last = lastScreenshot,
                         wholePage = wholePage,
                         onWholePage = { wholePage = it },
-                        onCapture = { screenshotConsent.launch(Unit) },
+                        onCapture = { screenshotConsent.launch(SharedScreen.WHOLE) },
                         onImport = {
                             screenshotPicker.launch(
                                 PickVisualMediaRequest(
@@ -817,7 +825,8 @@ internal fun RecordScreen(
                     ),
                 overlay =
                     OverlayControls(
-                        screenCamera = screenCamera && cameraGranted,
+                        // Android leaves everything but the app out, the floating camera too.
+                        screenCamera = if (oneApp) null else screenCamera && cameraGranted,
                         floats = overlayGranted,
                         overlayOff = !overlayGranted && firstRun.hasRecorded(),
                         onToggleScreenCamera = toggleScreenCamera,
@@ -837,6 +846,15 @@ internal fun RecordScreen(
                 failedRecordings = failedRecordings,
                 onOpenFailedRecording = onOpenFailedRecording,
                 onCloseResult = onCloseResult,
+                oneApp = oneApp,
+                onOneApp = {
+                    oneApp = it
+                    capture.setOneApp(it)
+                },
+                onRecordAgain = {
+                    coordinator.dismissAfter()
+                    launches?.offer(RecordAgain)
+                },
                 current = current,
                 starting = captureStarting || importing,
                 launching = launching,

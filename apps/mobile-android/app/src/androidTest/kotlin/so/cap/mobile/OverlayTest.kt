@@ -517,7 +517,7 @@ class OverlayTest {
             compose.onAllNodes(hasTestTag("afterRecordAnother")).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasTestTag("afterRecordAnother")).performClick()
-        beginInstant()
+        awaitInstant()
         device.pressHome()
         assertNotNull(device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS))
         await { frame(BUBBLE_WINDOW) == snapped }
@@ -1069,6 +1069,10 @@ class OverlayTest {
         compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
+        awaitInstant()
+    }
+
+    private fun awaitInstant() {
         acceptCaptureConsent()
         waitFor {
             ScreenRecordingService.current.first { it is ScreenRecordingState.Recording }

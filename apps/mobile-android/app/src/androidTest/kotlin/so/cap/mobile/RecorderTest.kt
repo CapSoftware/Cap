@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
@@ -279,7 +280,7 @@ class RecorderTest {
     }
 
     @Test
-    fun recordAnotherOnAResultShownOverTheLibraryReturnsToTheRecorder() {
+    fun recordAgainOnAResultShownOverTheLibraryStartsTheCountdown() {
         compose.onNode(hasContentDescription("Open the library")).performClick()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
         scenario.onActivity {
@@ -288,8 +289,15 @@ class RecorderTest {
 
         compose.onNode(hasTestTag("afterRecordAnother")).performClick()
 
-        awaitCamera()
+        compose.waitUntil(15_000) {
+            compose
+                .onAllNodes(hasContentDescription("Cancel") and isEnabled())
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Cancel")).performClick()
+        awaitCamera()
     }
 
     @Test

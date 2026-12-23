@@ -49,6 +49,7 @@ import so.cap.mobile.services.RecordingStage
 import so.cap.mobile.services.ScreenCaptureConsent
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
+import so.cap.mobile.services.SharedScreen
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 
@@ -118,7 +119,7 @@ class RecordingEngineTest {
         scenario.onActivity { activity ->
             activity.activityResultRegistry
                 .register("recording-engine-test", ScreenCaptureConsent(), answer::complete)
-                .launch(Unit)
+                .launch(SharedScreen.WHOLE)
         }
         return checkNotNull(answer.get(WAIT_SECONDS, TimeUnit.SECONDS))
     }

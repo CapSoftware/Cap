@@ -20,11 +20,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.PermissionMemory
 import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.services.SharedScreen
 
 @RunWith(AndroidJUnit4::class)
 class RecorderModeChoiceTest {
@@ -109,7 +111,7 @@ class RecorderModeChoiceTest {
     }
 
     @Test
-    fun studioOffersNoCameraOrScreenChoice() {
+    fun studioRecordsTheScreenOrOneAppAndNeverOnlyTheCamera() {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
         automation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
@@ -120,9 +122,39 @@ class RecorderModeChoiceTest {
 
         compose.onNode(hasContentDescription("Studio Mode")).performClick()
 
-        compose.waitUntil(UI_TIMEOUT) {
-            compose.onAllNodes(hasTestTag("recording-source")).fetchSemanticsNodes().isEmpty()
+        if (!SharedScreen.canBeOneApp) {
+            compose.onNode(hasTestTag("recording-source")).assertDoesNotExist()
+            return
         }
+        compose.onNode(hasTestTag("recording-source") and hasText("Screen")).performClick()
+        compose.onNode(hasTestTag("source-CAMERA")).assertDoesNotExist()
+        compose.onNode(hasTestTag("source-ONE_APP")).performClick()
+        compose.onNode(hasText("Record one app")).assertIsDisplayed()
+    }
+
+    @Test
+    fun oneAppIsKeptForNextTimeAndLeavesTheFloatingCameraOut() {
+        assumeTrue(SharedScreen.canBeOneApp)
+        InstrumentationRegistry.getInstrumentation()
+            .uiAutomation
+            .grantRuntimePermission(app.packageName, Manifest.permission.CAMERA)
+        launch()
+        compose.onNode(hasTestTag("recording-source")).performClick()
+        compose.onNode(hasTestTag("source-ONE_APP")).performClick()
+        compose
+            .onNode(hasContentDescription("Camera preview. Tap", substring = true))
+            .assertDoesNotExist()
+        compose.waitUntil(UI_TIMEOUT) {
+            runBlocking { app.services.capture.selection() }.oneApp
+        }
+        scenario.close()
+
+        launch()
+        compose.onNode(hasTestTag("recording-source") and hasText("One app")).assertIsDisplayed()
+        compose.onNode(hasText("Record one app")).assertIsDisplayed().assertIsEnabled()
+        compose.onNode(hasTestTag("recording-source")).performClick()
+        compose.onNode(hasTestTag("source-SCREEN")).performClick()
+        compose.onNode(hasText("Record screen")).assertIsDisplayed()
     }
 
     @Test

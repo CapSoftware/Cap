@@ -20,10 +20,17 @@
     <string name="recorder_open_library">Open the library</string>
     <string name="recorder_latest_cap">Latest Cap: %1$s</string>
     <string name="recorder_instant_caption">Uploads as you record.</string>
+    <string name="recorder_offline_caption">Sends when you\'re online</string>
+    <plurals name="recordings_waiting">
+        <item quantity="one">%1$d recording waiting to send</item>
+        <item quantity="other">%1$d recordings waiting to send</item>
+    </plurals>
     <string name="recorder_studio_caption">Edit before you share.</string>
     <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
     <string name="recorder_mode_camera">Camera</string>
     <string name="recorder_mode_screen">Screen</string>
+    <string name="recorder_mode_one_app">One app</string>
+    <string name="recorder_mode_one_app_detail">You choose which one</string>
     <string name="recorder_start">Start recording</string>
     <string name="recorder_stop">Stop recording</string>
     <string name="recorder_flip_to_back">Switch to back camera</string>
@@ -88,7 +95,7 @@
     <string name="recorder_bubble_bottom_right">Move to the bottom right</string>
     <string name="recorder_storage_full">No space left to record</string>
     <plurals name="recorder_storage_low">
-        <item quantity="one">About %1$d minute of space left</item>
+        <item quantity="one">About a minute of space left</item>
         <item quantity="other">About %1$d minutes of space left</item>
     </plurals>
     <string name="screenshot_import_short">Import a picture</string>
