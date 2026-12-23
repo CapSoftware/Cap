@@ -125,6 +125,25 @@ class ExportEngineTest {
     }
 
     @Test
+    fun aVideoThatEndsOnAStillScreenKeepsItsWholeLength() {
+        recording = recordedVideo(app, "still", 360, 800, stretches.take(4), stillMillis = 1_500)
+        val whole = listOf(EditRange(0.0, 3.5))
+        val edits =
+            mapOf(
+                "copied" to project(whole, length = 3.5),
+                "trimmed" to project(listOf(EditRange(0.7, 2.9)), length = 3.5),
+                "inside" to project(listOf(EditRange(2.4, 3.2)), length = 3.5),
+                "drawn" to project(whole, padding = 4.0, length = 3.5),
+            )
+        for ((name, edit) in edits) {
+            val out = export(edit, "still-$name")
+
+            assertEquals(name, edit.timeline.outputDuration, seconds(out, "video/"), 0.001)
+            assertEquals(name, edit.timeline.outputDuration, seconds(out, "audio/"), ENCODER_DELAY)
+        }
+    }
+
+    @Test
     fun clipSpeedChangesTheLengthButNotThePitch() {
         val clips = listOf(EditRange(0.0, 4.0, 2.0), EditRange(4.0, 5.0, 0.5))
         val out = export(project(clips), "speeds")
@@ -204,12 +223,13 @@ class ExportEngineTest {
     private fun project(
         clips: List<EditRange> = listOf(EditRange(0.0, SECONDS.toDouble())),
         padding: Double = 0.0,
+        length: Double = SECONDS.toDouble(),
     ) =
         StudioProject(
             id = "engine",
             title = "Engine",
             createdAt = 0,
-            recording = StudioRecording(SECONDS.toDouble(), StudioTrack(360, 800)),
+            recording = StudioRecording(length, StudioTrack(360, 800)),
             clips = clips,
             background = BackgroundConfiguration(padding = padding, rounding = 0.0),
         )

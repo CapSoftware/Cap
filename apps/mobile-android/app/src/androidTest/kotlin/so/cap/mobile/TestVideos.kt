@@ -86,13 +86,17 @@ fun pictureVideo(
     return file
 }
 
-/** A Studio recording of [stretches] with a steady 440 Hz tone, made by the recorder itself. */
+/**
+ * A Studio recording of [stretches] with a steady 440 Hz tone, made by the recorder itself. The
+ * screen then stands still for [stillMillis], when a phone hands the recorder no more pictures.
+ */
 fun recordedVideo(
     context: Context,
     name: String,
     width: Int,
     height: Int,
     stretches: List<Pair<Bitmap, Long>>,
+    stillMillis: Long = 0,
 ): File {
     val file = File(context.cacheDir, "$name.mp4").apply { delete() }
     val writer =
@@ -120,6 +124,10 @@ fun recordedVideo(
             }
         }
         canvas.detach()
+    }
+    repeat((stillMillis * 30 / 1_000).toInt()) {
+        writer.appendAudio(tone(frame * TONE_CHUNK, TONE_CHUNK), base + frame * 1_000_000L / 30)
+        frame += 1
     }
     val finished = CompletableFuture<Result<Double>>()
     writer.finish(base + frame * 1_000_000L / 30, finished::complete)
