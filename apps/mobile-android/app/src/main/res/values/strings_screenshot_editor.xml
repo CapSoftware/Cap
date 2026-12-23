@@ -45,6 +45,9 @@
     <string name="screenshot_frame_looks">Looks</string>
     <string name="screenshot_frame_background">Background</string>
     <string name="screenshot_background_number">Background %1$d of %2$d</string>
+    <string name="screenshot_frame_device">Device</string>
+    <string name="screenshot_crop_top_edge">Top edge</string>
+    <string name="screenshot_crop_bottom_edge">Bottom edge</string>
     <string name="screenshot_frame_shape">Ratio</string>
     <string name="screenshot_frame_status_bar">Status bar</string>
     <string name="screenshot_look_plain">None</string>

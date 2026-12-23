@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import so.cap.kit.ScreenshotLooks
 import so.cap.kit.ScreenshotProject
 import so.cap.mobile.R
 import so.cap.mobile.app.MediaProbe
@@ -56,6 +60,7 @@ import so.cap.mobile.app.UploadSource
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMediaTheme
+import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.features.studio.exportTextMeasurer
@@ -94,12 +99,19 @@ fun ScreenshotRoute(
                     Opening.Ready(project, images, preferences.taste)
                 }
         }
-    when (val found = opening) {
-        Opening.Reading ->
-            CapMediaTheme { Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) }
-        Opening.Missing -> MissingScreenshot(onClose)
-        is Opening.Ready ->
-            ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
+    CapMediaTheme {
+        Box(Modifier.fillMaxSize().background(CapTheme.colors.viewer)) {
+            val found = opening
+            AnimatedVisibility(
+                found != Opening.Reading,
+                enter = fadeIn(CapMotion.smooth()),
+                exit = ExitTransition.None,
+            ) {
+                if (found is Opening.Ready)
+                    ScreenshotSession(found, preferences, projects, uploads, toasts, onClose)
+                else MissingScreenshot(onClose)
+            }
+        }
     }
 }
 
@@ -220,6 +232,18 @@ private fun ScreenshotSession(
                 files.prepare(rested.first, rested.second)
             }
     }
+    // Read ahead, so the first look at the frames has nothing to wait for.
+    LaunchedEffect(opened) {
+        withContext(Dispatchers.Default) {
+            opened.images.small
+            ScreenshotLooks.all(
+                    opened.project.visibleTrack,
+                    opened.images.map.palette,
+                    opened.project.background.device,
+                )
+                .forEach { opened.project.copy(background = it.background).wallpaper(context) }
+        }
+    }
     var waiting by remember { mutableStateOf(false) }
     fun send(use: suspend (File) -> Unit) {
         if (waiting) return
@@ -317,5 +341,5 @@ fun importScreenshot(
 }
 
 private const val PATIENCE_MILLIS = 250L
-private const val REST_MILLIS = 400L
+private const val REST_MILLIS = 80L
 private const val PREPARED_PIXELS = 12_000_000.0

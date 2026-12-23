@@ -8,17 +8,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
@@ -36,19 +37,19 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import kotlin.math.min
 import so.cap.kit.AspectRatio
 import so.cap.kit.BackgroundSource
@@ -74,7 +75,7 @@ private enum class FrameSetting(@StringRes val label: Int) {
     CORNERS(R.string.screenshot_rounding),
     SHADOW(R.string.screenshot_shadow),
     SHAPE(R.string.screenshot_frame_shape),
-    PHONE(R.string.frame_phone),
+    DEVICE(R.string.screenshot_frame_device),
     STATUS_BAR(R.string.screenshot_frame_status_bar),
 }
 
@@ -111,7 +112,7 @@ fun FramePanel(model: ScreenshotEditorModel, images: ScreenshotImages) {
                     FrameSetting.CORNERS,
                     FrameSetting.SHADOW -> Level(model, shown)
                     FrameSetting.SHAPE -> Shapes(model)
-                    FrameSetting.PHONE -> Phone(model)
+                    FrameSetting.DEVICE -> Phone(model)
                     FrameSetting.STATUS_BAR -> StatusBar(model)
                 }
             }
@@ -140,40 +141,48 @@ private fun Looks(model: ScreenshotEditorModel, images: ScreenshotImages) {
         remember(project.visible, images, device.finish, device.punchHole) {
             ScreenshotLooks.all(project.visibleTrack, images.map.palette, device)
         }
-    Row(
-        Modifier.horizontalScroll(rememberScrollState())
-            .selectableGroup()
-            .padding(horizontal = 12.dp),
-        Arrangement.spacedBy(2.dp),
-    ) {
-        for (look in looks) {
-            val background =
-                look.background.copy(
-                    device = look.background.device.copy(cleanStatusBar = device.cleanStatusBar)
-                )
-            val chosen = project.background == background
-            Column(
-                Modifier.selectable(
+    val track = CapTheme.colors.onCanvasSecondary.copy(alpha = UNCHOSEN)
+    BoxWithConstraints(Modifier.fillMaxWidth(), Alignment.Center) {
+        val least = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val slot = ((maxWidth - 16.dp) / looks.size).coerceIn(least, 72.dp)
+        Row(Modifier.sideways().selectableGroup().padding(horizontal = 8.dp)) {
+            for (look in looks) {
+                val background =
+                    look.background.copy(
+                        device = look.background.device.copy(cleanStatusBar = device.cleanStatusBar)
+                    )
+                val chosen = project.background == background
+                Column(
+                    Modifier.inView(chosen)
+                        .width(slot)
+                        .selectable(
+                            chosen,
+                            remember { MutableInteractionSource() },
+                            null,
+                            role = Role.RadioButton,
+                        ) {
+                            if (!chosen) haptics.tick()
+                            model.use(look)
+                        }
+                        .testTag("screenshot-look-${look.kind.name.lowercase()}")
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    LookPicture(
+                        ScreenshotLooks.sample(project, background),
+                        images,
                         chosen,
-                        remember { MutableInteractionSource() },
-                        null,
-                        role = Role.RadioButton,
-                    ) {
-                        if (!chosen) haptics.tick()
-                        model.use(look)
-                    }
-                    .testTag("screenshot-look-${look.kind.name.lowercase()}")
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                LookPicture(project.copy(background = background), images, chosen)
-                Text(
-                    stringResource(look.kind.label),
-                    color = if (chosen) Color.White else CapTheme.colors.onCanvasSecondary,
-                    style = CapType.label,
-                    maxLines = 1,
-                )
+                        Modifier.width(min(slot - 6.dp, 54.dp)).aspectRatio(3f / 4),
+                    )
+                    Text(
+                        stringResource(look.kind.label),
+                        color = if (chosen) Color.White else track,
+                        style = CapType.label,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -190,11 +199,17 @@ private val LookKind.label: Int
             LookKind.PHONE -> R.string.frame_phone
         }
 
-// A corner says more about a finish than the whole picture does at this size.
+// The whole shot in its frame, small. The marks would only be specks here.
 @Composable
-private fun LookPicture(project: ScreenshotProject, images: ScreenshotImages, chosen: Boolean) {
+private fun LookPicture(
+    project: ScreenshotProject,
+    images: ScreenshotImages,
+    chosen: Boolean,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val ring by animateFloatAsState(if (chosen) 1f else 0f, CapMotion.snappy(), label = "look")
+    val edge = CapTheme.colors.hairline
     val scene =
         remember(project, images) {
             ScreenshotScene(
@@ -202,39 +217,38 @@ private fun LookPicture(project: ScreenshotProject, images: ScreenshotImages, ch
                 images,
                 project.wallpaper(context),
                 exportTextMeasurer(context),
+                picture = { _, _ -> listOf(images.small) },
             )
         }
-    Canvas(
-        Modifier.size(56.dp).graphicsLayer {
-            compositingStrategy = CompositingStrategy.Offscreen
-        }
-    ) {
+    Canvas(modifier) {
         val room = 4.dp.toPx() * ring
         val tile = Rect(Offset.Zero, size).deflate(room)
-        val fit = tile.width / (min(scene.size.width, scene.size.height) * CORNER_SHARE)
-        val edge =
-            Path().apply {
-                addRoundRect(RoundRect(tile, CornerRadius(14.dp.toPx() - room)))
-            }
-        clipPath(edge) {
+        val fit = min(tile.width / scene.size.width, tile.height / scene.size.height)
+        val shown =
+            Rect(
+                tile.center - Offset(scene.size.width, scene.size.height) * (fit / 2),
+                scene.size * fit,
+            )
+        val corner = CornerRadius(min(10.dp.toPx() - room, shown.minDimension / 4))
+        val outline = Path().apply { addRoundRect(RoundRect(shown, corner)) }
+        clipPath(outline) {
             drawIntoCanvas { canvas ->
                 canvas.save()
-                canvas.translate(tile.left, tile.top)
+                canvas.translate(shown.left, shown.top)
                 canvas.scale(fit, fit)
                 canvas.drawScreenshot(scene.size) {
-                    with(scene) {
-                        drawAll(Rect(0f, 0f, tile.width / fit, tile.height / fit))
-                    }
+                    with(scene) { drawAll(Rect(Offset.Zero, scene.size)) }
                 }
                 canvas.restore()
             }
         }
+        drawPath(outline, edge, style = Stroke(1.dp.toPx()))
         if (ring > 0f)
             drawRoundRect(
                 Color.White.copy(alpha = ring),
                 Offset(1.dp.toPx(), 1.dp.toPx()),
                 Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()),
-                CornerRadius(13.dp.toPx()),
+                CornerRadius(12.dp.toPx()),
                 Stroke(2.dp.toPx()),
             )
     }
@@ -255,9 +269,7 @@ private fun Backgrounds(model: ScreenshotEditorModel, images: ScreenshotImages) 
                 )
         }
     Row(
-        Modifier.horizontalScroll(rememberScrollState())
-            .selectableGroup()
-            .padding(horizontal = 12.dp),
+        Modifier.sideways().selectableGroup().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         sources.forEachIndexed { index, source ->
@@ -475,4 +487,3 @@ private fun StatusBar(model: ScreenshotEditorModel) {
 }
 
 private const val MOST_ROUNDING = 30.0
-private const val CORNER_SHARE = 0.44f

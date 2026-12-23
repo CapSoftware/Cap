@@ -188,6 +188,11 @@ class ScreenshotViewport {
         )
     }
 
+    suspend fun reach(y: Double) {
+        val middle = value.copy(y = stage.height / 2 - (y * scale).toFloat())
+        view.animateTo(clamped(middle), CapMotion.smooth(THRESHOLD))
+    }
+
     suspend fun reveal(box: Rect, margin: Float) {
         val top = value.y + box.top * scale
         val bottom = value.y + box.bottom * scale

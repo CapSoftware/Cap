@@ -829,6 +829,18 @@ class ScreenshotEditorModel(
         return true
     }
 
+    /** Brings an edge of the crop to the finger from wherever on a long page it is. */
+    fun pull(edge: BoxHandle, point: AnnotationPoint) {
+        val rect = project.visible
+        val from =
+            AnnotationPoint(
+                rect.centre.x + edge.x * rect.width / 2,
+                rect.centre.y + edge.y * rect.height / 2,
+            )
+        gesture = Gesture.Cropping(rect, edge, from)
+        crop(gesture as Gesture.Cropping, point, 0.0)
+    }
+
     private fun cropDistance(
         rect: ScreenshotRect,
         handle: BoxHandle,

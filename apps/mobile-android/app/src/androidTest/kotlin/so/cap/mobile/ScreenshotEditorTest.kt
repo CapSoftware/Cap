@@ -55,6 +55,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -288,6 +289,22 @@ class ScreenshotEditorTest {
 
         compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
         compose.onNodeWithTag("screenshot-delete").assertDoesNotExist()
+    }
+
+    @Test
+    fun theButtonsOfAMarkStayOffThePictureAndGoWhileAFingerIsDown() = showing { model ->
+        draw(0.3f, 0.4f, 0.7f, 0.6f)
+
+        val picture = canvas.fetchSemanticsNode().boundsInRoot
+        for (tag in listOf("screenshot-duplicate", "screenshot-delete")) {
+            val button = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+            assertFalse("$tag $button $picture", button.overlaps(picture))
+        }
+        canvas.performTouchInput { down(Offset(width * 0.5f, height * 0.5f)) }
+        compose.onNodeWithTag("screenshot-delete").assertDoesNotExist()
+        canvas.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(1, model.project.annotations.size) }
+        compose.onNodeWithTag("screenshot-delete").assertIsDisplayed()
     }
 
     @Test

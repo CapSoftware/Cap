@@ -520,6 +520,21 @@ class ScreenshotEditorModelTest {
         assertEquals(Tool.STEP, editor(ScreenshotProject("n", 400, 800), tastes.last()).tool)
     }
 
+    @Test
+    fun theEndOfALongPageComesToTheFinger() {
+        val page = editor(ScreenshotProject("p", 400, 12_000))
+        page.choose(Tool.CROP)
+
+        page.pull(BoxHandle(0, 1), at(200.0, 3000.0))
+        assertEquals(3000.0, page.project.visible.bottom, 1.0)
+        page.drag(at(200.0, 3400.0), 0.0)
+        page.release()
+
+        assertEquals(ScreenshotRect(0.0, 0.0, 400.0, 3400.0), page.project.crop)
+        assertEquals(EditName(Edit.CROP), page.undo())
+        assertNull(page.project.crop)
+    }
+
     private companion object {
         const val REACH = 8.0
     }

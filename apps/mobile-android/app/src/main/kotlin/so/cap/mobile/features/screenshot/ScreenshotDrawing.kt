@@ -29,6 +29,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.graphics.createBitmap
+import java.lang.ref.SoftReference
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 import so.cap.kit.Annotation
@@ -60,7 +62,15 @@ fun ScreenshotImages.source(): PictureSource = { top, bottom ->
 fun ScreenshotProject.wallpaper(context: Context): ImageBitmap? =
     (background.source as? BackgroundSource.Wallpaper)
         ?.let { Wallpaper.of(it.id) }
-        ?.let { ImageBitmap.imageResource(context.resources, it.image) }
+        ?.let { found ->
+            Wallpapers.getOrPut(found.image) {
+                    SoftReference(ImageBitmap.imageResource(context.resources, found.image))
+                }
+                .get() ?: ImageBitmap.imageResource(context.resources, found.image)
+        }
+
+// Looks are drawn and swapped as fast as they are tapped, so their pictures are read once.
+private val Wallpapers = ConcurrentHashMap<Int, SoftReference<ImageBitmap>>()
 
 // The screen and the file are drawn by this one class in file pixels. The screen only adds a
 // position and a scale in front.

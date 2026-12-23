@@ -1,10 +1,6 @@
 package so.cap.mobile.features.screenshot
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -12,7 +8,6 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -92,16 +87,15 @@ import so.cap.kit.middle
 import so.cap.kit.round
 import so.cap.kit.start
 import so.cap.mobile.R
-import so.cap.mobile.designsystem.CapIconButton
-import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapTheme
 
 // A picture as dark as the stage would otherwise have no end.
 @Composable
-fun PictureEdge(viewport: ScreenshotViewport, content: Rect) {
+fun PictureEdge(viewport: ScreenshotViewport, shown: () -> Rect) {
     val colour = CapTheme.colors.hairline
     Canvas(Modifier.fillMaxSize()) {
+        val content = shown()
         val from = viewport.toStage(content.left.toDouble(), content.top.toDouble())
         val to = viewport.toStage(content.right.toDouble(), content.bottom.toDouble())
         val line = 1.dp.toPx()
@@ -168,7 +162,7 @@ private fun DrawScope.drawHandle(at: Offset, small: Boolean = false) {
 }
 
 /** The space a mark takes on the stage, turned or not. */
-private fun ScreenshotViewport.space(mark: Annotation): Rect {
+fun ScreenshotViewport.space(mark: Annotation): Rect {
     val box = mark.bounds
     val corners =
         if (mark.type.linear) listOf(mark.start, mark.middle, mark.end)
@@ -185,60 +179,6 @@ private fun ScreenshotViewport.space(mark: Annotation): Rect {
             points.maxOf { it.y },
         )
         .inflate(ink / 2)
-}
-
-@Composable
-fun MarkBubble(model: ScreenshotEditorModel, viewport: ScreenshotViewport) {
-    val mark = if (model.busy) null else model.selectedAnnotation
-    var last by remember { mutableStateOf<Annotation?>(null) }
-    if (mark != null) last = mark
-    val shown = mark != null && model.editingText == null
-    AnimatedVisibility(
-        shown,
-        Modifier.layout { measurable, constraints ->
-            val bubble = measurable.measure(Constraints())
-            layout(constraints.maxWidth, constraints.maxHeight) {
-                val held = last ?: return@layout
-                val space = viewport.space(held)
-                val gap = 16.dp.roundToPx()
-                val edge = 8.dp.roundToPx()
-                val above = space.top.roundToInt() - gap - bubble.height
-                val below = space.bottom.roundToInt() + gap
-                val y =
-                    if (above >= edge) above
-                    else if (below + bubble.height <= constraints.maxHeight - edge) below
-                    else space.center.y.roundToInt() - bubble.height / 2
-                val x = space.center.x.roundToInt() - bubble.width / 2
-                bubble.place(
-                    x.coerceIn(edge, max(edge, constraints.maxWidth - edge - bubble.width)),
-                    y.coerceIn(edge, max(edge, constraints.maxHeight - edge - bubble.height)),
-                )
-            }
-        },
-        enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), initialScale = 0.8f),
-        exit = fadeOut(CapMotion.fade()),
-    ) {
-        val name = last?.kind?.let { stringResource(it.label).lowercase() }.orEmpty()
-        Row(
-            Modifier.background(CapTheme.colors.tray, CircleShape).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CapIconButton(
-                CapIcons.Copy,
-                stringResource(R.string.screenshot_duplicate, name),
-                { last?.let { model.duplicate(it.id) } },
-                Modifier.testTag("screenshot-duplicate"),
-                tint = Color.White,
-            )
-            CapIconButton(
-                CapIcons.Delete,
-                stringResource(R.string.screenshot_delete_annotation, name),
-                { last?.let { model.delete(it.id) } },
-                Modifier.testTag("screenshot-delete"),
-                tint = Color.White,
-            )
-        }
-    }
 }
 
 // Appears only when the finger slows down to place something, so quick marks stay unobstructed.

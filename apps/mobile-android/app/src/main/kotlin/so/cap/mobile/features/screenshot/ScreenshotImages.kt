@@ -2,6 +2,9 @@ package so.cap.mobile.features.screenshot
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
@@ -43,6 +46,31 @@ class ScreenshotImages(
         map.covers(SecureRandom().asKotlinRandom()).mapValues { (_, cover) -> cover.picture() }
     }
 
+    // Shrunk step by step. Taken straight from the full picture, a thumbnail of text is noise.
+    val small: PlacedSlice by lazy {
+        val target = createBitmap(SMALL_WIDTH, max(1, height * SMALL_WIDTH / width))
+        val canvas = Canvas(target)
+        val scale = SMALL_WIDTH.toFloat() / width
+        for (slice in slices) {
+            var part = slice.bitmap
+            while (part.width > SMALL_WIDTH * 2) {
+                val half = part.scale(part.width / 2, max(1, part.height / 2))
+                if (part !== slice.bitmap) part.recycle()
+                part = half
+            }
+            val top = slice.top * scale
+            canvas.drawBitmap(
+                part,
+                null,
+                RectF(0f, top, SMALL_WIDTH.toFloat(), top + slice.rows * scale),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+            if (part !== slice.bitmap) part.recycle()
+        }
+        target.setHasMipMap(true)
+        PlacedSlice(target, 0, height)
+    }
+
     private val sharp = mutableStateMapOf<Int, Bitmap>()
 
     fun cover(type: MaskType): HiddenPicture = covers.getValue(type)
@@ -72,6 +100,7 @@ class ScreenshotImages(
 
     companion object {
         const val SLICE_ROWS = 1024
+        private const val SMALL_WIDTH = 240
         private const val WHOLE_PIXELS = 12_000_000
         private const val WHOLE_EDGE = 4096
         private const val STRIP_ROWS = 128
