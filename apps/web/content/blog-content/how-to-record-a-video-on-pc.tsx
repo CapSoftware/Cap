@@ -17,9 +17,9 @@ export const howToRecordAVideoOnPcContent = {
 
 	methods: [
 		{
-			title: "Record a video with the apps built into Windows",
+			title: "Record a video with Microsoft's Camera app and Snipping Tool",
 			description:
-				"Windows includes the Camera app for recording yourself through your webcam, and on Windows 11 Snipping Tool records an area of your screen.",
+				"Microsoft's Camera app records you through a built-in or connected webcam, and on Windows 11 Snipping Tool records an area of your screen.",
 			steps: [
 				{
 					title: "Record yourself with the Camera app",
@@ -65,8 +65,8 @@ export const howToRecordAVideoOnPcContent = {
 					title: "Step 2: Choose Studio or Instant",
 					content: `
             <ul>
-              <li><strong>Studio</strong> records to your PC for editing. Pick it when you want to cut mistakes, add captions or export an MP4. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
-              <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. Pick it when the video is going straight to someone else. The free plan includes 25 shareable links a month, each up to 5 minutes long, and Cap Pro has no limit on the number or length of links.</li>
+              <li><strong>Studio</strong> records to your PC for editing, and works locally without a Cap account. Pick it when you want to cut mistakes, add captions or export an MP4. The free plan includes Studio Mode with the full editor and 4K export at 60 fps.</li>
+              <li><strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. Sign in to a Cap account before recording in Instant Mode. Pick it when the video is going straight to someone else. The free plan includes 25 shareable links a month, each up to 5 minutes long, and Cap Pro has no limit on the number or length of links.</li>
             </ul>
           `,
 				},
@@ -79,7 +79,6 @@ export const howToRecordAVideoOnPcContent = {
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the microphone you want to talk into.</li>
               <li>Turn on the <strong>System audio</strong> switch to include the sound your PC plays, such as a video, a game or an app. Cap can record system audio together with your microphone, or on its own.</li>
             </ol>
-            <p>Make a short test recording first to check that you can hear both your voice and your PC.</p>
           `,
 				},
 				{
@@ -103,14 +102,14 @@ export const howToRecordAVideoOnPcContent = {
 				{
 					title: "Step 6: Edit, export or share",
 					content: `
-            <p>In the Studio editor:</p>
+            <p>By default, the Studio editor opens when you stop recording. In the editor:</p>
             <ul>
               <li>Use scenes to switch the layout between your screen and camera, including camera only, split screen and hidden camera. Camera only turns the same recording into a video of just you.</li>
               <li>Edit the video by editing its transcript, remove filler words and shorten pauses, or split, delete and speed up clips.</li>
               <li>Add captions, which are generated on your own computer after a one-time model download.</li>
               <li>Add zooms that follow your cursor, and a background with padding, rounded corners and shadows.</li>
             </ul>
-            <p>Then click <strong>Export</strong> and, under <strong>Destination</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong>.</p>
+            <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under <strong>Destination</strong>, and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>. Creating a shareable link from Studio requires a Cap account: if you are signed out, click <strong>Sign in to share</strong> first, then <strong>Create shareable link</strong>.</p>
             <ul>
               <li>Files export as MP4 at up to 4K and 60 frames per second. You can also export a GIF.</li>
               <li>Studio recordings can be exported as separate screen, camera, microphone and system audio files for use in other video editors.</li>
@@ -126,12 +125,12 @@ export const howToRecordAVideoOnPcContent = {
 		{
 			question: "How do I record a video on my PC?",
 			answer:
-				"To record yourself, open the Camera app, make sure Video is selected, then select Take video and Stop taking video. To record your screen on Windows 11, press Windows logo key + Shift + R to open Snipping Tool. To record your screen, camera, microphone and system audio in one video, use <a href='/download'>Cap</a>, choose Studio or Instant, pick a display, window or area, and click Start recording.",
+				"To record yourself, open the Camera app, make sure Video is selected, then select Take video and Stop taking video. To record your screen on Windows 11, press Windows logo key + Shift + R to open Snipping Tool. To record your screen, camera, microphone and system audio in one video, use <a href='/download'>Cap</a>, choose Studio (no account needed) or sign in for Instant, pick a display, window or area, and click Start recording.",
 		},
 		{
 			question: "Does Windows have a built-in video recorder?",
 			answer:
-				"Yes. The Camera app records video from a built-in camera or a connected webcam. On Windows 11, Snipping Tool records an area of your screen, with your microphone if you turn it on.",
+				"On Windows 11, Snipping Tool records an area of your screen, with your microphone if you turn it on. For recording yourself through a built-in or connected webcam, you can use Microsoft's Camera app.",
 		},
 		{
 			question:
@@ -152,7 +151,7 @@ export const howToRecordAVideoOnPcContent = {
 		{
 			question: "How do I send a PC video as a link instead of a file?",
 			answer:
-				"Record in Cap's Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export and choose Shareable link under Destination. Each link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected.",
+				"Sign in to a Cap account and record in Instant Mode, which uploads while you record, so the share link is ready the moment you stop. From a Studio recording, click Export, choose Shareable link under Destination, then click Create shareable link (or Sign in to share first if you are signed out). Each link can be public or private to signed-in viewers with access, and on Cap Pro it can also be password protected.",
 		},
 		{
 			question: "Is Cap free on PC?",
