@@ -90,9 +90,9 @@ class EditorPreviewSpeedTest {
         } finally {
             instrumentation.runOnMainSync { preview.release() }
         }
-        assertEquals(listOf(4f, 0.5f), speeds.toList())
         val seen = positions.toList()
         Log.i("CapPreviewSpeed", "${video.name} ${seen.last().first - seen.first().first} ms $seen")
+        assertEquals(listOf(4f, 0.5f), speeds.toList())
         assertTrue("$seen", seen.all { it.second <= timeline.outputDuration + 0.05 })
         seen.zipWithNext { a, b -> assertTrue("$a then $b", b.second >= a.second - 0.05) }
         assertTrue("$seen", seen.last().second > 2.8)

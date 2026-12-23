@@ -122,8 +122,9 @@ fun withTone(context: Context, video: File, seconds: Double): File {
         if (input >= 0) {
             val buffer = checkNotNull(codec.getInputBuffer(input))
             val count = minOf(buffer.remaining() / 2, total - fed)
-            for (frame in fed until fed + count)
-                buffer.putShort((sin(2 * PI * 440 * frame / rate) * 8_000).toInt().toShort())
+            for (frame in fed until fed + count) buffer.putShort(
+                (sin(2 * PI * 440 * frame / rate) * 8_000).toInt().toShort()
+            )
             codec.queueInputBuffer(
                 input,
                 0,

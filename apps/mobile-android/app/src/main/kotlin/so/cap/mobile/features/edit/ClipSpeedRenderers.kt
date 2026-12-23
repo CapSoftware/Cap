@@ -100,17 +100,35 @@ private class ClipSpeedSink(sink: AudioSink) : ForwardingAudioSink(sink) {
     /** The speed of each clip by the renderer time it starts at. */
     val speeds = TreeMap<Long, Float>()
 
+    private var positionUs = 0L
+
+    private fun speedAt(timeUs: Long): Float =
+        (speeds.floorEntry(timeUs) ?: speeds.firstEntry())?.value ?: 1f
+
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) = Unit
+
+    /** The speed being heard, which is behind the speed of the samples being written. */
+    override fun getPlaybackParameters(): PlaybackParameters =
+        PlaybackParameters(speedAt(positionUs))
+
+    override fun getCurrentPositionUs(sourceEnded: Boolean): Long =
+        super.getCurrentPositionUs(sourceEnded).also {
+            if (it != AudioSink.CURRENT_POSITION_NOT_SET) positionUs = it
+        }
 
     override fun handleBuffer(
         buffer: ByteBuffer,
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int,
     ): Boolean {
-        val speed = (speeds.floorEntry(presentationTimeUs) ?: speeds.firstEntry())?.value ?: 1f
-        if (playbackParameters.speed != speed) {
+        val speed = speedAt(presentationTimeUs)
+        if (super.getPlaybackParameters().speed != speed)
             super.setPlaybackParameters(PlaybackParameters(speed))
-        }
         return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+    }
+
+    override fun flush() {
+        positionUs = speeds.lastEntry()?.key ?: 0
+        super.flush()
     }
 }
