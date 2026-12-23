@@ -21,6 +21,7 @@ import { CurrentUser, Folder } from "@cap/web-domain";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { sql } from "drizzle-orm/sql";
 import { Effect } from "effect";
+import { toCapCardMetadata } from "@/lib/cap-card-metadata";
 
 export const getFolderById = Effect.fn(function* (folderId: string) {
 	if (!folderId) throw new Error("Folder ID is required");
@@ -369,12 +370,7 @@ export const getVideosByFolderId = Effect.fn(function* (
 					),
 					sharedSpaces: resolvedSharedSpaces,
 					ownerName: video.ownerName ?? "",
-					metadata: video.metadata as
-						| {
-								customCreatedAt?: string;
-								[key: string]: unknown;
-						  }
-						| undefined,
+					metadata: toCapCardMetadata(video.metadata),
 					source: video.source,
 					duration: video.duration ?? undefined,
 					isScreenshot: video.isScreenshot,
