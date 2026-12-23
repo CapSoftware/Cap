@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import so.cap.kit.CapSummary
 import so.cap.mobile.R
 import so.cap.mobile.app.RecentRecording
@@ -97,6 +100,14 @@ internal fun rememberResult(
     val status = item.status
     val failed = status is RecentStatus.Failed
     val ready = status == RecentStatus.Ready
+    val waiting by
+        remember(coordinator, item.jobId) {
+                coordinator.recordings
+                    .transfer(item.jobId)
+                    .map { it.waitingForNetwork }
+                    .distinctUntilChanged()
+            }
+            .collectAsState(false)
     var opened by remember(item.jobId) { mutableStateOf(status !is RecentStatus.Uploading) }
     LaunchedEffect(item.jobId, status is RecentStatus.Uploading) {
         if (status is RecentStatus.Uploading) {
@@ -218,6 +229,7 @@ internal fun rememberResult(
                 cap,
                 cap?.title ?: item.title.orEmpty(),
                 editable = item.capId != null && !failed,
+                waiting = waiting,
                 onRename = coordinator::renameAfter,
             )
         },
@@ -249,6 +261,7 @@ private fun ResultInfo(
     cap: CapSummary?,
     title: String,
     editable: Boolean,
+    waiting: Boolean,
     onRename: (String) -> Unit,
 ) {
     val colors = CapTheme.colors
@@ -284,7 +297,7 @@ private fun ResultInfo(
             when {
                 status is RecentStatus.Failed -> status.message
                 status == RecentStatus.Ready -> stringResource(cap.reach())
-                !online -> stringResource(R.string.after_offline)
+                !online || waiting -> stringResource(R.string.after_offline)
                 item.shareUrl == null -> stringResource(R.string.after_uploading_waiting)
                 else ->
                     stringResource(
