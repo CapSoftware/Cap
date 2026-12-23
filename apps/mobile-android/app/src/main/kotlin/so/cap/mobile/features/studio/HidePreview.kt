@@ -1,18 +1,16 @@
 package so.cap.mobile.features.studio
 
 import android.content.Context
-import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
-import androidx.media3.exoplayer.video.VideoRendererEventListener
 import kotlin.math.abs
 import so.cap.kit.HiddenArea
 import so.cap.kit.Hiding
 import so.cap.mobile.features.edit.ClipSpeedRenderers
+import so.cap.mobile.features.edit.OwnSurfaceVideoRenderer
 
 /**
  * Renderers for one player whose picture has its private areas covered. A player times the frames
@@ -55,29 +53,11 @@ internal class HidePreview(context: Context) : ClipSpeedRenderers(context) {
         return null
     }
 
-    override fun buildVideoRenderers(
-        context: Context,
-        extensionRendererMode: Int,
-        mediaCodecSelector: MediaCodecSelector,
-        enableDecoderFallback: Boolean,
-        eventHandler: Handler,
-        eventListener: VideoRendererEventListener,
-        allowedVideoJoiningTimeMs: Long,
-        out: ArrayList<Renderer>,
-    ) {
-        val builder =
-            MediaCodecVideoRenderer.Builder(context)
-                .setCodecAdapterFactory(codecAdapterFactory)
-                .setMediaCodecSelector(mediaCodecSelector)
-                .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
-                .setEnableDecoderFallback(enableDecoderFallback)
-                .setEventHandler(eventHandler)
-                .setEventListener(eventListener)
-                .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
-        out += TimedVideoRenderer(builder)
-    }
+    override fun videoRenderer(builder: MediaCodecVideoRenderer.Builder): Renderer =
+        TimedVideoRenderer(builder)
 
-    private inner class TimedVideoRenderer(builder: Builder) : MediaCodecVideoRenderer(builder) {
+    private inner class TimedVideoRenderer(builder: MediaCodecVideoRenderer.Builder) :
+        OwnSurfaceVideoRenderer(builder) {
         override fun renderOutputBufferV21(
             codec: MediaCodecAdapter,
             index: Int,

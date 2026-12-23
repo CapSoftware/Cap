@@ -142,6 +142,9 @@ internal class RecordingControls(
     var hidden = false
         private set
 
+    val canSpeak
+        get() = !hidden && !face.gesture.dragging && state != State.CARD && state != State.PALETTE
+
     private val status = label(15f)
     private val stopKey = key(OverlayKey.Look.STRONG, CapIcons.Stop) { stopIfMeant() }
     private val pauseKey =
@@ -287,7 +290,6 @@ internal class RecordingControls(
     }
 
     fun say(text: String, action: String, icon: Int, onAction: () -> Unit) {
-        if (hidden || face.gesture.dragging || state == State.CARD || state == State.PALETTE) return
         noticeText.text = text
         noticeKey.label = action
         noticeKey.contentDescription = action

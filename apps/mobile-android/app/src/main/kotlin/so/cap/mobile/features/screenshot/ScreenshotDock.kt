@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -33,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -427,8 +430,11 @@ fun <T> WordChoices(
                     CapMotion.fade(),
                     label = "word fill",
                 )
+            val view = remember { BringIntoViewRequester() }
+            if (chosen) LaunchedEffect(Unit) { view.bringIntoView() }
             Box(
-                Modifier.heightIn(min = 48.dp)
+                Modifier.bringIntoViewRequester(view)
+                    .heightIn(min = 48.dp)
                     .selectable(
                         chosen,
                         remember { MutableInteractionSource() },

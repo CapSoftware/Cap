@@ -7,9 +7,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.PointF
-import android.hardware.camera2.CameraAccessException
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -314,6 +311,8 @@ class RecordingOverlay(
 
         override fun beat() {
             watchKeyboard()
+            // It speaks up once, so it only listens while there is room to say it.
+            if (!controls.canSpeak) return
             val muted =
                 live.microphone == MicrophoneStatus.MUTED && live.stage == RecordingStage.RECORDING
             if (!talking.heard(mutedLevel(), muted, SystemClock.uptimeMillis())) return
@@ -368,17 +367,5 @@ class RecordingOverlay(
     private companion object {
         const val LEGACY_STATUS_BAR = 24
         const val KEYBOARD_LOOK_MILLIS = 300L
-    }
-}
-
-fun hasFrontCamera(context: Context): Boolean {
-    val manager = context.getSystemService(CameraManager::class.java)
-    return try {
-        manager.cameraIdList.any {
-            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) ==
-                CameraCharacteristics.LENS_FACING_FRONT
-        }
-    } catch (_: CameraAccessException) {
-        false
     }
 }

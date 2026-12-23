@@ -235,6 +235,98 @@ class HideFollowingTest {
         assertFollows(found, 0.5..3.0) { row(8, scroll(it).toInt().toDouble()) }
     }
 
+    /**
+     * What a pinch does to the picture: everything [scale] times as large, away from the middle.
+     */
+    private fun LumaFrame.pinched(scale: Double): LumaFrame {
+        val luma =
+            ByteArray(luma.size) { index ->
+                val x =
+                    ((index % width - width / 2) / scale + width / 2).coerceIn(0.0, width - 1.001)
+                val y =
+                    ((index / width - height / 2) / scale + height / 2).coerceIn(
+                        0.0,
+                        height - 1.001,
+                    )
+                val left = x.toInt()
+                val top = y.toInt()
+                fun at(column: Int, row: Int) = this.luma[row * width + column].toInt() and 0xFF
+                val upper = at(left, top) * (1 - x + left) + at(left + 1, top) * (x - left)
+                val lower = at(left, top + 1) * (1 - x + left) + at(left + 1, top + 1) * (x - left)
+                (upper * (1 - y + top) + lower * (y - top)).toInt().toByte()
+            }
+        return LumaFrame(time, width, height, luma)
+    }
+
+    private fun HideBox.pinched(scale: Double) =
+        HideBox(
+            0.5 + (x - 0.5) * scale,
+            0.5 + (y - 0.5) * scale,
+            width * scale,
+            height * scale,
+        )
+
+    @Test
+    fun aPinchMakesTheBoxLargerWithWhatItHides() = runTest {
+        for (largest in listOf(1.1, 1.3, 2.0, 0.6)) {
+            val scale = { t: Double -> 1 + (largest - 1) * ((t - 1) / 0.6).coerceIn(0.0, 1.0) }
+            val area = area(0.0, 3.0, row(8, 300.0))
+
+            val found =
+                area.with(
+                    HideFollowing.follow(
+                        area,
+                        recording { page.at(it, 300.0).pinched(scale(it)) },
+                    )
+                )
+
+            val number = row(8, 300.0).let { it.copy(x = 180.0 / WIDTH, width = 290.0 / WIDTH) }
+            for (frame in 0..90) {
+                val time = frame / rate
+                val covered = found.boxAt(time).covers(number.pinched(scale(time)), 0.004)
+                val reported = found.lost.any { time in it.start - 0.1..it.end + 0.1 }
+                assertTrue("uncovered at $time, $largest times as large", covered || reported)
+            }
+            if (largest > 1) assertTrue("$largest: ${found.lost}", found.lost.isEmpty())
+        }
+    }
+
+    /** Rows [band] pushed [by] pixels to the left, with [next] coming in from the right. */
+    private fun LumaFrame.swept(by: Int, band: IntRange, next: LumaFrame): LumaFrame {
+        val luma =
+            ByteArray(luma.size) { index ->
+                val x = index % width + if (index / width in band) by else 0
+                val row = index / width * width
+                if (x < width) this.luma[row + x] else next.luma[row + (x - width) % width]
+            }
+        return LumaFrame(time, width, height, luma)
+    }
+
+    @Test
+    fun somethingSweptSidewaysIsCoveredOrReported() = runTest {
+        val width = WIDTH / STEP
+        val bands = listOf(0..HEIGHT, 300..350)
+        for ((band, speed) in
+            bands.flatMap { band -> listOf(1, 2, 4, 8, 20, 60).map { band to it } }) {
+            val by = { t: Double -> (speed * ((t - 1) * rate)).toInt().coerceIn(0, width) }
+            val area = area(0.0, 3.0, row(8, 300.0))
+            val frames = recording {
+                page.at(it, 300.0).swept(by(it), band, other.at(it, 700.0))
+            }
+
+            val found = area.with(HideFollowing.follow(area, frames))
+
+            val number = row(8, 300.0).let { it.copy(x = 180.0 / WIDTH, width = 290.0 / WIDTH) }
+            for (frame in 0..90) {
+                val time = frame / rate
+                val shown = number.copy(x = number.x - by(time).toDouble() / width)
+                val covered = found.boxAt(time).covers(shown, 0.008) || shown.right < 0.02
+                val reported = found.lost.any { time in it.start - 0.1..it.end + 0.1 }
+                assertTrue("uncovered at $time, $speed px a frame", covered || reported)
+            }
+        }
+    }
+
     @Test
     fun aStillRecordingNeedsOnlyAFewKeys() = runTest {
         val area = area(0.0, 6.0, row(6, 300.0))
@@ -258,6 +350,24 @@ class HideFollowingTest {
         assertEquals(line.y, snapped.y, 1e-9)
         assertEquals(line.right, snapped.right, 1e-9)
         assertEquals(line.bottom, snapped.bottom, 1e-9)
+    }
+
+    @Test
+    fun aPictureOnItsSideHasItsLinesFoundAtTheSameSize() {
+        val page = page.at(0.0, 300.0)
+        val wide =
+            LumaFrame(
+                0.0,
+                page.width * 2,
+                page.width,
+                ByteArray(page.width * page.width * 2) { index ->
+                    val x = index % (page.width * 2)
+                    val y = index / (page.width * 2)
+                    if (x < page.width) page.luma[(y + 100) * page.width + x] else -1
+                },
+            )
+
+        assertTrue(TextLines.find(wide).size >= 6)
     }
 
     @Test

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.StatFs
 import androidx.work.WorkManager
 import androidx.work.await
 import coil3.ImageLoader
@@ -26,19 +27,24 @@ import okhttp3.OkHttpClient
 import so.cap.kit.CapApi
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.kit.PendingUpload
 import so.cap.kit.PendingUploads
+import so.cap.kit.RecordingJob
 import so.cap.kit.RecordingUploads
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadEngine
 import so.cap.mobile.R
 import so.cap.mobile.features.cap.PlaybackService
+import so.cap.mobile.features.cap.WatchedCache
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
+import so.cap.mobile.features.studio.StudioExports
 import so.cap.mobile.services.RecorderWidgetProvider
 import so.cap.mobile.services.RecordingUploadWorker
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.ScreenshotState
+import so.cap.mobile.services.StudioExportWorker
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
 import so.cap.mobile.services.TranscriptionWorker
@@ -72,27 +78,32 @@ class AppServices(
 
     val unauthorized: Flow<CredentialSnapshot> = rejectedSessions.receiveAsFlow()
 
+    // Every client is cut from this one, so a connection to Cap opened for the API also carries
+    // the thumbnails and the video, and the trusted certificates are read once.
+    private val http = lazy { OkHttpClient() }
+
     val api =
         CapApi(
             environment = environment,
             userAgent = "Cap-Android/${version.name} (${version.build})",
             credentials = { vault.credentials },
             onUnauthorized = { rejectedSessions.trySend(it) },
+            http = http,
         )
 
     val media: OkHttpClient by lazy {
-        mediaHttpClient(MediaRequestInterceptor(environment, api::mediaHeaders))
+        mediaHttpClient(http.value, MediaRequestInterceptor(environment, api::mediaHeaders))
     }
 
     val cache = SnapshotCache(context.cacheDir.resolve("snapshots"))
 
-    val uploads = UploadEngine(environment)
+    val uploads = UploadEngine(environment, http)
 
     val pendingUploads = PendingUploads(context.noBackupFilesDir.resolve("uploads"))
 
-    val workManager = WorkManager.getInstance(context)
+    val workManager by lazy { WorkManager.getInstance(context) }
 
-    val notifications = Notifications(context)
+    val notifications by lazy { Notifications(context) }
 
     val uploadCenter = UploadCenter(this, context)
 
@@ -101,6 +112,10 @@ class AppServices(
             context.noBackupFilesDir.resolve("studio"),
             context.cacheDir.resolve("exports"),
         )
+
+    val studioExports: StudioExports by lazy {
+        StudioExports(context, studioProjects, notifications, workManager, uploadCenter)
+    }
 
     val screenshotProjects =
         ScreenshotProjects(
@@ -162,9 +177,40 @@ class AppServices(
     val images: ImageLoader =
         imageLoader(
             context,
-            imageHttpClient(ImageRequestInterceptor(environment, headers = api::mediaHeaders)),
+            lazy {
+                imageHttpClient(
+                    http.value,
+                    ImageRequestInterceptor(environment, headers = api::mediaHeaders),
+                )
+            },
             imageCache,
         )
+
+    val storage: PhoneStorage by lazy {
+        val files = context.noBackupFilesDir
+        PhoneStorage(
+            folders =
+                PhoneStorage.Folders(
+                    studio = files.resolve("studio"),
+                    screenshots = files.resolve("screenshots"),
+                    unsent = listOf(files.resolve("uploads"), files.resolve("recordings")),
+                    speech = files.resolve("models"),
+                    images = imageCache.directory.toFile(),
+                    cache = context.cacheDir,
+                    kept = setOf(context.cacheDir.resolve("snapshots")),
+                ),
+            projects = studioProjects,
+            unsentCount = {
+                pendingUploads.records.count { it.state == PendingUpload.State.UPLOADING } +
+                    recordingUploads.jobs.count { it.phase != RecordingJob.Phase.COMPLETED }
+            },
+            clearImages = {
+                images.memoryCache?.clear()
+                imageCache.clear()
+            },
+            freeBytes = { StatFs(files.path).availableBytes },
+        )
+    }
 
     suspend fun resumeUploads() =
         withContext(Dispatchers.IO) {
@@ -179,7 +225,7 @@ class AppServices(
             cache,
             images,
             userId = { vault.credentials?.userId },
-            takenHere = notifications.art::of,
+            takenHere = { notifications.art.of(it) },
             wanted = { RecorderWidgetProvider.capsShown(context) },
         )
 
@@ -218,6 +264,13 @@ class AppServices(
         RecorderWidgetProvider.redraw(context, this)
     }
 
+    /** Builds what the first screen is about to ask for. Call it off the main thread. */
+    fun prepare() {
+        api.prepare()
+        recordingUploads
+        notifications
+    }
+
     suspend fun discardUnfinishedRecordings() {
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
@@ -229,6 +282,9 @@ class AppServices(
         withTimeoutOrNull(DISCARD_TIMEOUT) { StudioRecordingService.discard(context) }
         withTimeoutOrNull(DISCARD_TIMEOUT) { ScreenshotService.discard(context) }
         cache.removeAll()
+        playback.forgetPositions()
+        withContext(Dispatchers.Main) { studioExports.cancel() }
+        workManager.cancelAllWorkByTag(StudioExportWorker.TAG)
         workManager.cancelAllWorkByTag(UploadWorker.TAG)
         workManager.cancelAllWorkByTag(TranscriptionWorker.TAG).await()
         withContext(Dispatchers.IO) {
@@ -241,6 +297,7 @@ class AppServices(
             notifications.art.clear()
             images.memoryCache?.clear()
             imageCache.clear()
+            WatchedCache.clear(context)
         }
         latestCaps.forget()
         widgetPreview.remove()

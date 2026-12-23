@@ -4,15 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,264 +19,290 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import so.cap.kit.CapFormat
-import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.app.SessionModel
 import so.cap.mobile.app.SettingsPreferences
+import so.cap.mobile.app.SpeechModelStatus
+import so.cap.mobile.app.SpeechModels
+import so.cap.mobile.app.StorageUse
 import so.cap.mobile.designsystem.Avatar
-import so.cap.mobile.designsystem.CapIcons
-import so.cap.mobile.designsystem.CapPrimaryButton
-import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.OrganizationIcon
 import so.cap.mobile.designsystem.openInAppBrowser
-import so.cap.mobile.features.permissions.openAppSettings
-import so.cap.mobile.features.record.RecordModel
-
-enum class SettingsDestination {
-    Profile,
-    Organization,
-    OrganizationSettings,
-    Notifications,
-    Captions,
-    RecordingDefaults,
-    Analytics,
-    DeleteAccount,
-}
+import so.cap.mobile.features.permissions.RuntimeAppPermission
+import so.cap.mobile.features.permissions.granted
 
 @Composable
 fun SettingsScreen(
-    session: SessionModel,
-    settings: SettingsPreferences,
-    version: AppVersion,
+    sources: SettingsSources,
     signingOut: Boolean,
     onSignOut: () -> Unit,
     onOpen: (SettingsDestination) -> Unit,
     onClose: () -> Unit,
-    onOpenFolders: () -> Unit,
-    onImportLoom: () -> Unit,
-    extraSections: @Composable ColumnScope.() -> Unit = {},
+    selected: SettingsDestination? = null,
 ) {
+    val session = sources.session
+    val storage = sources.storage
     if (signingOut) {
         BackHandler {}
         SettingsBusy(stringResource(R.string.settings_signing_out))
         return
     }
-    val appearance by settings.appearance.collectAsState(initial = Appearance.System)
-    val shareAnalytics by settings.shareUsageAnalytics.collectAsState(initial = false)
     var confirmSignOut by remember(session) { mutableStateOf(false) }
-    val context = LocalContext.current
-    val environment = LocalCapEnvironment.current
-    val active = session.bootstrap?.organizations?.firstOrNull { it.id == session.organizationId }
+    val use by storage.latest.collectAsState()
     LifecycleResumeEffect(session) {
         if (session.plan?.upgraded == false || session.planError != null) session.refreshPlan()
         onPauseOrDispose {}
     }
+    LaunchedEffect(storage) { storage.measure() }
+    LaunchedEffect(Unit) { PhoneFrameRates.load() }
     SettingsPage(
         title = stringResource(R.string.settings_title),
         onBack = onClose,
         backLabel = stringResource(R.string.settings_close),
-        footer = {
-            SettingsNote(
-                stringResource(R.string.settings_version_footer, version.name, version.build)
-            )
-        },
     ) {
-        SettingsProfileRow(session) { onOpen(SettingsDestination.Profile) }
-        SettingsLabel(stringResource(R.string.settings_workspace))
-        SettingsLink(
-            label = active?.name ?: stringResource(R.string.organisation_title),
-            detail = active?.let { stringResource(R.string.organisation_title) },
-            icon = CapIcons.Person,
-            enabled = !session.isSwitchingOrganization,
-        ) {
-            onOpen(SettingsDestination.Organization)
+        SettingsGroup {
+            Identity(session, selected == SettingsDestination.Profile) {
+                onOpen(SettingsDestination.Profile)
+            }
+            OrganizationRow(session, selected == SettingsDestination.Organization) {
+                onOpen(SettingsDestination.Organization)
+            }
+            SettingsRow(
+                title = stringResource(R.string.settings_plan),
+                value = planName(session),
+                selected = selected == SettingsDestination.Plan,
+            ) {
+                onOpen(SettingsDestination.Plan)
+            }
         }
-        SettingsLink(stringResource(R.string.settings_analytics), CapIcons.Chart) {
-            onOpen(SettingsDestination.Analytics)
-        }
-        SettingsLink(
-            label = stringResource(R.string.settings_folders),
-            icon = CapIcons.Folder,
-            enabled = session.canCreateFolder,
-            actionLabel = stringResource(R.string.settings_folders_action),
-            onClick = onOpenFolders,
-        )
-        SettingsLink(
-            label = stringResource(R.string.settings_import_loom),
-            icon = CapIcons.External,
-            actionLabel = stringResource(R.string.settings_import_loom_action),
-            enabled = !session.isSwitchingOrganization && session.organizationId != null,
-            onClick = onImportLoom,
-        )
-        SettingsLabel(stringResource(R.string.settings_preferences))
-        SettingsLink(
-            stringResource(R.string.settings_recording_defaults),
-            CapIcons.Record,
-        ) {
-            onOpen(SettingsDestination.RecordingDefaults)
-        }
-        SettingsLink(stringResource(R.string.settings_notifications), CapIcons.Bell) {
-            onOpen(SettingsDestination.Notifications)
-        }
-        extraSections()
-        SettingsLabel(stringResource(R.string.settings_appearance))
-        SettingsChoices(
-            options = Appearance.entries,
-            selected = appearance,
-            label = { choice ->
-                stringResource(
-                    when (choice) {
-                        Appearance.System -> R.string.settings_appearance_system
-                        Appearance.Light -> R.string.settings_appearance_light
-                        Appearance.Dark -> R.string.settings_appearance_dark
-                    }
-                )
-            },
-            onSelect = settings::setAppearance,
-        )
-        SettingsToggle(
-            label = stringResource(R.string.settings_share_usage_analytics),
-            detail = stringResource(R.string.settings_share_usage_analytics_detail),
-            icon = CapIcons.Chart,
-            checked = shareAnalytics,
-            onChange = settings::setShareUsageAnalytics,
-        )
-        PlanSection(session)
-        SettingsLabel(stringResource(R.string.settings_support))
-        SettingsLink(
-            stringResource(R.string.settings_permissions),
-            CapIcons.Lock,
-            external = true,
-        ) {
-            openSystemSettings(context, ::openAppSettings)
-        }
-        SettingsLink(
-            stringResource(R.string.settings_help),
-            CapIcons.External,
-            external = true,
-        ) {
-            openInAppBrowser(context, environment.supportUrl)
-        }
-        SettingsLink(stringResource(R.string.settings_privacy), external = true) {
-            openInAppBrowser(context, environment.privacyUrl)
-        }
-        SettingsLink(stringResource(R.string.settings_terms), external = true) {
-            openInAppBrowser(context, environment.termsUrl)
-        }
-        SettingsLabel(stringResource(R.string.settings_account))
-        SettingsLink(stringResource(R.string.settings_sign_out), CapIcons.External) {
-            confirmSignOut = true
-        }
-        SettingsLink(
-            label = stringResource(R.string.settings_delete_account),
-            icon = CapIcons.Delete,
-            destructive = true,
-        ) {
-            onOpen(SettingsDestination.DeleteAccount)
+        PhoneGroup(sources.preferences, sources.speech, use, selected, onOpen)
+        CapGroup(session, sources.version, selected, onOpen)
+        SettingsGroup {
+            SettingsAction(stringResource(R.string.settings_sign_out)) { confirmSignOut = true }
         }
     }
     if (confirmSignOut) {
-        SettingsSheet(
-            stringResource(R.string.settings_sign_out_title),
-            { confirmSignOut = false },
-        ) {
-            SettingsNote(stringResource(R.string.settings_sign_out_detail))
-            CapPrimaryButton(
-                stringResource(R.string.settings_stay),
-                { confirmSignOut = false },
-                Modifier.fillMaxWidth(),
-            )
-            DestructiveAction(stringResource(R.string.settings_sign_out)) {
-                confirmSignOut = false
-                onSignOut()
-            }
-        }
+        SignOutSheet(
+            use = use,
+            onStay = { confirmSignOut = false },
+            onSignOut = onSignOut,
+        )
     }
 }
 
 @Composable
-private fun SettingsProfileRow(session: SessionModel, onClick: () -> Unit) {
+private fun PhoneGroup(
+    settings: SettingsPreferences,
+    speech: SpeechModels,
+    use: StorageUse?,
+    selected: SettingsDestination?,
+    onOpen: (SettingsDestination) -> Unit,
+) {
+    val context = LocalContext.current
+    val defaults: RecordingDefaults? by settings.recordingDefaults.collectAsState(initial = null)
+    val appearance by settings.appearance.collectAsState(initial = null)
+    val captions by speech.status.collectAsState(initial = null)
+    var alerts by remember { mutableStateOf(RuntimeAppPermission.Notifications.granted(context)) }
+    LifecycleResumeEffect(Unit) {
+        alerts = RuntimeAppPermission.Notifications.granted(context)
+        onPauseOrDispose {}
+    }
+    SettingsGroup(stringResource(R.string.settings_group_phone)) {
+        SettingsRow(
+            title = stringResource(R.string.settings_recording),
+            value = defaults?.let { stringResource(R.string.recording_resolution, it.quality) },
+            selected = selected == SettingsDestination.RecordingDefaults,
+        ) {
+            onOpen(SettingsDestination.RecordingDefaults)
+        }
+        SettingsRow(
+            title = stringResource(R.string.settings_notifications),
+            value = stringResource(if (alerts) R.string.settings_on else R.string.settings_off),
+            selected = selected == SettingsDestination.Notifications,
+        ) {
+            onOpen(SettingsDestination.Notifications)
+        }
+        SettingsRow(
+            title = stringResource(R.string.settings_captions),
+            value = captions?.summary(),
+            selected = selected == SettingsDestination.Captions,
+        ) {
+            onOpen(SettingsDestination.Captions)
+        }
+        SettingsRow(
+            title = stringResource(R.string.settings_storage),
+            value = use?.let { fileSize(it.totalBytes) },
+            selected = selected == SettingsDestination.Storage,
+        ) {
+            onOpen(SettingsDestination.Storage)
+        }
+        SettingsChoice(
+            title = stringResource(R.string.settings_appearance),
+            options = Appearance.entries,
+            selected = appearance ?: Appearance.System,
+            label = { stringResource(it.label) },
+            onSelect = settings::setAppearance,
+        )
+    }
+}
+
+@Composable
+private fun CapGroup(
+    session: SessionModel,
+    version: AppVersion,
+    selected: SettingsDestination?,
+    onOpen: (SettingsDestination) -> Unit,
+) {
+    val context = LocalContext.current
+    val environment = LocalCapEnvironment.current
+    SettingsGroup(stringResource(R.string.settings_group_cap)) {
+        SettingsRow(
+            title = stringResource(R.string.settings_analytics),
+            selected = selected == SettingsDestination.Analytics,
+        ) {
+            onOpen(SettingsDestination.Analytics)
+        }
+        SettingsRow(title = stringResource(R.string.settings_help), leavesApp = true) {
+            openInAppBrowser(context, environment.supportUrl)
+        }
+        SettingsRow(title = stringResource(R.string.settings_feedback), leavesApp = true) {
+            sendFeedback(context, version, session.toasts)
+        }
+        SettingsRow(
+            title = stringResource(R.string.settings_about),
+            value = version.name,
+            selected =
+                selected == SettingsDestination.About || selected == SettingsDestination.Licences,
+        ) {
+            onOpen(SettingsDestination.About)
+        }
+    }
+}
+
+private val Appearance.label: Int
+    get() =
+        when (this) {
+            Appearance.System -> R.string.settings_appearance_system
+            Appearance.Light -> R.string.settings_appearance_light
+            Appearance.Dark -> R.string.settings_appearance_dark
+        }
+
+@Composable
+private fun SpeechModelStatus.summary(): String =
+    when (this) {
+        SpeechModelStatus.Ready -> stringResource(R.string.settings_captions_model_ready)
+        SpeechModelStatus.Waiting -> stringResource(R.string.captions_model_waiting)
+        is SpeechModelStatus.Downloading ->
+            stringResource(R.string.captions_summary_downloading, percent())
+        is SpeechModelStatus.Failed -> stringResource(R.string.settings_captions_model_failed)
+        SpeechModelStatus.Absent -> stringResource(R.string.captions_summary_absent)
+        SpeechModelStatus.Unsupported -> stringResource(R.string.captions_summary_unsupported)
+    }
+
+@Composable
+internal fun planName(session: SessionModel): String? =
+    when (session.plan?.upgraded) {
+        true -> stringResource(R.string.plan_pro)
+        false -> stringResource(R.string.plan_free)
+        null -> if (session.planError != null) stringResource(R.string.plan_unknown) else null
+    }
+
+@Composable
+private fun Identity(session: SessionModel, selected: Boolean, onClick: () -> Unit) {
     val user = session.bootstrap?.user
-    val name = user?.displayName ?: stringResource(R.string.settings_account_fallback)
+    val name = user?.displayName.orEmpty()
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 92.dp)
+            .settingsSelection(selected)
+            .semantics { this.selected = selected }
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.profile_title),
                 onClick = onClick,
             )
-            .padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .heightIn(min = 96.dp)
+            .padding(horizontal = SettingsInset, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(name, user?.imageUrl, size = 56.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(name, style = CapType.control.copy(fontSize = 19.sp, lineHeight = 25.sp))
-            user?.email?.let { SettingsNote(it) }
+        Avatar(name, user?.imageUrl, size = 64.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                name,
+                style = CapType.panelHeading,
+                color = CapTheme.colors.onCanvas,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                user?.email.orEmpty(),
+                style = CapType.bodyText,
+                color = CapTheme.colors.onCanvasSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Icon(
-            painterResource(CapIcons.ChevronRight),
-            null,
-            Modifier.size(20.dp),
-            tint = CapTheme.colors.onCanvasSecondary,
+        RowChevron()
+    }
+}
+
+@Composable
+private fun OrganizationRow(session: SessionModel, selected: Boolean, onClick: () -> Unit) {
+    val current =
+        session.switchingTo
+            ?: session.bootstrap?.organizations?.firstOrNull { it.id == session.organizationId }
+    SettingsRow(
+        title = current?.name ?: stringResource(R.string.organisation_title),
+        value = current?.role?.displayName,
+        selected = selected,
+        leading = current?.let { { OrganizationIcon(it.name, it.iconUrl, size = 28.dp) } },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun SignOutSheet(use: StorageUse?, onStay: () -> Unit, onSignOut: () -> Unit) {
+    SettingsSheet(stringResource(R.string.settings_sign_out_title), onStay) {
+        val lost = use?.let { phoneOnly(it) }
+        SettingsNote(
+            if (lost == null) stringResource(R.string.settings_sign_out_detail)
+            else stringResource(R.string.settings_sign_out_loss, lost)
+        )
+        SettingsSheetActions(
+            keep = stringResource(R.string.settings_stay),
+            act = stringResource(R.string.settings_sign_out),
+            onAct = onSignOut,
         )
     }
 }
 
 @Composable
-private fun PlanSection(session: SessionModel) {
-    val context = LocalContext.current
-    val environment = LocalCapEnvironment.current
-    val upgraded = session.plan?.upgraded
-    val failed = session.planError != null
-    SettingsLabel(stringResource(R.string.settings_plan))
-    if (upgraded == null) {
-        if (failed) SettingsNote(stringResource(R.string.settings_plan_unavailable))
-        else SettingsLoading()
-        SettingsLink(stringResource(R.string.settings_dashboard), external = true) {
-            openInAppBrowser(context, environment.dashboardUrl)
-        }
-    } else {
-        SettingsLink(
-            label =
-                stringResource(
-                    if (upgraded) R.string.settings_plan_pro else R.string.settings_plan_free
-                ),
-            detail =
-                if (upgraded) stringResource(R.string.settings_dashboard)
-                else
-                    stringResource(
-                        R.string.settings_free_detail,
-                        CapFormat.timestamp(RecordModel.FREE_LIMIT.inWholeSeconds.toDouble()),
-                    ),
-            icon = CapIcons.Person,
-            external = true,
-        ) {
-            openInAppBrowser(context, environment.dashboardUrl)
-        }
-    }
-    if (failed) {
-        SettingsError(stringResource(R.string.settings_plan_error))
-        CapTextAction(
-            stringResource(R.string.settings_retry),
-            { session.refreshPlan() },
-            Modifier.fillMaxWidth(),
-        )
-    } else if (BuildConfig.WEB_UPGRADE && upgraded == false) {
-        SettingsLink(stringResource(R.string.settings_upgrade), external = true) {
-            openInAppBrowser(context, environment.upgradeUrl)
-        }
+internal fun phoneOnly(use: StorageUse): String? {
+    val projects =
+        use.projects.size
+            .takeIf { it > 0 }
+            ?.let { pluralStringResource(R.plurals.settings_projects, it, it) }
+    val unsent =
+        use.unsentCount
+            .takeIf { it > 0 }
+            ?.let { pluralStringResource(R.plurals.settings_unsent, it, it) }
+    return when {
+        projects != null && unsent != null ->
+            stringResource(R.string.settings_sign_out_both, projects, unsent)
+        else -> projects ?: unsent
     }
 }

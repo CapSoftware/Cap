@@ -1,4 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="player_captions">Captions</string>
+    <string name="player_options">Playback options</string>
+    <string name="player_quality">Quality</string>
+    <string name="player_quality_auto">Auto</string>
+    <string name="player_reply">Reply</string>
+    <string name="player_resumed">Resumed at %1$s</string>
+    <string name="player_skipped_back">−%1$d s</string>
+    <string name="player_skipped_forward">+%1$d s</string>
+    <string name="player_speed">Speed</string>
+    <string name="player_speed_next">change to the next speed</string>
+    <string name="player_start_over">Start over</string>
+    <string name="viewer_leave">Go back</string>
+    <string name="viewer_next_chapter">Next chapter</string>
+    <string name="viewer_next_comment">Next comment</string>
+    <string name="viewer_offline">You\'re offline</string>
+    <string name="viewer_offline_message">This Cap opens by itself when you\'re back online.</string>
+    <string name="viewer_open_video">Show the whole video</string>
+    <string name="viewer_previous_comment">Previous comment</string>
+    <string name="viewer_processing_message">It plays here as soon as it\'s ready.</string>
+    <string name="viewer_strip_time">%1$s / %2$s</string>
+    <string name="viewer_upload_failed">The upload stopped</string>
+    <string name="viewer_upload_failed_message">It can still finish from the device that recorded it.</string>
     <string name="viewer_you">You</string>
-    <string name="viewer_processing">Processing video</string>
 </resources>

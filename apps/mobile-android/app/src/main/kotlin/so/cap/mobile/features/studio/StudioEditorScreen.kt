@@ -4,13 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,7 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -48,12 +48,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import so.cap.kit.StudioFrame
+import so.cap.kit.StudioLayout
 import so.cap.kit.StudioZoom
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
@@ -93,9 +95,9 @@ private val StudioEditorModel.Tool.tray: StudioTraySize
         when (this) {
             StudioEditorModel.Tool.BACKGROUND,
             StudioEditorModel.Tool.SHAPE -> StudioTraySize.COVER
-            StudioEditorModel.Tool.WORDS,
-            StudioEditorModel.Tool.CAPTIONS -> StudioTraySize.TALL
+            StudioEditorModel.Tool.WORDS -> StudioTraySize.TEXT
             StudioEditorModel.Tool.ZOOM,
+            StudioEditorModel.Tool.CAPTIONS,
             StudioEditorModel.Tool.CAMERA,
             StudioEditorModel.Tool.HIDE -> StudioTraySize.ROW
         }
@@ -115,7 +117,7 @@ fun StudioEditorScreen(
     val exporting = export.isOpen && export.stage == StudioExportModel.Stage.EXPORTING
     val back: () -> Unit = {
         when {
-            exporting -> export.cancel()
+            exporting -> onClose()
             export.isOpen -> export.dismiss()
             full -> full = false
             model.tool != null -> model.closePanel()
@@ -127,7 +129,12 @@ fun StudioEditorScreen(
     val statusBarPreview = remember { mutableStateOf(false) }
     val tray =
         when {
-            export.isOpen -> StudioTraySize.TALL
+            export.isOpen ->
+                when {
+                    export.stage != StudioExportModel.Stage.CHOOSING -> StudioTraySize.COVER
+                    sizesFitHeader() -> StudioTraySize.TALL
+                    else -> StudioTraySize.TEXT
+                }
             else -> model.tool?.tray ?: StudioTraySize.ROW
         }
     CapMediaTheme {
@@ -150,6 +157,9 @@ fun StudioEditorScreen(
                         tray,
                         LocalDensity.current.fontScale,
                         full,
+                        StudioLayout.baseSize(model.project).let {
+                            (it.width / it.height).toFloat()
+                        },
                     )
                 val bottom by
                     animateDpAsState(plan.bottom, CapMotion.smooth(), label = "studio bench")
@@ -194,6 +204,7 @@ fun StudioEditorScreen(
                             full,
                             { full = !full },
                             Modifier.fillMaxWidth().height(plan.transport),
+                            enabled = !exporting,
                         )
                         when {
                             !plan.beside -> bench(Modifier.fillMaxWidth().height(bottom))
@@ -223,48 +234,64 @@ private fun Header(
     onExport: () -> Unit,
     modifier: Modifier,
 ) {
-    val alpha by
-        animateFloatAsState(
-            if (export.isOpen) 0f else 1f,
-            CapMotion.fade(),
-            label = "studio header",
-        )
     Row(
         modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CapIconButton(CapIcons.Close, stringResource(R.string.studio_close), onClose)
-        Spacer(Modifier.weight(1f))
-        Row(
-            Modifier.graphicsLayer { this.alpha = alpha },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val open = !export.isOpen
-            CapIconButton(
-                CapIcons.Undo,
-                model.undoChange?.let {
-                    stringResource(R.string.timeline_undo_change, stringResource(it.label))
-                } ?: stringResource(R.string.studio_undo),
-                model::undo,
-                enabled = open && model.canUndo,
-            )
-            CapIconButton(
-                CapIcons.Redo,
-                model.redoChange?.let {
-                    stringResource(R.string.timeline_redo_change, stringResource(it.label))
-                } ?: stringResource(R.string.studio_redo),
-                model::redo,
-                enabled = open && model.canRedo,
-            )
-            Spacer(Modifier.width(8.dp))
-            if (open)
-                CapButton(
-                    stringResource(R.string.studio_export),
-                    onExport,
-                    Modifier.testTag("studio-export"),
-                    size = CapButtonSize.Medium,
-                )
+        val sheet = export.isOpen && export.stage != StudioExportModel.Stage.EXPORTING
+        CapIconButton(
+            if (sheet) CapIcons.Back else CapIcons.Close,
+            stringResource(if (sheet) R.string.studio_back_to_editing else R.string.studio_close),
+            onClose,
+        )
+        AnimatedContent(
+            export.stage.takeIf { export.isOpen },
+            Modifier.weight(1f),
+            transitionSpec = { fadeIn(CapMotion.fade()) togetherWith fadeOut(CapMotion.fade()) },
+            contentAlignment = Alignment.CenterEnd,
+            label = "studio header",
+        ) { stage ->
+            when (stage) {
+                null -> EditActions(model, onExport)
+                StudioExportModel.Stage.CHOOSING ->
+                    if (sizesFitHeader())
+                        ExportQualityChoice(export, Modifier.padding(start = 4.dp, end = 4.dp))
+                else -> Unit
+            }
         }
+    }
+}
+
+@Composable
+private fun EditActions(model: StudioEditorModel, onExport: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CapIconButton(
+            CapIcons.Undo,
+            model.undoChange?.let {
+                stringResource(R.string.timeline_undo_change, stringResource(it.label))
+            } ?: stringResource(R.string.studio_undo),
+            model::undo,
+            enabled = model.canUndo,
+        )
+        CapIconButton(
+            CapIcons.Redo,
+            model.redoChange?.let {
+                stringResource(R.string.timeline_redo_change, stringResource(it.label))
+            } ?: stringResource(R.string.studio_redo),
+            model::redo,
+            enabled = model.canRedo,
+        )
+        Spacer(Modifier.width(8.dp))
+        CapButton(
+            stringResource(R.string.studio_export),
+            onExport,
+            Modifier.testTag("studio-export"),
+            size = CapButtonSize.Medium,
+        )
     }
 }
 
@@ -279,7 +306,12 @@ private fun Stage(
 ) {
     val project = model.shown
     val touch = remember(model) { StudioTouchActions(model) }
-    val hiding = model.tool == StudioEditorModel.Tool.HIDE
+    val framing = remember(touch) { FramingTouch(touch) }
+    val choosing = export.isOpen && export.stage == StudioExportModel.Stage.CHOOSING
+    val sweep = rememberExportSweep(export)
+    val hiding =
+        model.tool == StudioEditorModel.Tool.HIDE ||
+            (model.selection is TimelineSelection.Hidden && !model.isPlaying)
     val previewBar = LocalStatusBarPreview.current.value
     val aim =
         model.selectedZoom
@@ -294,12 +326,19 @@ private fun Stage(
         zoom = if (previewBar || hiding) Unzoomed else zoom,
         modifier = modifier,
         aim = aim,
-        touch = touch.takeUnless { export.isOpen || full || hiding || previewBar },
+        touch =
+            when {
+                full || hiding || previewBar -> null
+                choosing -> framing
+                export.isOpen -> null
+                else -> touch
+            },
         cameraSelected = model.selection == TimelineSelection.Camera && !full,
         camera = picture.camera.takeUnless { hiding },
-        captions = picture.captions,
+        captions = picture.captions.takeUnless { hiding },
         insets = insets,
         layer = slots.stage.takeIf { hiding && !full && !export.isOpen },
+        sweep = sweep,
         screen = picture.screen,
     )
 }
@@ -310,6 +349,8 @@ private sealed interface BenchRow {
     data object Tools : BenchRow
 
     data object Zooms : BenchRow
+
+    data object Captions : BenchRow
 
     data object Hide : BenchRow
 
@@ -329,9 +370,11 @@ private fun Bench(
 ) {
     val tool = model.tool
     val over = tool?.takeIf { it.tray != StudioTraySize.ROW }
+    val covered = export.isOpen || over != null
     val rest =
         when {
             tool == StudioEditorModel.Tool.ZOOM -> BenchRow.Zooms
+            tool == StudioEditorModel.Tool.CAPTIONS -> BenchRow.Captions
             tool == StudioEditorModel.Tool.HIDE && slots.hide != null -> BenchRow.Hide
             model.selection != TimelineSelection.Nothing -> BenchRow.Selected(model.selection)
             else -> BenchRow.Tools
@@ -340,6 +383,7 @@ private fun Bench(
         Column(
             Modifier.align(if (plan.beside) Alignment.TopCenter else Alignment.BottomCenter)
                 .fillMaxWidth()
+                .then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
             if (!plan.beside) slots.timeline(Modifier.fillMaxWidth().height(plan.timeline))
             AnimatedContent(
@@ -360,10 +404,13 @@ private fun Bench(
                 when (shown) {
                     BenchRow.Tools -> StudioToolRow(model, slots.hide != null, fill)
                     BenchRow.Zooms -> ZoomTray(model, onSuggestZooms, picture.frameAt, fill)
+                    BenchRow.Captions -> slots.captions(fill)
                     BenchRow.Hide -> slots.hide?.invoke(fill)
                     is BenchRow.Selected -> StudioSelectionRow(model, shown.selection, fill)
                 }
             }
+            if (plan.beside && !plan.filmBesidePicture && rest == BenchRow.Tools)
+                Looks(model, picture.stills, Modifier.weight(1f))
         }
         AnimatedContent(
             if (export.isOpen) null to true else over to false,
@@ -377,31 +424,18 @@ private fun Bench(
             label = "studio tray",
         ) { (shown, exports) ->
             val fill =
-                Modifier.fillMaxSize().background(CapTheme.colors.canvas).testTag("studio-panel")
+                Modifier.fillMaxSize()
+                    .background(CapTheme.colors.canvas)
+                    .pointerInput(Unit) {}
+                    .testTag("studio-panel")
             when {
-                exports ->
-                    slots.export(fill.padding(horizontal = 20.dp).testTag("studio-export-panel"))
+                exports -> slots.export(fill.testTag("studio-export-panel"))
                 shown == StudioEditorModel.Tool.BACKGROUND ->
                     BackgroundTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.SHAPE -> ShapeTray(model, picture.stills, fill)
                 shown == StudioEditorModel.Tool.WORDS -> slots.words(fill)
-                shown == StudioEditorModel.Tool.CAPTIONS ->
-                    TallTray(model, shown, fill, slots.captions)
             }
         }
-    }
-}
-
-@Composable
-private fun TallTray(
-    model: StudioEditorModel,
-    tool: StudioEditorModel.Tool,
-    modifier: Modifier,
-    content: @Composable (Modifier) -> Unit,
-) {
-    Column(modifier) {
-        TrayHeader(toolLabel(tool), model::closePanel)
-        content(Modifier.fillMaxWidth().weight(1f))
     }
 }
 

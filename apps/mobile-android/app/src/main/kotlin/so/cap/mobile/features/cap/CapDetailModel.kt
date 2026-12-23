@@ -54,6 +54,7 @@ import so.cap.kit.TimelineMarker
 import so.cap.kit.TranscriptCue
 import so.cap.kit.TranscriptText
 import so.cap.kit.TranscriptionStatus
+import so.cap.kit.UploadProgress
 import so.cap.kit.WebVtt
 import so.cap.mobile.R
 import so.cap.mobile.app.SessionModel
@@ -120,10 +121,18 @@ class CapDetailModel(
     val id: CapId
         get() = target.id
 
+    val preview: CapSummary? = session.knownCap(target.id.rawValue)
+
+    val knownCap: CapSummary?
+        get() = detail?.cap ?: preview
+
     var content: Content by mutableStateOf(Content.Loading)
         private set
 
     var mediaUrl: String? by mutableStateOf(null)
+        private set
+
+    internal var mediaVersion: Long? = null
         private set
 
     var mediaKind by mutableStateOf(PlaybackKind.MP4)
@@ -269,6 +278,12 @@ class CapDetailModel(
         content = Content.Loaded(current.copy(cap = change(current.cap)))
     }
 
+    /** An edit being saved from this phone, which the page doesn't have to ask the server about. */
+    internal fun showProgress(upload: UploadProgress) {
+        val current = detail ?: return
+        content = Content.Loaded(current.copy(cap = current.cap.copy(upload = upload)))
+    }
+
     val isOwner: Boolean
         get() = detail?.cap?.isOwned(session.credentials.userId) == true
 
@@ -378,10 +393,18 @@ class CapDetailModel(
         if (content is Content.Loaded) return
         content = Content.Loading
         val asked = edits.count
+        val early =
+            preview
+                ?.takeIf { it.isPlayable && mediaUrl == null }
+                ?.let {
+                    scope.launch { requestPlayback() }
+                }
         val fresh =
             try {
                 api.cap(id)
             } catch (failure: CapApiException) {
+                early?.cancel()
+                mediaUrl = null
                 content =
                     if (failure.error == CapApiError.Forbidden) accessContent()
                     else Content.Unavailable(failure.error)
@@ -389,7 +412,23 @@ class CapDetailModel(
             }
         apply(fresh, asked)
         restoreFailedComments()
-        attachPlaybackIfNeeded(fresh)
+        early?.join()
+        if (mediaUrl == null) {
+            attachPlaybackIfNeeded(fresh)
+        } else {
+            playNewestVersion(fresh.cap)
+            loadTranscriptIfNeeded()
+        }
+    }
+
+    private val CapSummary.isPlayable: Boolean
+        get() = upload == null && (durationSeconds ?: 0.0) > 0.0
+
+    private fun playNewestVersion(cap: CapSummary) {
+        val version = cap.updatedAt.toEpochMilli()
+        if (mediaVersion == version) return
+        mediaVersion = version
+        playbackAttempt += 1
     }
 
     private fun failedComments(): List<CapComment> =
@@ -489,23 +528,26 @@ class CapDetailModel(
             if (detail.cap.isProcessing) return
             awaitingNewVersion = false
         }
-        try {
-            val playback = api.playback(id)
-            hasPlayback = true
-            transcriptUrl = playback.transcriptUrl
-            val url = SafeUrl.media(playback.url, api.environment)
-            if (url == null) {
-                playbackFailed = true
-            } else {
-                mediaKind = playback.kind
-                mediaUrl = url
-                playbackFailed = false
-                playbackAttempt += 1
-            }
-        } catch (_: CapApiException) {
-            playbackFailed = !detail.cap.isProcessing
-        }
+        if (!requestPlayback()) playbackFailed = hasPlayback || !detail.cap.isProcessing
         loadTranscriptIfNeeded()
+    }
+
+    private suspend fun requestPlayback(): Boolean {
+        val playback =
+            try {
+                api.playback(id)
+            } catch (_: CapApiException) {
+                return false
+            }
+        hasPlayback = true
+        transcriptUrl = playback.transcriptUrl
+        val url = SafeUrl.media(playback.url, api.environment) ?: return false
+        mediaKind = playback.kind
+        mediaVersion = knownCap?.updatedAt?.toEpochMilli()
+        mediaUrl = url
+        playbackFailed = false
+        playbackAttempt += 1
+        return true
     }
 
     suspend fun loadTranscriptIfNeeded() {
@@ -567,11 +609,14 @@ class CapDetailModel(
         if (composerTimestamp == null) composerTimestamp = feedbackTimestamp(playbackTime)
     }
 
-    var composerRequests by mutableIntStateOf(0)
-        private set
+    var wantsComposer by mutableStateOf(false)
+
+    var pinsComments by mutableStateOf(true)
 
     fun requestComposer() {
-        composerRequests += 1
+        if (!commentsEnabled) return
+        section = Section.Comments
+        wantsComposer = true
     }
 
     fun startReply(comment: CapComment) {

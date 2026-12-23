@@ -14,18 +14,33 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
@@ -74,6 +89,25 @@ object CapNavMotion {
                     slideOutVertically(followFinger()) { it }
             }
 
+    // For a Cap, whose picture flies between its thumbnail and the player. A page that slid would
+    // carry the picture off its path, and two half-faded pages would print text over text, so one
+    // page is gone before the other appears and the picture holds the gap.
+    val open: Map<String, Any> =
+        NavDisplay.transitionSpec {
+            appear() togetherWith disappear() + scaleOut(CapMotion.smooth(), OPENED_SCALE)
+        } +
+            NavDisplay.popTransitionSpec {
+                appear() + scaleIn(CapMotion.smooth(), OPENED_SCALE) togetherWith disappear()
+            } +
+            NavDisplay.predictivePopTransitionSpec {
+                appear() + scaleIn(followFinger(), OPENED_SCALE) togetherWith disappear()
+            }
+
+    private fun disappear() = fadeOut(tween(AWAY_MILLIS, easing = LinearEasing))
+
+    private fun appear() =
+        fadeIn(tween(FOLLOW_MILLIS - AWAY_MILLIS, AWAY_MILLIS, easing = LinearEasing))
+
     private fun page() = CapMotion.smooth(IntOffset(1, 1))
 
     private fun <T> followFinger(): FiniteAnimationSpec<T> =
@@ -82,7 +116,9 @@ object CapNavMotion {
     private const val PARALLAX = 4
     private const val COVERED_ALPHA = 0.55f
     private const val COVERED_SCALE = 0.94f
+    private const val OPENED_SCALE = 0.97f
     private const val FOLLOW_MILLIS = 300
+    private const val AWAY_MILLIS = 100
 }
 
 // Pages share one canvas colour, so without an edge the page on top has no visible boundary while
@@ -90,6 +126,9 @@ object CapNavMotion {
 @Composable
 internal fun <T : Any> rememberCapPageDecorator(): NavEntryDecorator<T> = remember {
     NavEntryDecorator { entry ->
+        val edge = remember { mutableStateOf(PageEdge()) }
+        var content by remember { mutableStateOf(IntSize.Zero) }
+        val canvas = CapTheme.colors.canvas
         val shade = CapColorTokens.Midnight.copy(alpha = if (CapTheme.isDark) 0.5f else 0.1f)
         Box(
             Modifier.fillMaxSize()
@@ -114,9 +153,37 @@ internal fun <T : Any> rememberCapPageDecorator(): NavEntryDecorator<T> = rememb
                         size = Size(reach, size.height),
                     )
                 }
-                .background(CapTheme.colors.canvas)
+                .drawBehind {
+                    val start = edge.value.start.takeOrElse { canvas }
+                    val end = edge.value.end(content).takeOrElse { canvas }
+                    val half = Size(size.width / 2, size.height)
+                    val leftToRight = layoutDirection == LayoutDirection.Ltr
+                    drawRect(if (leftToRight) start else end, size = half)
+                    drawRect(if (leftToRight) end else start, Offset(half.width, 0f), half)
+                }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .onSizeChanged { content = it }
         ) {
-            entry.Content()
+            CompositionLocalProvider(LocalPageEdge provides edge) { entry.Content() }
         }
     }
+}
+
+private class PageEdge(
+    val start: Color = Color.Unspecified,
+    val end: (IntSize) -> Color = { start },
+)
+
+private val LocalPageEdge = staticCompositionLocalOf<MutableState<PageEdge>?> { null }
+
+/**
+ * The colour a page continues in beside a camera or navigation bar on the long side, where its
+ * content doesn't go. Without it that strip is canvas. [end] gets the size of the page's content,
+ * for a page that puts another surface at its end when there is room.
+ */
+@Composable
+fun CapPageEdge(start: Color, end: (IntSize) -> Color = { start }) {
+    val edge = LocalPageEdge.current ?: return
+    val page = remember(start, end) { PageEdge(start, end) }
+    SideEffect { edge.value = page }
 }

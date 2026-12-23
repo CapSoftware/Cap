@@ -24,6 +24,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -42,6 +44,7 @@ import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -63,11 +66,13 @@ import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
 import so.cap.kit.InkChoice
 import so.cap.kit.OverlaySide
+import so.cap.media.CameraCapture
+import so.cap.media.TrackFile
+import so.cap.mobile.services.BubbleCamera
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenRecordingState
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.StudioRecordingState
-import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
@@ -163,10 +168,12 @@ class OverlayTest {
         val bounds = bubble.visibleBounds
         await { relay.stored.containsKey("segments/video/segment_004.m4s") }
 
-        val frame =
-            frame("segments/video/init.mp4", "segments/video/segment_004.m4s") {
-                relay.stored.getValue(it)
-            }
+        val joined = File(app.cacheDir, "overlay-instant.mp4")
+        joined.outputStream().use { out ->
+            out.write(relay.stored.getValue("segments/video/init.mp4"))
+            out.write(relay.stored.getValue("segments/video/segment_004.m4s"))
+        }
+        val frame = frame(joined)
         File(app.cacheDir, "frame-instant-${Build.VERSION.SDK_INT}.png").outputStream().use {
             frame.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -183,7 +190,12 @@ class OverlayTest {
     fun thePillPausesResumesAndStopsTheRecordingAndThePauseIsLeftOut() {
         overlay(allowed = true)
         startInstant()
-        val started = SystemClock.elapsedRealtime()
+        val started = waitFor {
+            ScreenRecordingService.current
+                .filterIsInstance<ScreenRecordingState.Recording>()
+                .first()
+        }
+            .startedAt
         device.pressHome()
 
         openControls()
@@ -206,7 +218,7 @@ class OverlayTest {
         val paused = SystemClock.elapsedRealtime() - pausedAt
         tap(STOP)
         waitFor { ScreenRecordingService.current.first { it == ScreenRecordingState.Idle } }
-        val total = SystemClock.elapsedRealtime() - started
+        val total = System.currentTimeMillis() - started
 
         assertNull(device.findObject(By.desc(BUBBLE)))
         val completion = JSONObject(waitFor { relay.completed.await() })
@@ -236,9 +248,10 @@ class OverlayTest {
         assertNotNull(device.wait(Until.findObject(By.desc(PAUSE)), WAIT_MILLIS))
         assertNull(device.findObject(By.desc(HANDLE)))
         save("overlay-studio-pill")
-        val segments = studioSegments()
-        await { File(segments, "video_000004.m4s").exists() }
-        val frame = frame("video_init.mp4", "video_000004.m4s") { File(segments, it).readBytes() }
+        val screen = app.services.studioProjects.screen(studioRecording())
+        repeat(3) { awaitMore(screen) }
+        val copy = screen.copyTo(File(app.cacheDir, "overlay-studio.mp4"), overwrite = true)
+        val frame = frame(copy, at = TrackFile.finish(copy).videoSeconds)
         File(app.cacheDir, "frame-studio-${Build.VERSION.SDK_INT}.png").outputStream().use {
             frame.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
@@ -248,7 +261,12 @@ class OverlayTest {
     fun aPausedStudioRecordingLeavesThePauseOutOfItsProject() {
         overlay(allowed = true)
         startStudio()
-        val started = SystemClock.elapsedRealtime()
+        val started = waitFor {
+            StudioRecordingService.current
+                .filterIsInstance<StudioRecordingState.Recording>()
+                .first()
+        }
+            .startedAt
         device.pressHome()
 
         openControls()
@@ -274,7 +292,7 @@ class OverlayTest {
             StudioRecordingService.current.first { it is StudioRecordingState.Saved }
                 as StudioRecordingState.Saved
         }
-        val total = SystemClock.elapsedRealtime() - started
+        val total = System.currentTimeMillis() - started
 
         val project = app.services.studioProjects.load(saved.projectId)
         assertNotNull(project)
@@ -294,9 +312,9 @@ class OverlayTest {
         startStudio()
         device.pressHome()
 
+        val recordingTo = app.services.studioProjects.screen(studioRecording())
         repeat(3) { pause ->
-            val segments = screenSegmentCount()
-            await { screenSegmentCount() > segments }
+            awaitMore(recordingTo)
             tap(PAUSE)
             waitFor {
                 StudioRecordingService.current.first {
@@ -391,7 +409,7 @@ class OverlayTest {
     }
 
     @Test
-    fun undoTakesTheLastMarkBack() {
+    fun undoTakesTheLastMarkBackForGood() {
         overlay(allowed = true)
         startInstant()
         device.pressHome()
@@ -408,7 +426,19 @@ class OverlayTest {
         device.wait(Until.findObject(By.desc("Undo the last mark")), WAIT_MILLIS).click()
 
         await { screenPixel(middle, y) == before }
-        device.findObject(By.desc(DRAW_DONE)).click()
+
+        val under = y + device.displayHeight / 16
+        val clear = screenPixel(middle, under)
+        val down = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, down, x, under)
+        for (step in 1..DRAW_STEPS) {
+            val along = x + (device.displayWidth / 2 - x) * step / DRAW_STEPS
+            touch(MotionEvent.ACTION_MOVE, down, along, under)
+        }
+        await { screenPixel(middle, under) != clear }
+        assertEquals("the undone mark came back", before, screenPixel(middle, y))
+        touch(MotionEvent.ACTION_UP, down, device.displayWidth / 2, under)
+        tap(DRAW_DONE)
     }
 
     @Test
@@ -494,6 +524,68 @@ class OverlayTest {
     }
 
     @Test
+    fun aShortFlickThrowsTheBubbleToTheFarCorner() {
+        overlay(allowed = true)
+        openRecorderScreen()
+        startInstant()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
+        val before = checkNotNull(frame(BUBBLE_WINDOW))
+        val fromX = before.centerX()
+        val fromY = before.centerY()
+        val down = SystemClock.uptimeMillis()
+
+        touch(MotionEvent.ACTION_DOWN, down, fromX, fromY, down)
+        for (step in 1..6) {
+            touch(
+                MotionEvent.ACTION_MOVE,
+                down,
+                fromX - 40 * step,
+                fromY - 70 * step,
+                down + 8 * step,
+            )
+        }
+        touch(MotionEvent.ACTION_UP, down, fromX - 240, fromY - 420, down + 50)
+
+        await {
+            frame(BUBBLE_WINDOW)?.let {
+                it.right < device.displayWidth / 2 && it.bottom < device.displayHeight / 2
+            } == true
+        }
+        val kept = waitFor { app.services.capture.bubble() }
+        assertEquals(OverlaySide.LEFT, kept.side)
+        assertEquals(0.0, kept.along, 0.0)
+    }
+
+    @Test
+    fun aBubbleIsLeftWhereTheFingerLiftsEvenIfTheLastMoveNeverCame() {
+        overlay(allowed = true)
+        openRecorderScreen()
+        startInstant()
+        val bubble = device.wait(Until.findObject(By.desc(BUBBLE)), WAIT_MILLIS)
+        assertNotNull(bubble)
+        await { frame(BUBBLE_WINDOW)?.let { it.right > device.displayWidth * 3 / 4 } == true }
+        val before = checkNotNull(frame(BUBBLE_WINDOW))
+        val fromX = before.centerX()
+        val fromY = before.centerY()
+        val down = SystemClock.uptimeMillis()
+
+        touch(MotionEvent.ACTION_DOWN, down, fromX, fromY, down)
+        touch(MotionEvent.ACTION_MOVE, down, fromX - 60, fromY - 60, down + 20)
+        touch(
+            MotionEvent.ACTION_UP,
+            down,
+            device.displayWidth / 5,
+            device.displayHeight / 4,
+            down + 400,
+        )
+
+        await { waitFor { app.services.capture.bubble() }.side == OverlaySide.LEFT }
+        assertEquals(0.0, waitFor { app.services.capture.bubble() }.along, 0.0)
+    }
+
+    @Test
     fun pinchingTheBubbleResizesItAndTheSizeIsKept() {
         overlay(allowed = true)
         startInstant()
@@ -567,11 +659,9 @@ class OverlayTest {
         overlay(allowed = true)
         startStudio()
         device.pressHome()
-        val root = app.services.studioProjects.directory("x").parentFile!!
-        val camera = File(root.listFiles()!!.single { it.isDirectory }, "camera-segments")
-        val atHome = camera.list().orEmpty().count { it.endsWith(".m4s") }
+        val camera = app.services.studioProjects.camera(studioRecording())
 
-        await { camera.list().orEmpty().count { it.endsWith(".m4s") } >= atHome + 3 }
+        repeat(3) { awaitMore(camera) }
 
         assertTrue(StudioRecordingService.current.value is StudioRecordingState.Recording)
     }
@@ -580,7 +670,7 @@ class OverlayTest {
     fun withoutThePermissionCapExplainsAndNotNowRecordsAsBefore() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasText(OFF)).assertExists()
         save("overlay-off-chip")
@@ -608,7 +698,7 @@ class OverlayTest {
         app.services.capture.setOverlayDeclined(true)
         waitFor { app.services.capture.overlayDeclined.first { it } }
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
 
@@ -623,7 +713,7 @@ class OverlayTest {
     fun continuingOpensSettingsAndRecordingStartsWithTheOverlayOnReturn() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -643,7 +733,7 @@ class OverlayTest {
     fun comingBackFromSettingsWithoutThePermissionRecordsWithoutTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -762,7 +852,7 @@ class OverlayTest {
     fun backingOutOfTheSheetStartsNothingAndAsksAgainNextTime() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText(SHEET_TITLE)).assertExists()
@@ -786,7 +876,7 @@ class OverlayTest {
     fun returningFromTheOverlaySettingsStartsTheRecordingWithTheOverlay() {
         overlay(allowed = false)
         openRecorderScreen()
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         compose.onNode(hasText("Open Settings")).performClick()
@@ -856,10 +946,24 @@ class OverlayTest {
     private fun screenPixel(x: Int, y: Int): Int =
         checkNotNull(instrumentation.uiAutomation.takeScreenshot()).getPixel(x, y)
 
+    private fun touch(
+        action: Int,
+        down: Long,
+        x: Int,
+        y: Int,
+        at: Long = SystemClock.uptimeMillis(),
+    ) {
+        val event = MotionEvent.obtain(down, at, action, x.toFloat(), y.toFloat(), 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true))
+        event.recycle()
+    }
+
     private fun takeCamera(handler: Handler): CameraDevice {
         val manager = app.getSystemService(CameraManager::class.java)
         val facing =
-            if (hasFrontCamera(app)) CameraCharacteristics.LENS_FACING_FRONT
+            if (BubbleCamera.available(app) == CameraCapture.Facing.FRONT)
+                CameraCharacteristics.LENS_FACING_FRONT
             else CameraCharacteristics.LENS_FACING_BACK
         val id =
             manager.cameraIdList.first {
@@ -962,7 +1066,7 @@ class OverlayTest {
     }
 
     private fun beginInstant() {
-        compose.onNode(hasText("Source")).performClick()
+        compose.onNode(hasTestTag("recording-source")).performClick()
         compose.onNode(hasText("Screen") and hasTestTag("source-SCREEN")).performClick()
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
@@ -1007,8 +1111,10 @@ class OverlayTest {
         assertTrue(device.wait(Until.gone(By.desc(RESUME)), WAIT_MILLIS))
     }
 
-    private fun screenSegmentCount(): Int =
-        studioSegments().listFiles { file -> file.name.endsWith(".m4s") }?.size ?: 0
+    private fun awaitMore(track: File) {
+        val written = track.length()
+        await { track.length() > written }
+    }
 
     private fun trackDuration(file: File): Double {
         val extractor = MediaExtractor()
@@ -1021,24 +1127,22 @@ class OverlayTest {
         return format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
     }
 
-    private fun studioSegments(): File {
+    private fun studioRecording(): String {
         val root = app.services.studioProjects.directory("x").parentFile!!
-        return File(root.listFiles()!!.single { it.isDirectory }, "screen-segments")
+        return root.listFiles()!!.single { it.isDirectory }.name
     }
 
-    private fun frame(init: String, segment: String, read: (String) -> ByteArray): Bitmap {
-        val joined = File(app.cacheDir, "overlay-frame.mp4")
-        joined.outputStream().use { out ->
-            out.write(read(init))
-            out.write(read(segment))
-        }
+    private fun frame(video: File, at: Double = 0.0): Bitmap {
         val extractor = MediaExtractor()
-        extractor.setDataSource(joined.path)
+        extractor.setDataSource(video.path)
         val track =
             (0 until extractor.trackCount).first {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("video/")
             }
         extractor.selectTrack(track)
+        if (at > 0) {
+            extractor.seekTo((at * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        }
         val format = extractor.getTrackFormat(track)
         format.setInteger(
             MediaFormat.KEY_COLOR_FORMAT,

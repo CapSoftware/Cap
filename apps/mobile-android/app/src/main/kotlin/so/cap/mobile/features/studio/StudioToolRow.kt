@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -188,6 +189,9 @@ internal fun StudioSelectionRow(
 @Composable
 private fun SpeedRow(model: StudioEditorModel, onBack: () -> Unit, modifier: Modifier) {
     val haptics = rememberCapHaptics()
+    val quiet = model.quietParts
+    val saved =
+        remember(quiet, model.timeline) { model.project.quietSecondsSaved(quiet) }.roundToInt()
     BackHandler(onBack = onBack)
     Row(
         modifier.testTag("studio-speed-row").selectableGroup(),
@@ -200,6 +204,13 @@ private fun SpeedRow(model: StudioEditorModel, onBack: () -> Unit, modifier: Mod
             contentPadding = PaddingValues(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (saved > 0)
+                item {
+                    QuietParts(saved) {
+                        haptics.detent()
+                        model.speedUpQuietParts(quiet)
+                    }
+                }
             items(Studio.SPEEDS) { speed ->
                 val chosen = speed == model.clipSpeed
                 Box(
@@ -221,6 +232,32 @@ private fun SpeedRow(model: StudioEditorModel, onBack: () -> Unit, modifier: Mod
                 }
             }
         }
+    }
+}
+
+/** Plays every long pause fast, in all clips. It goes once there is nothing left to save. */
+@Composable
+private fun QuietParts(seconds: Int, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxHeight()
+            .testTag("studio-speed-quiet")
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            stringResource(R.string.studio_speed_quiet),
+            style = CapType.control,
+            color = Color.White,
+            maxLines = 1,
+        )
+        Text(
+            pluralStringResource(R.plurals.studio_speed_quiet_saves, seconds, seconds),
+            style = CapType.secondary.monospacedDigit(),
+            color = CapTheme.colors.onCanvasSecondary,
+            maxLines = 1,
+        )
     }
 }
 
@@ -449,7 +486,7 @@ private fun RowSlider(
                 maxLines = 1,
             )
         }
-        TickTrack(label, format(value), value, range, step, onAdjust, onFinished, modifier)
+        StepSlider(label, format(value), value, range, step, onAdjust, onFinished, modifier)
     }
 }
 

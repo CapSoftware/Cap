@@ -58,6 +58,13 @@ class Notifications(
         )
         manager.createNotificationChannel(
             NotificationChannel(
+                EXPORTS,
+                context.getString(R.string.notification_channel_exports),
+                NotificationManager.IMPORTANCE_LOW,
+            )
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
                     PROBLEMS,
                     context.getString(R.string.notification_channel_problems),
                     NotificationManager.IMPORTANCE_DEFAULT,
@@ -82,6 +89,50 @@ class Notifications(
                     )
                     .build()
             )
+            .build()
+
+    fun exporting(percent: Int, timeLeft: String, cancel: PendingIntent): Notification =
+        builder(EXPORTS, context.getString(R.string.export_notification_title), null)
+            .setSmallIcon(CapIcons.Download)
+            .setContentText(timeLeft)
+            .setOngoing(true)
+            .setGroup(LIVE)
+            .setProgress(100, percent, percent == 0)
+            .addAction(
+                Notification.Action.Builder(
+                        null as Icon?,
+                        context.getString(R.string.export_stop),
+                        cancel,
+                    )
+                    .build()
+            )
+            .also {
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                        Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                ) {
+                    it.setRequestPromotedOngoing(true).setShortCriticalText("$percent%")
+                }
+            }
+            .build()
+
+    fun exported(title: String, saved: Boolean): Notification =
+        builder(
+                EXPORTS,
+                context.getString(if (saved) R.string.export_saved else R.string.export_ready),
+                null,
+            )
+            .setSmallIcon(CapIcons.CheckCircle)
+            .setContentText(title)
+            .setAutoCancel(true)
+            .build()
+
+    fun exportFailed(message: String): Notification =
+        builder(EXPORTS, context.getString(R.string.export_stopped), null)
+            .setSmallIcon(CapIcons.Error)
+            .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
+            .setAutoCancel(true)
             .build()
 
     fun recording(
@@ -473,9 +524,10 @@ class Notifications(
         // a tap would open the bundle instead of stopping the recording.
         private const val LIVE = "live"
 
-        private const val UPLOADS = "uploads"
-        private const val RECORDING = "recording"
-        private const val TRANSCRIPTION = "transcription"
+        const val UPLOADS = "uploads"
+        const val RECORDING = "recording"
+        const val TRANSCRIPTION = "transcription"
+        const val EXPORTS = "exports"
         private const val PROBLEMS = "problems"
         private const val ID = 1
         private val READY_TIMEOUT = 60.minutes

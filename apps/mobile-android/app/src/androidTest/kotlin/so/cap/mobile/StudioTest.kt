@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.UiModeManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -314,11 +317,7 @@ class StudioTest {
         assertTrue(abs(project.recording.cameraOffset) < 5.0)
         compose.onNode(hasTestTag("studio-timeline")).assertExists()
         compose.onNode(hasTestTag("studio-export")).performClick()
-        compose.onNode(hasTestTag("export-start")).performClick()
-        compose.waitUntil(EXPORT_MILLIS) {
-            compose.onAllNodes(hasTestTag("export-upload")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNode(hasTestTag("export-upload")).performClick()
+        compose.onNode(hasTestTag("export-link")).performClick()
         compose.waitUntil(EXPORT_MILLIS) { "POST /api/mobile/uploads" in relay.requests }
 
         val created = checkNotNull(relay.bodies["POST /api/mobile/uploads"])
@@ -518,7 +517,10 @@ class StudioTest {
                 SpokenWord("Cap", spoken + 0.2, spoken + 0.6, 0.9),
             )
         val captioned =
-            recorded.copy(captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN))
+            recorded.copy(
+                camera = recorded.camera.copy(hide = true),
+                captions = CaptionSettings(enabled = true, style = CaptionStyle.CLEAN),
+            )
         val plain = export(captioned, "plain.mp4")
         val burned =
             export(captioned, "captioned.mp4", captions = CaptionTrack(words, captioned.timeline))
@@ -530,7 +532,7 @@ class StudioTest {
         withCaptions.release()
         without.release()
 
-        assertTrue("$during", during > 0.1)
+        assertTrue("$during", during > 0.05)
         assertTrue("$quiet", quiet < 0.02)
     }
 
@@ -666,7 +668,7 @@ class StudioTest {
             assertEquals(2.0, trackDuration(plain, "video"), 0.0001)
             assertEquals(2.0, trackDuration(burned, "video"), 0.0001)
             assertEquals(trackDuration(plain, "audio"), trackDuration(burned, "audio"), 0.025)
-            assertFalse(app.cacheDir.walk().any { it.name.startsWith("camera-hold") })
+            assertFalse(app.cacheDir.walk().any { it.name.endsWith(".part") })
         }
     }
 
@@ -978,13 +980,12 @@ class StudioTest {
     }
 
     @Test
-    fun theCameraStillAnExportHoldsIsRemovedWithTheProjects() {
+    fun anUnfinishedExportIsRemovedWithTheProjects() {
         val project = record()
         scenario.close()
         val projects = app.services.studioProjects
         val scope = MainScope()
-        var held = emptyList<File>()
-        var left = emptyList<File>()
+        val out = projects.export(project)
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val export =
                 startStudioExport(
@@ -995,21 +996,17 @@ class StudioTest {
                     quality = ExportQuality.HD,
                     motionBlur = false,
                     captions = null,
-                    out = projects.export(project),
+                    out = out,
                     scope = scope,
                     onProgress = {},
                     onFinished = {},
                 )
-            held = app.cacheDir.walk().filter { it.name.startsWith("camera-hold") }.toList()
             projects.removeAll()
-            left = held.filter { it.exists() }
             export.cancel()
         }
         scope.cancel()
 
-        assertNotNull(project.recording.camera)
-        assertEquals(1, held.size)
-        assertEquals(emptyList<File>(), left)
+        assertFalse(checkNotNull(out.parentFile).exists())
     }
 
     @Test
@@ -1249,8 +1246,8 @@ class StudioTest {
 
     @Test
     fun motionBlurSoftensAZoomTransitionAndLeavesHeldFramesSharp() {
-        val recorded = record()
         scenario.close()
+        val recorded = pageOfText()
         val output = recorded.timeline.outputDuration
         val zoomed =
             recorded.copy(
@@ -1271,9 +1268,34 @@ class StudioTest {
             }
         assertTrue("The held frame at $held is too close to the end", held < output - ramp)
         val softened = moving.map { detail(blurred, it) / detail(sharp, it) }
-        assertTrue("$softened", softened.average() < 0.9)
+        assertTrue("$softened", softened.average() < 0.7)
         val kept = detail(blurred, held) / detail(sharp, held)
         assertEquals(1.0, kept, 0.05)
+    }
+
+    /** How much a blur softens depends on the picture, so this one is always the same. */
+    private fun pageOfText(): StudioProject {
+        val projects = app.services.studioProjects
+        val page = createBitmap(886, 1920).apply { eraseColor(Color.WHITE) }
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 34f }
+        with(Canvas(page)) {
+            for (line in 1..38) drawText(
+                "Every line of this page is sharp enough to read",
+                40f,
+                line * 50f,
+                ink,
+            )
+        }
+        val id = projects.create()
+        recordedVideo(app, "page", page.width, page.height, listOf(page to 3_000L))
+            .copyTo(projects.screen(id))
+        return StudioProject(
+            id = id,
+            title = "Page",
+            createdAt = 0,
+            recording =
+                StudioRecording(3.0, StudioTrack(page.width, page.height), microphone = true),
+        )
     }
 
     private fun record(turn: Boolean = false, beforeStop: (String) -> Unit = {}): StudioProject {

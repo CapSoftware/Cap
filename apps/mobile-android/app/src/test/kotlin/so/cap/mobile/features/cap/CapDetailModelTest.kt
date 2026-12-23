@@ -1,6 +1,8 @@
 package so.cap.mobile.features.cap
 
 import androidx.media3.common.MimeTypes
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
@@ -610,6 +612,34 @@ class CapDetailModelTest {
 
         assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
         assertFalse(model.playbackFailed)
+    }
+
+    @Test
+    fun aCapFromTheLibraryAsksForItsVideoWithoutWaitingForThePage() = runBlocking {
+        val asked = CountDownLatch(1)
+        val serve = serving()
+        val first = model { request ->
+            when {
+                request.path.startsWith("/api/mobile/caps?") ->
+                    json(Samples.page(listOf(Samples.cap("cap_a", title = "Walkthrough"))))
+                request.path == "/api/mobile/caps/cap_a" ->
+                    if (asked.await(5, TimeUnit.SECONDS)) serve(request)
+                    else json("{}", status = 500)
+                else -> {
+                    if (request.path.endsWith("/playback")) asked.countDown()
+                    serve(request)
+                }
+            }
+        }
+        session.library(LibraryKey("org_cap", LibraryScope.Personal, null)).refresh().join()
+        val model = CapDetailModel(first.target, session.api, OkHttpClient(), session, clock.scope)
+        assertEquals("Walkthrough", model.knownCap?.title)
+
+        model.load().join()
+
+        assertTrue(model.content is Content.Loaded)
+        assertEquals("${checkNotNull(server).environment.baseUrl}/media/demo.mp4", model.mediaUrl)
+        assertEquals(1, requests("GET", "/api/mobile/caps/cap_a/playback"))
     }
 
     @Test

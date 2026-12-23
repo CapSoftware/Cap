@@ -14,9 +14,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import so.cap.kit.BubbleSpot
 import so.cap.kit.DockSpot
@@ -43,6 +45,12 @@ class CapturePreferences(file: File) {
         CaptureSelection(it[MODE], it[INSTANT_MODE])
     }
 
+    private val latest = selectionUpdates.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** What is saved, or null while the file is still being read. */
+    val loadedSelection: CaptureSelection?
+        get() = latest.value
+
     suspend fun selection(): CaptureSelection = selectionUpdates.first()
 
     suspend fun mode(): String? = selection().mode
@@ -65,14 +73,16 @@ class CapturePreferences(file: File) {
         }
     }
 
-    suspend fun bubble(): BubbleSpot {
+    suspend fun bubble(): BubbleSpot = keptBubble() ?: BubbleSpot.DEFAULT
+
+    suspend fun keptBubble(): BubbleSpot? {
         val stored = read()
         val side =
             stored[BUBBLE_SIDE]?.let { saved ->
                 OverlaySide.entries.firstOrNull { it.name == saved }
-            } ?: return BubbleSpot.DEFAULT
-        val along = stored[BUBBLE_ALONG] ?: return BubbleSpot.DEFAULT
-        val size = stored[BUBBLE_SIZE] ?: return BubbleSpot.DEFAULT
+            } ?: return null
+        val along = stored[BUBBLE_ALONG] ?: return null
+        val size = stored[BUBBLE_SIZE] ?: return null
         return BubbleSpot(side, along, size).held()
     }
 

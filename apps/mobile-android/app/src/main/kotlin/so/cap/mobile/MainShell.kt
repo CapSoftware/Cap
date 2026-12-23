@@ -9,12 +9,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,14 +23,18 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,6 +56,7 @@ import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.CapturePreferences
 import so.cap.mobile.app.FirstRunPreferences
 import so.cap.mobile.app.LibraryScope
+import so.cap.mobile.app.PhoneStorage
 import so.cap.mobile.app.RecentStatus
 import so.cap.mobile.app.RecorderSurfaceCenter
 import so.cap.mobile.app.RecordingCoordinator
@@ -66,9 +68,11 @@ import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.app.Toast
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.designsystem.CapColorTokens
 import so.cap.mobile.designsystem.CapIcons
 import so.cap.mobile.designsystem.CapMotion
 import so.cap.mobile.designsystem.CapNavMotion
+import so.cap.mobile.designsystem.CapPageEdge
 import so.cap.mobile.designsystem.CapScreen
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
@@ -77,7 +81,9 @@ import so.cap.mobile.features.analytics.AnalyticsScope
 import so.cap.mobile.features.analytics.AnalyticsScreen
 import so.cap.mobile.features.cap.CapDetailModels
 import so.cap.mobile.features.cap.CapDetailScreen
+import so.cap.mobile.features.cap.ViewerGeometry
 import so.cap.mobile.features.edit.EditorOutcome
+import so.cap.mobile.features.edit.EditorPoster
 import so.cap.mobile.features.edit.EditorScreen
 import so.cap.mobile.features.home.AddAction
 import so.cap.mobile.features.home.FolderScreen
@@ -97,16 +103,11 @@ import so.cap.mobile.features.record.AfterScreen
 import so.cap.mobile.features.record.RecordScreen
 import so.cap.mobile.features.record.RecorderLaunchRequests
 import so.cap.mobile.features.screenshot.ScreenshotRoute
-import so.cap.mobile.features.settings.CaptionSettingsScreen
-import so.cap.mobile.features.settings.CaptionSettingsSummary
-import so.cap.mobile.features.settings.DeleteAccountScreen
-import so.cap.mobile.features.settings.NotificationSettingsScreen
-import so.cap.mobile.features.settings.OrganizationScreen
-import so.cap.mobile.features.settings.OrganizationSettingsScreen
-import so.cap.mobile.features.settings.ProfileScreen
-import so.cap.mobile.features.settings.RecordingDefaultsScreen
 import so.cap.mobile.features.settings.SettingsDestination
-import so.cap.mobile.features.settings.SettingsScreen
+import so.cap.mobile.features.settings.SettingsDetail
+import so.cap.mobile.features.settings.SettingsHome
+import so.cap.mobile.features.settings.SettingsLinks
+import so.cap.mobile.features.settings.SettingsSources
 import so.cap.mobile.features.studio.StudioRoute
 import so.cap.mobile.services.ScreenRecordingService
 import so.cap.mobile.services.ScreenshotService
@@ -170,6 +171,7 @@ fun MainShell(
     screenshotProjects: ScreenshotProjects,
     mediaClient: OkHttpClient,
     speechModels: SpeechModels,
+    storage: PhoneStorage,
 ) {
     val recorderLaunches = remember { RecorderLaunchRequests() }
     val backStack = rememberNavBackStack(Route.Main)
@@ -226,6 +228,7 @@ fun MainShell(
     }
 
     val afterItem = recordings.afterItem()
+    val recorderInFront = top == Route.Main || top is Route.Record
     val inLibrary = backStack.canSplitLibrary()
     val twoPane = isLargeWindow() && inLibrary
     var libraryOrganization by rememberSaveable { mutableStateOf(session.organizationId) }
@@ -238,18 +241,16 @@ fun MainShell(
     val waitingForInput = loomSheetOpen || session.folderDraft != null
     val surface by surfaces.state.collectAsState()
     val screenRecording by ScreenRecordingService.current.collectAsState()
-    val capturing by remember(surfaces) { derivedStateOf { surface.active != null } }
+    var recorderDark by remember { mutableStateOf(false) }
     val captureBlocksShare by
         remember(surfaces) {
             derivedStateOf { surface.blocksShare(screenRecording, studioRecording) }
         }
-    val darkBars =
-        CapTheme.isDark ||
-            editing ||
-            (afterItem == null && capturing && (top == Route.Main || top is Route.Record))
+    val darkBars = CapTheme.isDark || editing || (recorderDark && recorderInFront)
+    val capInFront = top is Route.Cap && !twoPane && afterItem == null
     SystemBarIcons(
-        darkStatusBar = darkBars || (top is Route.Cap && !twoPane && afterItem == null),
-        darkNavigationBar = darkBars,
+        darkStatusBar = darkBars || capInFront,
+        darkNavigationBar = darkBars || (capInFront && navigationBarIsAtTheSide()),
     )
     val deferShare = editing || waitingForInput || afterItem != null || captureBlocksShare
     LaunchedEffect(shareLink, deferShare) {
@@ -276,7 +277,14 @@ fun MainShell(
     val notificationPermissions = rememberRuntimePermissionRequester(firstRun)
     val askForNotifications = {
         if (!RuntimeAppPermission.Notifications.granted(context)) {
-            notificationPermissions.ask(RuntimeAppPermission.Notifications) {}
+            notificationPermissions.askOnce(RuntimeAppPermission.Notifications) {}
+        }
+    }
+    val dismissAfter = {
+        recordings.dismissAfter()
+        if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
+            if (RuntimeAppPermission.Notifications.granted(context)) offerTile(context, firstRun)
+            askForNotifications()
         }
     }
     val leaveHome = {
@@ -345,20 +353,33 @@ fun MainShell(
         )
     }
 
+    val settingsSources =
+        remember(session, settings, capture, firstRun, speechModels, storage, version) {
+            SettingsSources(session, settings, capture, firstRun, speechModels, storage, version)
+        }
+    val signOut by rememberUpdatedState(onSignOut)
+    val settingsLinks =
+        remember(backStack) {
+            SettingsLinks(
+                openCap = { backStack.add(Route.Cap(it)) },
+                openProject = { backStack.add(Route.Studio(it)) },
+                signOut = { signOut() },
+            )
+        }
+
     Box(Modifier.fillMaxSize()) {
         LibraryDisplay(
             backStack = backStack,
             twoPane = twoPane,
-            modifier =
-                Modifier.fillMaxSize()
-                    .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                    ),
+            modifier = Modifier.fillMaxSize(),
             onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
             entryProvider =
                 entryProvider {
                     val recorder: @Composable (Route) -> Unit = { route ->
                         val current = backStack.lastOrNull() == route
+                        CapPageEdge(
+                            if (recorderDark) CapColorTokens.Midnight else CapTheme.colors.canvas
+                        )
                         RecordScreen(
                             session = session,
                             coordinator = recordings,
@@ -371,6 +392,7 @@ fun MainShell(
                             screenshotProjects = screenshotProjects,
                             surfaces = surfaces,
                             current = current,
+                            onDark = { recorderDark = it },
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == route) {
                                     backStack.add(Route.Settings)
@@ -387,6 +409,7 @@ fun MainShell(
                             onOpenCap = { id -> backStack.add(Route.Cap(id)) },
                             failedRecordings = recordings.failedRecordings,
                             onOpenFailedRecording = recordings::openAfter,
+                            onCloseResult = dismissAfter,
                         )
                     }
                     entry<Route.Main> { recorder(it) }
@@ -395,6 +418,7 @@ fun MainShell(
                         HomeScreen(
                             session = session,
                             uploads = uploads,
+                            media = mediaClient,
                             onOpenFolder = { folder, scope ->
                                 backStack.openFromLibrary(
                                     Route.Caps,
@@ -415,6 +439,7 @@ fun MainShell(
                         FolderScreen(
                             session = session,
                             uploads = uploads,
+                            media = mediaClient,
                             folderId = route.id,
                             name = route.name,
                             scope =
@@ -428,7 +453,8 @@ fun MainShell(
                             onAdd = addIn(route.id),
                         )
                     }
-                    entry<Route.Cap> { route ->
+                    entry<Route.Cap>(metadata = CapNavMotion.open) { route ->
+                        CapEdge()
                         WhileShown(route, shown)
                         val model = capModels.model(route, session)
                         CapDetailScreen(
@@ -454,6 +480,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Studio>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         StudioRoute(
                             projectId = route.id,
                             projects = studioProjects,
@@ -465,6 +492,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Screenshot>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         ScreenshotRoute(
                             id = route.id,
                             projects = screenshotProjects,
@@ -474,6 +502,7 @@ fun MainShell(
                         )
                     }
                     entry<Route.Edit>(metadata = CapNavMotion.rise) { route ->
+                        CapPageEdge(CapTheme.colors.viewer)
                         WhileShown(route, shown)
                         val id = checkNotNull(CapId.parse(route.id))
                         val state =
@@ -485,6 +514,7 @@ fun MainShell(
                         EditorScreen(
                             model = capModels.editor(id, route.title, state),
                             preview = capModels.editorPreview(id),
+                            poster = { capModels.editorCap(id)?.let { EditorPoster(it) } },
                             onFinished = { outcome ->
                                 backStack.remove(route)
                                 val cap =
@@ -495,14 +525,14 @@ fun MainShell(
                                     EditorOutcome.Cancelled -> {}
                                     EditorOutcome.Saved -> {
                                         session.toasts.show(
-                                            "Saving your edit. Your Cap updates in a moment.",
+                                            "Saving your edit. You can leave, it carries on.",
                                             CapIcons.Cut,
                                         )
                                         cap?.let(capModels::newVersion)
                                     }
                                     EditorOutcome.Restored -> {
                                         session.toasts.show(
-                                            "Restoring the original. Your Cap updates in a moment.",
+                                            "Restoring the original. You can leave, it carries on.",
                                             CapIcons.History,
                                         )
                                         cap?.let(capModels::newVersion)
@@ -535,83 +565,35 @@ fun MainShell(
                         }
                     }
                     entry<Route.Settings> {
-                        SettingsScreen(
-                            session = session,
-                            settings = settings,
-                            version = version,
+                        SettingsHome(
+                            sources = settingsSources,
+                            links = settingsLinks,
                             signingOut = signingOut,
-                            onSignOut = onSignOut,
-                            onClose = { backStack.popCurrent(Route.Settings) },
-                            onOpenFolders = {
-                                session.beginFolder()
-                                backStack.removeAll { it != Route.Main }
-                                backStack.add(Route.Caps)
-                            },
-                            onImportLoom = {
-                                loomSheetOpen = true
-                                backStack.removeLastOrNull()
-                            },
                             onOpen = { destination ->
                                 if (backStack.lastOrNull() == Route.Settings) {
                                     backStack.add(Route.SettingsPage(destination))
                                 }
                             },
-                            extraSections = {
-                                CaptionSettingsSummary(speechModels) {
-                                    backStack.add(Route.SettingsPage(SettingsDestination.Captions))
-                                }
-                            },
+                            onClose = { backStack.popCurrent(Route.Settings) },
                         )
                     }
                     entry<Route.SettingsPage> { route ->
-                        val back = { backStack.popCurrent(route) }
-                        when (route.destination) {
-                            SettingsDestination.Profile -> ProfileScreen(session) { back() }
-                            SettingsDestination.Organization ->
-                                OrganizationScreen(
-                                    session = session,
-                                    onBack = back,
-                                    onOpenSettings = {
-                                        backStack.add(
-                                            Route.SettingsPage(
-                                                SettingsDestination.OrganizationSettings
-                                            )
-                                        )
-                                    },
-                                )
-                            SettingsDestination.OrganizationSettings ->
-                                OrganizationSettingsScreen(session) { back() }
-                            SettingsDestination.RecordingDefaults ->
-                                RecordingDefaultsScreen(settings) { back() }
-                            SettingsDestination.Notifications ->
-                                NotificationSettingsScreen(session.notificationSettings) {
-                                    back()
+                        SettingsDetail(
+                            destination = route.destination,
+                            sources = settingsSources,
+                            links = settingsLinks,
+                            onOpen = { destination ->
+                                if (backStack.lastOrNull() == route) {
+                                    backStack.add(Route.SettingsPage(destination))
                                 }
-                            SettingsDestination.Analytics ->
-                                AnalyticsScreen(
-                                    model = session.analytics,
-                                    session = session,
-                                    onBack = back,
-                                    onOpenCap = { id -> backStack.add(Route.Cap(id)) },
-                                )
-                            SettingsDestination.DeleteAccount ->
-                                DeleteAccountScreen(session, onSignOut) { back() }
-                            SettingsDestination.Captions ->
-                                CaptionSettingsScreen(speechModels) { back() }
-                        }
+                            },
+                            onBack = { backStack.popCurrent(route) },
+                        )
                     }
                 },
         )
-        val dismissAfter = {
-            recordings.dismissAfter()
-            if (afterItem != null && afterItem.status !is RecentStatus.Failed) {
-                if (RuntimeAppPermission.Notifications.granted(context))
-                    offerTile(context, firstRun)
-                askForNotifications()
-            }
-        }
         AnimatedVisibility(
-            visible = afterItem != null && !editing,
+            visible = afterItem != null && !editing && !recorderInFront,
             enter = slideInVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
             exit = slideOutVertically(CapMotion.smooth(IntOffset(1, 1))) { it },
         ) {
@@ -641,6 +623,31 @@ fun MainShell(
 private suspend fun <T> StateFlow<T>.onceOpened(lifecycle: Lifecycle): T {
     lifecycle.withResumed {}
     return value
+}
+
+// The conversation sits beside the video on a wide page, and under it on any other.
+@Composable
+private fun CapEdge() {
+    val video = CapTheme.colors.viewer
+    val conversation = CapTheme.colors.canvas
+    val density = LocalDensity.current.density
+    val end =
+        remember(video, conversation, density) {
+            { page: IntSize ->
+                val width = page.width.toFloat()
+                val beside = ViewerGeometry.besideWidth(width, page.height.toFloat(), density)
+                if (beside > 0f) conversation else video
+            }
+        }
+    CapPageEdge(video, end)
+}
+
+@Composable
+private fun navigationBarIsAtTheSide(): Boolean {
+    val bars = WindowInsets.navigationBars
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return bars.getLeft(density, direction) + bars.getRight(density, direction) > 0
 }
 
 internal fun ShareTarget.toCapRoute() = Route.Cap(id.rawValue, startTime, commentId)

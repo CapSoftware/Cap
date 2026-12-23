@@ -19,10 +19,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +45,6 @@ class EditorPreview(
     client: OkHttpClient,
     private val url: String,
     private val listener: PreviewListener,
-    duration: Double,
     private val cameraUrl: String? = null,
     private val cameraOffset: Double = 0.0,
     private val cameraDuration: Double? = null,
@@ -92,20 +91,21 @@ class EditorPreview(
     var cameraShown by mutableStateOf(true)
         private set
 
+    /** Told once per start, when a frame that plays has reached its surface. */
+    var onScreenDrawn: () -> Unit = {}
+    var onCameraDrawn: () -> Unit = {}
+
+    val plays: Boolean
+        get() =
+            player.playWhenReady &&
+                player.playbackState != Player.STATE_IDLE &&
+                player.playbackState != Player.STATE_ENDED
+
     private var cameraClips = emptyList<CameraClip>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
 
-    val filmstrip by lazy {
-        Filmstrip(
-            client,
-            url,
-            duration,
-            (THUMBNAIL_DP * context.resources.displayMetrics.density).roundToInt(),
-            scope,
-        )
-    }
     private var shown = EditTimeline(0.0)
 
     init {
@@ -278,9 +278,23 @@ class EditorPreview(
     }
 
     override fun play() {
+        awaitFrame(player) { onScreenDrawn() }
+        cameraPlayer?.let { camera -> awaitFrame(camera) { onCameraDrawn() } }
         player.play()
         val position = cameraPosition(player.currentMediaItemIndex, player.currentPosition)
         if (cameraShown && position >= 0) cameraPlayer?.play()
+    }
+
+    private fun awaitFrame(player: ExoPlayer, drawn: () -> Unit) {
+        val seen = AtomicBoolean()
+        player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ ->
+            if (seen.getAndSet(true)) return@setVideoFrameMetadataListener
+            val wait = (releaseTimeNs - System.nanoTime()) / NANOS_PER_MILLI
+            scope.launch {
+                delay(wait.coerceIn(0, LONGEST_RELEASE_MILLIS) + TICK_MILLIS)
+                if (plays) drawn()
+            }
+        }
     }
 
     override fun pause() {
@@ -321,8 +335,9 @@ class EditorPreview(
 
     private companion object {
         const val TICK_MILLIS = 33L
+        const val NANOS_PER_MILLI = 1_000_000L
+        const val LONGEST_RELEASE_MILLIS = 100L
         const val CAMERA_DRIFT_MILLIS = 120L
-        const val THUMBNAIL_DP = 96
         const val MIN_ASPECT = 0.4f
         const val MAX_ASPECT = 2.4f
     }
@@ -373,72 +388,6 @@ internal fun cameraClips(
             visibleMs = visibleMs,
         )
     }
-
-internal sealed interface CameraSequencePiece {
-    val durationMs: Long
-
-    data class Gap(override val durationMs: Long) : CameraSequencePiece
-
-    data class Hold(override val durationMs: Long) : CameraSequencePiece
-
-    data class Media(val startMs: Long, val endMs: Long) : CameraSequencePiece {
-        override val durationMs: Long
-            get() = endMs - startMs
-    }
-}
-
-internal fun cameraSequencePieces(
-    clips: List<EditRange>,
-    offset: Double,
-    cameraDuration: Double?,
-    holdMs: Long = CAMERA_HOLD_MILLIS,
-): List<CameraSequencePiece> {
-    val offsetMs = millis(offset)
-    val durationMs = cameraDuration?.let(::millis)
-    return clips.flatMap { clip ->
-        val clipStartMs = millis(clip.start)
-        val clipEndMs = millis(clip.end)
-        val startMs = clipStartMs - offsetMs
-        val endMs = clipEndMs - offsetMs
-        val visibleStartMs = max(0L, startMs)
-        val visibleEndMs = min(endMs, durationMs ?: endMs)
-        buildList {
-            if (visibleEndMs <= visibleStartMs) {
-                add(CameraSequencePiece.Gap(clipEndMs - clipStartMs))
-            } else {
-                if (visibleStartMs > startMs) {
-                    val leadMs = visibleStartMs - startMs
-                    val heldMs = min(leadMs, holdMs)
-                    if (leadMs > heldMs) add(CameraSequencePiece.Gap(leadMs - heldMs))
-                    if (heldMs > 0) add(CameraSequencePiece.Hold(heldMs))
-                }
-                add(CameraSequencePiece.Media(visibleStartMs, visibleEndMs))
-                if (endMs > visibleEndMs) add(CameraSequencePiece.Gap(endMs - visibleEndMs))
-            }
-        }
-    }
-}
-
-internal fun cameraCovers(
-    clips: List<EditRange>,
-    offset: Double,
-    output: Double,
-    cameraDuration: Double? = null,
-    holdMs: Long = CAMERA_HOLD_MILLIS,
-): Boolean {
-    var clipStart = 0.0
-    for (clip in clips) {
-        if (output < clipStart + clip.outputDuration) {
-            val cameraTime = clip.start + (output - clipStart) * clip.speed - offset
-            if (cameraDuration != null && cameraTime >= cameraDuration) return false
-            if (cameraTime >= 0.0) return true
-            val footage = clip.end > offset && (cameraDuration == null || cameraDuration > 0.0)
-            return footage && cameraTime >= -holdMs / 1000.0
-        }
-        clipStart += clip.outputDuration
-    }
-    return false
-}
 
 private fun cameraLead(clip: EditRange, offset: Double): Double =
     min(clip.duration, max(0.0, offset - clip.start))

@@ -69,7 +69,7 @@ class SkyHeroTest {
     }
 
     @Test
-    fun everyMomentStaysInsideThePictureInBothThemes() {
+    fun onlyTheDialsShadowLeavesThePictureInBothThemes() {
         show()
         for (theme in listOf(false, true)) {
             dark = theme
@@ -87,7 +87,8 @@ class SkyHeroTest {
                         )) {
                         assertTrue(
                             "dark=$theme, second $step drew outside itself at ($x, $y)",
-                            distance(page.getPixel(x, y), background) <= TOLERANCE,
+                            distance(page.getPixel(x, y), background) <=
+                                if (theme) TOLERANCE else SHADOW,
                         )
                     }
                 }
@@ -146,5 +147,6 @@ class SkyHeroTest {
         const val SIDE = 320
         const val MARGIN = 12
         const val TOLERANCE = 8
+        const val SHADOW = 24
     }
 }

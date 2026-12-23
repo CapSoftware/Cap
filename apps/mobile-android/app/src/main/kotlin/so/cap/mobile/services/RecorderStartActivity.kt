@@ -22,7 +22,7 @@ import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.granted
 import so.cap.mobile.features.record.RecordMode
 import so.cap.mobile.features.record.RecorderSurfaceStatus
-import so.cap.mobile.features.record.ScreenshotDelay
+import so.cap.mobile.features.record.SHORTEST_SCREENSHOT_DELAY
 import so.cap.mobile.features.record.recorderLaunchMode
 
 class RecorderStartActivity : ComponentActivity() {
@@ -118,7 +118,12 @@ class RecorderStartActivity : ComponentActivity() {
                     countdownSeconds = defaults.countdownSeconds,
                 )
             RecorderLaunchMode.SCREENSHOT ->
-                ScreenshotService.start(this, consent, ScreenshotDelay.THREE.seconds, statusBar())
+                ScreenshotService.start(
+                    this,
+                    consent,
+                    maxOf(defaults.countdownSeconds, SHORTEST_SCREENSHOT_DELAY),
+                    statusBar(),
+                )
         }
     }
 
