@@ -304,7 +304,10 @@ private fun Track(
                 }
         )
         val lifting by remember { derivedStateOf { grow.value > 0f } }
-        if (lifting) MarkerFaces(player, duration, markers, width, grow)
+        if (lifting) {
+            MarkerFaces(player, duration, markers, width, grow)
+            ScrubBubble(player, chapters, duration, markers, width, grow)
+        }
     }
 }
 

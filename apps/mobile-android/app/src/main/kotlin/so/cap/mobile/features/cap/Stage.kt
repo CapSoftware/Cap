@@ -72,7 +72,13 @@ internal fun Stage(
                     raised -> 56.dp
                     else -> 0.dp
                 }
-            CaptionOverlay(player, captions, ratio, lift, crowded = raised && !viewer.isFull)
+            CaptionOverlay(
+                player,
+                captions,
+                ratio,
+                lift,
+                crowded = (raised || player.isScrubbing) && !viewer.isFull,
+            )
         }
         if (!viewer.isStrip) BurstLayer(model, ratio)
         Box(
@@ -97,7 +103,6 @@ internal fun Stage(
                 player,
                 viewer,
                 title,
-                detail?.chaptersShown.orEmpty(),
                 hasCaptions = captions != null,
                 onReply = onReply,
             )

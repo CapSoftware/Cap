@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -68,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
-import kotlin.math.max
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -77,7 +75,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import so.cap.kit.CapFormat
 import so.cap.kit.CapViewer
-import so.cap.kit.Chapter
 import so.cap.mobile.R
 import so.cap.mobile.designsystem.CapButton
 import so.cap.mobile.designsystem.CapButtonSize
@@ -149,7 +146,6 @@ internal fun PlayerOverlay(
     player: CapPlayer,
     viewer: ViewerState,
     title: String,
-    chapters: List<Chapter>,
     hasCaptions: Boolean,
     onReply: (() -> Unit)?,
 ) {
@@ -217,7 +213,6 @@ internal fun PlayerOverlay(
         } else if (player.isBuffering && !player.isScrubbing) {
             Waiting(Modifier.align(Alignment.Center))
         }
-        ScrubReadout(player, chapters, Modifier.align(Alignment.Center))
         HoldBadge(player, Modifier.align(Alignment.TopCenter))
         if (player.hasEnded && !player.isScrubbing) EndScreen(player, onReply)
         ResumedChip(player, Modifier.align(Alignment.TopStart))
@@ -408,45 +403,6 @@ private fun OptionTitle(text: String, value: String? = null) {
 }
 
 @Composable
-private fun ScrubReadout(player: CapPlayer, chapters: List<Chapter>, modifier: Modifier) {
-    AnimatedVisibility(
-        player.isScrubbing,
-        modifier.clearAndSetSemantics {},
-        enter = fadeIn(CapMotion.fade()) + scaleIn(CapMotion.snappy(), initialScale = 0.9f),
-        exit = fadeOut(CapMotion.fade()),
-    ) {
-        val second by
-            remember(player) { derivedStateOf { (player.scrubTime ?: player.currentTime).toInt() } }
-        val chapter by
-            remember(player, chapters) {
-                derivedStateOf {
-                    chapterAt(chapters, player.scrubTime ?: player.currentTime)
-                }
-            }
-        Column(
-            Modifier.background(Color.Black.copy(alpha = 0.56f), RoundedCornerShape(16.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                CapFormat.timestamp(second.toDouble()),
-                color = Color.White,
-                style = CapType.mediaTime,
-            )
-            chapter?.let {
-                Text(
-                    it,
-                    color = Color.White.copy(alpha = 0.86f),
-                    style = CapType.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun HoldBadge(player: CapPlayer, modifier: Modifier) {
     val held = player.heldRate
     val shown = remember { floatArrayOf(2f) }
@@ -557,15 +513,13 @@ internal fun SkipRipple(touch: StageTouch) {
     }
     Box(Modifier.fillMaxSize().clipToBounds().clearAndSetSemantics {}) {
         Canvas(Modifier.fillMaxSize()) {
-            val reach = max(size.width, size.height) * 0.62f
-            val rim = size.width * if (skip.forward) 1.12f else -0.12f
+            // Dark, so it reads on a white screen recording as well as on a photo.
+            val rim = size.width * if (skip.forward) 1.1f else -0.1f
+            val reach = size.width * 0.44f
+            val dark = Color.Black.copy(alpha = 0.44f * strength.value)
+            drawCircle(dark, reach, Offset(rim, size.height / 2f))
             drawCircle(
-                Color.White.copy(alpha = 0.12f * strength.value),
-                radius = reach,
-                center = Offset(rim, size.height / 2f),
-            )
-            drawCircle(
-                Color.White.copy(alpha = 0.18f * strength.value * (1.2f - spread.value)),
+                Color.White.copy(alpha = 0.26f * strength.value * (1f - spread.value)),
                 radius = reach * spread.value,
                 center = skip.at,
             )
