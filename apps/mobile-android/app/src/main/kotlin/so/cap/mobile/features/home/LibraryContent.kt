@@ -307,6 +307,7 @@ internal fun LibraryContent(
                 }
             }
         SideEffect {
+            morph.margin = with(density) { margin.toPx() }
             morph.listPictureWidth = with(density) { listPicture.toPx() }
             touch.entries = entries.associateBy { it.key }
             touch.order = entries.map { it.cap.id }
@@ -598,8 +599,8 @@ internal fun LibraryContent(
                     drawRect(
                         Brush.verticalGradient(
                             0f to canvas.copy(alpha = 0f),
-                            0.6f to canvas.copy(alpha = 0.92f),
-                            1f to canvas,
+                            0.4f to canvas.copy(alpha = 0.86f),
+                            0.7f to canvas,
                         )
                     )
                 }

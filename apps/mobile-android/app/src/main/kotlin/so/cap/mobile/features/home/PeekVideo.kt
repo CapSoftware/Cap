@@ -95,8 +95,8 @@ internal fun PeekVideo(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        player.seekTo(middle)
+                    if (playbackState == Player.STATE_ENDED && player.duration > 0) {
+                        player.seekTo(player.duration / 2)
                     }
                 }
             }

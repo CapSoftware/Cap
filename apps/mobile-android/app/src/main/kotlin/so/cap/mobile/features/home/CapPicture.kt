@@ -2,6 +2,7 @@ package so.cap.mobile.features.home
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -85,13 +86,19 @@ internal fun CapPicture(
                 )
             }
         }
-    Box(modifier.clip(PictureShape).pictureProgress(progress)) {
-        RemoteImage(request = request, modifier = Modifier.fillMaxSize()) {
+    Box(modifier.clip(PictureShape)) {
+        RemoteImage(request, Modifier.fillMaxSize().pictureProgress(progress)) {
             BlankPicture(showsDial = request == null)
         }
+        Box(Modifier.matchParentSize().border(1.dp, pictureEdge(), PictureShape))
         if (showsLabels) PictureLabels(cap, progress, Modifier.align(Alignment.BottomEnd))
     }
 }
+
+// Many recordings are a white page, which has no edge of its own on the white canvas.
+@Composable
+private fun pictureEdge() =
+    if (CapTheme.isDark) Color.White.copy(alpha = 0.1f) else Color.Black.copy(alpha = 0.08f)
 
 internal val PictureShape = RoundedCornerShape(CapTheme.thumbnailRadius)
 

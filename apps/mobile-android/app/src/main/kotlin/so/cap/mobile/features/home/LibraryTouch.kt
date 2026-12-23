@@ -8,6 +8,7 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 
 internal interface LibraryTouch {
     fun hold(position: Offset): Boolean
@@ -52,7 +53,8 @@ private suspend fun AwaitPointerEventScope.firstMove(down: PointerInputChange): 
         val change = event.changes.firstOrNull { it.id == down.id }
         if (change == null || !change.pressed) return Begins.TAP
         val moved = (change.position - down.position).getDistance()
-        if (change.isConsumed || moved > viewConfiguration.touchSlop) return Begins.SCROLL
+        val taken = change.isConsumed && change.positionChangedIgnoreConsumed()
+        if (taken || moved > viewConfiguration.touchSlop) return Begins.SCROLL
     }
 }
 

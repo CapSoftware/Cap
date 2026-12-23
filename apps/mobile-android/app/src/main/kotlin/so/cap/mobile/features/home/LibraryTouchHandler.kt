@@ -38,11 +38,12 @@ internal class LibraryTouchHandler(
     private var pinchedAt = 1f
 
     private fun itemAt(position: Offset): LazyGridItemInfo? {
+        val x = position.x - morph.margin
         val y = position.y - grid.layoutInfo.beforeContentPadding
         return grid.layoutInfo.visibleItemsInfo.firstOrNull { item ->
             item.key in entries &&
-                position.x >= item.offset.x &&
-                position.x < item.offset.x + item.size.width &&
+                x >= item.offset.x &&
+                x < item.offset.x + item.size.width &&
                 y >= item.offset.y &&
                 y < item.offset.y + item.size.height
         }

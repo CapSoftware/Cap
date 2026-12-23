@@ -22,6 +22,7 @@ import so.cap.mobile.designsystem.CapMotion
 internal class LibraryMorph(private val grid: LazyGridState) {
     var layout by mutableStateOf(LibraryLayout.GRID)
     var listPictureWidth = 0f
+    var margin = 0f
     private var isRunning by mutableStateOf(false)
     private val progress = Animatable(1f)
     private var from = emptyMap<Any, Rect>()
@@ -34,7 +35,7 @@ internal class LibraryMorph(private val grid: LazyGridState) {
             if (layout == LibraryLayout.LIST) listPictureWidth else item.size.width.toFloat()
         val top = grid.layoutInfo.beforeContentPadding + item.offset.y.toFloat()
         val inset = if (layout == LibraryLayout.LIST) (item.size.height - width / RATIO) / 2 else 0f
-        return Rect(Offset(item.offset.x.toFloat(), top + inset), Size(width, width / RATIO))
+        return Rect(Offset(margin + item.offset.x, top + inset), Size(width, width / RATIO))
     }
 
     private fun shown(item: LazyGridItemInfo): Rect {

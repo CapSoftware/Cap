@@ -294,7 +294,7 @@ private fun PeekPanel(
                 maxLines = 2,
             )
         }
-        CapAction.available(entry.cap, owned).forEach { action ->
+        val row: @Composable (CapAction) -> Unit = { action ->
             PeekRow(
                 text = stringResource(action.label),
                 icon = action.icon,
@@ -304,6 +304,9 @@ private fun PeekPanel(
                 onAction(action, entry.cap)
             }
         }
+        val (last, first) =
+            CapAction.available(entry.cap, owned).partition { it == CapAction.Delete }
+        first.forEach { row(it) }
         PeekRow(
             text = stringResource(R.string.library_select),
             icon = R.drawable.ic_library_select,
@@ -311,6 +314,7 @@ private fun PeekPanel(
         ) {
             onSelect(entry.cap)
         }
+        last.forEach { row(it) }
     }
 }
 
