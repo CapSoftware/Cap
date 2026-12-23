@@ -1,11 +1,13 @@
 package so.cap.mobile.features.sharein
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -99,8 +101,13 @@ private fun Form(model: ShareInModel, sending: Boolean, onChooseFolder: () -> Un
     val single = model.items.singleOrNull()
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (single != null) {
-            Preview(single)
-            NameField(model, enabled = !sending)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Preview(single)
+                NameField(model, enabled = !sending, Modifier.weight(1f))
+            }
         } else {
             Previews(model.items)
         }
@@ -142,25 +149,24 @@ private fun Form(model: ShareInModel, sending: Boolean, onChooseFolder: () -> Un
 private fun Preview(item: SharedItem) {
     val picture = item.picture ?: return
     Box(
-        Modifier.fillMaxWidth()
-            .height(196.dp)
+        Modifier.height(PREVIEW_HEIGHT)
+            .aspectRatio((picture.width.toFloat() / picture.height).coerceIn(NARROWEST, WIDEST))
             .clip(RoundedCornerShape(12.dp))
-            .background(CapTheme.colors.panel),
-        contentAlignment = Alignment.Center,
+            .background(CapTheme.colors.panel)
     ) {
         Image(
             picture.asImageBitmap(),
             contentDescription = null,
             modifier = Modifier.fillMaxSize(),
-            contentScale =
-                if (picture.width > picture.height) ContentScale.Crop else ContentScale.Fit,
+            alignment = Alignment.TopCenter,
+            contentScale = ContentScale.Crop,
         )
         item.duration?.let {
             Text(
                 it,
                 modifier =
                     Modifier.align(Alignment.BottomEnd)
-                        .padding(8.dp)
+                        .padding(4.dp)
                         .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 style = CapType.label,
@@ -215,11 +221,11 @@ private fun Previews(items: List<SharedItem>) {
 }
 
 @Composable
-private fun NameField(model: ShareInModel, enabled: Boolean) {
+private fun NameField(model: ShareInModel, enabled: Boolean, modifier: Modifier = Modifier) {
     val label = stringResource(R.string.share_in_name)
     BasicTextField(
         state = model.name,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        modifier = modifier.semantics { contentDescription = label },
         enabled = enabled,
         textStyle = CapType.bodyText.copy(color = CapTheme.colors.onCanvas),
         keyboardOptions =
@@ -251,14 +257,15 @@ private fun NameField(model: ShareInModel, enabled: Boolean) {
 }
 
 @Composable
-private fun Folders(model: ShareInModel, onChosen: () -> Unit) {
+private fun Folders(model: ShareInModel, onDone: () -> Unit) {
+    BackHandler(onBack = onDone)
     CapListGroup(Modifier.selectableGroup()) {
         CapChoiceRow(
             stringResource(R.string.home_title_personal),
             selected = model.folder == null,
             onClick = {
                 model.folder = null
-                onChosen()
+                onDone()
             },
         )
         for (folder in model.folders) {
@@ -267,7 +274,7 @@ private fun Folders(model: ShareInModel, onChosen: () -> Unit) {
                 selected = model.folder?.id == folder.id,
                 onClick = {
                     model.folder = folder
-                    onChosen()
+                    onDone()
                 },
             )
         }
@@ -287,3 +294,6 @@ private fun CapSheetScope.Message(message: Int, action: Int, onAction: () -> Uni
 }
 
 private const val SHOWN = 4
+private const val NARROWEST = 0.6f
+private const val WIDEST = 1.6f
+private val PREVIEW_HEIGHT = 80.dp
