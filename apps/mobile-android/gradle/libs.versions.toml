@@ -57,7 +57,6 @@ media3-session = { module = "androidx.media3:media3-session", version.ref = "med
 media3-effect = { module = "androidx.media3:media3-effect", version.ref = "media3" }
 media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 media3-muxer = { module = "androidx.media3:media3-muxer", version.ref = "media3" }
-media3-transformer = { module = "androidx.media3:media3-transformer", version.ref = "media3" }
 media3-ui-compose = { module = "androidx.media3:media3-ui-compose", version.ref = "media3" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 work-runtime = { module = "androidx.work:work-runtime", version.ref = "work" }
