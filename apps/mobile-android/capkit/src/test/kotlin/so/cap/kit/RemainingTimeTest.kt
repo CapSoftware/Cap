@@ -43,6 +43,18 @@ class RemainingTimeTest {
     }
 
     @Test
+    fun aShortStallLateOnBarelyMovesIt() {
+        val time = RemainingTime()
+        var before = 0.0
+        for (second in 0..60) before = time.at(second.toDouble(), second * 0.01) ?: before
+        var after = 0.0
+        for (second in 1..8) after = checkNotNull(time.at(60.0 + second, 0.6))
+
+        assertEquals(40.0, before, 3.0)
+        assertTrue("$after", after <= before + 8)
+    }
+
+    @Test
     fun neverGoesBelowZero() {
         val time = RemainingTime()
         for (second in 0..9) time.at(second.toDouble(), second * 0.1)
