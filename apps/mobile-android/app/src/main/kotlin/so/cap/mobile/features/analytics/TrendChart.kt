@@ -84,7 +84,9 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     var held by mutableIntStateOf(-1)
         private set
 
-    val hand = Animatable(0f)
+    var hand by mutableFloatStateOf(0f)
+        private set
+
     val presence = Animatable(0f)
     val shape = TrendShape()
 
@@ -103,6 +105,7 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private var isPinned = false
     private var morph: Job? = null
     private var settling: Job? = null
+    private var travel: Job? = null
 
     fun show(next: TrendFrame) {
         if (next === frame) return
@@ -126,23 +129,38 @@ internal class TrendChartState(private val scope: CoroutineScope) {
         }
     }
 
+    // The hand stays under the finger, so it never points at one day while the number says
+    // another. Each point draws it in, which is what makes a step feel like one.
+    fun follow(position: Float): Boolean {
+        val positions = frame?.scene?.positions ?: return false
+        val index = nearestIndex(positions, position)
+        if (index < 0) return false
+        travel?.cancel()
+        hand = drawnIn(position, index, positions)
+        return arrive(index)
+    }
+
     fun hold(index: Int): Boolean {
         val target = frame?.scene?.positions?.getOrNull(index) ?: return false
         if (index == held) return false
-        val isArriving = held < 0
-        held = index
-        scope.launch {
-            if (isArriving) {
-                hand.snapTo(target)
-                presence.animateTo(1f, CapMotion.snappy())
-            } else {
-                hand.animateTo(target, CapMotion.snappy())
+        travel?.cancel()
+        if (held < 0) hand = target
+        else
+            travel = scope.launch {
+                animate(hand, target, 0f, CapMotion.snappy()) { value, _ -> hand = value }
             }
-        }
+        return arrive(index)
+    }
+
+    private fun arrive(index: Int): Boolean {
+        if (index == held) return false
+        if (held < 0) scope.launch { presence.animateTo(1f, CapMotion.snappy()) }
+        held = index
         return true
     }
 
-    fun toggle(index: Int): Boolean {
+    fun toggle(position: Float): Boolean {
+        val index = nearestIndex(frame?.scene?.positions ?: return false, position)
         if (isPinned && index == held) {
             release()
             return false
@@ -173,6 +191,15 @@ internal class TrendChartState(private val scope: CoroutineScope) {
     private companion object {
         const val PINCH_GIVE = 0.45f
     }
+}
+
+internal fun drawnIn(position: Float, index: Int, positions: FloatArray): Float {
+    val point = positions[index]
+    val neighbour =
+        positions.getOrNull(if (position < point) index - 1 else index + 1) ?: return point
+    val step = abs(neighbour - point)
+    val away = (position - point) / step
+    return point + step * away * (2 * away) * (2 * away)
 }
 
 @Composable
@@ -294,16 +321,14 @@ internal fun TrendChart(
         val brushes = remember(density) { TrendInk(density) }
         Canvas(
             Modifier.fillMaxSize().pointerInput(state) {
-                fun index(x: Float): Int {
-                    val frame = state.frame ?: return -1
+                fun position(x: Float): Float {
                     val left = Inset.toPx()
-                    val plot = size.width - left * 2 - frame.gutter
-                    return nearestIndex(frame.scene.positions, (x - left) / plot)
+                    return (x - left) / (size.width - left * 2 - (state.frame?.gutter ?: 0f))
                 }
                 awaitEachGesture {
                     trackTouch(
-                        onHold = { x -> if (state.hold(index(x))) cue(HandCue.Step) },
-                        onTap = { x -> if (state.toggle(index(x))) cue(HandCue.Step) },
+                        onHold = { x -> if (state.follow(position(x))) cue(HandCue.Step) },
+                        onTap = { x -> if (state.toggle(position(x))) cue(HandCue.Step) },
                         onRelease = state::release,
                         onPinch = { scale ->
                             state.release()
@@ -508,7 +533,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     if (previous != null) drawDates(previous, stale)
 
     val presence = state.presence.value
-    val handX = left + plot * state.hand.value
+    val handX = left + plot * state.hand
     clipRect(left = left - 4.dp.toPx(), right = left + plot + 4.dp.toPx()) {
         if (presence > 0f) {
             clipRect(right = handX) {
@@ -546,7 +571,7 @@ private fun DrawScope.drawTrend(state: TrendChartState, colors: CapColors, ink: 
     }
 
     if (presence > 0f) {
-        val value = shape.heightAt(state.hand.value)
+        val value = shape.heightAt(state.hand)
         val held = if (value.isNaN()) 0f else value
         val y = bottom - height * held
         val tip = ruler + 9.dp.toPx()
