@@ -1,9 +1,6 @@
 package so.cap.mobile.features.studio
 
 import androidx.annotation.StringRes
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import so.cap.kit.SocialAspect
 import so.cap.mobile.R
 
@@ -22,21 +19,4 @@ enum class ExportFormat(@StringRes val label: Int, val aspects: List<SocialAspec
 
         fun of(aspect: SocialAspect?): ExportFormat = SINGLE.first { it.aspects.single() == aspect }
     }
-}
-
-@Composable
-fun ExportFormatChoices(
-    selected: ExportFormat,
-    tag: String,
-    onSelect: (ExportFormat) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    EditorPicker(
-        title = stringResource(R.string.export_format),
-        options = ExportFormat.entries.map { it to stringResource(it.label) },
-        selected = selected,
-        onSelect = onSelect,
-        tag = tag,
-        modifier = modifier,
-    )
 }

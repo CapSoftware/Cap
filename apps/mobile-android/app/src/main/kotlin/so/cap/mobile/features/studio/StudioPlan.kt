@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
+import androidx.compose.ui.unit.min
 
 /** How much of the bench below the picture a tray takes. The picture only gives way to [TALL]. */
 enum class StudioTraySize {
@@ -14,7 +15,8 @@ enum class StudioTraySize {
 
 /**
  * Where everything in the Studio editor goes. The picture gets what is left and keeps at least half
- * of [screen], the full height of the window, in every state.
+ * of [screen], the full height of the window, in every state. Only a picture too wide to fill that
+ * half gives the rest away, and never gets smaller for it.
  */
 internal class StudioPlan(
     width: Dp,
@@ -23,6 +25,8 @@ internal class StudioPlan(
     tray: StudioTraySize,
     fontScale: Float,
     full: Boolean,
+    /** Set when a [StudioTraySize.TALL] tray may have the room a wide picture can't use. */
+    wide: Float? = null,
 ) {
     private val tight = height < 640.dp
     val beside = !full && width >= 560.dp && (height < 500.dp || width >= 840.dp)
@@ -44,7 +48,11 @@ internal class StudioPlan(
         when {
             full -> 0.dp
             beside -> if (filmBesidePicture) 0.dp else timeline
-            tray == StudioTraySize.TALL -> max(bench, height - header - transport - screen / 2)
+            tray == StudioTraySize.TALL -> {
+                val free = height - header - transport
+                val unused = wide?.let { free - (width - 32.dp) / it - 8.dp } ?: 0.dp
+                max(max(bench, free - screen / 2), min(unused, height * 0.6f))
+            }
             else -> bench
         }
     val picture = height - bottom - transport - if (beside) 0.dp else header
