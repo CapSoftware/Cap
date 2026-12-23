@@ -88,6 +88,7 @@ internal fun Stage(
                 captions,
                 ratio,
                 lift,
+                buttons = viewer.isFull && raised,
                 crowded = (raised || player.isScrubbing) && !viewer.isFull,
             )
         }
