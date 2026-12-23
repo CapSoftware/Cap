@@ -24,7 +24,7 @@ fn horizontal_sweep_preserves_waveform_within_tessellation_tolerance() {
             (0.5, 0.6, vec![(1., 2.), (20., 21.)]),
             (2., 1.5, vec![(1., 2.), (20., 21.)]),
         ] {
-            let geometry = WaveformGeometry {
+            let mut geometry = WaveformGeometry {
                 peaks: Arc::clone(&peaks),
                 range: (0., duration),
                 target_samples: 2400,
@@ -39,6 +39,13 @@ fn horizontal_sweep_preserves_waveform_within_tessellation_tolerance() {
                     size: gpui::size(px(1200.), px(44.)),
                 },
             };
+            assert_eq!(
+                coverage(&original_waveform(&geometry).unwrap(), 1200, 18),
+                coverage(&waveform_path(&geometry).unwrap(), 1200, 18),
+                "rounded clip duration={duration} timescale={timescale} scale={scale}"
+            );
+            geometry.clip_bounds.origin.x = px(-200.);
+            geometry.clip_bounds.size.width = px(1600.);
             let original = original_waveform(&geometry).unwrap();
             let horizontal = waveform_path(&geometry).unwrap();
             let before = coverage(&original, 1200, 18);
@@ -72,7 +79,7 @@ fn waveform_zoom_benchmark() {
     for clips in [1, 50] {
         for (label, build) in [
             ("vertical", original_waveform as fn(&WaveformGeometry) -> _),
-            ("horizontal", waveform_path),
+            ("adaptive", waveform_path),
         ] {
             let mut runs = Vec::new();
             for _ in 0..7 {
