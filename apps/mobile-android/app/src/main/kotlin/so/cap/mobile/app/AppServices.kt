@@ -40,6 +40,7 @@ import so.cap.mobile.services.ScreenshotService
 import so.cap.mobile.services.StudioRecordingService
 import so.cap.mobile.services.TranscriptionWorker
 import so.cap.mobile.services.UploadWorker
+import so.cap.mobile.services.WidgetPreview
 
 class AppVersion(val name: String, val build: Long)
 
@@ -161,7 +162,19 @@ class AppServices(
         )
 
     val latestCaps =
-        LatestCaps(context, environment, api, cache, images) { vault.credentials?.userId }
+        LatestCaps(
+            context,
+            environment,
+            api,
+            cache,
+            images,
+            userId = { vault.credentials?.userId },
+            takenHere = notifications.art::of,
+            wanted = { RecorderWidgetProvider.capsShown(context) },
+        )
+
+    private val widgetPreview =
+        WidgetPreview(context, latestCaps) { recorderSurfaces.state.value.mode }
 
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -173,11 +186,11 @@ class AppServices(
         background.launch {
             latestCaps.followLibrary()
             RecorderWidgetProvider.redraw(context, this@AppServices)
+            widgetPreview.keepUp()
         }
     }
 
     suspend fun refreshLatestCaps() {
-        if (!RecorderWidgetProvider.recentsShown(context)) return
         latestCaps.refresh()
         RecorderWidgetProvider.redraw(context, this)
     }
@@ -209,6 +222,7 @@ class AppServices(
             WatchedCache.clear(context)
         }
         latestCaps.forget()
+        widgetPreview.remove()
         redrawWidget()
         context.getSystemService(NotificationManager::class.java).cancelAll()
         context.stopService(Intent(context, PlaybackService::class.java))
