@@ -112,12 +112,8 @@ internal fun SettingsPage(
                 }
             },
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
-                Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(padding)) {
                 Column(
                     Modifier.widthIn(max = 640.dp)
                         .fillMaxWidth()

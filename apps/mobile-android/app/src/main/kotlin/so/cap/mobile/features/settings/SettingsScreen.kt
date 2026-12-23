@@ -251,7 +251,7 @@ private fun Identity(session: SessionModel, selected: Boolean, onClick: () -> Un
                 user?.email.orEmpty(),
                 style = CapType.bodyText,
                 color = CapTheme.colors.onCanvasSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
