@@ -561,10 +561,12 @@ const HDR_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 #[cfg(windows)]
 struct HdrCaptureState {
     source: HdrCaptureSource,
+    watcher: hdr::DisplayChangeWatcher,
     tonemapper: Option<hdr::HdrTonemapper>,
     config: Option<HdrToneMapConfig>,
     float_capture: bool,
     init_failed: bool,
+    retry_format_change: bool,
     last_check: Instant,
 }
 
@@ -573,10 +575,12 @@ impl HdrCaptureState {
     fn new(source: HdrCaptureSource) -> Self {
         Self {
             source,
+            watcher: hdr::DisplayChangeWatcher::new(source),
             tonemapper: None,
             config: None,
             float_capture: false,
             init_failed: false,
+            retry_format_change: false,
             last_check: Instant::now(),
         }
     }
@@ -589,21 +593,65 @@ impl HdrCaptureState {
         true
     }
 
-    fn refresh(&mut self, d3d_device: &ID3D11Device) {
-        self.config = self.source.current_tonemap_config();
-        if self.config.is_some() && self.tonemapper.is_none() && !self.init_failed {
-            match hdr::HdrTonemapper::new(d3d_device) {
-                Ok(tonemapper) => self.tonemapper = Some(tonemapper),
-                Err(error) => {
-                    self.init_failed = true;
-                    tracing::warn!(
-                        %error,
-                        "scap-direct3d: failed to initialize HDR-to-SDR tonemapper, falling back to 8-bit SDR capture"
-                    );
-                }
+    fn ensure_tonemapper(&mut self, d3d_device: &ID3D11Device) {
+        if self.tonemapper.is_some() || self.init_failed {
+            return;
+        }
+        match hdr::HdrTonemapper::new(d3d_device) {
+            Ok(tonemapper) => self.tonemapper = Some(tonemapper),
+            Err(error) => {
+                self.init_failed = true;
+                tracing::warn!(
+                    %error,
+                    "scap-direct3d: failed to initialize HDR-to-SDR tonemapper, falling back to 8-bit SDR capture"
+                );
             }
         }
+    }
+
+    fn refresh(&mut self, d3d_device: &ID3D11Device) {
+        self.config = self.source.current_tonemap_config();
+        if self.config.is_some() {
+            self.ensure_tonemapper(d3d_device);
+        }
         self.float_capture = self.config.is_some() && self.tonemapper.is_some();
+    }
+
+    fn pending_format_change(
+        &mut self,
+        d3d_device: &ID3D11Device,
+    ) -> Option<Option<HdrToneMapConfig>> {
+        let display_changed = self.watcher.changed(self.source);
+        let desired = if display_changed || self.retry_format_change {
+            self.source.current_tonemap_config()
+        } else if self.float_capture {
+            let nits = self
+                .source
+                .current_sdr_white_level_nits()
+                .unwrap_or(DEFAULT_SDR_WHITE_LEVEL_NITS);
+            Some(HdrToneMapConfig::new(nits))
+        } else {
+            return None;
+        };
+
+        if desired.is_some() {
+            self.ensure_tonemapper(d3d_device);
+        }
+        let desired = desired.filter(|_| self.tonemapper.is_some());
+        if desired.is_some() == self.float_capture {
+            if desired.is_some() {
+                self.config = desired;
+            }
+            self.retry_format_change = false;
+            return None;
+        }
+        Some(desired)
+    }
+
+    fn commit_format_change(&mut self, desired: Option<HdrToneMapConfig>) {
+        self.float_capture = desired.is_some();
+        self.config = desired;
+        self.retry_format_change = false;
     }
 
     fn active(&self) -> Option<(&hdr::HdrTonemapper, HdrToneMapConfig)> {
@@ -860,9 +908,7 @@ impl Capturer {
                         if let Some(state) = hdr_state.as_mut()
                             && state.due_for_check()
                         {
-                            let was_float = state.float_capture;
-                            state.refresh(&d3d_device);
-                            if state.float_capture != was_float {
+                            if let Some(desired) = state.pending_format_change(&d3d_device) {
                                 drop(frame);
                                 if let Err(error) = unsafe { d3d_device.GetDeviceRemovedReason() } {
                                     tracing::error!(
@@ -871,22 +917,39 @@ impl Capturer {
                                     );
                                     return Err(error);
                                 }
-                                let dxgi_device = d3d_device.cast::<IDXGIDevice>()?;
-                                let direct3d_device =
-                                    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }?
-                                        .cast::<IDirect3DDevice>()?;
-                                let pool_size = pool_size
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                frame_pool.Recreate(
-                                    &direct3d_device,
-                                    pool_pixel_format(Some(state), pixel_format),
-                                    frame_pool_size,
-                                    windows::Graphics::SizeInt32 {
-                                        Width: pool_size.0,
-                                        Height: pool_size.1,
-                                    },
-                                )?;
+                                let recreated = (|| -> windows::core::Result<()> {
+                                    let dxgi_device = d3d_device.cast::<IDXGIDevice>()?;
+                                    let direct3d_device =
+                                        unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }?
+                                            .cast::<IDirect3DDevice>()?;
+                                    let pool_size = pool_size
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    let format = if desired.is_some() {
+                                        DirectXPixelFormat::R16G16B16A16Float
+                                    } else {
+                                        pixel_format.as_directx()
+                                    };
+                                    frame_pool.Recreate(
+                                        &direct3d_device,
+                                        format,
+                                        frame_pool_size,
+                                        windows::Graphics::SizeInt32 {
+                                            Width: pool_size.0,
+                                            Height: pool_size.1,
+                                        },
+                                    )
+                                })();
+                                match recreated {
+                                    Ok(()) => state.commit_format_change(desired),
+                                    Err(error) => {
+                                        state.retry_format_change = true;
+                                        tracing::warn!(
+                                        %error,
+                                        "scap-direct3d: failed to recreate the frame pool for an HDR state change, retrying on the next check"
+                                        );
+                                    }
+                                }
                                 return Ok(());
                             }
                         }
@@ -1415,5 +1478,249 @@ mod admission_tests {
         assert!(!admit_before_copy(Some(&mut gate), || Ok::<_, ()>(10)));
         assert!(admit_before_copy(Some(&mut gate), || Ok::<_, ()>(20)));
         assert_eq!(seen, [10, 20]);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod gpu_tests {
+    use super::*;
+    use windows::Win32::Graphics::{
+        Direct3D::D3D_DRIVER_TYPE_WARP,
+        Direct3D11::{D3D11_SUBRESOURCE_DATA, ID3D11Device, ID3D11DeviceContext},
+        Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT,
+    };
+    use windows::core::Interface;
+
+    fn warp_device() -> (ID3D11Device, ID3D11DeviceContext) {
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_FLAG::default(),
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        }
+        .expect("WARP D3D11 device");
+        let device = device.expect("WARP D3D11 device");
+        let context = unsafe { device.GetImmediateContext() }.expect("immediate context");
+        (device, context)
+    }
+
+    fn f32_to_f16(value: f32) -> u16 {
+        let bits = value.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+        let mantissa = bits & 0x7f_ffff;
+        if exponent <= 0 {
+            return sign;
+        }
+        if exponent >= 31 {
+            return sign | 0x7c00;
+        }
+        sign | ((exponent as u16) << 10) | ((mantissa >> 13) as u16)
+    }
+
+    fn float_texture(
+        device: &ID3D11Device,
+        width: u32,
+        height: u32,
+        pixels: &[[f32; 4]],
+    ) -> ID3D11Texture2D {
+        let halves: Vec<u16> = pixels
+            .iter()
+            .flat_map(|pixel| pixel.iter().map(|&c| f32_to_f16(c)))
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: halves.as_ptr().cast(),
+            SysMemPitch: width * 8,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }
+            .expect("float texture");
+        texture.expect("float texture")
+    }
+
+    fn read_rgba8(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> Vec<[u8; 4]> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MiscFlags = 0;
+        let mut staging = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }.expect("staging");
+        let staging = staging.expect("staging");
+        unsafe { context.CopyResource(&staging, texture) };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.expect("map");
+        let mut pixels = Vec::new();
+        for y in 0..height as usize {
+            let row = unsafe {
+                std::slice::from_raw_parts(
+                    (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
+                    width as usize * 4,
+                )
+            };
+            for x in 0..width as usize {
+                let p = &row[x * 4..x * 4 + 4];
+                if desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM {
+                    pixels.push([p[2], p[1], p[0], p[3]]);
+                } else {
+                    pixels.push([p[0], p[1], p[2], p[3]]);
+                }
+            }
+        }
+        unsafe { context.Unmap(&staging, 0) };
+        pixels
+    }
+
+    fn fill(
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        rgba: [u8; 4],
+        width: u32,
+        height: u32,
+    ) {
+        let pixels: Vec<u8> = (0..width * height).flat_map(|_| rgba).collect();
+        unsafe {
+            context.UpdateSubresource(texture, 0, None, pixels.as_ptr().cast(), width * 4, 0)
+        };
+    }
+
+    fn assert_close(actual: [u8; 4], expected: [u8; 4], label: &str) {
+        for channel in 0..4 {
+            assert!(
+                actual[channel].abs_diff(expected[channel]) <= 1,
+                "{label}: got {actual:?}, expected {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tonemapper_converts_scrgb_to_srgb_on_warp() {
+        let (device, context) = warp_device();
+        let tonemapper = hdr::HdrTonemapper::new(&device).expect("tonemapper");
+        let config = HdrToneMapConfig::new(240.0);
+        let white = 240.0 / 80.0;
+        let mid_gray_linear = ((0.5_f32 + 0.055) / 1.055).powf(2.4) * white;
+
+        let pixels = [
+            [0.0, 0.0, 0.0, 1.0],
+            [white, white, white, 1.0],
+            [mid_gray_linear, mid_gray_linear, mid_gray_linear, 1.0],
+            [7.5, 7.5, 7.5, 1.0],
+            [-0.5, white, 0.0, 1.0],
+            [white, 0.0, white, 1.0],
+        ];
+        let src = float_texture(&device, 3, 2, &pixels);
+        let pool = TrimPool::default();
+        let dst = pool
+            .take(&device, 3, 2, PixelFormat::R8G8B8A8Unorm)
+            .expect("output texture");
+        tonemapper
+            .convert(
+                &device,
+                &context,
+                &src,
+                &dst,
+                hdr::TonemapRegion {
+                    crop_left: 0,
+                    crop_top: 0,
+                    width: 3,
+                    height: 2,
+                },
+                config,
+            )
+            .expect("convert");
+        let out = read_rgba8(&device, &context, &dst, 3, 2);
+        assert_close(out[0], [0, 0, 0, 255], "black");
+        assert_close(out[1], [255, 255, 255, 255], "SDR white");
+        assert_close(out[2], [128, 128, 128, 255], "mid gray");
+        assert_close(out[3], [255, 255, 255, 255], "HDR highlight");
+        assert_close(out[4], [0, 255, 0, 255], "negative channel");
+        assert_close(out[5], [255, 0, 255, 255], "magenta");
+
+        let cropped = pool
+            .take(&device, 2, 1, PixelFormat::R8G8B8A8Unorm)
+            .expect("cropped output");
+        tonemapper
+            .convert(
+                &device,
+                &context,
+                &src,
+                &cropped,
+                hdr::TonemapRegion {
+                    crop_left: 1,
+                    crop_top: 1,
+                    width: 2,
+                    height: 1,
+                },
+                config,
+            )
+            .expect("convert crop");
+        let out = read_rgba8(&device, &context, &cropped, 2, 1);
+        assert_close(out[0], [0, 255, 0, 255], "crop negative channel");
+        assert_close(out[1], [255, 0, 255, 255], "crop magenta");
+    }
+
+    #[test]
+    fn trim_pool_does_not_reuse_textures_still_held_by_consumers() {
+        let (device, context) = warp_device();
+        let pool = TrimPool::default();
+        let format = PixelFormat::R8G8B8A8Unorm;
+
+        let first = pool.take(&device, 4, 4, format).expect("first texture");
+        fill(&context, &first, [10, 20, 30, 255], 4, 4);
+        let first_ptr = first.as_raw();
+        let held_by_encoder = first.clone();
+        pool.give(first, 4, 4);
+
+        let second = pool.take(&device, 4, 4, format).expect("second texture");
+        assert_ne!(
+            second.as_raw(),
+            held_by_encoder.as_raw(),
+            "pool reused a texture the encoder still holds"
+        );
+        fill(&context, &second, [200, 100, 50, 255], 4, 4);
+        let second_ptr = second.as_raw();
+        let held = read_rgba8(&device, &context, &held_by_encoder, 4, 4);
+        assert!(held.iter().all(|&p| p == [10, 20, 30, 255]), "{held:?}");
+
+        drop(held_by_encoder);
+        pool.give(second.clone(), 4, 4);
+        drop(second);
+        let reused = pool.take(&device, 4, 4, format).expect("reused texture");
+        assert!(
+            reused.as_raw() == first_ptr || reused.as_raw() == second_ptr,
+            "pool allocated a new texture instead of reusing a released one"
+        );
     }
 }

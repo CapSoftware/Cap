@@ -117,9 +117,9 @@ mod win_impl {
                 Direct3D11::{
                     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CULL_NONE,
                     D3D11_FILL_SOLID, D3D11_RASTERIZER_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
-                    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-                    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11ShaderResourceView,
-                    ID3D11Texture2D, ID3D11VertexShader,
+                    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+                    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
+                    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
                 },
                 Dxgi::{
                     Common::{
@@ -337,10 +337,56 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         }
 
         pub fn current_tonemap_config(self) -> Option<HdrToneMapConfig> {
+            self.current_monitor().and_then(monitor_hdr_tonemap_config)
+        }
+
+        pub fn current_monitor(self) -> Option<HMONITOR> {
             match self {
-                Self::Monitor(handle) => monitor_hdr_tonemap_config(HMONITOR(handle as *mut _)),
-                Self::Window(handle) => window_hdr_tonemap_config(HWND(handle as *mut _)),
+                Self::Monitor(handle) => Some(HMONITOR(handle as *mut _)),
+                Self::Window(handle) => {
+                    let hwnd = HWND(handle as *mut _);
+                    if hwnd.is_invalid() {
+                        return None;
+                    }
+                    Some(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+                }
             }
+        }
+
+        pub fn current_sdr_white_level_nits(self) -> Option<f32> {
+            self.current_monitor()
+                .and_then(monitor_sdr_white_level_nits)
+        }
+    }
+
+    /// `IDXGIFactory1::IsCurrent` turns false once display modes, HDR state or
+    /// the adapter topology change, without enumerating adapters or outputs.
+    pub(crate) struct DisplayChangeWatcher {
+        factory: Option<IDXGIFactory1>,
+        monitor: Option<isize>,
+    }
+
+    impl DisplayChangeWatcher {
+        pub(crate) fn new(source: HdrCaptureSource) -> Self {
+            Self {
+                factory: unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok(),
+                monitor: source.current_monitor().map(|monitor| monitor.0 as isize),
+            }
+        }
+
+        pub(crate) fn changed(&mut self, source: HdrCaptureSource) -> bool {
+            let monitor = source.current_monitor().map(|monitor| monitor.0 as isize);
+            let monitor_changed = monitor != self.monitor;
+            self.monitor = monitor;
+
+            let factory_stale = self
+                .factory
+                .as_ref()
+                .is_none_or(|factory| !unsafe { factory.IsCurrent() }.as_bool());
+            if factory_stale {
+                self.factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
+            }
+            factory_stale || monitor_changed
         }
     }
 
@@ -391,6 +437,26 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         pixel_shader: ID3D11PixelShader,
         constant_buffer: ID3D11Buffer,
         rasterizer_state: ID3D11RasterizerState,
+        multithread: Option<ID3D11Multithread>,
+    }
+
+    struct ContextLock(Option<ID3D11Multithread>);
+
+    impl ContextLock {
+        fn acquire(multithread: &Option<ID3D11Multithread>) -> Self {
+            if let Some(multithread) = multithread {
+                unsafe { multithread.Enter() };
+            }
+            Self(multithread.clone())
+        }
+    }
+
+    impl Drop for ContextLock {
+        fn drop(&mut self) {
+            if let Some(multithread) = &self.0 {
+                unsafe { multithread.Leave() };
+            }
+        }
     }
 
     impl HdrTonemapper {
@@ -437,6 +503,15 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
             unsafe { device.CreateBuffer(&cb_desc, None, Some(&mut constant_buffer)) }?;
             let constant_buffer = constant_buffer.ok_or_else(windows::core::Error::from_win32)?;
 
+            let multithread = device
+                .cast::<ID3D11Multithread>()
+                .ok()
+                .inspect(|multithread| {
+                    unsafe {
+                        let _ = multithread.SetMultithreadProtected(true);
+                    };
+                });
+
             let rs_desc = D3D11_RASTERIZER_DESC {
                 FillMode: D3D11_FILL_SOLID,
                 CullMode: D3D11_CULL_NONE,
@@ -452,6 +527,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
                 pixel_shader,
                 constant_buffer,
                 rasterizer_state,
+                multithread,
             })
         }
 
@@ -487,6 +563,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
+
+            let _context_lock = ContextLock::acquire(&self.multithread);
 
             unsafe {
                 context.UpdateSubresource(
@@ -524,12 +602,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
 }
 
 #[cfg(windows)]
+pub(crate) use win_impl::{DisplayChangeWatcher, HdrTonemapper, TonemapRegion, is_hdr_color_space};
+#[cfg(windows)]
 pub use win_impl::{
     HdrCaptureSource, monitor_hdr_tonemap_config, monitor_is_hdr, monitor_sdr_white_level_nits,
     window_hdr_tonemap_config,
 };
-#[cfg(windows)]
-pub(crate) use win_impl::{HdrTonemapper, TonemapRegion, is_hdr_color_space};
 
 #[cfg(test)]
 mod tests {
